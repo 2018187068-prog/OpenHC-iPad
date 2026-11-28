@@ -50,11 +50,11 @@ static NSData *encodedAnnexB(void) {
     return out;
 }
 static OHCBKotlinByteArray *kbytes(NSData *data) {
-    OHCBKotlinByteArray *out=[[OHCBKotlinByteArray alloc] initWithSize:(int32_t)data.length];const uint8_t *p=data.bytes;
+    OHCBKotlinByteArray *out=[OHCBKotlinByteArray arrayWithSize:(int32_t)data.length];const uint8_t *p=data.bytes;
     for(int32_t i=0;i<out.size;i++)[out setIndex:i value:(int8_t)p[i]];return out;
 }
 static OHCBHiSightVideoStream *stream(OHCAppleVideoSink *sink) {
-    OHCBKotlinByteArray *key=[[OHCBKotlinByteArray alloc] initWithSize:16];for(int32_t i=0;i<16;i++)[key setIndex:i value:(int8_t)i];
+    OHCBKotlinByteArray *key=[OHCBKotlinByteArray arrayWithSize:16];for(int32_t i=0;i<16;i++)[key setIndex:i value:(int8_t)i];
     OHCBHiSightVideoStream *out=[[OHCBHiSightVideoStream alloc] initWithSessionKey:key consumer:sink];
     for(int32_t i=0;i<16;i++)[key setIndex:i value:0];return out;
 }

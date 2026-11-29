@@ -9,6 +9,19 @@ static int connect_port(int port) {
     struct sockaddr_in a={0};a.sin_family=AF_INET;a.sin_addr.s_addr=htonl(INADDR_LOOPBACK);a.sin_port=htons((uint16_t)port);
     assert(!connect(fd,(struct sockaddr *)&a,sizeof(a)));return fd;
 }
+/* Client connect completion does not establish nonblocking server readiness.
+ * One bounded readiness barrier, then exactly one production accept call. */
+static int accept_ready(ohc_receiver_sockets *s,int endpoint) {
+    struct pollfd p={s->listener[endpoint-1],POLLIN,0};
+    int ready=poll(&p,1,1000);
+    assert(ready==1 && (p.revents&POLLIN) && !(p.revents&(POLLERR|POLLHUP|POLLNVAL)));
+    return ohc_receiver_accept(s,endpoint);
+}
+static void rejected_eof(int fd) {
+    struct pollfd p={fd,POLLIN,0};
+    assert(poll(&p,1,1000)==1 && (p.revents&(POLLIN|POLLHUP)) && !(p.revents&(POLLERR|POLLNVAL)));
+    uint8_t byte;assert(recv(fd,&byte,1,0)==0);
+}
 static void setup(ohc_receiver_sockets *s) {
     ohc_receiver_init(s);s->local=s->peer=htonl(INADDR_LOOPBACK);
 }
@@ -18,7 +31,7 @@ int main(void) {
     for(int endpoint=1;endpoint<=2;endpoint++) {
         ports[endpoint-1]=ohc_receiver_listen(&s,endpoint);assert(ports[endpoint-1]>0);
         assert(ohc_receiver_accept(&s,endpoint)==0);
-        peers[endpoint-1]=connect_port(ports[endpoint-1]);assert(ohc_receiver_accept(&s,endpoint)==1);
+        peers[endpoint-1]=connect_port(ports[endpoint-1]);assert(accept_ready(&s,endpoint)==1);
         assert(fcntl(s.connection[endpoint-1],F_GETFL)&O_NONBLOCK);
     }
     assert(ports[0]!=ports[1]);
@@ -48,11 +61,13 @@ int main(void) {
         assert(n>0);for(ssize_t i=0;i<n;i++)assert(bytes[i]==0x53);got+=(size_t)n;
     }
     assert(got==prefill+131072 && s.count[0]==0);
-    int duplicate=connect_port(ports[0]);assert(ohc_receiver_accept(&s,1)==-1);close(duplicate);
+    int original=s.connection[0];int duplicate=connect_port(ports[0]);assert(accept_ready(&s,1)==-1);
+    assert(s.connected[0] && s.connection[0]==original);rejected_eof(duplicate);close(duplicate);
     assert(ohc_receiver_close(&s));for(int i=0;i<2;i++)close(peers[i]);
     assert(ohc_receiver_close(&s));
     setup(&s);s.peer=inet_addr("192.0.2.99");int port=ohc_receiver_listen(&s,1);assert(port>0);
-    int wrong=connect_port(port);assert(ohc_receiver_accept(&s,1)==-1);assert(s.connection[0]==-1);close(wrong);assert(ohc_receiver_close(&s));
+    int wrong=connect_port(port);assert(accept_ready(&s,1)==-1);assert(s.connection[0]==-1);
+    rejected_eof(wrong);close(wrong);assert(ohc_receiver_close(&s));
     setup(&s);port=ohc_receiver_listen(&s,1);assert(port>0);
     assert(!close(s.listener[0]));assert(!ohc_receiver_close(&s));assert(!ohc_receiver_close(&s));
     setup(&s);s.local=inet_addr("192.0.2.99");assert(ohc_receiver_listen(&s,1)==-1);assert(ohc_receiver_close(&s));

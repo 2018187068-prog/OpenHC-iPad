@@ -8,6 +8,7 @@
 static NSUInteger assertions;
 extern void OHCCheckAppleVideoSink(CALayer *parent);
 extern void OHCCheckAppleHiSightControlSockets(CALayer *parent);
+extern void OHCCheckReceiverCandidateUI(void);
 static BOOL waitingForBackground;
 @interface OHCDeferredHelperController : OHCScanDemoController
 @property(nonatomic, copy) void (^pendingHelper)(NSString *reply);
@@ -127,6 +128,7 @@ void OHCCheckScanUI(OHCScanDemoController *c) {
     OHCCheckAppleHiSightControlSockets(c.view.layer);
     c.provider.automaticReady = NO;
     absent(c);
+    OHCCheckReceiverCandidateUI();
     qrTests();
     helperIsolationTests();
     screenshot(c, @"scan-ui-idle.png");

@@ -30,6 +30,9 @@ for name in (
     'theos/scan-supervisor/ScanHelperClient.m',
     'scripts/check-scan-owner-apple.sh', 'scripts/prepare-scan-owner-crypto.py', 'scripts/build-dmsdp-adapter.sh',
     'scripts/test-scan-owner.py', 'scripts/scan-owner-tests.c',
+    'scripts/test-receiver-candidate.py', 'scripts/receiver-candidate-view-tests.c',
+    'scripts/receiver-candidate-ui-tests.m', 'docs/RECEIVER-CANDIDATE-FIELD-CARD.md',
+    'theos/scan-ui/control',
     'scripts/test-scan-owner-process.py', 'scripts/scan-owner-process-tests.c',
     'scripts/scan-owner-process-fixture.c', 'scripts/check-scan-owner-package.py',
     'scripts/test-scan-owner-crypto.py', 'scripts/scan-owner-sim-fixture.m',
@@ -88,6 +91,7 @@ gradle :bridge:linkReleaseFrameworkIosArm64 \
 export OPENHC_BRIDGE_FRAMEWORK_DIR="$PWD/bridge/build/bin/iosArm64/releaseFramework"
 bash scripts/verify-apple-artifact.sh "$OPENHC_BRIDGE_FRAMEWORK_DIR/OpenHCBridge.framework" 2>&1 | tee artifacts/logs/owner-framework-audit.log
 python3 scripts/test-scan-owner.py 2>&1 | tee artifacts/logs/owner-darwin-core.log
+python3 scripts/test-receiver-candidate.py 2>&1 | tee artifacts/logs/owner-receiver-candidate.log
 python3 scripts/test-scan-owner-process.py --output artifacts/scan-owner/process 2>&1 | tee artifacts/logs/owner-darwin-process.log
 # Independent OpenSSL/NIST cross-checks run outside every timed CID fixture.
 python3 scripts/test-peer-crypto.py -v 2>&1 | tee artifacts/logs/owner-peer-crypto.log

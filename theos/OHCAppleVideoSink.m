@@ -23,6 +23,8 @@ static void decompressed(void *context,void *source,OSStatus status,VTDecodeInfo
     [(__bridge OHCAppleVideoSink *)context decoded:image status:status pts:pts];
 }
 @implementation OHCAppleVideoSink
+- (int)maximumWidth {return _maximumWidth;}
+- (int)maximumHeight {return _maximumHeight;}
 /* Deployment minimum is iOS15. Legacy display-layer rendering methods remain
  * the compatible path there; isolate their deprecation warnings to wrappers. */
 #pragma clang diagnostic push

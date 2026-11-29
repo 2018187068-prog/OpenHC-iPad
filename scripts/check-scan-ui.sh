@@ -32,6 +32,8 @@ xcrun --sdk "$sdk" clang -arch arm64 "$minimum" \
   -framework Foundation -framework CoreFoundation -framework CoreImage -framework CoreGraphics -framework QuartzCore \
   -framework VideoToolbox -framework CoreMedia -framework CoreVideo -framework AVFoundation \
   "$repo_root/theos/scan-ui/main.m" "$repo_root/theos/scan-ui/ScanDemo.m" \
+  "$repo_root/theos/scan-ui/ReceiverController.m" "$repo_root/theos/scan-owner/ScanOwnerForeground.m" \
+  "$repo_root/scripts/receiver-candidate-ui-tests.m" \
   "$repo_root/theos/scan-ui/ScanQRCode.m" \
   "$test_root/ScanQRBitmap.o" "$test_root/qrcodegen.o" \
   "$repo_root/theos/scan-supervisor/ScanHelperClient.m" \
@@ -88,6 +90,9 @@ for _ in $(seq 1 30); do
 done
 cat "$test_root/stdout.log"
 cat "$test_root/stderr.log"
+
+grep -q '^RECEIVER_FOREGROUND_SOCKET_CASES_OK=3$' "$test_root/stdout.log"
+grep -Eq '^RECEIVER_FOREGROUND_SOCKET_ASSERTIONS_OK=[1-9][0-9]*$' "$test_root/stdout.log"
 grep -q '^HISIGHT_APPLE_ACTUAL_DECODE_ENQUEUE_OK=1$' "$test_root/stdout.log"
 grep -q '^HISIGHT_APPLE_CONTROL_SOCKET_CASES_OK=13$' "$test_root/stdout.log"
 grep -Eq '^HISIGHT_APPLE_CONTROL_SOCKET_ASSERTIONS_OK=[1-9][0-9]*$' "$test_root/stdout.log"

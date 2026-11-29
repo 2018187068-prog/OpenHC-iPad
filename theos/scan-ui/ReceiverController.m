@@ -1,0 +1,121 @@
+#import "ReceiverController.h"
+#import <QuartzCore/QuartzCore.h>
+#import "ScanQRCode.h"
+#import "../scan-owner/ScanOwnerForeground.h"
+#include "../scan-owner/ScanReceiverViewState.h"
+
+@interface OHCReceiverController ()
+@property(nonatomic, strong) UILabel *statusLabel;
+@property(nonatomic, strong) UIImageView *qrView;
+@property(nonatomic, strong) UILabel *pinLabel;
+@property(nonatomic, strong) UIButton *startButton;
+@property(nonatomic, strong) UIButton *stopButton;
+@end
+@implementation OHCReceiverController {
+    OHCScanOwnerForeground *_client;
+    NSUInteger _attempt;
+    BOOL _foreground, _accepting;
+    ohc_owner_start_fence _ownerFence;
+}
+- (void)clearPairing {
+    self.qrView.image=nil;self.qrView.hidden=YES;
+    self.pinLabel.text=nil;self.pinLabel.hidden=YES;
+}
+- (void)viewDidLoad {
+    [super viewDidLoad];_foreground=YES;
+    ohc_owner_fence_init(&_ownerFence);
+    self.view.backgroundColor=UIColor.systemBackgroundColor;
+    UILabel *title=[UILabel new];title.text=@"OpenHC Receiver · candidate R1";
+    UILabel *limits=[UILabel new];limits.numberOfLines=0;
+    limits.text=@"生产接入：拒绝。目标启动 / 私有 FD / 调用者 / 独立恢复未验证。\nH.264 实验接线；DMSDP 服务为空，音频和触摸控制不可用。";
+    self.statusLabel=[UILabel new];self.statusLabel.numberOfLines=0;self.statusLabel.text=@"未开始；尚无真实 FE35 就绪";
+    self.qrView=[UIImageView new];self.qrView.contentMode=UIViewContentModeCenter;
+    self.qrView.layer.magnificationFilter=kCAFilterNearest;self.qrView.layer.minificationFilter=kCAFilterNearest;
+    self.pinLabel=[UILabel new];self.pinLabel.font=[UIFont monospacedDigitSystemFontOfSize:28 weight:UIFontWeightMedium];
+    self.startButton=[UIButton buttonWithType:UIButtonTypeSystem];[self.startButton setTitle:@"Start Receiver" forState:UIControlStateNormal];
+    [self.startButton addTarget:self action:@selector(startReceiver) forControlEvents:UIControlEventTouchUpInside];
+    self.stopButton=[UIButton buttonWithType:UIButtonTypeSystem];[self.stopButton setTitle:@"Stop Receiver" forState:UIControlStateNormal];
+    [self.stopButton addTarget:self action:@selector(stopReceiver) forControlEvents:UIControlEventTouchUpInside];self.stopButton.enabled=NO;
+    UIStackView *stack=[[UIStackView alloc] initWithArrangedSubviews:@[title,limits,self.statusLabel,self.qrView,self.pinLabel,self.startButton,self.stopButton]];
+    stack.axis=UILayoutConstraintAxisVertical;stack.spacing=16;stack.alignment=UIStackViewAlignmentCenter;stack.translatesAutoresizingMaskIntoConstraints=NO;
+    [self.view addSubview:stack];
+    [NSLayoutConstraint activateConstraints:@[
+        [stack.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
+        [stack.centerYAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.centerYAnchor],
+        [stack.widthAnchor constraintLessThanOrEqualToConstant:520],
+        [stack.leadingAnchor constraintGreaterThanOrEqualToAnchor:self.view.safeAreaLayoutGuide.leadingAnchor constant:20],
+        [stack.trailingAnchor constraintLessThanOrEqualToAnchor:self.view.safeAreaLayoutGuide.trailingAnchor constant:-20],
+        [self.qrView.widthAnchor constraintEqualToConstant:280],[self.qrView.heightAnchor constraintEqualToConstant:280]]];
+    [self clearPairing];
+}
+- (void)startReceiver {
+    NSAssert(NSThread.isMainThread,@"receiver on main");
+    if(!_foreground || _accepting || !ohc_owner_start_allowed(&_ownerFence))return;
+    [self clearPairing];NSUInteger attempt=++_attempt;
+    /* The sole production route. No synthetic fallback, PONG or local PIN. A
+     * future trusted launcher must implement this factory after target review. */
+    _client=[OHCScanOwnerForeground productionClient];
+    if(!_client) {
+        self.statusLabel.text=[@"Start blocked: " stringByAppendingString:OHCScanOwnerForeground.productionBlockReason];
+        self.stopButton.enabled=NO;return;
+    }
+    /* Lock before START: after this client exists, local UI/transport teardown
+     * cannot prove the independent lease/guard has restored the original owner. */
+    ohc_owner_fence_close(&_ownerFence);
+    _accepting=YES;self.startButton.enabled=NO;self.stopButton.enabled=YES;
+    self.statusLabel.text=@"等待原 owner 的真实 FE35 双就绪…";
+    __weak OHCReceiverController *weak=self;
+    _client.publication=^(NSString *kind,uint64_t generation,NSString *qr,NSString *pin) {
+        OHCReceiverController *strong=weak;
+        if(!strong || strong->_attempt!=attempt)return;
+        if([kind isEqualToString:@"STARTED"]) {
+            (void)ohc_owner_fence_bind(&strong->_ownerFence,generation);return;
+        }
+        if(!strong->_foreground || !strong->_accepting)return;
+        if([kind isEqualToString:@"PAIRING_READY"]) {
+            UIImage *image=OHCScanQRCode(qr,3,NULL);
+            if(!image){[strong stopReceiver];strong.statusLabel.text=@"二维码显示失败；已请求停止";return;}
+            strong.qrView.image=image;strong.qrView.hidden=NO;strong.pinLabel.text=pin;strong.pinLabel.hidden=NO;
+            strong.statusLabel.text=@"FE35 双就绪；等待同会话扫码";
+        } else {
+            [strong clearPairing];
+            if([kind isEqualToString:@"AUTH_HANDOFF"])strong.statusLabel.text=@"同会话认证进行中（不是认证成功）";
+            else if([kind isEqualToString:@"NETWORK_CONNECTED"])strong.statusLabel.text=@"原 lease 下 TCP 已接入；等待真实视频帧";
+            else if([kind isEqualToString:@"FIRST_FRAME_ENQUEUED"])strong.statusLabel.text=@"首帧已解码并入显示队列；不代表设备互通验收或完整投屏服务";
+            else if([kind isEqualToString:@"WITHDRAWN"]) {
+                ohc_owner_fence_local_end(&strong->_ownerFence,OHC_LOCAL_WITHDRAWN);
+                strong->_accepting=NO;strong.stopButton.enabled=NO;strong.startButton.enabled=NO;
+                strong.statusLabel.text=@"会话已撤销；等待同 generation 的独立恢复证明；Start 仍锁定";
+            } else strong.statusLabel.text=@"配对信息已撤销";
+        }
+    };
+    [_client start];
+}
+- (void)stopReceiver {
+    NSAssert(NSThread.isMainThread,@"receiver on main");
+    ++_attempt;_accepting=NO;[self clearPairing];
+    OHCScanOwnerForeground *client=_client;_client=nil;client.publication=nil;[client stop];
+    if(client)ohc_owner_fence_local_end(&_ownerFence,OHC_LOCAL_STOP);
+    self.statusLabel.text=client?@"已请求停止；等待独立恢复证明，Start 仍锁定":@"当前无 owner；未执行停止";
+    self.startButton.enabled=_foreground && ohc_owner_start_allowed(&_ownerFence);self.stopButton.enabled=NO;
+}
+- (void)invalidateForBackground {
+    _foreground=NO;
+    ++_attempt;_accepting=NO;[self clearPairing];
+    OHCScanOwnerForeground *client=_client;_client=nil;client.publication=nil;[client background];
+    if(client)ohc_owner_fence_local_end(&_ownerFence,OHC_LOCAL_BACKGROUND);
+    self.statusLabel.text=client?@"后台：配对已撤销；等待独立恢复证明，Start 保持锁定":@"后台；无 owner 正在启动";
+    self.startButton.enabled=NO;self.stopButton.enabled=NO;
+}
+- (void)resumeForeground {_foreground=YES;self.startButton.enabled=!_accepting && ohc_owner_start_allowed(&_ownerFence);}
+- (void)dealloc {_client.publication=nil;[_client stop];}
+@end
+@implementation OHCReceiverDelegate
+- (BOOL)application:(UIApplication *)app didFinishLaunchingWithOptions:(NSDictionary *)options {
+    (void)app;(void)options;self.window=[[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
+    self.controller=[OHCReceiverController new];self.window.rootViewController=self.controller;[self.window makeKeyAndVisible];return YES;
+}
+- (void)applicationWillResignActive:(UIApplication *)app {(void)app;[self.controller invalidateForBackground];}
+- (void)applicationDidEnterBackground:(UIApplication *)app {(void)app;[self.controller invalidateForBackground];}
+- (void)applicationDidBecomeActive:(UIApplication *)app {(void)app;[self.controller resumeForeground];}
+@end

@@ -1,4 +1,6 @@
 #import "ScanOwnerRuntime.h"
+#import "../OHCAppleVideoSink.h"
+#include "ScanReceiverViewState.h"
 #include <fcntl.h>
 #include <sys/socket.h>
 #include <errno.h>
@@ -6,6 +8,25 @@
 #include <time.h>
 #include <stdio.h>
 #include <unistd.h>
+#include <netinet/in.h>
+
+/* Only successful actual display enqueues are observed, never acceptUnit's
+ * consumed/dropped return value. No payload or key enters this notification. */
+@interface OHCScanVideoObservation : NSObject <OHCBHiSightVideoConsumer>
+@property(nonatomic, strong) OHCAppleVideoSink *sink;
+@property(nonatomic, copy) void (^firstFrame)(void);
+@property(nonatomic) BOOL observed;
+@end
+@implementation OHCScanVideoObservation
+- (BOOL)acceptUnit:(OHCBAccessUnit *)unit {
+    uint64_t before=self.sink.enqueuedFrames;
+    BOOL accepted=[self.sink acceptUnit:unit];
+    if(!self.observed && ohc_receiver_new_enqueue(accepted,before,self.sink.enqueuedFrames)) {
+        self.observed=YES;if(self.firstFrame)self.firstFrame();
+    }
+    return accepted;
+}
+@end
 
 static int64_t ownerNow(void) {
     struct timespec t; clock_gettime(CLOCK_MONOTONIC,&t);
@@ -40,6 +61,11 @@ typedef struct { void *runtime; uint64_t owner_generation; } OHCScanWorkerContex
     OHCWifiBoundary _wifiBoundary;
     BOOL _liveControl;
     OHCNearbyWifiTransport *_wifiTransport;
+    OHCBHiSightConfig *_videoConfig;
+    OHCAppleVideoSink *_videoSink;
+    OHCScanVideoObservation *_videoObservation;
+    int64_t _publicationDeadline;
+    BOOL _networkPublished, _framePublished;
 }
 - (void)effect:(ohc_owner_effect)e generation:(uint64_t)g;
 - (void)pollConnection;
@@ -47,6 +73,7 @@ typedef struct { void *runtime; uint64_t owner_generation; } OHCScanWorkerContex
 - (int)notify:(const char *)kind generation:(int64_t)g ownerGeneration:(uint64_t)captured channel:(int)channel now:(int64_t)now;
 - (void)launchWorker;
 - (void)failedLaunch:(int)status;
+- (BOOL)closeUnstartedVideo;
 - (void)publishKind:(NSString *)kind generation:(uint64_t)g qr:(NSString *)qr pin:(NSString *)pin;
 @end
 static void ownerEffect(void *p, ohc_owner_effect e, uint64_t g, int64_t deadline) {
@@ -136,6 +163,20 @@ static bool testAdmission(const ohc_owner_peer *p) { return p->policy_epoch == 0
         self->_liveControl=YES;configured=YES;
     });return configured;
 }
+- (BOOL)configureVideoAuthentication:(OHCBFe36AuthConfig *)config trust:(id<OHCBTrustStore>)trust
+    network:(id<OHCNearbyNetwork>)network profile:(OHCBHiSightConfig *)profile sink:(OHCAppleVideoSink *)sink {
+    if(!config || !trust || !network || !profile || !sink || sink.closed || sink.failed ||
+       sink.enqueuedFrames || profile.videoWidth>sink.maximumWidth || profile.videoHeight>sink.maximumHeight ||
+       profile.touchInput || profile.keyInput || profile.mediaKeyInput || profile.textInput ||
+       !memchr(_input.device_id,0,sizeof(_input.device_id)) ||
+       ![config.selfAuthId isEqualToString:[NSString stringWithUTF8String:_input.device_id]])return NO;
+    __block BOOL configured=NO;
+    dispatch_sync(_executor,^{
+        if(self->_owner.state!=OHC_IDLE || self->_authConfig || self->_client>=0)return;
+        self->_authConfig=config;self->_authTrust=trust;self->_network=network;
+        self->_liveControl=YES;self->_videoConfig=profile;self->_videoSink=sink;configured=YES;
+    });return configured;
+}
 #ifdef OPENHC_SCAN_OWNER_TEST
 - (void)acceptTestDescriptor:(int)fd evidence:(ohc_owner_peer)evidence {
     dispatch_sync(_executor,^{
@@ -180,6 +221,7 @@ disconnect:
 - (void)publishKind:(NSString *)kind generation:(uint64_t)g qr:(NSString *)qr pin:(NSString *)pin {
     if(_client<0 || !_connection.connected) return;
     NSMutableDictionary *frame=[@{@"kind":kind,@"generation":@(g)} mutableCopy];
+    frame[@"deadlineMillis"]=@(_publicationDeadline);
     if(qr)frame[@"qr"]=qr;
     if(pin)frame[@"pin"]=pin;
     NSData *body=[NSJSONSerialization dataWithJSONObject:frame options:0 error:NULL];
@@ -203,6 +245,7 @@ disconnect:
     switch(e) {
     case OHC_ARM_GUARD: {
         _keepAlive=self;
+        _publicationDeadline=_owner.deadline;_networkPublished=_framePublished=NO;
         [self publishKind:@"STARTED" generation:g qr:nil pin:nil];
         [_lease arm:g deadline:_owner.deadline result:^(BOOL ready) {
             dispatch_async(self->_executor,^{
@@ -226,7 +269,7 @@ disconnect:
             else if(self->_owner.generation==g) {
                 /* Cancellation before queued launch: actual execution knowledge,
                  * no session/bridge/socket was created, not inferred from CLEANED. */
-                fe35_scan_completion c={true,true,1};
+                fe35_scan_completion c={true,[self closeUnstartedVideo],1};
                 if([self->_lease respondsToSelector:@selector(workerCompletion:generation:executionExited:)]) {
                     [self->_lease workerCompletion:c generation:g executionExited:YES];
                 }
@@ -265,6 +308,7 @@ disconnect:
     _session=[[OHCBScanReceiverSession alloc] initWithConfig:_config];
     NSArray *start=[_session startNowMillis:ownerNow()];
     _commonGeneration=_session.generation;
+    _publicationDeadline=MIN(_owner.deadline,_session.deadlineMillis.longLongValue);
     _binding=(fe35_scan_binding){(__bridge void *)_session,(__bridge void *)self,ownerSink};
     [self consume:start];
     if(_authConfig) {
@@ -284,10 +328,37 @@ disconnect:
                         if(strong->_owner.state==OHC_RUNNING && !strong->_owner.cancelled)
                             accepted=strong->_liveControl ||
                                 [adapter deliverTo:strong->_wifiBoundary owner:ownerGeneration descriptor:fd];
+                        if(accepted && fd>=0 && !strong->_networkPublished) {
+                            struct sockaddr_in peer={0};socklen_t size=sizeof(peer);
+                            if(!getpeername(fd,(struct sockaddr *)&peer,&size) && size==sizeof(peer) && peer.sin_family==AF_INET) {
+                                strong->_networkPublished=YES;
+                                [strong publishKind:@"NETWORK_CONNECTED" generation:ownerGeneration qr:nil pin:nil];
+                            }
+                        }
                     });return accepted;
                 }];
             if(!_wifiTransport) {[self failedLaunch:93];return;}
             if(_liveControl && ![_wifiTransport enableLiveControl:&_input receiverConfig:_config]) {[self failedLaunch:93];return;}
+            if(_videoConfig) {
+                _videoObservation=[OHCScanVideoObservation new];_videoObservation.sink=_videoSink;
+                __weak OHCScanVideoObservation *observation=_videoObservation;
+                _videoObservation.firstFrame=^{
+                    OHCScanOwnerRuntime *strong=weak;if(!strong)return;
+                    dispatch_async(strong->_executor,^{
+                        [strong pollConnection];int64_t now=ownerNow();
+                        [strong consume:[strong->_session tickGeneration:strong->_commonGeneration nowMillis:now]];
+                        if(strong->_owner.generation!=ownerGeneration || strong->_owner.state!=OHC_RUNNING ||
+                           strong->_owner.cancelled || strong->_videoObservation!=observation ||
+                           !strong->_networkPublished || strong->_framePublished)return;
+                        strong->_framePublished=YES;
+                        [strong publishKind:@"FIRST_FRAME_ENQUEUED" generation:ownerGeneration qr:nil pin:nil];
+                    });
+                };
+                OHCAppleVideoSink *sink=_videoSink;
+                if(![_wifiTransport enableHiSight:_videoConfig consumer:_videoObservation closeSink:^{[sink close];}]) {
+                    [self failedLaunch:94];return;
+                }
+            }
         }
         _authTransport=[[OHCFe36AuthTransport alloc] initWithConfig:_authConfig trust:_authTrust
             commit:^BOOL(OHCFe36AuthTransport *adapter,int64_t incarnation,int64_t now) {
@@ -345,6 +416,7 @@ disconnect:
             self->_binding=(fe35_scan_binding){0}; self->_session=nil;
             self->_authTransport=nil;
             self->_wifiTransport=nil;
+            self->_videoObservation=nil;
             if (self.finished) self.finished(completion,self->_owner.delegated);
         });
     }});
@@ -359,7 +431,13 @@ disconnect:
     _binding=(fe35_scan_binding){0};_session=nil;
     [_authTransport cancel];_authTransport=nil;
     [_wifiTransport cancel];_wifiTransport=nil;
+    (void)[self closeUnstartedVideo];_videoObservation=nil;
     if(self.finished)self.finished(c,_owner.delegated);
+}
+- (BOOL)closeUnstartedVideo {
+    if(!_videoSink)return YES;
+    @try {[_videoSink close];return _videoSink.closed;}
+    @catch(__unused NSException *e) {return NO;}
 }
 - (int)notify:(const char *)kind generation:(int64_t)g ownerGeneration:(uint64_t)captured channel:(int)channel now:(int64_t)now {
     (void)now;
@@ -418,6 +496,8 @@ disconnect:
     }
 }
 - (void)dealloc {
+    /* Unstarted configuration has no transport owner to close its sink. */
+    @try {[_videoSink close];} @catch(__unused NSException *e) { }
     if(_timer) dispatch_source_cancel(_timer);
     if(_client>=0) close(_client);
     if(_stop[0]>=0) close(_stop[0]); if(_stop[1]>=0) close(_stop[1]);

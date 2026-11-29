@@ -1,8 +1,8 @@
 Package: com.gcbond.openhc-scan-demo
-Name: OpenHC Scan Demo
+Name: OpenHC Receiver Candidate
 Version: 0.1.0
 Architecture: iphoneos-arm64
-Description: Synthetic scan UI demonstration; no phone connectivity
+Description: Receiver integration candidate; production admission denied pending target proof
 Maintainer: OpenHC-iPad validation
 Author: OpenHC-iPad validation
 Section: Development

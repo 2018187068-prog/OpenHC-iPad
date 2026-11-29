@@ -5,6 +5,7 @@
 #import "../Fe36AuthTransport.h"
 #import "../NearbyWifiTransport.h"
 NS_ASSUME_NONNULL_BEGIN
+@class OHCAppleVideoSink;
 typedef void (^OHCScanOwnerKeySink)(uint64_t ownerGeneration, int64_t commonGeneration,
                                     int64_t incarnation, const uint8_t key[_Nonnull 16]);
 /* Trusted internal asynchronous adapter for the EXISTING Trial/guard contract.
@@ -39,6 +40,14 @@ typedef void (^OHCScanOwnerKeySink)(uint64_t ownerGeneration, int64_t commonGene
  * Nearby encrypted control only; DMSDP socket requests are explicitly rejected. */
 - (BOOL)configureLiveAuthentication:(OHCBFe36AuthConfig *)config trust:(id<OHCBTrustStore>)trust
     network:(id<OHCNearbyNetwork>)network;
+/* Internal H264-only candidate assembly, before START. Reuses the SAME auth,
+ * network, generation, original absolute deadline and lease; no raw-key export.
+ * The actual sink must belong to this process and an attached display layer.
+ * Does not transfer a UIKit layer across a root/mobile process boundary, declare
+ * DMSDP services, enable audio/UIBC, or grant production caller admission. */
+- (BOOL)configureVideoAuthentication:(OHCBFe36AuthConfig *)config trust:(id<OHCBTrustStore>)trust
+    network:(id<OHCNearbyNetwork>)network profile:(OHCBHiSightConfig *)profile
+    sink:(OHCAppleVideoSink *)sink;
 /* Ownership of accepted fd transfers here. Nonblocking read, fresh kernel and
  * endpoint sampling each tick, fixed bounded grammar. No claimed identity. */
 - (void)acceptConnectedDescriptor:(int)fd;

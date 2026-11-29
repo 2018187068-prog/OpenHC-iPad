@@ -15,6 +15,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, readonly) BOOL closed;
 @property(nonatomic, readonly) uint64_t decodedFrames;
 @property(nonatomic, readonly) uint64_t enqueuedFrames;
+@property(nonatomic, readonly) int maximumWidth;
+@property(nonatomic, readonly) int maximumHeight;
 @property(nonatomic, readonly) uint64_t droppedFrames;
 @property(nonatomic, readonly) int lastWidth;
 @property(nonatomic, readonly) int lastHeight;

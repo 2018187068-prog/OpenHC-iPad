@@ -1,10 +1,22 @@
 #import "ScanOwnerForeground.h"
 #import <UIKit/UIKit.h>
+#import <CoreFoundation/CoreFoundation.h>
 #include <sys/socket.h>
 #include <fcntl.h>
 #include <unistd.h>
 #include <errno.h>
 #include <string.h>
+#include <time.h>
+#include "ScanReceiverViewState.h"
+static int64_t foregroundNow(void) {
+    struct timespec t={0};if(clock_gettime(CLOCK_MONOTONIC,&t))return -1;
+    return (int64_t)t.tv_sec*1000+t.tv_nsec/1000000;
+}
+static BOOL frameInteger(id value) {
+    return [value isKindOfClass:NSNumber.class] &&
+        CFGetTypeID((__bridge CFTypeRef)value)!=CFBooleanGetTypeID() &&
+        !CFNumberIsFloatType((__bridge CFNumberRef)value);
+}
 @interface OHCScanOwnerForeground ()
 - (void)fail;
 - (void)readFrames;
@@ -15,9 +27,11 @@
     dispatch_queue_t _io;
     dispatch_source_t _timer;
     NSMutableData *_input;
-    BOOL _started, _accepting, _pairing;
-    uint64_t _generation;
+    BOOL _started;
+    ohc_receiver_view _view;
 }
++ (instancetype)productionClient { return nil; }
++ (NSString *)productionBlockReason { return @"TRUSTED_LAUNCH_FD_CALLER_RECOVERY_UNVERIFIED"; }
 - (instancetype)initWithConnectedDescriptor:(int)fd {
     NSAssert(NSThread.isMainThread,@"foreground constructed on main");
     if((self=[super init])) {
@@ -32,12 +46,13 @@
 }
 - (void)clear {
     NSAssert(NSThread.isMainThread,@"foreground lifecycle on main");
-    _pairing=NO;
-    if(self.publication)self.publication(@"CLEAR_PAIRING",_generation,nil,nil);
+    _view.pairing_visible=NO;_view.pairing_allowed=NO;
+    if(self.publication)self.publication(@"CLEAR_PAIRING",_view.generation,nil,nil);
 }
 - (void)invalidate:(const char *)frame {
     NSAssert(NSThread.isMainThread,@"foreground lifecycle on main");
-    _accepting=NO;[self clear];
+    ohc_view_stop(&_view);[self clear];
+    if(self.publication)self.publication(@"WITHDRAWN",_view.generation,nil,nil);
     dispatch_async(_io,^{
         if(self->_fd>=0) {
             if(frame){ssize_t n=send(self->_fd,frame,strlen(frame),0);(void)n;}
@@ -52,7 +67,7 @@
 - (void)backgroundNotification:(NSNotification *)notification {(void)notification;[self background];}
 - (void)start {
     NSAssert(NSThread.isMainThread,@"foreground Start on main");
-    if(_started)return;_started=YES;_accepting=_pairing=YES;
+    if(_started)return;_started=YES;ohc_view_begin(&_view);
     dispatch_async(_io,^{
         if(self->_fd<0 || send(self->_fd,"START\n",6,0)!=6){[self fail];return;}
         self->_timer=dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER,0,0,self->_io);
@@ -64,6 +79,11 @@
 - (void)fail {dispatch_async(dispatch_get_main_queue(),^{[self invalidate:NULL];});}
 - (void)readFrames {
     if(_fd<0)return;
+    /* The original absolute owner/common deadline travels on private frames.
+     * Tick on main even if the owner becomes silent. Never extend that deadline. */
+    dispatch_async(dispatch_get_main_queue(),^{
+        if(self->_view.accepting && !ohc_view_tick(&self->_view,foregroundNow()))[self invalidate:"STOP\n"];
+    });
     uint8_t bytes[4096];ssize_t count=recv(_fd,bytes,sizeof(bytes),0);
     if(count==0 || (count<0 && errno!=EAGAIN && errno!=EWOULDBLOCK && errno!=EINTR)){[self fail];return;}
     if(count>0)[_input appendBytes:bytes length:(NSUInteger)count];
@@ -77,9 +97,10 @@
         [_input replaceBytesInRange:NSMakeRange(0,4+size) withBytes:NULL length:0];
         id object=[NSJSONSerialization JSONObjectWithData:body options:0 error:NULL];
         if(![object isKindOfClass:NSDictionary.class]){[self fail];return;}
-        NSDictionary *e=object; NSString *kind=e[@"kind"];NSNumber *gen=e[@"generation"];
-        if(![kind isKindOfClass:NSString.class] || ![gen isKindOfClass:NSNumber.class] || !gen.unsignedLongLongValue ||
-           ![@[@"STARTED",@"PAIRING_READY",@"CLEAR_PAIRING",@"AUTH_HANDOFF"] containsObject:kind]){[self fail];return;}
+        NSDictionary *e=object; NSString *kind=e[@"kind"];NSNumber *gen=e[@"generation"],*deadline=e[@"deadlineMillis"];
+        if(![kind isKindOfClass:NSString.class] || !frameInteger(gen) || gen.longLongValue<=0 ||
+           !frameInteger(deadline) || deadline.longLongValue<=0 ||
+           ![@[@"STARTED",@"PAIRING_READY",@"CLEAR_PAIRING",@"AUTH_HANDOFF",@"NETWORK_CONNECTED",@"FIRST_FRAME_ENQUEUED"] containsObject:kind]){[self fail];return;}
         NSString *qr=e[@"qr"],*pin=e[@"pin"];
         if([kind isEqualToString:@"PAIRING_READY"] &&
            (![qr isKindOfClass:NSString.class] || [qr lengthOfBytesUsingEncoding:NSUTF8StringEncoding]>2048 ||
@@ -88,16 +109,24 @@
             [self fail];return;
         }
         dispatch_async(dispatch_get_main_queue(),^{
-            if(!self->_accepting)return;
+            if(!self->_view.accepting)return;
             uint64_t g=gen.unsignedLongLongValue;
-            if([kind isEqualToString:@"STARTED"]){
-                if(self->_generation){[self invalidate:NULL];return;}
-                self->_generation=g;return;
+            ohc_view_event event=[kind isEqualToString:@"STARTED"]?OHC_VIEW_STARTED:
+                [kind isEqualToString:@"PAIRING_READY"]?OHC_VIEW_PAIRING:
+                [kind isEqualToString:@"CLEAR_PAIRING"]?OHC_VIEW_CLEAR:
+                [kind isEqualToString:@"AUTH_HANDOFF"]?OHC_VIEW_HANDOFF:
+                [kind isEqualToString:@"NETWORK_CONNECTED"]?OHC_VIEW_NETWORK:OHC_VIEW_FRAME;
+            if(!ohc_view_observe(&self->_view,event,g,deadline.longLongValue,foregroundNow())) {
+                if(!self->_view.accepting)[self invalidate:"STOP\n"];
+                return;
             }
-            if(g!=self->_generation)return;
+            if(event==OHC_VIEW_STARTED) {
+                if(self.publication)self.publication(kind,g,nil,nil);
+                return;
+            }
             if([kind isEqualToString:@"CLEAR_PAIRING"])[self clear];
             else if([kind isEqualToString:@"PAIRING_READY"]){
-                if(self->_pairing && self.publication)self.publication(kind,g,qr,pin);
+                if(self->_view.pairing_visible && self.publication)self.publication(kind,g,qr,pin);
             }else if(self.publication)self.publication(kind,g,nil,nil);
         });
     }

@@ -468,7 +468,7 @@ class WiringTests(unittest.TestCase):
                     self.assertEqual(conn.recv(1),b'')
                 (root/'Documents/auth-cid-extra_connection/scan-events').write_text('HOST_SUBSTITUTE_NOT_NATIVE\n')
                 (root/'Documents/fe35-cli-result').write_text('0')
-                return SimpleNamespace(returncode=0,stdout='synthetic: 12345\n')
+                return SimpleNamespace(returncode=0,stdout='synthetic: 12345\n',stderr='')
             with patch.object(wire,'ROOT',root),patch.object(subprocess,'run',side_effect=launch) as process, \
                  patch.object(cid,'simulator_process_exited',return_value=True), \
                  contextlib.redirect_stdout(io.StringIO()):

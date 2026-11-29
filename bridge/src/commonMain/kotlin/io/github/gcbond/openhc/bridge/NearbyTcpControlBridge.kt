@@ -1,6 +1,7 @@
 package io.github.gcbond.openhc.bridge
 
 import io.github.gcbond.openhc.core.nearby.*
+import io.github.gcbond.openhc.core.hisight.HiSightConfig
 
 /** Preauthenticated WiFi ControlLink and bounded ReceiverSession/DMSDP setup lifecycle.
  * Root material encrypts Nearby frames; the PAKE key stays private for DMSDP CTR.
@@ -23,7 +24,17 @@ class NearbyTcpControlBridge(deviceIdText: String, rootKey: ByteArray, constA: B
     private var listenerRequested = false
     private var listenerPort = 0
     private val pending = arrayListOf<Pair<Int,SocketMessages.Request>>()
-    private val receiver = NearbyReceiverLifecycle { checkNotNull(key) }
+    private var hisight:NearbyHiSightLifecycle?=null
+    private val receiver = NearbyReceiverLifecycle({ checkNotNull(key) }) { port ->
+        hisight?.begin(port,checkNotNull(key)) ?: listOf(Fe35SessionEvent("DMSDP_HISIGHT_REQUIRED",channel=port))
+    }
+
+    /** Explicit verified platform limits and actual sink, before original start only.
+     * No default screen profile or local service advertisement is introduced. */
+    fun configureHiSight(config:HiSightConfig,consumer:HiSightVideoConsumer):Boolean=lock.withLock {
+        if(started || closed || hisight!=null)return@withLock false
+        hisight=NearbyHiSightLifecycle(config,consumer);true
+    }
 
     init { session.wifiSocketRequest = ::socketRequest }
 
@@ -57,11 +68,14 @@ class NearbyTcpControlBridge(deviceIdText: String, rootKey: ByteArray, constA: B
             }
         }
     fun endpointConnected(generation: Long, connection: Long, endpoint: Int, nowMillis: Long): List<Fe35ControlBridgeEvent> =
-        invoke(generation, connection, nowMillis) { check(listenerPort > 0); receiver.connected(endpoint) }
+        invoke(generation, connection, nowMillis) { check(listenerPort > 0); if(endpoint>=3) checkNotNull(hisight).connected(endpoint) else receiver.connected(endpoint) }
     fun endpointData(generation: Long, connection: Long, endpoint: Int, data: ByteArray, nowMillis: Long): List<Fe35ControlBridgeEvent> =
-        invoke(generation, connection, nowMillis) { receiver.feed(endpoint,data,nowMillis) }
+        invoke(generation, connection, nowMillis) { if(endpoint>=3)checkNotNull(hisight).feed(endpoint,data) else receiver.feed(endpoint,data,nowMillis) }
     fun endpointClosed(generation: Long, connection: Long, endpoint: Int, nowMillis: Long): List<Fe35ControlBridgeEvent> =
-        invoke(generation, connection, nowMillis) { receiver.closed(endpoint); emptyList() }
+        invoke(generation, connection, nowMillis) {
+            if(endpoint>=3)checkNotNull(hisight).closed(endpoint)
+            else {receiver.closed(endpoint,hisight?.active==true);emptyList()}
+        }
     fun controlClosed(generation: Long, connection: Long, nowMillis: Long): List<Fe35ControlBridgeEvent> =
         invoke(generation, connection, nowMillis) { detach() }
 
@@ -93,15 +107,23 @@ class NearbyTcpControlBridge(deviceIdText: String, rootKey: ByteArray, constA: B
             }
             if (events.any { it.kind in setOf("INPUT_DISCARDED", "OUT_OF_ORDER", "HANDSHAKE_TIMED_OUT") })
                 return@withLock finish("TCP_REJECTED")
-            val result = events.map(::Fe35ControlBridgeEvent)
-            if (events.any { it.kind in setOf("TCP_DISCONNECT","DMSDP_CAPABILITY_REQUIRED",
-                    "DMSDP_CONFIG_REQUIRED","DMSDP_HISIGHT_REQUIRED") }) finish("TCP_CLOSED")
+            val terminal=events.any { it.kind in setOf("TCP_DISCONNECT","DMSDP_CAPABILITY_REQUIRED",
+                    "DMSDP_CONFIG_REQUIRED","DMSDP_HISIGHT_REQUIRED","HISIGHT_ENDED") }
+            // Replies stay ordered, but a terminal batch cannot authorize a
+            // deferred media connection from an earlier coalesced message.
+            val result = events.filterNot { terminal && it.kind=="HISIGHT_CONNECT" }.map {
+                Fe35ControlBridgeEvent(if(it.kind=="HISIGHT_ENDED") Fe35SessionEvent("TCP_DISCONNECT") else it)
+            }
+            if (terminal) finish("TCP_CLOSED")
             result
-        } catch (_: Exception) { finish("TCP_REJECTED") }
+        } catch (_: Exception) {
+            val replies=hisight?.failureWrites().orEmpty().map(::Fe35ControlBridgeEvent)
+            replies+finish("TCP_REJECTED")
+        }
     }
 
     private fun finish(kind: String): List<Fe35ControlBridgeEvent> {
-        closed = true; key?.fill(0); key = null; session.close();receiver.close();pending.clear()
+        closed = true; key?.fill(0); key = null; session.close();receiver.close();hisight?.close();pending.clear()
         return listOf(Fe35ControlBridgeEvent(Fe35SessionEvent(kind)))
     }
     internal val hasPrivateKey: Boolean get() = key != null

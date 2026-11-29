@@ -29,9 +29,19 @@ typedef BOOL (^OHCWifiBoundary)(uint64_t, int64_t, int64_t, int, const uint8_t k
  * Exact DMSDP business20/channel3 requests may open worker-owned session/control
  * listeners. No service/media capability or production network provider is supplied. */
 - (BOOL)enableLiveControl:(const fe35_bridge_input *)input receiverConfig:(OHCBScanReceiverConfig *)config;
+/* Optional actual sink with explicit verified limits, before handoff only.
+ * closeSink must close that same consumer synchronously, including background /
+ * owner revocation. No production caller/default profile is supplied. */
+- (BOOL)enableHiSight:(OHCBHiSightConfig *)config consumer:(id<OHCBHiSightVideoConsumer>)consumer
+    closeSink:(void (^)(void))closeSink;
 - (BOOL)deliverTo:(OHCWifiBoundary)sink owner:(uint64_t)owner descriptor:(int)fd;
 - (fe35_wifi_transport)binding;
 - (void)revoke;
 - (BOOL)cancel;
+#ifdef OPENHC_SCAN_UI_TEST
+/* Read-only observation of real descriptors/state, absent from production.
+ * No readiness, deadline, socket result or protocol event can be injected. */
+- (NSDictionary<NSString *, id> *)testSocketState;
+#endif
 @end
 NS_ASSUME_NONNULL_END

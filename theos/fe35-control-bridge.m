@@ -168,7 +168,8 @@ int fe35_scan_notify(void *context, int64_t generation, const char *kind,
 @end
 
 @interface OHCNearbyWifiTransport () {
-    NSLock *_stateLock, *_networkLock;
+    NSRecursiveLock *_stateLock;
+    NSLock *_networkLock;
     id<OHCNearbyNetwork> _network;
     BOOL (^_accept)(OHCNearbyWifiTransport *,int,int64_t);
     int64_t _generation, _deadline;
@@ -181,6 +182,8 @@ int fe35_scan_notify(void *context, int64_t generation, const char *kind,
     BOOL _tcpStarted;
     ohc_receiver_sockets _receiverSockets;
     BOOL _receiverConfigured, _receiverInitialized;
+    void (^_closeMediaSink)(void);
+    BOOL _mediaCleanupFailed;
 }
 - (fe35_bridge_batch)step:(enum fe35_wifi_io)event bridge:(fe35_bridge_handle)bridge
     now:(int64_t)now descriptor:(int)fd listener:(int *)listener peer:(uint32_t *)peer;
@@ -210,11 +213,25 @@ static fe35_bridge_batch wifiTcpStep(void *p,int fd,const uint8_t *bytes,size_t 
     return [(__bridge OHCNearbyWifiTransport *)p tcpStep:fd bytes:bytes size:size now:now];
 }
 @implementation OHCNearbyWifiTransport
+#ifdef OPENHC_SCAN_UI_TEST
+- (NSDictionary<NSString *, id> *)testSocketState {
+    [_stateLock lock];
+    NSMutableArray *endpoints=[NSMutableArray array];
+    for(int i=0;i<5;i++) [endpoints addObject:@{
+        @"listener":@(_receiverSockets.listener[i]), @"fd":@(_receiverSockets.connection[i]),
+        @"opened":@(_receiverSockets.opened[i]), @"connecting":@(_receiverSockets.connecting[i]),
+        @"connected":@(_receiverSockets.connected[i]),
+        @"pending":@(_receiverSockets.count[i]-_receiverSockets.at[i])}];
+    NSDictionary *out=@{@"endpoints":endpoints, @"cancelled":@(_cancelled),
+        @"closed":@(_receiverSockets.closed), @"mediaCleanupFailed":@(_mediaCleanupFailed)};
+    [_stateLock unlock];return out;
+}
+#endif
 - (instancetype)initWithNetwork:(id<OHCNearbyNetwork>)network
     accept:(BOOL (^)(OHCNearbyWifiTransport *,int,int64_t))accept {
     if(!network || !accept) return nil;
     if((self=[super init])) {
-        _network=network; _accept=[accept copy]; _stateLock=[NSLock new]; _networkLock=[NSLock new];
+        _network=network; _accept=[accept copy]; _stateLock=[NSRecursiveLock new]; _networkLock=[NSLock new];
         ohc_receiver_init(&_receiverSockets);_receiverInitialized=YES;
     } return self;
 }
@@ -252,6 +269,14 @@ static fe35_bridge_batch wifiTcpStep(void *p,int fd,const uint8_t *bytes,size_t 
     @finally { wipeKotlinBytes(root);wipeKotlinBytes(a);wipeKotlinBytes(b); }
     _receiverConfig=config;_receiverDeviceId=[NSString stringWithUTF8String:input->device_id];
     return _tcpControl!=nil;
+}
+- (BOOL)enableHiSight:(OHCBHiSightConfig *)config consumer:(id<OHCBHiSightVideoConsumer>)consumer
+    closeSink:(void (^)(void))closeSink {
+    if(!config || !consumer || !closeSink || !_tcpControl || _generation || _tcpStarted || _cancelled || _closeMediaSink)return NO;
+    @try {
+        if(![_tcpControl configureHiSightConfig:config consumer:consumer])return NO;
+        _closeMediaSink=[closeSink copy];return YES;
+    } @catch(__unused NSException *e) {return NO;}
 }
 - (fe35_wifi_transport)binding {
     return (fe35_wifi_transport){(__bridge void *)self,wifiStep,wifiCancel,_tcpControl?wifiTcpStep:NULL};
@@ -305,6 +330,7 @@ static fe35_bridge_batch wifiTcpStep(void *p,int fd,const uint8_t *bytes,size_t 
 - (NSArray<OHCBFe35ControlBridgeEvent *> *)receiverEvents:(NSArray<OHCBFe35ControlBridgeEvent *> *)events now:(int64_t)now {
     if(!events || !_receiverConfigured || _cancelled) return nil;
     NSMutableArray *todo=[events mutableCopy],*out=[NSMutableArray array];
+    BOOL terminal=receiverTerminal(events);
     for(NSUInteger at=0;at<todo.count;at++) {
         if(todo.count>FE35_BRIDGE_MAX_EVENTS) return nil;
         OHCBFe35ControlBridgeEvent *event=todo[at];
@@ -312,7 +338,10 @@ static fe35_bridge_batch wifiTcpStep(void *p,int fd,const uint8_t *bytes,size_t 
             int port=ohc_receiver_listen(&_receiverSockets,event.channel);if(port<=0)return nil;
             [todo addObjectsFromArray:[_tcpControl listenerReadyGeneration:_generation connection:1
                 endpoint:event.channel port:port nowMillis:now]];
-        } else if([event.kind isEqualToString:@"DMSDP_WRITE"]) {
+        } else if([event.kind isEqualToString:@"HISIGHT_CONNECT"]) {
+            if(terminal)continue; // A later terminal event revokes deferred connects in this batch.
+            if(!_closeMediaSink || !ohc_receiver_connect(&_receiverSockets,event.channel,event.byteCount))return nil;
+        } else if([event.kind isEqualToString:@"DMSDP_WRITE"] || [event.kind isEqualToString:@"HISIGHT_WRITE"]) {
             OHCBKotlinByteArray *data=event.frame;
             if(!data || data.size<=0 || data.size>65538) return nil;
             NSMutableData *copy=[NSMutableData dataWithLength:(NSUInteger)data.size];uint8_t *p=copy.mutableBytes;
@@ -321,7 +350,12 @@ static fe35_bridge_batch wifiTcpStep(void *p,int fd,const uint8_t *bytes,size_t 
             memset(p,0,copy.length);wipeKotlinBytes(data);if(!ok)return nil;
         } else if(![@[@"DMSDP_ENCRYPTED",@"DMSDP_PEER_DEVICE_INFO",@"DMSDP_PEER_SERVICE_INFO",
                       @"DMSDP_SERVICE_STATUS",@"DMSDP_SERVICES_EMPTY",@"DMSDP_DISCONNECT_NOTIFIED",
-                      @"DMSDP_TIME_SYNC_ACKED"] containsObject:event.kind]) {
+                      @"DMSDP_TIME_SYNC_ACKED",@"HISIGHT_NEGOTIATED",@"HISIGHT_PLAY_ACCEPTED"] containsObject:event.kind]) {
+            if(( [event.kind isEqualToString:@"TCP_DISCONNECT"] || [event.kind isEqualToString:@"TCP_REJECTED"] ) && _closeMediaSink) {
+                // Best-effort reference TEARDOWN, one nonblocking authorized turn.
+                // Pending output must not be certified drained or silently discarded.
+                if(!ohc_receiver_flush(&_receiverSockets,3) || _receiverSockets.at[2]!=_receiverSockets.count[2])return nil;
+            }
             [out addObject:event];if(receiverTerminal(@[event]))return out;
         }
     }
@@ -329,14 +363,15 @@ static fe35_bridge_batch wifiTcpStep(void *p,int fd,const uint8_t *bytes,size_t 
 }
 - (NSArray<OHCBFe35ControlBridgeEvent *> *)driveReceiver:(int)fd now:(int64_t)now {
     NSMutableArray *out=[NSMutableArray array];
-    for(int endpoint=1;endpoint<=2;endpoint++) {
+    for(int endpoint=1;endpoint<=5;endpoint++) {
         // No synchronous owner callback while holding the state lock: revocation
         // on that executor takes the same lock. Each bounded I/O turn revalidates.
         if(!_accept(self,fd,now))return nil;
         [_stateLock lock];
         @try {
             if(_cancelled || now>=_deadline)return nil;
-            int accepted=ohc_receiver_accept(&_receiverSockets,endpoint);if(accepted<0)return nil;
+            int accepted=endpoint<=2?ohc_receiver_accept(&_receiverSockets,endpoint):ohc_receiver_finish_connect(&_receiverSockets,endpoint);
+            if(accepted<0)return nil;
             if(accepted) {
                 NSArray *events=[self receiverEvents:[_tcpControl endpointConnectedGeneration:_generation connection:1
                     endpoint:endpoint nowMillis:now] now:now];
@@ -344,7 +379,8 @@ static fe35_bridge_batch wifiTcpStep(void *p,int fd,const uint8_t *bytes,size_t 
                 if(receiverTerminal(events))return out;
             }
             if(!ohc_receiver_flush(&_receiverSockets,endpoint))return nil;
-            int i=endpoint-1,socketFD=_receiverSockets.connection[i];if(socketFD<0)continue;
+            int i=endpoint-1,socketFD=_receiverSockets.connection[i];
+            if(socketFD<0 || !_receiverSockets.connected[i])continue;
             uint8_t bytes[4096];ssize_t n=recv(socketFD,bytes,sizeof(bytes),0);
             if(n<0 && (errno==EAGAIN || errno==EWOULDBLOCK || errno==EINTR))continue;
             if(n<0)return nil;
@@ -410,20 +446,28 @@ static fe35_bridge_batch wifiTcpStep(void *p,int fd,const uint8_t *bytes,size_t 
 }
 - (BOOL)cancel {
     [self revoke];_networkConfig=nil;
-    [_stateLock lock];BOOL socketsClosed=ohc_receiver_close(&_receiverSockets);[_stateLock unlock];
+    [_stateLock lock];BOOL socketsClosed=ohc_receiver_close(&_receiverSockets) && !_mediaCleanupFailed;[_stateLock unlock];
     [_networkLock lock]; BOOL closed=NO;
     @try { closed=[_network close]; } @catch(__unused NSException *e) { closed=NO; }
     @finally { [_networkLock unlock]; } return closed && socketsClosed;
 }
 - (void)revoke {
     [_stateLock lock];
-    @try { _cancelled=YES;wipeSessionKey(_key);[_tcpControl close]; }
+    @try {
+        _cancelled=YES;wipeSessionKey(_key);
+        @try { [_tcpControl close]; } @catch(__unused NSException *e) { _mediaCleanupFailed=YES; }
+        if(_closeMediaSink) {
+            void (^close)(void)=_closeMediaSink;_closeMediaSink=nil;
+            @try { close(); } @catch(__unused NSException *e) { _mediaCleanupFailed=YES; }
+        }
+    }
     @finally { [_stateLock unlock]; }
 }
 - (void)dealloc {
     wipeSessionKey(_key);
     if(_receiverInitialized)ohc_receiver_close(&_receiverSockets);
     @try { [_tcpControl close]; } @catch(__unused NSException *e) { }
+    @try { if(_closeMediaSink)_closeMediaSink(); } @catch(__unused NSException *e) { }
 }
 @end
 static int authStep(void *p, enum fe36_io_event event, int64_t incarnation,

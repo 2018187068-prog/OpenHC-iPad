@@ -427,6 +427,23 @@ def live_control(tcp, daemon, h, guard, case, control_cid, phase, receiver_key=N
     phase('live-tcp-terminal-closed')
 
 
+def require_dmsdp_terminal_eof(control,h,decrypt=None):
+    # A FIN follows bytes already queued by the original owner's keepalive.
+    # The synthetic-key JVM peer must validate each complete encrypted GET,
+    # in exact sequence, before requiring EOF; never discard arbitrary output.
+    # Native cases have no exported key and retain their immediate EOF check.
+    for sequence in range(3,11):
+        first=control.recv(1)
+        if first==b'':return
+        h.check(decrypt is not None and first==b'\xab','DMSDP terminal frame flag')
+        size=struct.unpack('!H',h.exact(control,2))[0]
+        h.check(16<size<=65535,'DMSDP terminal frame bound')
+        payload=h.exact(control,size)
+        expected=f'GET_PARAMETER * DMSDP/1.0\r\nCSeq: {sequence}\r\n\r\n'.encode('ascii')
+        h.check(decrypt(payload[16:],payload[:16])==expected,'DMSDP terminal queued keepalive')
+    h.check(control.recv(1)==b'','DMSDP owned endpoints close')
+
+
 def dmsdp_control(tcp,h,guard,case,phase,key=None):
     tlv=lambda tag,value=b'':h.ea(tag)+h.ea(len(value))+value
     request=tlv(3,h.ea(3)+h.ea(20)+h.ea(5)+b'DMSDP'+h.ea(1))
@@ -461,6 +478,7 @@ def dmsdp_control(tcp,h,guard,case,phase,key=None):
             return head[0],h.exact(control,size)
         with socket.create_connection(('127.0.0.1',control_port),timeout=4) as control:
             control.settimeout(4)
+            terminal_decrypt=None
             options=b'OPTIONS * DMSDP/1.0\r\nCryptoVer: 1\r\nCryptoAbility: 222\r\nCryptoAlg: aes128-ctr\r\nUdpKA: 0\r\nKaRetry: 160\r\nLowDelay: 1\r\nCSeq: 1\r\n\r\n'
             h.check(read_control(control)==(0,options),'DMSDP plaintext OPTIONS')
             if case=='wifi_live_dmsdp_stop':
@@ -476,6 +494,7 @@ def dmsdp_control(tcp,h,guard,case,phase,key=None):
                     def ctr(data,nonce):
                         result=subprocess.run(['openssl','enc','-aes-128-ctr','-K',key.hex(),'-iv',nonce.hex()],input=data,capture_output=True,check=True)
                         return result.stdout
+                    terminal_decrypt=ctr
                     sealed=iv+ctr(text,iv);control.sendall(b'\xab'+struct.pack('!H',len(sealed))+sealed)
                     flag,payload=read_control(control)
                     h.check(flag==0xab and ctr(payload[16:],payload[:16])==b'GET_PARAMETER * DMSDP/1.0\r\nCSeq: 2\r\n\r\n','DMSDP encrypted TCP keepalive')
@@ -501,7 +520,7 @@ def dmsdp_control(tcp,h,guard,case,phase,key=None):
                     h.check(flag==0xab and ctr(payload[16:],payload[:16])==b'DMSDP/1.0 200 OK\r\nCSeq: 8\r\n\r\n','DMSDP encrypted time sync ACK')
                     send_payload(record(5,h.ea(101)+h.ea(7236)),5)
                 control.shutdown(socket.SHUT_WR)
-            h.check(control.recv(1)==b'','DMSDP owned endpoints close')
+            require_dmsdp_terminal_eof(control,h,terminal_decrypt)
         h.check(session.recv(1)==b'','DMSDP owned endpoints close')
     phase('dmsdp-listener-session-control-lifecycle-validated')
 

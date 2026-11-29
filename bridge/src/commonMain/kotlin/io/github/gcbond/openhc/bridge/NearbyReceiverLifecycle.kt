@@ -10,7 +10,8 @@ import io.github.gcbond.openhc.core.nearby.nearbySecureRandomBytes
 /** Pinned ReceiverSession/DmsdpSession WiFi setup slice. No device/service/media capability
  * declaration. The enclosing bridge owns the original generation, lease and private key.
  * Endpoints 1/2 are DMSDP session/control, never the Nearby control stream. */
-internal class NearbyReceiverLifecycle(private val key: () -> ByteArray) {
+internal class NearbyReceiverLifecycle(private val key: () -> ByteArray,
+    private val displayPort:(Int)->List<Fe35SessionEvent> = {listOf(Fe35SessionEvent("DMSDP_HISIGHT_REQUIRED",channel=it))}) {
     private val session = ReceiveBuffer()
     private val control = ReceiveBuffer()
     private var sessionConnected = false
@@ -26,6 +27,7 @@ internal class NearbyReceiverLifecycle(private val key: () -> ByteArray) {
     private var misses = 0
     private var sequence = 2
     private var devices:NearbyReceiverDeviceMessages?=null
+    private var controlClosed=false
     fun configure(config:NearbyReceiverDeviceConfig) {check(devices==null);devices=NearbyReceiverDeviceMessages(config)}
 
     fun connected(endpoint: Int): List<Fe35SessionEvent> {
@@ -69,7 +71,7 @@ internal class NearbyReceiverLifecycle(private val key: () -> ByteArray) {
             }
             return out
         }
-        check(endpoint == 2 && controlConnected)
+        check(endpoint == 2 && controlConnected && !controlClosed)
         require(control.size + bytes.size <= 65538)
         control.append(bytes)
         val out = arrayListOf<Fe35SessionEvent>()
@@ -143,7 +145,7 @@ internal class NearbyReceiverLifecycle(private val key: () -> ByteArray) {
                     if(command==101) {
                         val(port,end)=NearbyDeviceRecords.ea(record.data,at)
                         require(end==record.data.size && port in 1..65535)
-                        listOf(Fe35SessionEvent("DMSDP_HISIGHT_REQUIRED",channel=port))
+                        displayPort(port)
                     } else listOf(Fe35SessionEvent("DMSDP_CAPABILITY_REQUIRED"))
                 }
                 else -> listOf(Fe35SessionEvent("DMSDP_CAPABILITY_REQUIRED"))
@@ -158,7 +160,7 @@ internal class NearbyReceiverLifecycle(private val key: () -> ByteArray) {
     }
 
     fun tick(now: Long): List<Fe35SessionEvent> {
-        if (!encrypted || now < keepAliveAt) return emptyList()
+        if (!encrypted || controlClosed || now < keepAliveAt) return emptyList()
         if (alive) { misses = 0; alive = false } else check(++misses < 10)
         keepAliveAt = now + 1000
         if (!heard) return emptyList()
@@ -166,9 +168,9 @@ internal class NearbyReceiverLifecycle(private val key: () -> ByteArray) {
         return listOf(write(2,seal(text)))
     }
 
-    fun closed(endpoint: Int) {
+    fun closed(endpoint: Int,hiSightActive:Boolean=false) {
         if (endpoint == 1) { check(sessionConnected && !sessionClosed && session.size == 0 && port != 0);sessionClosed = true }
-        else error("DMSDP_CONTROL_CLOSED_BEFORE_MEDIA")
+        else {check(endpoint==2 && hiSightActive && !controlClosed && control.size==0);controlClosed=true}
     }
     fun close() { session.array.fill(0); control.array.fill(0);session.clear();control.clear();devices?.close();devices=null }
     private fun terminal(kind:String)=kind in setOf("DMSDP_CONFIG_REQUIRED","DMSDP_HISIGHT_REQUIRED","DMSDP_CAPABILITY_REQUIRED")

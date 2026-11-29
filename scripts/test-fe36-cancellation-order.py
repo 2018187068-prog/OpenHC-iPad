@@ -96,5 +96,42 @@ class CancellationOrdering(unittest.TestCase):
         self.assertEqual(cid.safe_label('handshake reply frame bytes'),'handshake-payload')
         self.assertEqual(cid.safe_label(marker.decode()),'unclassified')
 
+class DmsdpTerminalOrdering(unittest.TestCase):
+    # Socket/framing oracle tests only. Identity decrypt is an explicit test
+    # adapter; the actual JVM peer uses independent OpenSSL AES-CTR.
+    def drive(self,data,decrypt=True,half_close=True):
+        left,right=socket.socketpair()
+        left.settimeout(.1);right.settimeout(.1)
+        try:
+            if data:right.sendall(data)
+            if half_close:right.shutdown(socket.SHUT_WR)
+            cid.require_dmsdp_terminal_eof(left,wire,(lambda body,iv:body) if decrypt else None)
+        finally:left.close();right.close()
+
+    def keepalive(self,sequence,body=None):
+        if body is None:body=f'GET_PARAMETER * DMSDP/1.0\r\nCSeq: {sequence}\r\n\r\n'.encode('ascii')
+        payload=bytes(16)+body
+        return b'\xab'+struct.pack('!H',len(payload))+payload
+
+    def test_clean_eof_and_exact_ordered_keepalives_before_fin(self):
+        self.drive(b'',decrypt=False)
+        self.drive(self.keepalive(3)+self.keepalive(4))
+        self.drive(b''.join(self.keepalive(n) for n in range(3,11)))
+
+    def test_unexpected_flag_sequence_or_payload_is_rejected(self):
+        for data in (b'X',self.keepalive(4),self.keepalive(3,b'unexpected')):
+            with self.subTest(data=data[:1]),self.assertRaises(AssertionError):self.drive(data)
+
+    def test_no_key_never_accepts_or_skips_output(self):
+        with self.assertRaises(AssertionError):self.drive(self.keepalive(3),decrypt=False)
+
+    def test_truncated_frame_and_invalid_length_are_rejected(self):
+        for data in (b'\xab',b'\xab\x00',b'\xab\x00\x10'+bytes(16),self.keepalive(3)[:-1]):
+            with self.subTest(size=len(data)),self.assertRaises((AssertionError,EOFError)):self.drive(data)
+
+    def test_excess_queued_frames_and_missing_fin_are_rejected(self):
+        with self.assertRaises(AssertionError):self.drive(b''.join(self.keepalive(n) for n in range(3,12)))
+        with self.assertRaises(socket.timeout):self.drive(self.keepalive(3),half_close=False)
+
 if __name__ == '__main__':
     unittest.main()

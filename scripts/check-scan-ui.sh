@@ -24,9 +24,12 @@ for source in ScanQRBitmap vendor/qrcodegen/qrcodegen; do
     -o "$test_root/$(basename "$source").o"
 done
 xcrun --sdk "$sdk" clang -arch arm64 "$minimum" \
-  -fobjc-arc -Wall -Wextra -Werror -Wno-deprecated-declarations -Wno-sign-compare -DOPENHC_SCAN_UI_TEST \
+  -std=c11 -O2 -Wall -Wextra -Werror -DOPENHC_SCAN_OWNER_TEST \
+  -c "$repo_root/theos/scan-owner/ScanOwner.c" -o "$test_root/HiSightScanOwner.o"
+xcrun --sdk "$sdk" clang -arch arm64 "$minimum" \
+  -fobjc-arc -Wall -Wextra -Werror -Wno-deprecated-declarations -Wno-sign-compare -DOPENHC_SCAN_UI_TEST -DOPENHC_SCAN_OWNER_TEST \
   -F"$(dirname "$framework")" -framework OpenHCBridge -framework UIKit \
-  -framework Foundation -framework CoreImage -framework CoreGraphics -framework QuartzCore \
+  -framework Foundation -framework CoreFoundation -framework CoreImage -framework CoreGraphics -framework QuartzCore \
   -framework VideoToolbox -framework CoreMedia -framework CoreVideo -framework AVFoundation \
   "$repo_root/theos/scan-ui/main.m" "$repo_root/theos/scan-ui/ScanDemo.m" \
   "$repo_root/theos/scan-ui/ScanQRCode.m" \
@@ -34,12 +37,15 @@ xcrun --sdk "$sdk" clang -arch arm64 "$minimum" \
   "$repo_root/theos/scan-supervisor/ScanHelperClient.m" \
   "$repo_root/scripts/scan-ui-tests.m" \
   "$repo_root/scripts/apple-video-sink-tests.m" "$repo_root/theos/OHCAppleVideoSink.m" \
+  "$repo_root/scripts/apple-hisight-control-socket-tests.m" \
+  "$repo_root/theos/fe35-control-bridge.m" "$test_root/HiSightScanOwner.o" \
   -o "$app/OpenHCScanDemo"
 if [[ "$mode" == compile-only ]]; then
   # Exact existing carrier and current generated framework/header; no simctl,
   # signing, app launch, VT runtime or package claim. Runtime gates stay below.
   shasum -a 256 "$framework/Headers/OpenHCBridge.h" "$app/OpenHCScanDemo"
   echo "APPLE_VIDEO_CARRIER_COMPILE_LINK_OK=$sdk;RUNTIME_NOT_RUN=1"
+  echo "APPLE_HISIGHT_CONTROL_SOCKET_CARRIER_COMPILE_LINK_OK=$sdk;RUNTIME_NOT_RUN=1"
   exit 0
 fi
 codesign --force --sign - "$app"
@@ -83,6 +89,10 @@ done
 cat "$test_root/stdout.log"
 cat "$test_root/stderr.log"
 grep -q '^HISIGHT_APPLE_ACTUAL_DECODE_ENQUEUE_OK=1$' "$test_root/stdout.log"
+grep -q '^HISIGHT_APPLE_CONTROL_SOCKET_CASES_OK=13$' "$test_root/stdout.log"
+grep -Eq '^HISIGHT_APPLE_CONTROL_SOCKET_ASSERTIONS_OK=[1-9][0-9]*$' "$test_root/stdout.log"
+grep -q '^HISIGHT_APPLE_CONTROL_SOCKET_DECODE_ENQUEUE_OK=4$' "$test_root/stdout.log"
+test "$(grep -c '^HISIGHT_APPLE_CONTROL_SOCKET_CASE_OK=' "$test_root/stdout.log")" = 13
 test "$(cat "$data_dir/Documents/scan-ui-result")" = PASS
 cp "$data_dir/Documents/scan-ui-"*.png "$repo_root/artifacts/scan-ui/"
 cp "$test_root/stdout.log" "$test_root/stderr.log" "$repo_root/artifacts/scan-ui/"

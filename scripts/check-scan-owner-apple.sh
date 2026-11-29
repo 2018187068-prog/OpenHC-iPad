@@ -53,7 +53,10 @@ for name in (
     'scripts/nearby-receiver-sockets-test.c', 'docs/FE36-RECEIVER-SETUP-LIFECYCLE.md',
     'docs/FE36-DEVICE-MESSAGES.md',
     'theos/OHCAppleVideoSink.h', 'theos/OHCAppleVideoSink.m', 'scripts/apple-video-sink-tests.m',
+    'scripts/apple-hisight-control-socket-tests.m',
     'theos/OHCAnnexB.h', 'scripts/hisight-annexb-tests.c',
+    'scripts/hisight-outbound-socket-tests.c', 'scripts/nearby-receiver-windows-test.h',
+    'docs/HISIGHT-CONTROL-MEDIA-LIFECYCLE.md',
     'docs/HISIGHT-VIDEO-DATA-PATH.md',
     'scripts/test-nearby-wifi-harness.py', 'scripts/test-nearby-wifi-listener.py',
     'scripts/nearby-wifi-listener-test.c', 'docs/FE36-NEARBY-LISTENER-CORRECTION.md',
@@ -96,6 +99,8 @@ clang -std=c11 -Wall -Wextra -Werror scripts/nearby-tcp-pump-test.c -o "$RUNNER_
 "$RUNNER_TEMP/nearby-tcp-pump-test" 2>&1 | tee artifacts/logs/owner-nearby-production-tcp-pump.log
 clang -std=c11 -Wall -Wextra -Werror scripts/nearby-receiver-sockets-test.c -o "$RUNNER_TEMP/nearby-receiver-sockets-test"
 "$RUNNER_TEMP/nearby-receiver-sockets-test" 2>&1 | tee artifacts/logs/owner-nearby-receiver-sockets.log
+clang -std=c11 -Wall -Wextra -Werror scripts/hisight-outbound-socket-tests.c -o "$RUNNER_TEMP/hisight-outbound-socket-test"
+"$RUNNER_TEMP/hisight-outbound-socket-test" 2>&1 | tee artifacts/logs/owner-hisight-outbound-sockets.log
 clang -std=c11 -Wall -Wextra -Werror scripts/hisight-annexb-tests.c -o "$RUNNER_TEMP/hisight-annexb-test"
 "$RUNNER_TEMP/hisight-annexb-test" 2>&1 | tee artifacts/logs/owner-hisight-annexb.log
 for suite in btstack-probe btstack-transport-socket session-owner-probe; do
@@ -124,14 +129,14 @@ for sdk in iphoneos iphonesimulator; do
   xcrun --sdk "$sdk" clang -arch arm64 "$minimum" -std=c11 -Wall -Wextra -Werror \
     -c theos/btstack-probe.c -o "$RUNNER_TEMP/$sdk-native-probe.o"
   } 2>&1 | tee "artifacts/logs/owner-$sdk-deployment-compile.log"
-  # Compile/link the existing UI + actual video test carrier against this
+  # Compile/link existing UI + independent video + integrated control/socket/VT against this
   # run's generated framework before any FE35 Simulator launch can fail.
   bash scripts/check-scan-ui.sh --compile-only "$sdk" 2>&1 | tee "artifacts/logs/owner-$sdk-video-carrier-preflight.log"
 done
 # Original 3 FE35 + 8 scan cases retained, plus 11 real owner/native/common cases.
 # Only daemon/admission/lease effects are synthetic.
 bash scripts/test-fe35-cli-smoke-simulator.sh 2>&1 | tee artifacts/logs/owner-fe35-common-simulator.log
-# CPU golden/3 system decoders, UIKit PONG/lifecycle and actual App DEB; no helper.
+# CPU golden/3 system decoders, UIKit, integrated control/socket/VT13 and App DEB; no helper.
 bash scripts/check-scan-ui.sh 2>&1 | tee artifacts/logs/owner-ui-app.log
 # Build-only inert components: no enabled launch job, no helper replacement.
 {

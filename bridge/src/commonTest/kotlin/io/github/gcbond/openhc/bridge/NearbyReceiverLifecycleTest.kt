@@ -16,9 +16,11 @@ class NearbyReceiverLifecycleTest {
     private val key=ByteArray(16){0x41}
     private fun deviceConfig(id:String="SYNTHETIC")=NearbyReceiverDeviceConfig(
         HostIdentity("A1B2C3","D4","Synthetic","Synthetic"),id,"A0:B1:C2:D3:E4:F5","127.0.0.1","127.0.0.1")
-    private fun bridge(configured:Boolean=false):NearbyTcpControlBridge {
+    private fun bridge(configured:Boolean=false,media:Boolean=false,
+                       consumer:HiSightVideoConsumer=HiSightVideoConsumer{true}):NearbyTcpControlBridge {
         val s=NearbyTcpControlBridge("SYNTHETIC",root,a,b)
         if(configured)assertTrue(s.configureReceiver(deviceConfig()))
+        if(media)assertTrue(s.configureHiSight(io.github.gcbond.openhc.core.hisight.HiSightConfig(1280,720,1280,720,30,160),consumer))
         s.start(7,9,50000,1,key)
         s.feed(7,9,encrypted(0,ByteWriter().tlv(2,byteArrayOf(2)).tlv(4,byteArrayOf(0x53))
             .tlv(6,byteArrayOf(1)).toByteArray()),2)
@@ -34,14 +36,16 @@ class NearbyReceiverLifecycleTest {
         val crc=Crc16Arc.compute(head);return head+byteArrayOf(crc.toByte(),(crc ushr 8).toByte())
     }
     private fun frame(data:ByteArray):ByteArray=byteArrayOf(0,(data.size ushr 8).toByte(),data.size.toByte())+data
-    private fun setup(configured:Boolean=false):NearbyTcpControlBridge {
-        val s=bridge(configured);assertEquals("DMSDP_LISTEN",s.feed(7,9,request(),3).single().kind)
+    private fun setup(configured:Boolean=false,media:Boolean=false,
+                      consumer:HiSightVideoConsumer=HiSightVideoConsumer{true}):NearbyTcpControlBridge {
+        val s=bridge(configured,media,consumer);assertEquals("DMSDP_LISTEN",s.feed(7,9,request(),3).single().kind)
         s.listenerReady(7,9,1,1234,3);s.endpointConnected(7,9,1,3)
         assertEquals(2,s.endpointData(7,9,1,negotiation(),3).single().channel)
         s.listenerReady(7,9,2,2345,3);return s
     }
     private fun select(udp:String="0")=frame("SET_PARAMETER * DMSDP/1.0\r\nCSeq: 2\r\nCryptoVer: 1\r\nCryptoSwitch: 222\r\nCryptoAlg: aes128-ctr\r\nUdpKA: $udp\r\n\r\n".encodeToByteArray())
-    private fun deviceReady(configured:Boolean=true)=setup(configured).also{
+    private fun deviceReady(configured:Boolean=true,media:Boolean=false,
+                            consumer:HiSightVideoConsumer=HiSightVideoConsumer{true})=setup(configured,media,consumer).also{
         it.endpointConnected(7,9,2,3);it.endpointData(7,9,2,select(),4)
     }
     private fun cipherFeed(s:NearbyTcpControlBridge,bytes:ByteArray):List<Fe35ControlBridgeEvent> {
@@ -239,5 +243,135 @@ class NearbyReceiverLifecycleTest {
             assertEquals(listOf("DMSDP_HISIGHT_REQUIRED"),s.endpointData(7,9,2,bytes,5).map{it.kind})
             assertFalse(s.hasPrivateKey)
         }
+    }
+    @Test fun configuredMediaPortUsesOriginalPrivateKeyAndOwnerUntilOriginalExpiry() {
+        val s=deviceReady(media=true)
+        val port=NearbyDeviceRecords.encode(5,-1,Ea.encode(101)+Ea.encode(7236))
+        val out=cipherFeed(s,port);assertEquals(listOf("HISIGHT_CONNECT"),out.map{it.kind})
+        assertEquals(3,out.single().channel);assertEquals(7236,out.single().byteCount);assertTrue(s.hasPrivateKey)
+        assertTrue(cipherFeed(s,port).isEmpty())
+        val announce=s.endpointConnected(7,9,3,5).single();assertEquals("HISIGHT_WRITE",announce.kind)
+        assertTrue(assertNotNull(announce.frame).copyOfRange(4,assertNotNull(announce.frame).size).decodeToString().startsWith("ANNOUNCE * RTSP/1.0"))
+        assertEquals("TCP_REJECTED",s.endpointData(7,9,3,byteArrayOf(0),50000).single().kind);assertFalse(s.hasPrivateKey)
+    }
+    @Test fun mediaWrongOwnerStopAndMalformedControlNeverRetainKeyOrAcceptLateData() {
+        for(mode in 0..3) {
+            val s=deviceReady(media=true);cipherFeed(s,NearbyDeviceRecords.encode(5,-1,Ea.encode(101)+Ea.encode(7236)))
+            val out=when(mode) {
+                0->s.endpointConnected(8,9,3,5)
+                1->s.endpointConnected(7,10,3,5)
+                2->{s.close();s.endpointConnected(7,9,3,5)}
+                else->{s.endpointConnected(7,9,3,5);s.endpointData(7,9,3,byteArrayOf(-1,-1,-1,-1),6)}
+            }
+            assertEquals("TCP_REJECTED",out.single().kind);assertFalse(s.hasPrivateKey)
+            assertEquals("TCP_REJECTED",s.endpointData(7,9,4,byteArrayOf(0),7).single().kind)
+        }
+    }
+    @Test fun changedMediaPortRevokesAndDmsdpCoalescedRecordsStillRunInOrder() {
+        val s=deviceReady(media=true)
+        val port=NearbyDeviceRecords.encode(5,-1,Ea.encode(101)+Ea.encode(7236))
+        assertEquals(listOf("HISIGHT_CONNECT","DMSDP_PEER_SERVICE_INFO"),cipherFeed(s,port+command(102,
+            "{\"deviceId\":\"PHONE\",\"serviceId\":\"peer\",\"serviceType\":8}".encodeToByteArray())).map{it.kind})
+        assertEquals("TCP_REJECTED",cipherFeed(s,NearbyDeviceRecords.encode(5,-1,Ea.encode(101)+Ea.encode(7237))).single().kind)
+        assertFalse(s.hasPrivateKey)
+    }
+    @Test fun authorizedFailureKeepsPriorHiSightReplyButRevokesOriginalKey() {
+        val s=deviceReady(media=true)
+        cipherFeed(s,NearbyDeviceRecords.encode(5,-1,Ea.encode(101)+Ea.encode(7236)))
+        s.endpointConnected(7,9,3,5)
+        val text=io.github.gcbond.openhc.core.hisight.control.RtspTemplates.ANNOUNCE.replace("CSeq: 1","CSeq: 10")
+        val wire=io.github.gcbond.openhc.core.hisight.control.ControlFraming.encode(text.encodeToByteArray())
+        val out=s.endpointData(7,9,3,wire+byteArrayOf(-1,-1,-1,-1),6)
+        assertEquals(listOf("HISIGHT_WRITE","HISIGHT_WRITE","TCP_REJECTED"),out.map{it.kind})
+        assertFalse(s.hasPrivateKey)
+        assertEquals("TCP_REJECTED",s.endpointConnected(7,9,4,7).single().kind)
+    }
+    @Test fun mediaActiveDmsdpEofStopsKeepaliveAndRejectsLateControlBytes() {
+        val s=deviceReady(media=true)
+        cipherFeed(s,NearbyDeviceRecords.encode(5,-1,Ea.encode(101)+Ea.encode(7236)))
+        assertTrue(s.endpointClosed(7,9,2,6).isEmpty());assertTrue(s.hasPrivateKey)
+        assertTrue(s.tick(7,9,10000).isEmpty())
+        assertEquals("TCP_REJECTED",s.endpointData(7,9,2,cipherFrame(command(105,byteArrayOf(0,0,0,1))),10001).single().kind)
+        assertFalse(s.hasPrivateKey)
+    }
+    @Test fun terminalDmsdpBatchDiscardsEarlierDeferredMediaConnect() {
+        val s=deviceReady(media=true)
+        val port=NearbyDeviceRecords.encode(5,-1,Ea.encode(101)+Ea.encode(7236))
+        val unsupported=NearbyDeviceRecords.encode(99,-1,byteArrayOf(1))
+        val out=cipherFeed(s,port+unsupported)
+        assertEquals(listOf("DMSDP_CAPABILITY_REQUIRED"),out.map{it.kind})
+        assertFalse(s.hasPrivateKey)
+        assertEquals("TCP_REJECTED",s.endpointConnected(7,9,3,6).single().kind)
+    }
+    @Test fun terminalHiSightBatchKeepsRepliesButNeverAuthorizesVideoConnect() {
+        val s=deviceReady(media=true)
+        cipherFeed(s,NearbyDeviceRecords.encode(5,-1,Ea.encode(101)+Ea.encode(7236)))
+        s.endpointConnected(7,9,3,5)
+        val control=io.github.gcbond.openhc.core.hisight.control.ControlFraming
+        val templates=io.github.gcbond.openhc.core.hisight.control.RtspTemplates
+        s.endpointData(7,9,3,control.encode(templates.ANNOUNCE.replace("CSeq: 1","CSeq: 10").encodeToByteArray()),6)
+        val crlf=byteArrayOf(13,10).decodeToString()
+        fun encrypted(text:String):ByteArray {
+            val iv=ByteArray(16){0x62};val plain=text.encodeToByteArray()
+            return control.encode(iv+assertNotNull(invoke(14,key=key,a=iv,c=plain,size=plain.size)))
+        }
+        fun trigger(n:Int,name:String):ByteArray {
+            val body="his_trigger_method: $name"+crlf
+            return encrypted(listOf("SET_PARAMETER * RTSP/1.0","CSeq: $n","Content-Type: text/parameters",
+                "Content-Length: "+body.length,"","").joinToString(crlf)+body)
+        }
+        s.endpointData(7,9,3,trigger(11,"SETUP"),7)
+        val result=s.endpointData(7,9,3,encrypted(listOf("RTSP/1.0 200 OK","CSeq: 2",
+            "Transport: RTP/AVP/TCP;server_port=8000","","").joinToString(crlf))+trigger(12,"TEARDOWN"),8)
+        assertEquals(listOf("HISIGHT_NEGOTIATED","HISIGHT_WRITE","HISIGHT_WRITE","TCP_DISCONNECT"),result.map{it.kind})
+        assertFalse(s.hasPrivateKey)
+        assertEquals("TCP_REJECTED",s.endpointConnected(7,9,4,9).single().kind)
+    }
+    private fun playing(consumer:HiSightVideoConsumer):NearbyTcpControlBridge {
+        val s=deviceReady(media=true,consumer=consumer)
+        cipherFeed(s,NearbyDeviceRecords.encode(5,-1,Ea.encode(101)+Ea.encode(7236)))
+        s.endpointConnected(7,9,3,5)
+        val control=io.github.gcbond.openhc.core.hisight.control.ControlFraming
+        val crlf=byteArrayOf(13,10).decodeToString()
+        fun send(text:String,encrypted:Boolean=true):List<Fe35ControlBridgeEvent> {
+            val plain=text.encodeToByteArray();val iv=ByteArray(16){0x62}
+            val raw=if(encrypted)iv+assertNotNull(invoke(14,key=key,a=iv,c=plain,size=plain.size)) else plain
+            return s.endpointData(7,9,3,control.encode(raw),6)
+        }
+        send(io.github.gcbond.openhc.core.hisight.control.RtspTemplates.ANNOUNCE.replace("CSeq: 1","CSeq: 10"),false)
+        val body="his_trigger_method: SETUP"+crlf
+        send(listOf("SET_PARAMETER * RTSP/1.0","CSeq: 11","Content-Type: text/parameters",
+            "Content-Length: "+body.length,"","").joinToString(crlf)+body)
+        assertEquals(listOf("HISIGHT_NEGOTIATED","HISIGHT_CONNECT"),send(listOf("RTSP/1.0 200 OK","CSeq: 2",
+            "Transport: RTP/AVP/TCP;server_port=8000","","").joinToString(crlf)).map{it.kind})
+        assertEquals("HISIGHT_WRITE",s.endpointConnected(7,9,4,6).single().kind)
+        assertEquals("HISIGHT_PLAY_ACCEPTED",send(listOf("RTSP/1.0 200 OK","CSeq: 3","","").joinToString(crlf)).single().kind)
+        return s
+    }
+    /** Synthetic peer encryption for owner/callback ordering, not a cipher oracle. */
+    private fun ownerVideoPacket():ByteArray {
+        val iv=ByteArray(16){0x33};val plain=byteArrayOf(0,0,0,1,0x65,0x12)
+        val cipher=assertNotNull(invoke(14,key=key,a=iv,c=plain,size=plain.size))
+        val packet=ByteWriter().u8(0x80).u8(0xe0).u16Be(1).u32Be(90000).u32Be(0x12345678)
+            .bytes(byteArrayOf(0,0,1,0xe0.toByte(),0,0,0x84.toByte(),0x80.toByte(),5,0x21,0,5,0xbf.toByte(),0x21))
+            .bytes(iv).bytes(cipher).toByteArray()
+        return ByteWriter().u32Be(packet.size.toLong()).bytes(packet).toByteArray()
+    }
+    @Test fun originalAbsoluteDeadlineStillRevokesAfterPlayBeforeNextConsumer() {
+        var calls=0
+        val s=playing(HiSightVideoConsumer{calls++;assertEquals(90000L,it.pts90k);true})
+        assertTrue(s.endpointData(7,9,4,ownerVideoPacket(),49999).isEmpty());assertEquals(1,calls)
+        assertEquals("TCP_REJECTED",s.endpointData(7,9,4,ownerVideoPacket(),50000).single().kind)
+        assertFalse(s.hasPrivateKey);assertEquals(1,calls)
+        assertEquals("TCP_REJECTED",s.endpointConnected(7,9,5,50001).single().kind)
+    }
+    @Test fun originalBridgeReentrantCancellationRejectsRemainingCoalescedVideo() {
+        lateinit var s:NearbyTcpControlBridge;var calls=0
+        s=playing(HiSightVideoConsumer{calls++;s.close();true})
+        val wire=ownerVideoPacket()
+        assertEquals("TCP_REJECTED",s.endpointData(7,9,4,wire+wire,7).single().kind)
+        assertEquals(1,calls);assertFalse(s.hasPrivateKey)
+        assertEquals("TCP_REJECTED",s.endpointData(7,9,4,wire,8).single().kind)
+        assertEquals(1,calls)
     }
 }

@@ -2,9 +2,11 @@
 
 This is a real video-data-path increment, not full HiSight or HiCar activation.
 The DMSDP device/service gate at revision89950ed was audited separately. Its
-empty display/audio service list and DMSDP_HISIGHT_REQUIRED boundary remain in
-force: the original owner has no HiSight control/SETUP/PLAY socket assembly yet.
-The new pure protocol and sink objects cannot open sockets or admit a session.
+empty display/audio service list remains in force. The explicit original-owner
+control/SETUP/PLAY and same-peer socket assembly is now described in
+HISIGHT-CONTROL-MEDIA-LIFECYCLE.md. Without explicit limits/consumer configuration,
+DMSDP_HISIGHT_REQUIRED still closes the boundary; no production caller is enabled.
+The pure video protocol and sink objects cannot open sockets or admit a session.
 No synthetic test is phone interoperability or on-device acceptance.
 
 ## Actual implementation
@@ -24,7 +26,8 @@ on parser/sink failure; reentrant cancellation prevents a later coalesced frame.
 Its raw key constructor is a protocol-library input, not an admission mechanism.
 Live assembly must occur inside the original receiver owner using its private key,
 original generation/connection/absolute deadline, and revocation/close ordering.
-That assembly is deliberately not claimed by this increment.
+NearbyTcpControlBridge now provides that explicit assembly; its control/media
+patch still needs the Apple validation listed in the lifecycle document.
 
 OHCAppleVideoSink implements the actual exported HiSightVideoConsumer. Its caller
 provides an AVSampleBufferDisplayLayer and explicit maximum decoded dimensions;
@@ -61,7 +64,8 @@ Read the actual fixed source, not citations alone:
 - crypto/AesCtr.kt: authentication key reused without derivation, IV16 and BE128
   increment. This port calls the already audited CommonCrypto adapter.
 - HiSightReceiver.kt: ANNOUNCE/crypto, capabilities, SETUP, required connections,
-  PLAY, feedVideo and shutdown. Those control/input pieces are NOT ported here.
+  PLAY, feedVideo and shutdown. The control subset is now ported in the original
+  owner lifecycle; input remains unimplemented and cannot be advertised.
 - HiSightConfig.kt and ReceiverSession.beginHiSight/handleHiSight: actual explicit
   capabilities, original business20 peer/key, sinkAdapter and ordered connections.
 - Fixed Showcasece9d1d50758f67307deb3f00c901a8e82894930c per-client resource cleanup
@@ -100,11 +104,22 @@ The existing scan70 assertions, QR and47 FE36 cases remain. The existing App car
 links the sink and Apple frameworks for compile/package coverage; its UI remains
 synthetic, no service is advertised, and no production provider/admission changes.
 
-Next shortest software closure: port HiSight control framing/RTSP/crypto negotiation
-and precise supported capabilities; assemble original-owner outbound control/video
-(and only required remote-control) sockets, retain key until the actual sink is
-initialized, and gate PLAY on actual connection readiness. Only then enable an
-accurate display service using target capability evidence. H.264 only here: no
+The same existing UI test carrier now also calls
+OHCCheckAppleHiSightControlSockets from apple-hisight-control-socket-tests.m.
+It explicitly enables the same real sink/config on OHCNearbyWifiTransport and
+drives real same-peer Nearby/DMSDP/HiSight sockets through control negotiation,
+SETUP/PLAY and media bytes into that sink. It never constructs or directly feeds
+HiSightVideoStream. Both SDK preflights link the new carrier and real transport
+against current generated headers; Simulator execution requires 13 cases and
+four actual decode/enqueue paths. The original independent video/VT test remains
+separate and required. No Apple compile or runtime success is asserted for this
+new uncommitted carrier on the Windows development host.
+
+Next shortest software closure: run that reviewed original-owner control/media
+carrier on Apple, including original cancellation/expiry and cleanup failures
+(see HISIGHT-CONTROL-MEDIA-LIFECYCLE.md for exact cases and outputs). Only after
+that and target capability
+evidence can an accurate display service be considered. H.264 only here: no
 audio, HEVC, touch/input, synchronized media clock or live HiCar projection claim.
 No iPad action is required for this software gate. Before later device validation,
 audit the new exact SHA/run/BUILD and DEB digests, obtain read-only iPadOS/Dopamine/

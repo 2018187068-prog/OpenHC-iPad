@@ -70,6 +70,11 @@ static NSData *packet(NSData *annex,uint16_t seq) {
     NSMutableData *out=[NSMutableData dataWithBytes:&length length:4];[out appendBytes:rtp length:sizeof(rtp)];
     [out appendBytes:pes length:sizeof(pes)];[out appendBytes:iv length:16];[out appendData:sealed];return out;
 }
+/* Shared real encoder / independent peer wire fixtures only. Integrated tests
+ * must enter through OHCNearbyWifiTransport, never through stream(). Preserve
+ * the original suite's assertion counter and output. */
+NSData *OHCAppleVideoTestAnnexB(void) {unsigned saved=checks;NSData *out=encodedAnnexB();checks=saved;return out;}
+NSData *OHCAppleVideoTestPacket(NSData *annex,uint16_t seq) {unsigned saved=checks;NSData *out=packet(annex,seq);checks=saved;return out;}
 void OHCCheckAppleVideoSink(CALayer *parent) {
     videoCheck(NSThread.isMainThread);
     NSData *annex=encodedAnnexB();AVSampleBufferDisplayLayer *layer=[AVSampleBufferDisplayLayer new];layer.frame=CGRectMake(0,0,32,32);[parent addSublayer:layer];

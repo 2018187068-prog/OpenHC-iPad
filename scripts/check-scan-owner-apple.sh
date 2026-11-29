@@ -24,7 +24,7 @@ for name in (
     'build.gradle.kts', 'settings.gradle.kts', 'gradle.properties', 'bridge/build.gradle.kts',
     '.github/workflows/scan-app-focused.yml',
     'theos/btstack-probe.c', 'theos/Fe35CleanupCertainty.h', 'theos/fe35-control-bridge.h', 'theos/fe35-control-bridge.m',
-    'theos/Fe35BridgeBounds.h',
+    'theos/Fe35BridgeBounds.h', 'theos/Fe36AuthDiagnostics.h',
     'theos/main.m', 'theos/fe35-bridge-smoke.m',
     'theos/session-owner-probe.c', 'theos/scan-supervisor/ScanHelperClient.h',
     'theos/scan-supervisor/ScanHelperClient.m',
@@ -34,6 +34,8 @@ for name in (
     'scripts/scan-owner-process-fixture.c', 'scripts/check-scan-owner-package.py',
     'scripts/test-scan-owner-crypto.py', 'scripts/scan-owner-sim-fixture.m',
     'scripts/test-simulator-failure-evidence.py',
+    'scripts/test-fe36-auth-close-diagnostics.py', 'scripts/fe36-auth-close-diagnostics-test.c',
+    'docs/FE36-AUTH-CLOSE-DIAGNOSTICS.md',
     'scripts/fe35-cli-smoke-runner.m', 'scripts/scan-transport-sim-fixture.m',
     'scripts/hicar-auth-sim-fixture.m',
     'scripts/fe36-cid-sim-fixture.m', 'scripts/test-fe36-cid-simulator.py',
@@ -94,6 +96,7 @@ python3 scripts/test-fe36-wifi-diagnostics.py 2>&1 | tee artifacts/logs/owner-fe
 python3 scripts/test-fe36-cancellation-order.py 2>&1 | tee artifacts/logs/owner-fe36-cancellation-order.log
 python3 scripts/test-fe36-case-matrix.py 2>&1 | tee artifacts/logs/owner-fe36-case-matrix.log
 python3 scripts/test-fe35-cleanup-certainty.py 2>&1 | tee artifacts/logs/owner-fe35-cleanup-certainty.log
+python3 scripts/test-fe36-auth-close-diagnostics.py 2>&1 | tee artifacts/logs/owner-fe36-auth-close-diagnostics.log
 python3 scripts/test-nearby-wifi-harness.py 2>&1 | tee artifacts/logs/owner-nearby-wifi-harness.log
 python3 scripts/test-nearby-wifi-listener.py 2>&1 | tee artifacts/logs/owner-nearby-wifi-listener.log
 clang -std=c11 -Wall -Wextra -Werror scripts/nearby-wifi-listener-test.c -o "$RUNNER_TEMP/nearby-wifi-listener-test"

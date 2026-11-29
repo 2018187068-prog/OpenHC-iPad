@@ -456,10 +456,28 @@ class EvidenceTests(unittest.TestCase):
                     cid.run_case(args, sim, 'wrong_pin')
             evidence = root / 'artifacts/scan-owner/simulator-cases/fe36-cid-wrong_pin'
             self.assertIn('AuthFixture', (evidence / 'scan-events').read_text())
-            # Injected Thread never starts: the finally flush must still persist
-            # the empty in-memory observation, rather than invent peer progress.
-            self.assertEqual((evidence / 'proxy-phases.log').read_text(), '\n')
-            self.assertEqual((evidence / 'proxy-timing.log').read_text(), '\n')
+            # The injected Thread never runs the peer. Only the actual launch
+            # call is observed; a raised launch cannot have a returned marker.
+            expected = ['native-launch-before']
+            if not exception:
+                expected.append('native-launch-returned')
+            self.assertEqual((evidence / 'proxy-phases.log').read_text().splitlines(), expected)
+            timing = (evidence / 'proxy-timing.log').read_text().splitlines()
+            self.assertEqual(len(timing), len(expected))
+            parsed = [line.split(' ', 1) for line in timing]
+            self.assertEqual([label for _, label in parsed], expected)
+            self.assertTrue(all(stamp.isascii() and stamp.isdecimal() for stamp, _ in parsed))
+            stamps = [int(stamp) for stamp, _ in parsed]
+            self.assertTrue(all(stamp > 0 for stamp in stamps))
+            self.assertEqual(stamps, sorted(stamps))
+            # Exact lists prohibit peer/readiness/input/target-case/false-success
+            # progress. No PID/result is invented for either failed launch.
+            outcome = json.loads((evidence / 'case-outcome.json').read_text())
+            self.assertEqual(outcome['outcome'], 'unsafe')
+            self.assertEqual(outcome['isolation'],
+                             {'safe': False, 'process_exited': False, 'thread_stopped': True})
+            self.assertFalse((evidence / 'fe35-cli-result').exists())
+            self.assertNotIn('synthetic', '\n'.join(timing))
 
     def test_cid_launch_failure(self): self.cid_failure(False)
     def test_cid_launch_exception(self): self.cid_failure(True)

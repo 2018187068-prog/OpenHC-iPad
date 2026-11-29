@@ -191,6 +191,17 @@ static int command(int fd, uint8_t ocf, const uint8_t *params, size_t size, int6
     return transfer(fd, request, size + 9, 1, deadline);
 }
 
+#if defined(OPENHC_BTSTACK_TEST) || defined(OPENHC_FE35_SIMULATOR_TEST)
+#include "Fe36AuthDiagnostics.h"
+#define FE36_IO_FAILURE(reason, code) fe36_diag_io_failure(reason, code)
+#define FE36_AUTH_CLOSE_COMMAND fe36_diag_close_command
+#define FE36_AUTH_CLOSE_RECEIVE fe36_diag_close_receive
+#else
+#define FE36_IO_FAILURE(reason, code) -1
+#define FE36_AUTH_CLOSE_COMMAND command
+#define FE36_AUTH_CLOSE_RECEIVE receive_transport_packet
+#endif
+
 static int exchange(int fd, uint8_t ocf, const uint8_t *params, size_t size,
                     uint8_t expected, uint8_t *reply, unsigned expected_size) {
     /* Six-byte LE type/channel/length header, then opcode LE + parameter length.
@@ -286,20 +297,20 @@ static int guard_ready(const char *run_dir) {
 static int transfer_guarded(int fd, uint8_t *buf, size_t size, int sending,
                             int64_t deadline, const char *run_dir) {
     while (size) {
-        if (scan_poll()) return -1;
+        if (scan_poll()) return FE36_IO_FAILURE(FE36_D_CANCEL, 0);
         int64_t now = now_ms();
-        if (now < 0 || now >= deadline) return -1;
+        if (now < 0 || now >= deadline) return FE36_IO_FAILURE(now<0?FE36_D_OTHER:FE36_D_TIMEOUT, 0);
         int64_t slice = now + (current_scan ? 20 : 2000);
         if (slice > deadline) slice = deadline;
         struct pollfd p = {fd, sending ? POLLOUT : POLLIN, 0};
         int r = poll(&p, 1, (int)(slice - now));
         if (r < 0 && errno == EINTR) continue;
         if (r == 0) continue;
-        if (scan_poll()) return -1;
-        if (r < 0 || !(p.revents & (sending ? POLLOUT : POLLIN))) return -1;
+        if (scan_poll()) return FE36_IO_FAILURE(FE36_D_CANCEL, 0);
+        if (r < 0 || !(p.revents & (sending ? POLLOUT : POLLIN))) return FE36_IO_FAILURE(FE36_D_OTHER, r<0?errno:0);
         ssize_t n = sending ? send_without_sigpipe(fd, buf, size) : recv(fd, buf, size, 0);
         if (n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) continue;
-        if (n <= 0) return -1;
+        if (n <= 0) return FE36_IO_FAILURE(n==0?FE36_D_EOF:FE36_D_OTHER, n<0?errno:0);
         buf += n;
         size -= (size_t)n;
     }
@@ -696,13 +707,33 @@ typedef struct {
 } auth_writer;
 static int auth_send(void *context,const uint8_t *bytes,size_t size) {
     auth_writer *w=context;
+#if defined(OPENHC_BTSTACK_TEST) || defined(OPENHC_FE35_SIMULATOR_TEST)
+    fe36_diag_send_begin(size);
+    if(!bytes || !size || size>4096 || !w->cid || !w->mtu || w->mtu>512) return fe36_diag_send_end(-1,size);
+#else
     if(!bytes || !size || size>4096 || !w->cid || !w->mtu || w->mtu>512) return -1;
+#endif
     for(size_t at=0;at<size;) {
         size_t n=size-at; if(n>w->mtu) n=w->mtu;
+#if defined(OPENHC_BTSTACK_TEST) || defined(OPENHC_FE35_SIMULATOR_TEST)
+        if(scan_poll()) {
+            fe36_diag.io_reason=FE36_D_CANCEL;
+            return fe36_diag_send_end(-1,size);
+        }
+        if(send_btstack_packet(w->fd,7,w->cid,bytes+at,n,w->deadline,w->run_dir)) return fe36_diag_send_end(-1,size);
+        ++fe36_diag.fragments;
+#else
         if(scan_poll() || send_btstack_packet(w->fd,7,w->cid,bytes+at,n,w->deadline,w->run_dir)) return -1;
+#endif
         at+=n;
     }
+#if defined(OPENHC_BTSTACK_TEST) || defined(OPENHC_FE35_SIMULATOR_TEST)
+    int result=scan_poll();
+    if(result) fe36_diag.io_reason=FE36_D_CANCEL;
+    return fe36_diag_send_end(result,size);
+#else
     return scan_poll();
+#endif
 }
 /* No packet=JSON assumption: every byte is copied into the Native framer. A
  * single accepted incarnation (1) is scoped to this stack invocation and
@@ -988,6 +1019,9 @@ static int transport_inbound(const char *path, const char *run_dir, fe35_bridge_
     }
     current_scan = scan;
     scan_ended = 0;
+#if defined(OPENHC_BTSTACK_TEST) || defined(OPENHC_FE35_SIMULATOR_TEST)
+    fe36_diag_reset();
+#endif
     if (guard_ready(run_dir) || !bridge) goto done;
     if (scan_poll()) goto done;
     fd = connect_daemon(path);
@@ -1198,14 +1232,14 @@ done:;
          * closing it, but never manufacture cleanup certainty from socket EOF. */
         if(auth_cid && !auth_disconnected) {
             uint8_t params[]={(uint8_t)auth_cid,(uint8_t)(auth_cid>>8),0};
-            if(command(fd,0x41,params,sizeof(params),deadline)) { cleanup_ok=0; cleanup_failure_stage=4; }
+            if(FE36_AUTH_CLOSE_COMMAND(fd,0x41,params,sizeof(params),deadline)) { cleanup_ok=0; cleanup_failure_stage=4; }
             else {
                 int confirmed=0; int64_t close_deadline=now_ms()+5000;
 #ifdef OPENHC_TRANSPORT_TEST_TIMEOUTS
                 close_deadline=now_ms()+150;
 #endif
                 for(unsigned i=0;i<64;i++) {
-                    if(receive_transport_packet(fd,auth_cid,&packet_type,&packet_channel,body,&size,close_deadline,run_dir)) break;
+                    if(FE36_AUTH_CLOSE_RECEIVE(fd,auth_cid,&packet_type,&packet_channel,body,&size,close_deadline,run_dir)) break;
                     if(packet_type==4 && body[0]==0x81 && le16(body+2)==auth_cid) {confirmed=1;break;}
                     /* Do not swallow a remote control close/extra data and
                      * then promote a candidate. Unknown events fail closed. */
@@ -1214,6 +1248,9 @@ done:;
                 if(!confirmed) { cleanup_ok=0; if (!cleanup_failure_stage) cleanup_failure_stage=5; }
                 else auth_disconnected=1;
             }
+#if defined(OPENHC_BTSTACK_TEST) || defined(OPENHC_FE35_SIMULATOR_TEST)
+            fe36_diag_close_end(auth_disconnected);
+#endif
         }
         if (auth_channel || auth_handle) {
             int listener_failure_stage = 0;
@@ -1296,6 +1333,9 @@ done:;
 #endif
     memset(peer,0,sizeof(peer));
     printf("BTSTACK_FE35_INBOUND_PRIMARY_STAGE=%s\n", primary_failure_stage);
+#if defined(OPENHC_BTSTACK_TEST) || defined(OPENHC_FE35_SIMULATOR_TEST)
+    fe36_diag_flush();
+#endif
     printf("BTSTACK_FE35_INBOUND_CLEANUP_FACTS=%d,%d,%d,%d,%d,%d,%d,%d,%d,%d\n",
         final_cleanup_ok,final_close_ok,registration_pending,cleanup_uncertain,
         cid!=0,opened,disconnected,auth_cid!=0,auth_disconnected,cleanup_failure_stage);

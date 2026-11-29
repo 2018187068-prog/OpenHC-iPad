@@ -180,7 +180,8 @@ static void negotiate(IHRun *r){
     r->controlListener=listener();announcePort(r,portOf(r->controlListener));r->controlPeer=acceptPeer(r,r->controlListener);
     /* Literal pinned-reference byte oracles, not production template calls. */
     NSString *body=@"encrypt_description: encrypt_list=aes128ctr;version=1\r\n";
-    T([readHS(r,NO) isEqualToString:@"ANNOUNCE * RTSP/1.0\r\nCSeq: 1\r\nContent-Type: text/parameters\r\nContent-Length: 51\r\n\r\nencrypt_description: encrypt_list=aes128ctr;version=1\r\n"]);
+    T([body lengthOfBytesUsingEncoding:NSASCIIStringEncoding]==55);
+    T([readHS(r,NO) isEqualToString:@"ANNOUNCE * RTSP/1.0\r\nCSeq: 1\r\nContent-Type: text/parameters\r\nContent-Length: 55\r\n\r\nencrypt_description: encrypt_list=aes128ctr;version=1\r\n"]);
     sendHS(r,request(@"ANNOUNCE",10,body),NO);ack(readHS(r,NO),10);
     sendHS(r,request(@"GET_PARAMETER",11,@"his_version\r\nhis_video_formats\r\nhis_audio_codecs\r\nhis_uibc_capability\r\n"),YES);
     NSString *capabilities=[NSString stringWithFormat:@"his_version: 1.1\r\nhis_video_formats: codecs 1;fps 30;dpi 160;scr-w %d;scr-h %d;width %d;height %d\r\n",r->capabilitySize,r->capabilitySize,r->capabilitySize,r->capabilitySize];

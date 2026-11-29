@@ -1,6 +1,8 @@
 /* Deterministic clock/IO injection; actual probe parser, SEND, cleanup block
  * and certainty predicate execute. No sockets or Apple runtime are claimed. */
+#if defined(__linux__) && !defined(_POSIX_C_SOURCE)
 #define _POSIX_C_SOURCE 200809L
+#endif
 #define OPENHC_BTSTACK_TEST 1
 #define OPENHC_FE35_SIMULATOR_TEST 1
 #define OPENHC_TRANSPORT_TEST_TIMEOUTS 1

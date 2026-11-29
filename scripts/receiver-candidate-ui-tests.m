@@ -8,7 +8,7 @@
 #include <time.h>
 #include "../theos/scan-owner/ScanReceiverViewState.h"
 static unsigned checks;
-#define R(c) do{++checks;if(!(c)){fputs("RECEIVER_CANDIDATE_UI_FAILED\n",stderr);exit(2);}}while(0)
+#define R(c) do{++checks;if(!(c)){fprintf(stderr,"RECEIVER_CANDIDATE_UI_FAILED line=%u check=%u\n",(unsigned)__LINE__,checks);exit(2);}}while(0)
 static int64_t socketNow(void) {
     struct timespec t={0};R(clock_gettime(CLOCK_MONOTONIC,&t)==0);
     return (int64_t)t.tv_sec*1000+t.tv_nsec/1000000;

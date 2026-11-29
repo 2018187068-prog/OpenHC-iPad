@@ -223,6 +223,11 @@ void OHCCheckScanUI(OHCScanDemoController *controller);
 void OHCCheckScanBackground(OHCScanDemoController *controller);
 #endif
 @implementation OHCScanDemoDelegate
+#ifdef OPENHC_SCAN_UI_TEST
+- (void)runScanUITests {
+    OHCCheckScanUI(self.controller);
+}
+#endif
 - (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)options {
     (void)application; (void)options;
     self.window = [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
@@ -230,9 +235,9 @@ void OHCCheckScanBackground(OHCScanDemoController *controller);
     self.window.rootViewController = self.controller;
     [self.window makeKeyAndVisible];
 #ifdef OPENHC_SCAN_UI_TEST
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{
-        OHCCheckScanUI(self.controller);
-    });
+    // A run-loop selector lets the bounded socket tests service main-queue
+    // publications. A main-queue block cannot recursively drain that queue.
+    [self performSelector:@selector(runScanUITests) withObject:nil afterDelay:1.0];
 #endif
     return YES;
 }

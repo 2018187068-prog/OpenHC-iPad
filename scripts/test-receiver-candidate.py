@@ -47,6 +47,16 @@ def main():
         assert forbidden not in controller, 'CANDIDATE_NO_SYNTHETIC_OR_ADMISSION_SHORTCUT'
     main=source('theos/scan-ui/main.m')
     assert '#ifdef OPENHC_SCAN_UI_TEST' in main and 'NSStringFromClass(OHCReceiverDelegate.class)' in main
+    # The real socket carrier spins a bounded main run loop while awaiting
+    # adapter dispatches to main. Its entry must not hold a main-queue block.
+    demo=source('theos/scan-ui/ScanDemo.m')
+    test_entry=demo.split('@implementation OHCScanDemoDelegate',1)[1]
+    assert '#ifdef OPENHC_SCAN_UI_TEST\n- (void)runScanUITests' in test_entry
+    assert 'OHCCheckScanUI(self.controller);' in test_entry
+    assert '[self performSelector:@selector(runScanUITests) withObject:nil afterDelay:1.0];' in test_entry
+    assert 'dispatch_after(' not in test_entry
+    carrier=source('scripts/receiver-candidate-ui-tests.m')
+    assert 'RECEIVER_CANDIDATE_UI_FAILED line=%u check=%u' in carrier
     config=source('bridge/src/commonMain/kotlin/io/github/gcbond/openhc/bridge/NearbyReceiverDeviceMessages.kt')
     assert '104 -> {require(body.size==4);listOf(Fe35SessionEvent("DMSDP_SERVICES_EMPTY"))}' in config
     print('RECEIVER_CANDIDATE_WIRING_CONSTRAINTS_OK=1;NOT_PLATFORM_RUNTIME')

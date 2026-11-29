@@ -91,7 +91,13 @@ PY
       if [[ "$status" == 0 ]]; then status=1; fi
     fi
   fi
-  if [[ "$booted_by_test" == 1 ]]; then xcrun simctl shutdown "$udid" || true; fi
+  if [[ "$booted_by_test" == 1 && "$status" == 0 ]]; then
+    xcrun simctl shutdown "$udid" || true
+  elif [[ "$booted_by_test" == 1 ]]; then
+    # A failed launch may have no exact PID/exit proof. Preserve the failure;
+    # do not operate this Simulator again to manufacture process isolation.
+    echo FE35_FAILED_RUN_NO_FURTHER_SIMULATOR_CONTROL=1 >&2
+  fi
   exit "$status"
 }
 trap cleanup EXIT

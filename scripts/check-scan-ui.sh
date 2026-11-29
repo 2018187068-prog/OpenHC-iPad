@@ -2,19 +2,28 @@
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "$0")/.." && pwd)"
-framework="$repo_root/bridge/build/bin/iosSimulatorArm64/releaseFramework/OpenHCBridge.framework"
+mode=runtime; sdk=iphonesimulator; target=iosSimulatorArm64; minimum=-mios-simulator-version-min=15.0
+if [[ "$#" != 0 ]]; then
+  [[ "$#" == 2 && "$1" == --compile-only && ( "$2" == iphoneos || "$2" == iphonesimulator ) ]] || {
+    echo 'usage: check-scan-ui.sh [--compile-only iphoneos|iphonesimulator]' >&2; exit 2;
+  }
+  mode=compile-only; sdk="$2"
+  if [[ "$sdk" == iphoneos ]]; then target=iosArm64; minimum=-miphoneos-version-min=15.0; fi
+fi
+framework="$repo_root/bridge/build/bin/$target/releaseFramework/OpenHCBridge.framework"
 test_root="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/openhc-scan-ui-check"
+if [[ "$mode" == compile-only ]]; then test_root="$test_root-preflight-$sdk"; fi
 app="$test_root/OpenHCScanDemo.app"
 bundle_id="com.gcbond.openhc-scan-demo"
 mkdir -p "$app" "$repo_root/artifacts/scan-ui"
-python3 "$repo_root/scripts/test-scan-qr-cpu.py"
+if [[ "$mode" == runtime ]]; then python3 "$repo_root/scripts/test-scan-qr-cpu.py"; fi
 cp "$repo_root/theos/scan-ui/Resources/Info.plist" "$app/Info.plist"
 for source in ScanQRBitmap vendor/qrcodegen/qrcodegen; do
-  xcrun --sdk iphonesimulator clang -arch arm64 -mios-simulator-version-min=15.0 \
+  xcrun --sdk "$sdk" clang -arch arm64 "$minimum" \
     -std=c11 -O2 -Wall -Wextra -Werror -c "$repo_root/theos/scan-ui/$source.c" \
     -o "$test_root/$(basename "$source").o"
 done
-xcrun --sdk iphonesimulator clang -arch arm64 -mios-simulator-version-min=15.0 \
+xcrun --sdk "$sdk" clang -arch arm64 "$minimum" \
   -fobjc-arc -Wall -Wextra -Werror -Wno-deprecated-declarations -Wno-sign-compare -DOPENHC_SCAN_UI_TEST \
   -F"$(dirname "$framework")" -framework OpenHCBridge -framework UIKit \
   -framework Foundation -framework CoreImage -framework CoreGraphics -framework QuartzCore \
@@ -26,6 +35,13 @@ xcrun --sdk iphonesimulator clang -arch arm64 -mios-simulator-version-min=15.0 \
   "$repo_root/scripts/scan-ui-tests.m" \
   "$repo_root/scripts/apple-video-sink-tests.m" "$repo_root/theos/OHCAppleVideoSink.m" \
   -o "$app/OpenHCScanDemo"
+if [[ "$mode" == compile-only ]]; then
+  # Exact existing carrier and current generated framework/header; no simctl,
+  # signing, app launch, VT runtime or package claim. Runtime gates stay below.
+  shasum -a 256 "$framework/Headers/OpenHCBridge.h" "$app/OpenHCScanDemo"
+  echo "APPLE_VIDEO_CARRIER_COMPILE_LINK_OK=$sdk;RUNTIME_NOT_RUN=1"
+  exit 0
+fi
 codesign --force --sign - "$app"
 udid="$(python3 - <<'PY'
 import json, subprocess

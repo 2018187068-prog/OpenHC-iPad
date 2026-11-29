@@ -43,6 +43,7 @@ for name in (
     'scripts/test-fe35-cleanup-certainty.py', 'scripts/fe35-cleanup-certainty-test.c',
     'scripts/test-fe35-incoming-boundary.py', 'scripts/fe35-incoming-boundary-test.c',
     'scripts/test-fe35-handshake-preparation.py', 'docs/FE35-HANDSHAKE-PREPARATION.md',
+    'docs/FE35-LAUNCH-ISOLATION.md',
     'scripts/fe35-windows-socket-test.h', 'docs/FE35-INCOMING-BOUNDARY-DIAGNOSTIC.md',
     'docs/FE35-CLEANUP-CERTAINTY-DIAGNOSTIC.md',
     'docs/FE36-CONSOLIDATED-DIAGNOSTIC-MATRIX.md',
@@ -123,6 +124,9 @@ for sdk in iphoneos iphonesimulator; do
   xcrun --sdk "$sdk" clang -arch arm64 "$minimum" -std=c11 -Wall -Wextra -Werror \
     -c theos/btstack-probe.c -o "$RUNNER_TEMP/$sdk-native-probe.o"
   } 2>&1 | tee "artifacts/logs/owner-$sdk-deployment-compile.log"
+  # Compile/link the existing UI + actual video test carrier against this
+  # run's generated framework before any FE35 Simulator launch can fail.
+  bash scripts/check-scan-ui.sh --compile-only "$sdk" 2>&1 | tee "artifacts/logs/owner-$sdk-video-carrier-preflight.log"
 done
 # Original 3 FE35 + 8 scan cases retained, plus 11 real owner/native/common cases.
 # Only daemon/admission/lease effects are synthetic.

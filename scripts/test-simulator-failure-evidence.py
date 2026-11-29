@@ -4,10 +4,13 @@ import contextlib
 import errno
 import io
 import json
+import os
 from pathlib import Path
 import socket
+import shutil
 import subprocess
 import tempfile
+import time
 from types import SimpleNamespace
 import unittest
 import threading
@@ -75,8 +78,22 @@ class EvidenceTests(unittest.TestCase):
             class PeerThread(Thread):
                 def is_alive(self): return alive
                 def join(self, seconds): joins.append(seconds)
+            class InjectedPeer:
+                # Process-decision unit tests only. Separate tests below run
+                # the actual owned listener/cancel sockets and real threads.
+                def __init__(self, *_):
+                    self.worker = PeerThread()
+                    self.endpoint = 'tcp:12345'
+                    self.failed = False
+                def start(self): self.worker.start()
+                def stop(self, deadline):
+                    OwnedSocket().close()
+                    self.worker.join(max(0, deadline - clock[0]))
+                    return True
+                def facts(self): return dict(injected=True)
             with patch.object(sim, 'ROOT', root), \
                  patch.object(sim, 'prepare_handshake_request', return_value=b'fixture'), \
+                 patch.object(sim, 'OriginalCasePeer', InjectedPeer), \
                  patch.object(sim.threading, 'Thread', PeerThread), patch.object(sim.subprocess, 'run', side_effect=launch), \
                  patch.object(sim.time, 'sleep', side_effect=sleep), patch.object(sim.time, 'monotonic', side_effect=lambda: clock[0]), \
                  patch.object(sim, 'fixture_process_state', side_effect=observe), \
@@ -183,7 +200,7 @@ class EvidenceTests(unittest.TestCase):
             self.assertEqual(sim.fixture_process_state(12345), 'observation-failed')
         self.assertEqual(sim.fixture_process_state(None), 'unproven')
 
-    def loopback_launch_timeout(self, write_failure=None, run_main=False):
+    def loopback_launch_timeout(self, write_failure=None, run_main=False, phase_flood=False):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             args = SimpleNamespace(data_dir=str(root), udid='synthetic', bundle_id='synthetic')
@@ -201,7 +218,9 @@ class EvidenceTests(unittest.TestCase):
                 if path.name == write_failure:
                     raise OSError('injected evidence disk failure')
                 return write_text(path, *args, **kwargs)
-            def blocked_peer(conn, *_, **__):
+            def blocked_peer(conn, case, step, **__):
+                if phase_flood:
+                    for _ in range(160): step('initial_state')
                 accepted.set()
                 conn.recv(1)
             def launch(argv, **_):
@@ -235,7 +254,10 @@ class EvidenceTests(unittest.TestCase):
                     self.assertTrue(data['thread_stopped'])
                     self.assertFalse(data['isolation']['safe'])
                     self.assertEqual(data['process_state'], 'unproven')
+                    self.assertEqual(data['phases_truncated'], phase_flood)
+                    self.assertLessEqual(len(data['phases']), 128)
                 self.assertEqual(peers[0].recv(1), b'')
+                return data if not write_failure else None
             finally:
                 for peer in peers: peer.close()
 
@@ -250,6 +272,173 @@ class EvidenceTests(unittest.TestCase):
 
     def test_actual_main_aborts_remaining_cases_on_launch_timeout(self):
         self.loopback_launch_timeout(run_main=True)
+
+    def test_phase_saturation_cannot_bypass_actual_socket_thread_cleanup(self):
+        self.loopback_launch_timeout(phase_flood=True)
+
+    def no_connection_failure(self, mode):
+        """Actual idle loopback listener/thread, injected launch outcome only."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            args = SimpleNamespace(data_dir=str(root), udid='synthetic', bundle_id='synthetic')
+            instances, calls = [], []
+            real_peer = sim.OriginalCasePeer
+            def owned(*args):
+                peer = real_peer(*args)
+                instances.append(peer)
+                return peer
+            def launch(argv, **kwargs):
+                self.assertEqual(kwargs['timeout'], 30)
+                calls.append(True)
+                if mode == 'timeout':
+                    raise subprocess.TimeoutExpired('secret-command', 30, stderr=b'secret-key')
+                return subprocess.CompletedProcess([], 1 if mode == 'nonzero' else 0,
+                                                   'unrecognized secret output', '')
+            with patch.object(sim, 'ROOT', root), \
+                 patch.object(sim, 'prepare_handshake_request', return_value=b'fixture'), \
+                 patch.object(sim, 'OriginalCasePeer', side_effect=owned), \
+                 patch.object(sim.subprocess, 'run', side_effect=launch), \
+                 patch.object(sim, 'drive_peer') as drive, \
+                 patch.object(sim.argparse.ArgumentParser, 'parse_args', return_value=args), \
+                 patch.object(sim, 'run_scan_case') as later:
+                began = time.monotonic()
+                with self.assertRaises(subprocess.TimeoutExpired if mode == 'timeout' else AssertionError):
+                    sim.main()
+                self.assertLess(time.monotonic() - began, 8)
+                later.assert_not_called()
+                drive.assert_not_called()
+            self.assertEqual(len(calls), 1)
+            peer = instances[0]
+            self.assertFalse(peer.worker.is_alive())
+            self.assertTrue(all(sock.fileno() == -1 for sock in peer.resources.values()))
+            path = root / 'artifacts/scan-owner/simulator-cases/fe35-success/launch-evidence.json'
+            raw = path.read_text()
+            data = json.loads(raw)
+            self.assertNotIn('secret', raw)
+            self.assertTrue(data['thread_stopped'] and data['isolation']['sockets_closed'])
+            self.assertFalse(data['isolation']['safe'])
+            self.assertEqual(data['process_state'], 'unproven')
+            self.assertIsNone(data['launch']['pid'])
+            stages = [event['phase'] for event in data['phases']]
+            self.assertIn('peer-accept-cancelled', stages)
+            self.assertIn('peer-join-returned', stages)
+            self.assertIn('peer-finished', stages)
+            self.assertEqual([event['elapsed_ms'] for event in data['phases']],
+                             sorted(event['elapsed_ms'] for event in data['phases']))
+            self.assertTrue((root / 'Documents/fe35-guard-success').is_dir())
+            return data
+
+    def test_real_idle_accept_cancelled_after_missing_pid_timeout(self):
+        self.no_connection_failure('timeout')
+
+    def test_real_idle_accept_cancelled_after_nonzero_launch(self):
+        self.no_connection_failure('nonzero')
+
+    def test_real_idle_accept_cancelled_after_unknown_launch_stdout(self):
+        self.no_connection_failure('missing-pid')
+
+    def test_real_peer_eof_closes_all_owned_sockets(self):
+        phases, received = [], []
+        peer = sim.OriginalCasePeer(lambda conn: received.append(conn.recv(1)), phases.append)
+        peer.start()
+        with socket.create_connection(('127.0.0.1', int(peer.endpoint.split(':')[1])), timeout=2):
+            pass
+        peer.worker.join(2)
+        self.assertFalse(peer.worker.is_alive())
+        self.assertTrue(peer.stop(time.monotonic() + 2))
+        self.assertEqual(received, [b''])
+        self.assertEqual(phases.count('peer-connected'), 1)
+        self.assertTrue(all(sock.fileno() == -1 for sock in peer.resources.values()))
+
+    def test_cancel_socket_setup_failure_closes_actual_listener(self):
+        sockets = []
+        real_socket = socket.socket
+        def create(*args, **kwargs):
+            result = real_socket(*args, **kwargs)
+            sockets.append(result)
+            return result
+        with patch.object(sim.socket, 'socket', side_effect=create), \
+             patch.object(sim.socket, 'socketpair', side_effect=OSError('injected setup failure')):
+            with self.assertRaises(OSError):
+                sim.OriginalCasePeer(lambda _: None, lambda _: None)
+        self.assertEqual(len(sockets), 1)
+        self.assertEqual(sockets[0].fileno(), -1)
+
+    def test_peer_thread_start_failure_closes_actual_resources(self):
+        peer = sim.OriginalCasePeer(lambda _: None, lambda _: None)
+        with patch.object(peer.worker, 'start', side_effect=RuntimeError('injected thread failure')):
+            with self.assertRaises(RuntimeError): peer.start()
+        self.assertTrue(peer.stop(time.monotonic() + 2))
+        self.assertTrue(all(sock.fileno() == -1 for sock in peer.resources.values()))
+
+    def test_run_case_thread_start_failure_is_not_a_launch_attempt(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            args = SimpleNamespace(data_dir=str(root), udid='synthetic', bundle_id='synthetic')
+            with patch.object(sim, 'ROOT', root), \
+                 patch.object(sim.threading.Thread, 'start', side_effect=RuntimeError('injected start failure')), \
+                 patch.object(sim.subprocess, 'run') as launch:
+                with self.assertRaises(RuntimeError): sim.run_case(args, 'incoming_timeout')
+                launch.assert_not_called()
+            destination = root / 'artifacts/scan-owner/simulator-cases/fe35-incoming_timeout'
+            timing = json.loads((destination / 'handshake-timing.json').read_text())
+            data = json.loads((destination / 'launch-evidence.json').read_text())
+            self.assertFalse(timing['launch_attempted'])
+            self.assertTrue(data['isolation']['sockets_closed'] and data['thread_stopped'])
+            self.assertFalse(data['isolation']['safe'])
+
+    def test_cancel_send_failure_requires_actual_eof_wakeup_and_join(self):
+        peer = sim.OriginalCasePeer(lambda _: self.fail('must not connect'), lambda _: None)
+        actual = peer.resources['cancel_writer']
+        class SendFailure:
+            def sendall(self, _): raise OSError('injected send failure')
+            def close(self): actual.close()
+        peer.resources['cancel_writer'] = SendFailure()
+        peer.start()
+        self.assertTrue(peer.stop(time.monotonic() + 2))
+        self.assertFalse(peer.worker.is_alive())
+        self.assertFalse(peer.facts()['cancel_sent'])
+        self.assertTrue(peer.facts()['cancel_reader_closed'])
+
+    def test_accept_select_failure_is_not_peer_success(self):
+        stages = []
+        peer = sim.OriginalCasePeer(lambda _: self.fail('must not run'), stages.append)
+        with patch.object(sim.select, 'select', side_effect=OSError('secret')):
+            peer.start()
+            peer.worker.join(2)
+        self.assertTrue(peer.stop(time.monotonic() + 2))
+        self.assertTrue(peer.failed)
+        self.assertIn('peer-failed', stages)
+        self.assertNotIn('secret', json.dumps(peer.facts()))
+
+    def test_close_failure_cannot_certify_socket_cleanup(self):
+        peer = sim.OriginalCasePeer(lambda _: None, lambda _: None)
+        actual = peer.resources['cancel_writer']
+        class CloseFailure:
+            def close(self):
+                actual.close()
+                raise OSError('injected ambiguous close')
+        peer.resources['cancel_writer'] = CloseFailure()
+        self.assertFalse(peer.stop(time.monotonic() + 2))
+        self.assertFalse(peer.facts()['close_ok'])
+
+    def test_noncooperative_peer_is_not_certified_stopped(self):
+        entered, release = threading.Event(), threading.Event()
+        def hold(conn):
+            entered.set()
+            release.wait(3)
+        peer = sim.OriginalCasePeer(hold, lambda _: None)
+        peer.start()
+        try:
+            with socket.create_connection(('127.0.0.1', int(peer.endpoint.split(':')[1])), timeout=2):
+                self.assertTrue(entered.wait(2))
+                self.assertFalse(peer.stop(time.monotonic()))
+                self.assertTrue(peer.worker.is_alive())
+        finally:
+            release.set()
+            peer.worker.join(2)
+        self.assertFalse(peer.worker.is_alive())
+        self.assertTrue(all(sock.fileno() == -1 for sock in peer.resources.values()))
 
     def cid_failure(self, exception):
         with tempfile.TemporaryDirectory() as directory:
@@ -313,6 +502,117 @@ class EvidenceTests(unittest.TestCase):
     def test_process_result_missing(self): self.check_failure(True, False)
     def test_launch_failure(self): self.check_failure(False, True)
     def test_process_launch_failure(self): self.check_failure(True, True)
+
+
+class CarrierPreflightContractTests(unittest.TestCase):
+    """Execute real shell routing with fake compiler commands, NOT Apple proof."""
+    def bash(self):
+        bash = shutil.which('bash')
+        if bash is None and Path('C:/Program Files/Git/bin/bash.exe').is_file():
+            bash = 'C:/Program Files/Git/bin/bash.exe'
+        if bash is None:
+            self.skipTest('shell contract test requires bash; not an Apple compile')
+        return bash
+
+    def run_shell(self, sdk=None, fail_link=False):
+        bash = self.bash()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'scripts').mkdir()
+            shutil.copyfile(Path(__file__).with_name('check-scan-ui.sh'), root / 'scripts/check-scan-ui.sh')
+            resources = root / 'theos/scan-ui/Resources'
+            resources.mkdir(parents=True)
+            (resources / 'Info.plist').write_text('test-carrier-only')
+            for target in ('iosArm64', 'iosSimulatorArm64'):
+                header = root / ('bridge/build/bin/' + target + '/releaseFramework/OpenHCBridge.framework/Headers/OpenHCBridge.h')
+                header.parent.mkdir(parents=True)
+                header.write_text('contract fixture, not generated Kotlin declarations')
+            bin_dir = root / 'bin'
+            bin_dir.mkdir()
+            scripts = {
+                'xcrun': '#!/bin/bash\nprintf "CALL\\nARG:%s\\n" "$@" >> "$COMMAND_LOG"\n'
+                          'if [[ "$FAIL_LINK" == 1 && "$*" == *apple-video-sink-tests.m* ]]; then exit 17; fi\n'
+                          'while [[ "$#" -gt 0 ]]; do if [[ "$1" == -o ]]; then shift; touch "$1"; fi; shift; done\n',
+                'shasum': '#!/bin/bash\nprintf "HEADER_HASH_ARG:%s\\n" "$*" >> "$COMMAND_LOG"\n',
+                'python3': '#!/bin/bash\necho CPU_CHECK >> "$COMMAND_LOG"\n',
+                'codesign': '#!/bin/bash\necho SIGN_BOUNDARY >> "$COMMAND_LOG"\nexit 19\n',
+            }
+            for name, script in scripts.items():
+                path = bin_dir / name
+                path.write_text(script, encoding='ascii', newline='\n')
+                path.chmod(0o755)
+            log = root / 'commands.log'
+            env = dict(os.environ, RUNNER_TEMP=(root / 'out').as_posix(),
+                       COMMAND_LOG=log.as_posix(), FAIL_LINK=str(int(fail_link)))
+            env['PATH'] = str(bin_dir) + os.pathsep + env['PATH']
+            argv = [bash, (root / 'scripts/check-scan-ui.sh').as_posix()]
+            if sdk is not None:
+                argv += ['--compile-only', sdk]
+            proc = subprocess.run(argv, capture_output=True, text=True, env=env, timeout=15)
+            return proc, log.read_text() if log.exists() else ''
+
+    def test_both_sdk_routes_use_actual_carrier_and_current_framework_path(self):
+        for sdk, target, minimum in (('iphoneos', 'iosArm64', '-miphoneos-version-min=15.0'),
+                                     ('iphonesimulator', 'iosSimulatorArm64', '-mios-simulator-version-min=15.0')):
+            with self.subTest(sdk=sdk):
+                proc, log = self.run_shell(sdk)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertIn('APPLE_VIDEO_CARRIER_COMPILE_LINK_OK=' + sdk + ';RUNTIME_NOT_RUN=1', proc.stdout)
+                self.assertIn('ARG:' + sdk, log)
+                self.assertIn('ARG:' + minimum, log)
+                self.assertIn('/' + target + '/releaseFramework', log)
+                self.assertIn('apple-video-sink-tests.m', log)
+                self.assertIn('OHCAppleVideoSink.m', log)
+                self.assertIn('Headers/OpenHCBridge.h', log)
+                for forbidden in ('simctl', 'SIGN_BOUNDARY', 'CPU_CHECK', 'make'):
+                    self.assertNotIn(forbidden, log)
+
+    def test_carrier_link_failure_propagates_and_has_no_pass_marker(self):
+        proc, log = self.run_shell('iphonesimulator', fail_link=True)
+        self.assertEqual(proc.returncode, 17)
+        self.assertNotIn('COMPILE_LINK_OK', proc.stdout)
+        self.assertNotIn('HEADER_HASH_ARG', log)
+        self.assertNotIn('SIGN_BOUNDARY', log)
+
+    def test_default_runtime_route_still_reaches_original_signing_boundary(self):
+        proc, log = self.run_shell()
+        self.assertEqual(proc.returncode, 19)
+        self.assertIn('CPU_CHECK', log)
+        self.assertIn('SIGN_BOUNDARY', log)
+        self.assertNotIn('RUNTIME_NOT_RUN', proc.stdout)
+
+    def test_invalid_sdk_fails_before_commands(self):
+        proc, log = self.run_shell('invalid')
+        self.assertEqual(proc.returncode, 2)
+        self.assertEqual(log, '')
+
+    def run_smoke_cleanup(self, status, booted):
+        # Execute the actual EXIT function with a logged xcrun shell function.
+        # No Simulator exists here; this proves the post-failure control gate.
+        source = Path(__file__).with_name('test-fe35-cli-smoke-simulator.sh').read_text()
+        cleanup = source[source.index('cleanup() {'):source.index('\ntrap cleanup EXIT')]
+        program = ('booted_by_test=' + str(booted) + '\ndata_dir=""\nudid=synthetic\n'
+                   'xcrun() { printf "SIMULATOR_CONTROL:%s\\n" "$*"; }\n' + cleanup +
+                   '\n(exit ' + str(status) + ')\ncleanup\n')
+        return subprocess.run([self.bash(), '-c', program], capture_output=True, text=True, timeout=5)
+
+    def test_failed_smoke_cleanup_never_controls_simulator(self):
+        for status in (1, 17, 124):
+            with self.subTest(status=status):
+                proc = self.run_smoke_cleanup(status, 1)
+                self.assertEqual(proc.returncode, status)
+                self.assertNotIn('SIMULATOR_CONTROL:', proc.stdout)
+                self.assertIn('FE35_FAILED_RUN_NO_FURTHER_SIMULATOR_CONTROL=1', proc.stderr)
+
+    def test_successful_smoke_cleanup_retains_owned_shutdown(self):
+        proc = self.run_smoke_cleanup(0, 1)
+        self.assertEqual(proc.returncode, 0)
+        self.assertIn('SIMULATOR_CONTROL:simctl shutdown synthetic', proc.stdout)
+
+    def test_smoke_cleanup_never_shuts_down_unowned_simulator(self):
+        proc = self.run_smoke_cleanup(0, 0)
+        self.assertEqual(proc.returncode, 0)
+        self.assertNotIn('SIMULATOR_CONTROL:', proc.stdout)
 
 
 if __name__ == '__main__': unittest.main()

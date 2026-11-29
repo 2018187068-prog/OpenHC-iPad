@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import select
 import shutil
 import socket
 import struct
@@ -508,6 +509,119 @@ def drive_peer(conn, case, set_step, auth_flow=None, observe_packet=None, observ
     expect_cleanup(conn, expected_auth_channel=17, expected_auth_handle=0x10002)
 
 
+class OriginalCasePeer:
+    """One-shot fixture socket ownership, not a Simulator/process controller.
+
+    Closing a listening socket from another thread does not portably cancel
+    accept. Select an explicit socketpair wakeup instead; only the peer thread
+    closes its listener. Cancellation never invents app exit or native cleanup.
+    """
+    def __init__(self, run_peer, phase):
+        self.phase, self.run_peer = phase, run_peer
+        self.lock = threading.RLock()
+        self.stopping = False
+        self.connected = False
+        self.cancel_sent = False
+        self.started = self.failed = False
+        self.resources, self.closed = {}, set()
+        self.close_ok = True
+        try:
+            server = self.resources['listener'] = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            server.bind(('127.0.0.1', 0))
+            server.listen(1)
+            server.setblocking(False)
+            self.endpoint = 'tcp:' + str(server.getsockname()[1])
+            reader, writer = socket.socketpair()
+            self.resources.update(cancel_reader=reader, cancel_writer=writer)
+            writer.setblocking(False)
+            self.worker = threading.Thread(target=self.serve, daemon=True)
+        except BaseException:
+            for name in self.resources:
+                self.close(name)
+            raise
+
+    def close(self, name):
+        with self.lock:
+            if name in self.closed:
+                return
+            try:
+                self.resources[name].close()
+                self.closed.add(name)
+            except OSError:
+                self.close_ok = False
+
+    def serve(self):
+        try:
+            self.phase('peer-accept-wait')
+            # Same original 45s accept bound; cancellation adds no retry and
+            # does not change the connected peer's existing protocol deadlines.
+            server = self.resources['listener']
+            ready, _, _ = select.select([server, self.resources['cancel_reader']], [], [], 45)
+            with self.lock:
+                if self.stopping or self.resources['cancel_reader'] in ready:
+                    self.phase('peer-accept-cancelled')
+                    return
+                if server not in ready:
+                    raise socket.timeout('fixture_accept_timeout')
+                conn, _ = server.accept()
+                self.resources['connection'] = conn
+                self.connected = True
+            self.phase('peer-connected')
+            conn.settimeout(6)
+            self.run_peer(conn)
+        except Exception:
+            self.failed = True
+            self.phase('peer-failed')
+        finally:
+            self.close('listener')
+            if 'connection' in self.resources:
+                self.close('connection')
+            self.close('cancel_reader')
+            self.phase('peer-finished')
+
+    def start(self):
+        self.worker.start()
+        self.started = True
+
+    def stop(self, deadline):
+        self.phase('peer-stop-requested')
+        with self.lock:
+            self.stopping = True
+            if self.worker.is_alive():
+                try:
+                    self.resources['cancel_writer'].sendall(b'\x00')
+                    self.cancel_sent = True
+                except OSError:
+                    # A failed wakeup is not success. Writer EOF is another
+                    # readiness event, but actual thread exit is still required.
+                    pass
+                conn = self.resources.get('connection')
+                if conn is not None:
+                    try:
+                        conn.shutdown(socket.SHUT_RDWR)
+                    except OSError:
+                        pass
+                    self.close('connection')
+            self.close('cancel_writer')
+        if self.started:
+            self.worker.join(max(0, deadline - time.monotonic()))
+        else:
+            for name in self.resources:
+                self.close(name)
+        self.phase('peer-join-returned')
+        return self.close_ok and len(self.closed) == len(self.resources)
+
+    def facts(self):
+        with self.lock:
+            return dict(connected=self.connected, cancel_sent=self.cancel_sent, failed=self.failed,
+                        close_ok=self.close_ok,
+                        listener_closed='listener' in self.closed,
+                        cancel_reader_closed='cancel_reader' in self.closed,
+                        cancel_writer_closed='cancel_writer' in self.closed,
+                        connection_closed='connection' not in self.resources or 'connection' in self.closed)
+
+
 def run_case(args, case):
     global ASSERTIONS
     started_assertions = ASSERTIONS
@@ -538,65 +652,79 @@ def run_case(args, case):
     result_file.unlink(missing_ok=True)
     cli_log.unlink(missing_ok=True)
     errors = []
-    server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    server.bind(("127.0.0.1", 0))
-    endpoint = "tcp:" + str(server.getsockname()[1])
-    server.listen(1)
-    # Allow bounded Simulator launch latency before refusing an unconnected client.
-    server.settimeout(45)
-
-    sockets = [server]
-    socket_lock = threading.Lock()
-    closing = [False]
     phases = []
+    phases_truncated = [False]
+    phase_lock = threading.Lock()
+    phase_labels = frozenset(('peer-accept-wait', 'peer-accept-cancelled', 'peer-connected',
+        'peer-stop-requested', 'peer-join-returned', 'peer-failed', 'peer-finished',
+        'launch-start', 'launch-timeout', 'launch-returned', 'result-observed',
+        'process-exit-observed', 'host-sockets-closed', 'process-observed-unproven',
+        'process-observed-present', 'process-observed-exited', 'process-observed-observation-failed',
+        'initial_state', 'register_control_channel', 'register_fe35_sdp', 'incoming_and_open',
+        'bridge_start', 'fragmented_phone_first_and_encrypted_request', 'encrypted_handshake_response',
+        'register_auth_listener_channel', 'register_auth_sdp', 'auth_listener_ready',
+        'encrypted_command4_response', 'disconnect_and_cleanup'))
     origin = time.monotonic()
     def phase(label):
-        phases.append(dict(phase=label, elapsed_ms=int((time.monotonic() - origin) * 1000)))
+        # Only fixed labels supplied by this fixture. No exception, argv,
+        # endpoint, payload, key or device text enters the phase certificate.
+        with phase_lock:
+            if label not in phase_labels:
+                raise ValueError('fixture_phase_label')
+            if len(phases) >= 128:
+                phases_truncated[0] = True
+                return  # Diagnostic saturation must not skip resource teardown.
+            phases.append(dict(phase=label, elapsed_ms=int((time.monotonic() - origin) * 1000)))
 
-    def serve():
+    def run_peer(conn):
         peer_step = ["accept"]
         try:
-            with server.accept()[0] as conn:
-                with socket_lock:
-                    if closing[0]:
-                        return
-                    sockets.append(conn)
-                conn.settimeout(6)
-                def step(value):
-                    peer_step[0] = value
-                    phase(value)
-                drive_peer(conn, case, step, prepared_request=prepared_request, timing=timing)
+            def step(value):
+                peer_step[0] = value
+                phase(value)
+            drive_peer(conn, case, step, prepared_request=prepared_request, timing=timing)
         except Exception as exc:
+            peer.failed = True
             errors.append((peer_step[0], repr(exc)))
             phase('peer-failed')
-        finally:
-            phase('peer-finished')
 
-    worker = threading.Thread(target=serve, daemon=True)
-    worker.start()
+    peer = OriginalCasePeer(run_peer, phase)
+    worker = peer.worker
+    endpoint = peer.endpoint
     guard_rel = "Documents/" + guard.name
     evidence = dict(case=case, outcome='failed', stale_files_removed=stale,
                     launch=dict(pid=None), failure='unclassified', process_state='unproven')
     join_deadline = None
+    launch_attempted = False
+    last_process_state = None
     def observe_process():
+        nonlocal last_process_state
         try:
             pid = evidence['launch'].get('pid')
             state = fixture_process_state(pid) if pid is not None else 'unproven'
         except Exception:
             state = 'observation-failed'
+        if state not in ('unproven', 'present', 'exited', 'observation-failed'):
+            state = 'observation-failed'
+        if state != last_process_state:
+            phase('process-observed-' + state)
+            last_process_state = state
         evidence['process_state'] = state
         return state
 
     def persist(name='launch-evidence.json'):
         preserve_case_evidence(documents, guard, 'fe35-' + case)
         destination = ROOT / 'artifacts/scan-owner/simulator-cases' / ('fe35-' + case)
-        snapshot = dict(evidence, phases=list(phases), result_present=result_file.exists(),
+        with phase_lock:
+            recorded_phases = list(phases)
+        snapshot = dict(evidence, phases=recorded_phases, phases_truncated=phases_truncated[0], peer=peer.facts(), result_present=result_file.exists(),
                         status_present=cli_log.exists(), thread_stopped=not worker.is_alive())
         (destination / name).write_text(json.dumps(snapshot, sort_keys=True) + '\n', encoding='ascii')
     try:
+        peer.start()
         phase('launch-start')
         try:
+            launch_attempted = True
             launch = subprocess.run([
                 "xcrun", "simctl", "launch", args.udid, args.bundle_id,
                 endpoint, guard_rel,
@@ -638,7 +766,7 @@ def run_case(args, case):
         worker.join(max(0, join_deadline - time.monotonic()))
         check(not worker.is_alive(), "synthetic peer completed")
         cli_status = cli_log.read_text(encoding="ascii", errors="replace") if cli_log.exists() else "missing"
-        check(not errors, "synthetic peer assertions: " + repr(errors) + "; CLI status log: " + cli_status)
+        check(not errors and not peer.failed, "synthetic peer assertions: " + repr(errors) + "; CLI status log: " + cli_status)
         check(actual_status == str(expected_status),
               "CLI result status expected=" + str(expected_status) + " actual=" + actual_status +
               "; CLI status log: " + cli_status)
@@ -658,21 +786,9 @@ def run_case(args, case):
             observe_process()
             persist('launch-evidence-before-close.json')
         finally:
-            sockets_closed = True
-            with socket_lock:
-                closing[0] = True
-                for sock in sockets:
-                    try:
-                        sock.shutdown(socket.SHUT_RDWR)
-                    except OSError:
-                        pass
-                    try:
-                        sock.close()
-                    except OSError:
-                        sockets_closed = False
             if join_deadline is None:
                 join_deadline = time.monotonic() + 8
-            worker.join(max(0, join_deadline - time.monotonic()))
+            sockets_closed = peer.stop(join_deadline)
             phase('host-sockets-closed')
             process_exited = observe_process() == 'exited'
             evidence['isolation'] = dict(process_exited=process_exited,
@@ -685,12 +801,13 @@ def run_case(args, case):
             status = cli_log.read_text(encoding='ascii', errors='replace') if cli_log.exists() else ''
             native = IncomingBoundary().finish(status, not worker.is_alive())
             (destination / 'handshake-timing.json').write_text(json.dumps(dict(
-                version=1, preparation_ok=True, listener_created=True, launch_attempted=True,
+                version=1, preparation_ok=True, listener_created=True, launch_attempted=launch_attempted,
                 events=list(timing.events), thread_stopped=not worker.is_alive(), native=dict(
                     native_records=native['native_records'], native_ms=native['native_ms'],
                     cleanup_records=native['cleanup_records'], cleanup_facts=native['cleanup_facts'])),
                 sort_keys=True) + '\n', encoding='ascii')
     check(evidence['isolation']['safe'], 'original FE35 case isolation proven')
+    check(not phases_truncated[0], 'original FE35 phase evidence complete')
     evidence.update(outcome='passed', failure='none')
     persist()  # Final certificate is durable before guard deletion or success.
     shutil.rmtree(guard)

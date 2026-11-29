@@ -31,6 +31,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.13'
+          cache-read-only: ${{ github.ref != 'refs/heads/stage0-auth-validation' }}
       - name: Run affected Linux socket programs and JVM (no ignored failure)
         shell: bash
         run: |

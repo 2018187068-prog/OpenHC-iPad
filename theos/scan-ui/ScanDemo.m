@@ -237,7 +237,7 @@ void OHCCheckScanBackground(OHCScanDemoController *controller);
 #ifdef OPENHC_SCAN_UI_TEST
     // A run-loop selector lets the bounded socket tests service main-queue
     // publications. A main-queue block cannot recursively drain that queue.
-    [self performSelector:@selector(runScanUITests) withObject:nil afterDelay:1.0];
+    [self performSelector:@selector(runScanUITests) withObject:nil afterDelay:0.0];
 #endif
     return YES;
 }

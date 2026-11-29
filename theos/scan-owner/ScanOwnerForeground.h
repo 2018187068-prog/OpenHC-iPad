@@ -9,6 +9,10 @@ NS_ASSUME_NONNULL_BEGIN
  * environment, URL, preference or test flag may turn this into admission. */
 + (nullable instancetype)productionClient;
 + (NSString *)productionBlockReason;
+/* Authoritative lookup seam on App launch/restart. No verified idle/recovery
+ * publisher is deployed; therefore this query reports unavailable. A local
+ * missing client/fence or app restart must not be interpreted as owner IDLE. */
++ (void)queryProductionOwnerState:(void (^)(BOOL authoritativeStateUnavailable))result;
 - (instancetype)init NS_UNAVAILABLE;
 - (instancetype)initWithConnectedDescriptor:(int)fd NS_DESIGNATED_INITIALIZER;
 @property(nonatomic, copy, nullable) void (^publication)(NSString *kind, uint64_t generation,

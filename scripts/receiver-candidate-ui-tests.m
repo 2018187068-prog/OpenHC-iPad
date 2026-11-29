@@ -1,13 +1,18 @@
 #import "../theos/scan-ui/ReceiverController.h"
 #import "../theos/scan-owner/ScanOwnerForeground.h"
+#import "../theos/scan-owner/OHCForegroundVideoPipe.h"
 #import <QuartzCore/QuartzCore.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/socket.h>
 #include <unistd.h>
 #include <time.h>
+#include <errno.h>
+#include <string.h>
 #include "../theos/scan-owner/ScanReceiverViewState.h"
 static unsigned checks;
+extern NSData *OHCAppleVideoTestAnnexB(void);
+extern NSData *OHCAppleVideoTestPacket(NSData *,uint16_t);
 #define R(c) do{++checks;if(!(c)){fprintf(stderr,"RECEIVER_CANDIDATE_UI_FAILED line=%u check=%u\n",(unsigned)__LINE__,checks);exit(2);}}while(0)
 static int64_t socketNow(void) {
     struct timespec t={0};R(clock_gettime(CLOCK_MONOTONIC,&t)==0);
@@ -20,6 +25,19 @@ static void awaitSocket(BOOL (^done)(void)) {
         [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.002]];
     R(done());
 }
+static void bindPipe(OHCForegroundVideoPipe *pipe, ohc_video_binding binding) {
+    NSData *commitment=[NSData dataWithBytes:binding.profile length:32];
+    R([pipe bindOwnerGeneration:binding.generation deadline:binding.deadline profileCommitment:commitment]);
+}
+static void socketSend(int fd,NSData *data) {
+    __block NSUInteger sent=0;
+    awaitSocket(^BOOL{
+        if(sent==data.length)return YES;
+        ssize_t n=send(fd,(const uint8_t *)data.bytes+sent,data.length-sent,MSG_DONTWAIT);
+        if(n<0){R(errno==EAGAIN || errno==EWOULDBLOCK || errno==EINTR);return NO;}
+        R(n>0);sent+=(NSUInteger)n;return sent==data.length;
+    });
+}
 static void socketFrame(int fd,NSString *kind,uint64_t generation,int64_t deadline) {
     NSMutableDictionary *event=[@{@"kind":kind,@"generation":@(generation),@"deadlineMillis":@(deadline)} mutableCopy];
     if([kind isEqualToString:@"PAIRING_READY"]){event[@"qr"]=@"TEST_ONLY_QR";event[@"pin"]=@"123456";}
@@ -27,9 +45,9 @@ static void socketFrame(int fd,NSString *kind,uint64_t generation,int64_t deadli
     R(body && body.length<=4096);
     uint32_t n=(uint32_t)body.length;
     uint8_t prefix[4]={(uint8_t)(n>>24),(uint8_t)(n>>16),(uint8_t)(n>>8),(uint8_t)n};
-    R(send(fd,prefix,2,MSG_DONTWAIT)==2);
+    socketSend(fd,[NSData dataWithBytes:prefix length:2]);
     NSMutableData *rest=[NSMutableData dataWithBytes:prefix+2 length:2];[rest appendData:body];
-    R(send(fd,rest.bytes,rest.length,MSG_DONTWAIT)==(ssize_t)rest.length);
+    socketSend(fd,rest);
 }
 static void foregroundSockets(void) {
     for(unsigned scenario=0;scenario<3;scenario++) {
@@ -53,6 +71,8 @@ static void foregroundSockets(void) {
         __block NSMutableData *command=[NSMutableData data];
         awaitSocket(^BOOL{
             char bytes[16];ssize_t n=recv(peer,bytes,sizeof(bytes),MSG_DONTWAIT);
+            if(n<0)R(errno==EAGAIN || errno==EWOULDBLOCK || errno==EINTR);
+            else R(n>0); /* EOF before START completion is a failure. */
             if(n>0)[command appendBytes:bytes length:(NSUInteger)n];
             return command.length>=6;
         });
@@ -69,10 +89,193 @@ static void foregroundSockets(void) {
         awaitSocket(^BOOL{return withdrawn!=0;});
         R(!visible && cleared && pairing==1 && started==1 && fence.closed);
         R(!ohc_owner_start_allowed(&fence)); /* local withdrawal is not recovery */
+        if(fd[1]>=0) {
+            __block NSMutableData *stop=[NSMutableData data];
+            awaitSocket(^BOOL{
+                char bytes[16];ssize_t n=recv(peer,bytes,sizeof(bytes),MSG_DONTWAIT);
+                if(n<0){R(errno==EAGAIN || errno==EWOULDBLOCK || errno==EINTR);return NO;}
+                if(!n)return YES;
+                [stop appendBytes:bytes length:(NSUInteger)n];R(stop.length<=5);return NO;
+            });
+            R([stop isEqualToData:[@"STOP\n" dataUsingEncoding:NSASCIIStringEncoding]]);
+        }
         client.publication=nil;
         if(fd[1]>=0)close(fd[1]);
     }
     puts("RECEIVER_FOREGROUND_SOCKET_CASES_OK=3");
+}
+static OHCBKotlinByteArray *pipeBytes(NSData *data) {
+    OHCBKotlinByteArray *bytes=[OHCBKotlinByteArray arrayWithSize:(int32_t)data.length];
+    const uint8_t *p=data.bytes;for(int32_t i=0;i<bytes.size;i++)[bytes setIndex:i value:(int8_t)p[i]];
+    return bytes;
+}
+
+@interface OHCForegroundCountingSink : OHCAppleVideoSink {
+    NSUInteger _acceptedUnits,_acceptedBytes;
+    int64_t _acceptedPts;
+    BOOL _acceptedGap;
+}
+@property(nonatomic,readonly) NSUInteger acceptedUnits;
+@property(nonatomic,readonly) NSUInteger acceptedBytes;
+@property(nonatomic,readonly) int64_t acceptedPts;
+@property(nonatomic,readonly) BOOL acceptedGap;
+@end
+@implementation OHCForegroundCountingSink
+- (BOOL)acceptAnnexB:(NSData *)data pts90k:(int64_t)pts discontinuity:(BOOL)gap {
+    @synchronized(self) {_acceptedUnits++;_acceptedBytes=data.length;_acceptedPts=pts;_acceptedGap=gap;}
+    return data.length>0;
+}
+- (NSUInteger)acceptedUnits {@synchronized(self) {return _acceptedUnits;}}
+- (NSUInteger)acceptedBytes {@synchronized(self) {return _acceptedBytes;}}
+- (int64_t)acceptedPts {@synchronized(self) {return _acceptedPts;}}
+- (BOOL)acceptedGap {@synchronized(self) {return _acceptedGap;}}
+@end
+
+static void foregroundMediaPartialIo(CALayer *parent) {
+    /* One framed AU much larger than the deliberately small socket buffer
+     * forces real positive short writes; the reader drains via its READ source.
+     * This checks transport framing only; the separate tiny AU cases exercise VT. */
+    NSMutableData *annex=[NSMutableData dataWithBytes:(uint8_t[]){0,0,0,1,0x65} length:5];
+    [annex increaseLengthBy:256*1024-5];memset((uint8_t *)annex.mutableBytes+5,0x55,annex.length-5);
+    NSData *wire=OHCAppleVideoTestPacket(annex,120);int fd[2];R(!socketpair(AF_UNIX,SOCK_STREAM,0,fd));
+    int small=4096;R(!setsockopt(fd[0],SOL_SOCKET,SO_SNDBUF,&small,sizeof(small)));
+    R(!setsockopt(fd[1],SOL_SOCKET,SO_RCVBUF,&small,sizeof(small)));
+    ohc_video_binding binding={.generation=980,.deadline=socketNow()+10000};
+    binding.instance[0]=1;binding.peer[0]=2;binding.profile[0]=3;
+    __block BOOL writerRevoked=NO,readerRevoked=NO,readerTerminal=NO;
+    OHCVideoPumpAuthorization authorize=^BOOL(uint64_t g,int64_t d){return
+        g==binding.generation && d==binding.deadline && socketNow()<binding.deadline;};
+    OHCVideoPumpRevocation writerRevoke=^(uint64_t g){dispatch_async(dispatch_get_main_queue(),^{R(g==binding.generation);writerRevoked=YES;});};
+    OHCVideoPumpRevocation readerRevoke=^(uint64_t g){dispatch_async(dispatch_get_main_queue(),^{R(g==binding.generation);readerRevoked=YES;});};
+    OHCForegroundVideoPipe *writer=[[OHCForegroundVideoPipe alloc] initWithDescriptor:fd[0] binding:binding
+        writer:YES sink:nil authorize:authorize revoke:writerRevoke ownerQueue:dispatch_get_main_queue()
+        result:^(uint64_t g,uint64_t tx,uint64_t decoded,uint64_t enqueued,BOOL terminal){
+            R(g==binding.generation && !decoded && !enqueued);(void)tx;(void)terminal;}];R(writer!=nil);
+    bindPipe(writer,binding);
+    OHCBKotlinByteArray *key=[OHCBKotlinByteArray arrayWithSize:16];for(int i=0;i<16;i++)[key setIndex:i value:(int8_t)i];
+    OHCBHiSightVideoStream *stream=[[OHCBHiSightVideoStream alloc] initWithSessionKey:key consumer:writer];
+    for(int i=0;i<16;i++)[key setIndex:i value:0];
+    for(NSUInteger at=0;at<wire.length;at+=32768) {
+        NSUInteger n=MIN((NSUInteger)32768,wire.length-at);
+        R([stream feedData:pipeBytes([wire subdataWithRange:NSMakeRange(at,n)])]);
+    }
+    /* No reader exists yet: readiness pump must make partial progress, hit a
+     * real EAGAIN, retain the one AU, then resume only when a reader is attached. */
+    awaitSocket(^BOOL{return writer.wouldBlockOperations>0 && writer.partialOperations>0;});
+    AVSampleBufferDisplayLayer *layer=[AVSampleBufferDisplayLayer new];layer.frame=CGRectMake(0,0,32,32);[parent addSublayer:layer];
+    OHCForegroundCountingSink *sink=[[OHCForegroundCountingSink alloc] initWithLayer:layer maximumWidth:32 maximumHeight:32];R(sink!=nil);
+    OHCForegroundVideoPipe *reader=[[OHCForegroundVideoPipe alloc] initWithDescriptor:fd[1] binding:binding
+        writer:NO sink:sink authorize:authorize revoke:readerRevoke ownerQueue:dispatch_get_main_queue()
+        result:^(uint64_t g,uint64_t tx,uint64_t decoded,uint64_t enqueued,BOOL terminal){
+            R(g==binding.generation && tx<=1 && !decoded && !enqueued);readerTerminal=terminal;}];R(reader!=nil);
+    bindPipe(reader,binding);
+    awaitSocket(^BOOL{return writer.transferredUnits==1 && reader.transferredUnits==1 && sink.acceptedUnits==1;});
+    R(sink.acceptedBytes==annex.length && sink.acceptedPts==90000 && !sink.acceptedGap);
+    R(writer.partialOperations>0 && writer.wouldBlockOperations>0 && reader.shortReadOperations>0);
+    R(writer.bufferedBytes==0 && reader.bufferedBytes==0 && !readerTerminal);
+    [writer close];awaitSocket(^BOOL{return readerTerminal && writerRevoked && readerRevoked;});
+    R(sink.closed && writer.bufferedBytes==0 && reader.bufferedBytes==0);
+    [stream close];[reader close];[layer removeFromSuperlayer];
+    puts("RECEIVER_FOREGROUND_PARTIAL_IO_OK=1;SHORT_WRITE=1;EAGAIN_RESUMED=1;SHORT_READ=1;FRAMING=1;NO_BUFFER_RETAINED=1;DECODE_NOT_CLAIMED=1");
+}
+
+static void foregroundMediaDeadlineRevocation(CALayer *parent) {
+    int fd[2];R(!socketpair(AF_UNIX,SOCK_STREAM,0,fd));
+    ohc_video_binding binding={.generation=981,.deadline=socketNow()+150};
+    binding.instance[0]=1;binding.peer[0]=2;binding.profile[0]=3;
+    __block BOOL revoked=NO,terminal=NO;
+    AVSampleBufferDisplayLayer *layer=[AVSampleBufferDisplayLayer new];layer.frame=CGRectMake(0,0,32,32);[parent addSublayer:layer];
+    OHCAppleVideoSink *sink=[[OHCAppleVideoSink alloc] initWithLayer:layer maximumWidth:32 maximumHeight:32];R(sink!=nil);
+    OHCForegroundVideoPipe *reader=[[OHCForegroundVideoPipe alloc] initWithDescriptor:fd[1] binding:binding
+        writer:NO sink:sink authorize:^BOOL(uint64_t g,int64_t d){return
+            g==binding.generation && d==binding.deadline && socketNow()<binding.deadline;}
+        revoke:^(uint64_t g){dispatch_async(dispatch_get_main_queue(),^{R(g==binding.generation);revoked=YES;});}
+        ownerQueue:dispatch_get_main_queue() result:^(uint64_t g,uint64_t tx,uint64_t decoded,uint64_t enqueued,BOOL done){
+            R(g==binding.generation && !tx && !decoded && !enqueued);terminal=done;}];R(reader!=nil);
+    bindPipe(reader,binding);
+    awaitSocket(^BOOL{return socketNow()>=binding.deadline;});
+    uint8_t trigger=0x55;R(send(fd[0],&trigger,1,MSG_DONTWAIT)==1);
+    awaitSocket(^BOOL{return terminal && revoked;});
+    R(reader.transferredUnits==0 && reader.bufferedBytes==0 && sink.closed && !sink.decodedFrames && !sink.enqueuedFrames);
+    close(fd[0]);[reader close];[layer removeFromSuperlayer];
+    puts("RECEIVER_FOREGROUND_DEADLINE_REVOKE_OK=1;SAME_GENERATION=1;NO_READ_AFTER_EXPIRY=1;NO_BUFFER_RETAINED=1");
+}
+static void foregroundMedia(CALayer *parent) {
+    NSData *annex=OHCAppleVideoTestAnnexB();
+    for(unsigned scenario=0;scenario<2;scenario++) {
+        int fd[2];R(!socketpair(AF_UNIX,SOCK_STREAM,0,fd));
+        ohc_video_binding binding={.generation=900+scenario,.deadline=socketNow()+10000};
+        binding.instance[0]=1;binding.peer[0]=2;binding.profile[0]=3;
+        __block BOOL writerAllowed=YES,readerAllowed=YES,writerRevoked=NO,readerRevoked=NO,readerTerminal=NO;
+        __block uint64_t writerResult=0,readerResultDecoded=0,readerResultEnqueued=0;
+        OHCVideoPumpAuthorization writerAuth=^BOOL(uint64_t g,int64_t d){__block BOOL ok=NO;
+            dispatch_sync(dispatch_get_main_queue(),^{ok=writerAllowed && g==binding.generation && d==binding.deadline && socketNow()<d;});return ok;};
+        OHCVideoPumpAuthorization readerAuth=^BOOL(uint64_t g,int64_t d){__block BOOL ok=NO;
+            dispatch_sync(dispatch_get_main_queue(),^{ok=readerAllowed && g==binding.generation && d==binding.deadline && socketNow()<d;});return ok;};
+        OHCVideoPumpRevocation writerRevoke=^(uint64_t g){dispatch_async(dispatch_get_main_queue(),^{R(g==binding.generation);writerAllowed=NO;writerRevoked=YES;});};
+        OHCVideoPumpRevocation readerRevoke=^(uint64_t g){dispatch_async(dispatch_get_main_queue(),^{R(g==binding.generation);readerAllowed=NO;readerRevoked=YES;});};
+        OHCVideoPumpResult writerUpdate=^(uint64_t g,uint64_t transferred,uint64_t decoded,uint64_t enqueued,BOOL terminal){
+            R(g==binding.generation && !decoded && !enqueued);writerResult=transferred;(void)terminal;};
+        OHCVideoPumpResult readerUpdate=^(uint64_t g,uint64_t transferred,uint64_t decoded,uint64_t enqueued,BOOL terminal){
+            R(g==binding.generation && transferred<=1);readerResultDecoded=decoded;readerResultEnqueued=enqueued;readerTerminal=terminal;};
+        OHCForegroundVideoPipe *writer=[[OHCForegroundVideoPipe alloc] initWithDescriptor:fd[0] binding:binding
+            writer:YES sink:nil authorize:writerAuth revoke:writerRevoke ownerQueue:dispatch_get_main_queue() result:writerUpdate];R(writer!=nil);
+        bindPipe(writer,binding);
+        AVSampleBufferDisplayLayer *layer=[AVSampleBufferDisplayLayer new];layer.frame=CGRectMake(0,0,32,32);[parent addSublayer:layer];
+        OHCAppleVideoSink *sink=[[OHCAppleVideoSink alloc] initWithLayer:layer maximumWidth:32 maximumHeight:32];R(sink!=nil);
+        if(scenario)binding.peer[31]^=1; /* wrong original-peer commitment */
+        OHCForegroundVideoPipe *reader=[[OHCForegroundVideoPipe alloc] initWithDescriptor:fd[1] binding:binding
+            writer:NO sink:sink authorize:readerAuth revoke:readerRevoke ownerQueue:dispatch_get_main_queue() result:readerUpdate];R(reader!=nil);
+        bindPipe(reader,binding);
+        OHCBKotlinByteArray *key=[OHCBKotlinByteArray arrayWithSize:16];for(int i=0;i<16;i++)[key setIndex:i value:(int8_t)i];
+        OHCBHiSightVideoStream *stream=[[OHCBHiSightVideoStream alloc] initWithSessionKey:key consumer:writer];
+        for(int i=0;i<16;i++)[key setIndex:i value:0];
+        NSData *wire=OHCAppleVideoTestPacket(annex,100);
+        const uint8_t *p=wire.bytes;
+        /* Encrypted fixture enters existing depacketizer; only compressed AUs
+         * cross the actual private socket. No key or raw image crosses it. */
+        for(NSUInteger at=0;at<wire.length;at++)R([stream feedData:pipeBytes([NSData dataWithBytes:p+at length:1])]);
+        awaitSocket(^BOOL{return scenario?readerTerminal:sink.enqueuedFrames==1 && writerResult==1;});
+        if(!scenario) {
+            R(!readerTerminal && reader.transferredUnits==1 && writer.transferredUnits==1);
+            R(sink.decodedFrames==1 && sink.enqueuedFrames==1); /* NOT visible-frame evidence */
+            [writer close];
+            awaitSocket(^BOOL{return readerTerminal && writerRevoked && readerRevoked;});R(sink.closed);
+        } else R(readerTerminal && readerRevoked && sink.closed && sink.decodedFrames==0 && reader.transferredUnits==0);
+        R(readerResultDecoded==sink.decodedFrames && readerResultEnqueued==sink.enqueuedFrames);
+        [stream close];[writer close];[reader close];[layer removeFromSuperlayer];
+    }
+    puts("RECEIVER_FOREGROUND_PRIVATE_AU_CASES_OK=2;EXPECTED_DECODE_ENQUEUE=1;VISIBLE_FRAME_NOT_PROVEN");
+}
+static void foregroundOneSlotBackpressure(void) {
+    int fd[2];R(!socketpair(AF_UNIX,SOCK_STREAM,0,fd));int flags=fcntl(fd[0],F_GETFL);R(flags>=0 && !fcntl(fd[0],F_SETFL,flags|O_NONBLOCK));
+    int small=1024;R(!setsockopt(fd[0],SOL_SOCKET,SO_SNDBUF,&small,sizeof(small)));
+    static uint8_t filler[65536];memset(filler,0x5a,sizeof(filler));size_t filled=0;BOOL blocked=NO;
+    while(filled<4*1024*1024) {ssize_t n=send(fd[0],filler,sizeof(filler),0);
+        if(n<0){R(errno==EAGAIN || errno==EWOULDBLOCK);blocked=YES;break;}R(n>0);filled+=(size_t)n;}
+    R(blocked && filled>0);
+    ohc_video_binding binding={.generation=955,.deadline=socketNow()+10000};
+    binding.instance[0]=1;binding.peer[0]=2;binding.profile[0]=3;
+    __block BOOL revoked=NO,terminal=NO;
+    OHCForegroundVideoPipe *writer=[[OHCForegroundVideoPipe alloc] initWithDescriptor:fd[0] binding:binding
+        writer:YES sink:nil authorize:^BOOL(uint64_t g,int64_t d){return g==binding.generation && d==binding.deadline && socketNow()<d;}
+        revoke:^(uint64_t g){dispatch_async(dispatch_get_main_queue(),^{R(g==binding.generation);revoked=YES;});}
+        ownerQueue:dispatch_get_main_queue() result:^(uint64_t g,uint64_t tx,uint64_t decoded,uint64_t enqueued,BOOL done){
+            R(g==binding.generation && !tx && !decoded && !enqueued);terminal=done;}];
+    R(writer!=nil);
+    bindPipe(writer,binding);
+    NSData *annex=OHCAppleVideoTestAnnexB();OHCBKotlinByteArray *key=[OHCBKotlinByteArray arrayWithSize:16];
+    OHCBHiSightVideoStream *stream=[[OHCBHiSightVideoStream alloc] initWithSessionKey:key consumer:writer];
+    NSData *one=OHCAppleVideoTestPacket(annex,110),*two=OHCAppleVideoTestPacket(annex,111);
+    R([stream feedData:pipeBytes(one)]);R(![stream feedData:pipeBytes(two)]);
+    awaitSocket(^BOOL{return terminal && revoked && writer.bufferedBytes==0;});[stream close];R(writer.bufferedBytes==0);
+    R(!fcntl(fd[1],F_SETFL,fcntl(fd[1],F_GETFL)|O_NONBLOCK));size_t drained=0;BOOL eof=NO;
+    awaitSocket(^BOOL{uint8_t bytes[65536];ssize_t n=recv(fd[1],bytes,sizeof(bytes),0);
+        if(n==0){eof=YES;return YES;}
+        if(n<0){R(errno==EAGAIN || errno==EWOULDBLOCK || errno==EINTR);return NO;}
+        R(n>0 && drained+(size_t)n<=filled);for(ssize_t i=0;i<n;i++)R(bytes[i]==0x5a);drained+=(size_t)n;return NO;});
+    R(eof && drained==filled);close(fd[1]);[writer close];
+    puts("RECEIVER_FOREGROUND_PUMP_BACKPRESSURE_OK=1;ONE_SLOT_REJECTED=1;EOF=1;NO_BUFFER_RETAINED=1");
 }
 void OHCCheckReceiverCandidateUI(void) {
     R(NSThread.isMainThread);
@@ -81,12 +284,16 @@ void OHCCheckReceiverCandidateUI(void) {
     R(c.qrView.hidden && !c.qrView.image && !c.pinLabel.text);
     [c startReceiver];
     R([c.statusLabel.text containsString:@"TRUSTED_LAUNCH_FD_CALLER_RECOVERY_UNVERIFIED"]);
-    R(c.startButton.enabled && !c.stopButton.enabled);
+    R(!c.startButton.enabled && !c.stopButton.enabled);
     R(c.qrView.hidden && !c.qrView.image && !c.pinLabel.text);
-    [c stopReceiver];[c stopReceiver];R(!c.stopButton.enabled && c.qrView.hidden && c.startButton.enabled);
+    [c stopReceiver];[c stopReceiver];R(!c.stopButton.enabled && c.qrView.hidden && !c.startButton.enabled);
     [c invalidateForBackground];[c startReceiver];R(!c.startButton.enabled && c.qrView.hidden);
-    [c resumeForeground];[c startReceiver];R(c.startButton.enabled && !c.stopButton.enabled && c.qrView.hidden);
+    [c resumeForeground];[c startReceiver];R(!c.startButton.enabled && !c.stopButton.enabled && c.qrView.hidden);
     printf("RECEIVER_CANDIDATE_UI_DENY_ASSERTIONS_OK=%u\n",checks);
     foregroundSockets();
+    foregroundMedia(c.view.layer);
+    foregroundMediaPartialIo(c.view.layer);
+    foregroundMediaDeadlineRevocation(c.view.layer);
+    foregroundOneSlotBackpressure();
     printf("RECEIVER_FOREGROUND_SOCKET_ASSERTIONS_OK=%u\n",checks);
 }

@@ -22,6 +22,10 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, readonly) int lastHeight;
 @property(nonatomic, readonly) int64_t lastPts90k;
 - (BOOL)acceptUnit:(OHCBAccessUnit *)unit;
+/* Internal candidate private-AU receiver. Borrowed authenticated Annex-B only;
+ * caller must establish original launch/peer/profile/lease before each call.
+ * Uses the same decoder/size limits; true may mean dropped, never visible. */
+- (BOOL)acceptAnnexB:(NSData *)data pts90k:(int64_t)pts discontinuity:(BOOL)gap;
 - (void)close;
 @end
 NS_ASSUME_NONNULL_END

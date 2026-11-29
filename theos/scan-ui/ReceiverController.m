@@ -24,11 +24,15 @@
 - (void)viewDidLoad {
     [super viewDidLoad];_foreground=YES;
     ohc_owner_fence_init(&_ownerFence);
+    /* Restart is not evidence that the previous root owner/guard is absent.
+     * Keep closed while the authoritative lookup transport is unavailable. */
+    ohc_owner_fence_close(&_ownerFence);
     self.view.backgroundColor=UIColor.systemBackgroundColor;
     UILabel *title=[UILabel new];title.text=@"OpenHC Receiver · candidate R1";
     UILabel *limits=[UILabel new];limits.numberOfLines=0;
     limits.text=@"生产接入：拒绝。目标启动 / 私有 FD / 调用者 / 独立恢复未验证。\nH.264 实验接线；DMSDP 服务为空，音频和触摸控制不可用。";
-    self.statusLabel=[UILabel new];self.statusLabel.numberOfLines=0;self.statusLabel.text=@"未开始；尚无真实 FE35 就绪";
+    self.statusLabel=[UILabel new];self.statusLabel.numberOfLines=0;
+    self.statusLabel.text=[@"Start blocked: " stringByAppendingString:OHCScanOwnerForeground.productionBlockReason];
     self.qrView=[UIImageView new];self.qrView.contentMode=UIViewContentModeCenter;
     self.qrView.layer.magnificationFilter=kCAFilterNearest;self.qrView.layer.minificationFilter=kCAFilterNearest;
     self.pinLabel=[UILabel new];self.pinLabel.font=[UIFont monospacedDigitSystemFontOfSize:28 weight:UIFontWeightMedium];
@@ -46,7 +50,11 @@
         [stack.leadingAnchor constraintGreaterThanOrEqualToAnchor:self.view.safeAreaLayoutGuide.leadingAnchor constant:20],
         [stack.trailingAnchor constraintLessThanOrEqualToAnchor:self.view.safeAreaLayoutGuide.trailingAnchor constant:-20],
         [self.qrView.widthAnchor constraintEqualToConstant:280],[self.qrView.heightAnchor constraintEqualToConstant:280]]];
-    [self clearPairing];
+    [self clearPairing];self.startButton.enabled=NO;
+    [OHCScanOwnerForeground queryProductionOwnerState:^(BOOL unavailable) {
+        /* No client/UI value can assert restoration or an idle root owner. */
+        (void)unavailable;self.startButton.enabled=NO;
+    }];
 }
 - (void)startReceiver {
     NSAssert(NSThread.isMainThread,@"receiver on main");
@@ -96,7 +104,7 @@
     ++_attempt;_accepting=NO;[self clearPairing];
     OHCScanOwnerForeground *client=_client;_client=nil;client.publication=nil;[client stop];
     if(client)ohc_owner_fence_local_end(&_ownerFence,OHC_LOCAL_STOP);
-    self.statusLabel.text=client?@"已请求停止；等待独立恢复证明，Start 仍锁定":@"当前无 owner；未执行停止";
+    self.statusLabel.text=client?@"已请求停止；等待独立恢复证明，Start 仍锁定":@"未发送停止；原 owner 状态未知，Start 仍锁定";
     self.startButton.enabled=_foreground && ohc_owner_start_allowed(&_ownerFence);self.stopButton.enabled=NO;
 }
 - (void)invalidateForBackground {
@@ -104,7 +112,7 @@
     ++_attempt;_accepting=NO;[self clearPairing];
     OHCScanOwnerForeground *client=_client;_client=nil;client.publication=nil;[client background];
     if(client)ohc_owner_fence_local_end(&_ownerFence,OHC_LOCAL_BACKGROUND);
-    self.statusLabel.text=client?@"后台：配对已撤销；等待独立恢复证明，Start 保持锁定":@"后台；无 owner 正在启动";
+    self.statusLabel.text=client?@"后台：配对已撤销；等待独立恢复证明，Start 保持锁定":@"后台；原 owner 状态未知，Start 保持锁定";
     self.startButton.enabled=NO;self.stopButton.enabled=NO;
 }
 - (void)resumeForeground {_foreground=YES;self.startButton.enabled=!_accepting && ohc_owner_start_allowed(&_ownerFence);}

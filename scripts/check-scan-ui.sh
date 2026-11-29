@@ -33,6 +33,7 @@ xcrun --sdk "$sdk" clang -arch arm64 "$minimum" \
   -framework VideoToolbox -framework CoreMedia -framework CoreVideo -framework AVFoundation \
   "$repo_root/theos/scan-ui/main.m" "$repo_root/theos/scan-ui/ScanDemo.m" \
   "$repo_root/theos/scan-ui/ReceiverController.m" "$repo_root/theos/scan-owner/ScanOwnerForeground.m" \
+  "$repo_root/theos/scan-owner/OHCForegroundVideoPipe.m" "$repo_root/theos/scan-owner/ScanVideoChannel.c" \
   "$repo_root/scripts/receiver-candidate-ui-tests.m" \
   "$repo_root/theos/scan-ui/ScanQRCode.m" \
   "$test_root/ScanQRBitmap.o" "$test_root/qrcodegen.o" \
@@ -92,6 +93,10 @@ cat "$test_root/stdout.log"
 cat "$test_root/stderr.log"
 
 grep -q '^RECEIVER_FOREGROUND_SOCKET_CASES_OK=3$' "$test_root/stdout.log"
+grep -q '^RECEIVER_FOREGROUND_PRIVATE_AU_CASES_OK=2;EXPECTED_DECODE_ENQUEUE=1;VISIBLE_FRAME_NOT_PROVEN$' "$test_root/stdout.log"
+grep -q '^RECEIVER_FOREGROUND_PARTIAL_IO_OK=1;SHORT_WRITE=1;EAGAIN_RESUMED=1;SHORT_READ=1;FRAMING=1;NO_BUFFER_RETAINED=1;DECODE_NOT_CLAIMED=1$' "$test_root/stdout.log"
+grep -q '^RECEIVER_FOREGROUND_DEADLINE_REVOKE_OK=1;SAME_GENERATION=1;NO_READ_AFTER_EXPIRY=1;NO_BUFFER_RETAINED=1$' "$test_root/stdout.log"
+grep -q '^RECEIVER_FOREGROUND_PUMP_BACKPRESSURE_OK=1;ONE_SLOT_REJECTED=1;EOF=1;NO_BUFFER_RETAINED=1$' "$test_root/stdout.log"
 grep -Eq '^RECEIVER_FOREGROUND_SOCKET_ASSERTIONS_OK=[1-9][0-9]*$' "$test_root/stdout.log"
 grep -q '^HISIGHT_APPLE_ACTUAL_DECODE_ENQUEUE_OK=1$' "$test_root/stdout.log"
 grep -q '^HISIGHT_APPLE_CONTROL_SOCKET_CASES_OK=13$' "$test_root/stdout.log"

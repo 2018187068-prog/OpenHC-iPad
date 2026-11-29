@@ -1,23 +1,27 @@
 # Receiver R1 — default-deny integration candidate
 
-Base: 6c0c3fa76b5c6a091fc28d966e37f9d6101121f1; baseline owner software gates are
-audited in run46249602614. This patch is NOT that tested build. App bundle
+Current base: c24925d83345ff191e6f69cb62993958ee86216d; owner run
+46272604594 failed at injected send_failure because simctl launch returned
+nonzero before exact PID certification. That run retained no launch return/output
+classification, so its environmental cause remains unknown; the current
+uncommitted candidate adds bounded sanitized launch evidence without relaxing
+nonzero/PID predicates. Its own UI socketpair, media-pipe, package and source-cmp
+gates have NOT RUN. The candidate has no device binary. App bundle
 com.gcbond.openhc-scan-demo/executable OpenHCScanDemo retains package layout and
 version0.1.0; App build2, revision receiver-r1-default-deny, name OpenHC Receiver.
-The delivery inventory supplies exact candidate source/diff hashes; a future
-reviewed commit/run/DEB hash must identify any field binary. No new candidate
-DEB, Apple compile or device execution is claimed locally.
+The delivery inventory has exact source/diff hashes; no new DEB, Apple compile or
+device execution is claimed locally.
 
 ## Gaps and exact seams
 
 | Boundary | Existing implementation / seam | Offline work in R1 | First target proof |
 |---|---|---|---|
-| Start → native/private FD/caller | ScanOwnerForeground START/STOP; ScanBrokerProcess unavailable; ScanOwner/Peer default-deny | Receiver calls only productionClient, which always returns nil; synthetic demo retained for tests | Reviewed rootless launch chain, private connected FD provenance, kernel caller/endpoint binding |
-| Owner/lease/guard | ScanOwnerRuntime → ScanLeaseAdapter; productionAdapter nil; independent ScanGuardProcess fixture | Reuse original executor/arm/takeover/heartbeat/typed completion/recovery | Target exclusive ownership, immutable deadline, sole heartbeat, independent recovery actor effects |
+| Start → native/private FD/caller | ScanOwnerForeground START/STOP; ScanBrokerProcess unavailable; ScanOwner/Peer default-deny | Uninstalled ScanLaunchCandidateMain + fixed unavailable backend; full audit-token/instance/generation binding contract and separate-link simulation; App restart remains fenced | Reviewed rootless launch chain, private connected FD provenance, race-free kernel caller/endpoint binding |
+| Owner/lease/guard | ScanOwnerRuntime → ScanLeaseAdapter; productionAdapter nil; independent ScanGuardProcess fixture | ScanLaunchCandidate arms before start, queries same independent actor; missing/stale/unverified restore cannot unlock; existing lease grammar reused | Target exclusive ownership, immutable deadline, sole heartbeat, independent recovery actor effects and authoritative restart lookup |
 | Config/BD_ADDR | ScanReceiverConfig, trusted in-memory bridge/auth/network inputs; no loader | No placeholder address/credential loader; video assembly rejects selfAuthId/input deviceId mismatch | Supported read-only address API/permission and coherent trusted config origin (contents not collected) |
 | FE35 → QR/PIN | ScanReceiverSession RFCOMM+SDP; runtime publishes real readiness | Receiver consumes owner events, checks generation and nonextending absolute deadline; Stop/background/EOF withdraw | Both actual registrations, same-generation pairing publication; never record QR/PIN |
 | FE36 → WiFi/TCP | Existing auth/network/worker retain original owner/lease | Video opt-in into original runtime; actual connected-socket observation, no second PIN/key/lease | Same-session auth, network ownership, peer association and TCP accept |
-| DMSDP → media | Existing DMSDP/HiSight sockets and VT sink | Explicit H264-only sink wiring; first-frame event requires real enqueue; no unsupported input/dimensions | Valid service declaration and actual media; empty services is NOT projection-ready |
+| DMSDP → media | NearbyReceiverDeviceMessages command104; optional display binding absent by default | Exact display-only 104 mask8→102 branch requires validated explicit profile/density and the same already-configured HiSight consumer; no defaults, audio/control or readiness claim | Trusted launcher FD delivery/revocation and original-owner result path to foreground sink; actual decode/enqueue then independently visible frame |
 
 Fixed references: OpenHC@8132399bea6aa86d68da6d3e1d9e3e001c0a7643,
 core/session/.../WirelessReceiverSession.kt (one pinCode, auth before network,
@@ -60,11 +64,15 @@ process route before connecting the UI surface to native processing. Never pass
 a pointer across processes, serialize a key, expose an endpoint, or repurpose
 the Simulator relay as production authority.
 
-DMSDP command104 still yields DMSDP_SERVICES_EMPTY; no service102 is fabricated.
-H264 decode/control socket plumbing exists internally, but this candidate claims
-no discoverable projection service, audio/mic, touch/key/UIBC or phone connection.
-Empty services, QR readiness, AUTH_HANDOFF, TCP accept, PLAY or a dropped/accepted
-access unit are never complete projection-ready.
+The bridge handles command104 conditionally: it emits the pinned 102
+display1/serviceType8 descriptor only when receiver config carries an explicit
+validated display profile/density and the same consumer already configured on the
+HiSight path. No config, no peer identity or a mask without bit8 returns
+DMSDP_SERVICES_EMPTY. The App has no production profile/provider, and this branch
+does not establish foreground FD ownership or a frame-result path. It claims no
+audio/mic, touch/key/UIBC, projection readiness or phone connection. QR readiness,
+AUTH_HANDOFF, TCP accept, PLAY, service declaration or an accepted/dropped unit
+alone never proves a visible projection.
 
 ## First user participation: bounded read-only target evidence
 
@@ -123,3 +131,110 @@ valid pairing, stale-generation rejection, EOF/Stop withdrawal and attempted
 deadline extension rejection. These synthetic private frames prove adapter
 wiring only; they are not original-owner execution, genuine FE35 readiness or
 independent restoration. No test factory opens production admission.
+
+## Consolidated launch/recovery candidate and precise deployment blocker
+
+Offline executable: `zig cc -std=c11 theos/scan-owner/ScanLaunchCandidateMain.c
+theos/scan-owner/ScanLaunchCandidate.c theos/scan-owner/ScanLaunchUnavailable.c
+-o openhc-scan-launch-candidate` (one command, platform executable suffix as
+needed). Invocation has no arguments and only inherited private bootstrap fd3.
+It always exits78 with the unavailable linked backend. It is not installed,
+setuid, launchd-registered, or selected by either production Makefile. This is
+an executable denial boundary, NOT a working trusted target launcher.
+
+`ScanLaunchCandidate` is the reviewed-backend integration contract: fence before
+lookup, full caller and independent guard audit tokens, launch-instance16,
+generation/policy epoch/connection/original deadline; arm guard before starting
+the original executor; one Stop request; fresh same-actor query sequence and
+full binding comparison. Restart queries authoritative outstanding ownership,
+including after expiry; it cannot infer IDLE from an absent client. Restoration
+requires original execution exit, Apple jobs restored, baseline registration,
+independent OFF observation and guard finalization together. It cannot be
+published by UI/worker JSON. Tests link an inert backend separately and use the
+existing lease grammar, not a production injection flag. Backend calls must be
+bounded by the existing transaction/lease; no such target backend is supplied.
+
+Exact fixed-effect mapping for a future backend is existing Trial
+`scripts/btstack-power-trial.py` arm/takeover/restore plus
+`scripts/btstack-power-recovery.sh`: exclusive root-only active directory;
+independent launchd guard ready before takeover; unload bluetoothd then BlueTool,
+verify absent; unload old baseline BTstack, verify absent, remove only its known
+socket, load baseline BTstack. Recovery is guard-owned: restore Apple jobs
+including BTServer.le, register baseline BTstack, independently observe OFF,
+then disarm guard/release fence. Shell RESTORED alone is insufficient. Fixed
+paths remain the existing rootless launchctl/timeout and known plists; no caller
+path, shell command, arbitrary root RPC or UID/PID/path/PONG-only trust is added.
+Existing `scan-owner-process-fixture.c` exercises socketpair/fork/exec fd3/dir4
+and independent guard in host fixtures; it does not prove target caller trust.
+
+The missing native backend is a real blocker: establish available race-free
+caller/exec identity and private-FD delivery APIs on this rootless iPad, which
+trusted service owns lookup/restart state and independent recovery transport,
+and how the original fixed effects map to native bounded calls. Kernel peer
+metadata alone does not prove the running signed launch instance. Do not turn
+the backend on, install this candidate, or substitute an asserted verified bit.
+
+## Display-only declaration and foreground media route
+
+Pinned `DmsdpConfig.Display` / `DeviceMessageHandler` prove serviceType8,
+serviceId display1, command104 mask8 → command102; properties4001=density,
+1009/1010=screen dimensions, status={}. Device101 uses1005/1006 video dimensions,
+1012/1013 screen dimensions,1011 DPI,1015 FPS,1014=1 H264, optional1016 GOP/
+1017 bitrate. ReceiverDisplayCandidate supplies only these fields from an
+explicit bounded profile/density to the conditional live104 handler branch.
+Command103 status is not a capability grant. Peer display port is negotiated
+module5/type−1, exact EA(101)+EA(port1..65535), not an invented local port.
+
+The proposed compressed-AU boundary keeps crypto/control state inside the
+original owner and moves compressed Annex-B only through a dedicated private
+AF_UNIX channel. ScanVideoChannel framing binds launch instance, original
+generation/deadline, peer/profile commitments, sequence, size and PTS, with one
+bounded slot, nonblocking partial I/O and EOF/Stop zeroization. The pipe source
+uses readiness events and calls the supplied authorization predicate before each
+read/write. This remains a candidate interface and separate carrier test: no
+trusted launcher provisions both FD ends, no production caller instantiates the
+pipe, and no same-owner enqueue-result channel connects it back to the UI. The
+existing runtime still consumes video directly in its own process. Do not infer
+root/mobile ownership, lease revocation or visible output from the interface.
+
+The existing HiSight runtime path still sends decrypted AUs directly to its
+same-process OHCAppleVideoSink and publishes only a successful enqueue-counter
+increase. The new OHCForegroundVideoPipe uses serial read/write readiness sources,
+per-I/O authorization/revocation callbacks, one bounded AU slot, partial-I/O
+accounting and generation-bound terminal results. The Apple carrier exercises
+that pipe separately; it is not instantiated by OHCScanOwnerRuntime or packaged
+as a trusted root/mobile route. The required original-owner descriptor grant and
+same-owner enqueue-result channel are absent, so transfer results are not frame
+evidence. New carrier checks cover a bounded large-AU socket partial-write/EAGAIN/re-readiness/short-read
+round trip, expiry denial before read, one-slot backpressure, EOF and buffer
+zeroing/release; these Apple cases are NOT RUN on Windows. iOS15.8.8 ABI, root/mobile FD
+grants, layer ownership and visible pixels need target evidence. Transfer is not
+decode, enqueue or display.
+
+Whole-fixture validation adds actual production socket short-read/backpressure
+load with controlled withheld reads, two ordered fragmented AUs, duplicate
+rejection/original-FD retention and EOF cleanup. No fixed sleep, deadline widening
+or swallowed error. Current run's later simctl nonzero launch has no retained
+return code/stdout/stderr/PID proof; it is not a proved socket scheduling defect.
+Keep that gate failing until process isolation is established; do not accept a
+nonzero launch merely because native result files exist.
+
+## 2026-11-30 software follow-up
+
+The offline candidate now wires ScanOwnerRuntime's real HiSight call through
+OHCScanOwnerVideoConsumer when a trusted provider supplies an already-bound
+foreground endpoint. OHCForegroundVideoPipe carries bounded compressed AUs in
+one direction and exact generation/peer/profile/sequence-bound OHVR result
+frames in the reverse direction; the writer slot remains occupied until its
+matching result, and the owner executor checks the original deadline and
+revokes on Stop, expiry, EOF, close or cleanup. The result counters keep
+decoded, enqueued and displayed separate, so no transfer or enqueue is called
+visible output.
+
+ScanLaunchCandidate also exposes actor-bound revoke/query/recovery-complete
+wrappers. The linked deployment backend remains unavailable, productionClient
+is nil, and no target API proves launch-instance/caller identity, descriptor
+provenance/CLOEXEC/revoke authority, independent guard recovery, or root/mobile
+decoder ownership. The candidate is therefore source-complete for review but
+still deny-by-default; Apple compile/runtime, target metadata and visible-frame
+gates remain pending.

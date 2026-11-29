@@ -8,6 +8,20 @@ NS_ASSUME_NONNULL_BEGIN
 @class OHCAppleVideoSink;
 typedef void (^OHCScanOwnerKeySink)(uint64_t ownerGeneration, int64_t commonGeneration,
                                     int64_t incarnation, const uint8_t key[_Nonnull 16]);
+typedef void (^OHCScanOwnerVideoResult)(uint64_t generation, uint64_t sequence,
+                                        uint64_t decodedFrames, uint64_t enqueuedFrames,
+                                        uint64_t displayedFrames, BOOL terminal);
+/* Internal owner-to-foreground seam. A production implementation must be
+ * constructed only from the trusted launch adapter's paired descriptors and
+ * opaque binding; the public UI has no admission path. It carries compressed
+ * access units and bounded reverse results, never keys or pixels. */
+@protocol OHCScanOwnerVideoConsumer <OHCBHiSightVideoConsumer>
+- (BOOL)bindOwnerGeneration:(uint64_t)generation
+                    deadline:(int64_t)deadline
+          profileCommitment:(NSData *)profileCommitment;
+- (void)revokeOwnerGeneration:(uint64_t)generation;
+- (void)setOwnerResultHandler:(OHCScanOwnerVideoResult)handler;
+@end
 /* Trusted internal asynchronous adapter for the EXISTING Trial/guard contract.
  * No native device implementation is supplied or enabled. An implementation
  * must own the exclusive lock, immutable absolute guard deadline, sole heartbeat
@@ -48,6 +62,15 @@ typedef void (^OHCScanOwnerKeySink)(uint64_t ownerGeneration, int64_t commonGene
 - (BOOL)configureVideoAuthentication:(OHCBFe36AuthConfig *)config trust:(id<OHCBTrustStore>)trust
     network:(id<OHCNearbyNetwork>)network profile:(OHCBHiSightConfig *)profile
     sink:(OHCAppleVideoSink *)sink;
+/* Source-grounded foreground route. The consumer must already own a connected
+ * private descriptor pair and opaque profile commitment from the trusted
+ * platform adapter. Passing a caller-created object does not authorize Start;
+ * production admission remains deny-by-default. */
+- (BOOL)configureForegroundVideoAuthentication:(OHCBFe36AuthConfig *)config
+    trust:(id<OHCBTrustStore>)trust network:(id<OHCNearbyNetwork>)network
+    profile:(OHCBHiSightConfig *)profile
+    profileCommitment:(NSData *)profileCommitment
+    consumer:(id<OHCScanOwnerVideoConsumer>)consumer;
 /* Ownership of accepted fd transfers here. Nonblocking read, fresh kernel and
  * endpoint sampling each tick, fixed bounded grammar. No claimed identity. */
 - (void)acceptConnectedDescriptor:(int)fd;

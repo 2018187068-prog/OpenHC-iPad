@@ -5,6 +5,7 @@ No frames, PIN, keys or identity values are included in assertion diagnostics.
 """
 import json
 import errno
+import hashlib
 import os
 from pathlib import Path
 import shutil
@@ -16,6 +17,7 @@ import time
 import re
 import sys
 from contextlib import ExitStack
+from types import SimpleNamespace
 from peer_crypto import PeerCrypto, PeerCryptoError, ResidentWire
 
 CASES = ('success', 'wrong_pin', 'forged_signature', 'wrong_peer', 'wrong_open_peer',
@@ -32,6 +34,11 @@ LIVE_CASES = ('wifi_live_disconnect', 'wifi_live_remote_close', 'wifi_live_peer_
               'wifi_live_stop', 'wifi_live_background', 'wifi_live_owner_eof',
               'wifi_live_expiry', 'wifi_live_malformed', 'wifi_live_dmsdp_setup',
               'wifi_live_dmsdp_stop', 'wifi_live_dmsdp_malformed', 'wifi_live_dmsdp_duplicate')
+SIMCTL_LAUNCH_TIMEOUT_SECONDS = 30
+PROCESS_EXIT_WAIT_ATTEMPTS = 80
+PROCESS_EXIT_WAIT_INTERVAL_SECONDS = 0.25
+DAEMON_SOCKET_TIMEOUT_SECONDS = 6
+DAEMON_JOIN_GRACE_SECONDS = 8
 
 
 def safe_label(value):
@@ -145,6 +152,53 @@ def simulator_pid(launch, bundle_id):
     if not match or int(match[1]) <= 1:
         raise UnsafeCaseFailure('launch-pid-unproven')
     return int(match[1])
+
+def _safe_bytes(value):
+    if value is None:return b''
+    return value if isinstance(value,bytes) else str(value).encode('utf-8','replace')
+
+def _record_launch_result(returncode,stdout,stderr,bundle_id,destination,timed_out=False):
+    out,err=_safe_bytes(stdout),_safe_bytes(stderr)
+    try:out_text=out.decode('utf-8','replace')
+    except Exception:out_text=''
+    shape='empty' if not out else ('exact-bundle-pid' if re.fullmatch(
+        re.escape(bundle_id)+r': ([1-9][0-9]*)\s*',out_text) else 'other')
+    record={'returncode':returncode,'timedOut':bool(timed_out),'stdoutShape':shape,
+            'stdoutBytes':len(out),'stdoutSha256':hashlib.sha256(out).hexdigest(),
+            'stderrCategory':'empty' if not err else 'nonempty',
+            'stderrBytes':len(err),'stderrSha256':hashlib.sha256(err).hexdigest(),
+            'pidCertified':False,'pidCertification':'not-attempted'}
+    destination.mkdir(parents=True,exist_ok=True)
+    (destination/'launch-result.json').write_text(json.dumps(record,sort_keys=True)+'\n',encoding='ascii')
+    if timed_out:raise UnsafeCaseFailure('simulator-launch-timeout')
+    if returncode!=0:raise UnsafeCaseFailure('simulator-launch-nonzero')
+    try:pid=simulator_pid(SimpleNamespace(stdout=out_text),bundle_id)
+    except UnsafeCaseFailure:
+        record['pidCertification']='unproven'
+        (destination/'launch-result.json').write_text(json.dumps(record,sort_keys=True)+'\n',encoding='ascii')
+        raise
+    record['pidCertified']=True;record['pidCertification']='exact-bundle-pid'
+    (destination/'launch-result.json').write_text(json.dumps(record,sort_keys=True)+'\n',encoding='ascii')
+    return pid
+
+def test_nonzero_launch_with_fixture_files_remains_unsafe():
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix='cid-launch-result-') as root:
+        destination=Path(root)/'fe36-cid-send_failure';destination.mkdir()
+        (destination/'fe35-cli-result').write_text('0\n',encoding='ascii')
+        (destination/'scan-events').write_text('CID_COMPLETION=1,1,0,0\n',encoding='ascii')
+        try:_record_launch_result(1,'com.example.app: 1234\n','simctl failed',
+                                  'com.example.app',destination)
+        except UnsafeCaseFailure as error:assert error.label=='simulator-launch-nonzero'
+        else:raise AssertionError('nonzero simctl launch was accepted')
+        result=json.loads((destination/'launch-result.json').read_text(encoding='ascii'))
+        assert result['returncode']==1 and result['stdoutShape']=='exact-bundle-pid'
+        assert not result['pidCertified'] and result['pidCertification']=='not-attempted'
+        assert result['stderrCategory']=='nonempty' and result['stderrSha256']==hashlib.sha256(b'simctl failed').hexdigest()
+        assert 'simctl failed' not in (destination/'launch-result.json').read_text(encoding='ascii')
+    try:_record_launch_result(0,'unrelated output\n','','com.example.app',Path(tempfile.mkdtemp()))
+    except UnsafeCaseFailure as error:assert error.label=='launch-pid-unproven'
+    else:raise AssertionError('uncertified launch output was accepted')
 
 
 def simulator_process_exited(pid):
@@ -931,7 +985,7 @@ def _run_prepared_case(args, h, case, isolation, request, timing, resources):
     def serve():
         try:
             with accept(daemon) as conn:
-                conn.settimeout(6)
+                conn.settimeout(DAEMON_SOCKET_TIMEOUT_SECONDS)
                 h.drive_peer(conn, 'success', phase, auth_flow=flow,
                              prepared_request=request, timing=timing,
                              observe_packet=lambda k, c, b: observe_handshake_packet(
@@ -952,19 +1006,24 @@ def _run_prepared_case(args, h, case, isolation, request, timing, resources):
     pid = None
     try:
         phase('native-launch-before')
-        launch = subprocess.run(['xcrun', 'simctl', 'launch', args.udid, args.bundle_id,
-                             'tcp:' + str(daemon.getsockname()[1]), 'Documents/' + guard.name,
-                             'auth_' + case], capture_output=True, text=True, timeout=30)
+        try:
+            launch = subprocess.run(['xcrun', 'simctl', 'launch', args.udid, args.bundle_id,
+                                 'tcp:' + str(daemon.getsockname()[1]), 'Documents/' + guard.name,
+                                 'auth_' + case], capture_output=True, text=True, timeout=SIMCTL_LAUNCH_TIMEOUT_SECONDS)
+        except subprocess.TimeoutExpired as error:
+            destination=h.ROOT/'artifacts/scan-owner/simulator-cases'/('fe36-cid-'+case)
+            _record_launch_result(None,error.stdout,error.stderr,args.bundle_id,destination,timed_out=True)
+            raise AssertionError('unreachable simulator launch timeout')
         phase('native-launch-returned')
-        h.check(launch.returncode == 0, 'CID fixture launch')
-        pid = simulator_pid(launch, args.bundle_id)
-        for _ in range(80):
+        destination=h.ROOT/'artifacts/scan-owner/simulator-cases'/('fe36-cid-'+case)
+        pid = _record_launch_result(launch.returncode,launch.stdout,launch.stderr,args.bundle_id,destination)
+        for _ in range(PROCESS_EXIT_WAIT_ATTEMPTS):
             if simulator_process_exited(pid):
                 break
-            time.sleep(.25)
+            time.sleep(PROCESS_EXIT_WAIT_INTERVAL_SECONDS)
     finally:
         try:
-            join_deadline = time.monotonic() + 8
+            join_deadline = time.monotonic() + DAEMON_JOIN_GRACE_SECONDS
             try:
                 process_already_exited = pid is not None and simulator_process_exited(pid)
             except UnsafeCaseFailure:
@@ -1069,6 +1128,8 @@ def run_case(args, h, case):
 
 
 def run_all(args, harness, runner=None):
+    test_nonzero_launch_with_fixture_files_remains_unsafe()
+    print('FE36_LAUNCH_EVIDENCE_REGRESSION_OK=2;NONZERO_AND_UNCERTIFIED_REMAIN_UNSAFE')
     runner = run_case if runner is None else runner
     matrix = [{'case': case, 'outcome': 'unrun', 'label': 'not-started'}
               for case in CASES + WIFI_CASES + LIVE_CASES]

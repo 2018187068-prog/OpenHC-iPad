@@ -5,12 +5,21 @@ import io.github.gcbond.openhc.core.common.codec.Ipv4Text
 import io.github.gcbond.openhc.core.common.identity.BluetoothAddress
 import io.github.gcbond.openhc.core.common.identity.HostIdentity
 import io.github.gcbond.openhc.core.nearby.Fe35SessionEvent
+import io.github.gcbond.openhc.core.hisight.HiSightConfig
 import kotlinx.serialization.json.*
 
 /** Existing authorized in-memory identity plus actual accepted socket addresses.
  * No identity discovery, service capability or media sink is supplied here. */
+/** A display declaration is valid only when the same explicit profile and
+ * consumer are bound to the live HiSight path before device configuration. */
+class NearbyReceiverDisplayBinding(
+    val profile: HiSightConfig, val density: Double, val consumer: HiSightVideoConsumer) {
+    internal val candidate=ReceiverDisplayCandidate(profile,density)
+}
+
 class NearbyReceiverDeviceConfig(val host: HostIdentity, val deviceId: String,
-    bluetoothMac: String, val localIp: String, val phoneIp: String) {
+    bluetoothMac: String, val localIp: String, val phoneIp: String,
+    val display: NearbyReceiverDisplayBinding? = null) {
     val bluetoothMac=BluetoothAddress.format(BluetoothAddress.parse(bluetoothMac))
     init {
         require(deviceId.isNotEmpty() && deviceId.length<=64)
@@ -23,7 +32,7 @@ class NearbyReceiverDeviceConfig(val host: HostIdentity, val deviceId: String,
         put("localIp",localIp);put("remoteIp",phoneIp);put("port",-1);put("businessId",1)
         put("properties",buildJsonObject {put("2003",host.fullModel)})
     }
-    override fun toString()="NearbyReceiverDeviceConfig(redacted; services=0)"
+    override fun toString()="NearbyReceiverDeviceConfig(redacted; services=${if(display==null) 0 else 1})"
 }
 
 /** Pinned '$'/BE32 module/BE32 signed type/BE16 length records. Parse the whole
@@ -60,8 +69,9 @@ internal object NearbyDeviceRecords {
     }
 }
 
-/** Device module3/type-1 commands101..105. No local media services exist yet,
- * so request104 legitimately returns no102 and no readiness claim. */
+/** Device module3/type-1 commands101..105. Command104 can publish only the
+ * explicit display binding that is already attached to this live HiSight consumer;
+ * absent configuration and non-display masks remain empty, never projection-ready. */
 internal class NearbyReceiverDeviceMessages(private val config:NearbyReceiverDeviceConfig) {
     private var peerId:String?=null
     private var localInfoSent=false
@@ -89,7 +99,20 @@ internal class NearbyReceiverDeviceMessages(private val config:NearbyReceiverDev
                 service(obj);require(obj.containsKey("deviceName"))
                 listOf(Fe35SessionEvent("DMSDP_SERVICE_STATUS"))
             }
-            104 -> {require(body.size==4);listOf(Fe35SessionEvent("DMSDP_SERVICES_EMPTY"))}
+            104 -> {
+                require(body.size==4)
+                val mask=NearbyDeviceRecords.u32(body,0)
+                val binding=config.display
+                if(binding==null || mask and 8L==0L || peerId==null) listOf(Fe35SessionEvent("DMSDP_SERVICES_EMPTY"))
+                else {
+                    val services=binding.candidate.services(mask,config.deviceId,config.host.deviceName)
+                    require(services.size==1)
+                    val encoded=Ea.encode(102)+services.single().toString().encodeToByteArray()
+                    try {listOf(Fe35SessionEvent("DMSDP_RECORD_REPLY",frame=NearbyDeviceRecords.encode(3,-1,encoded)),
+                        Fe35SessionEvent("DMSDP_SERVICES_SENT"))}
+                    finally {encoded.fill(0)}
+                }
+            }
             105 -> {require(body.size==4);listOf(Fe35SessionEvent("DMSDP_DISCONNECT_NOTIFIED"))}
             else -> listOf(Fe35SessionEvent("DMSDP_CAPABILITY_REQUIRED"))
         }} finally {body.fill(0)}

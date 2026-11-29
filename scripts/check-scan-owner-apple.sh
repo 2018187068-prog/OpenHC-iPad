@@ -31,6 +31,8 @@ for name in (
     'scripts/check-scan-owner-apple.sh', 'scripts/prepare-scan-owner-crypto.py', 'scripts/build-dmsdp-adapter.sh',
     'scripts/test-scan-owner.py', 'scripts/scan-owner-tests.c',
     'scripts/test-receiver-candidate.py', 'scripts/receiver-candidate-view-tests.c',
+    'scripts/test-receiver-convergence.py', 'scripts/receiver-convergence-tests.c',
+    'scripts/receiver-socket-load-tests.c',
     'scripts/receiver-candidate-ui-tests.m', 'docs/RECEIVER-CANDIDATE-FIELD-CARD.md',
     'theos/scan-ui/control',
     'scripts/test-scan-owner-process.py', 'scripts/scan-owner-process-tests.c',
@@ -92,6 +94,7 @@ export OPENHC_BRIDGE_FRAMEWORK_DIR="$PWD/bridge/build/bin/iosArm64/releaseFramew
 bash scripts/verify-apple-artifact.sh "$OPENHC_BRIDGE_FRAMEWORK_DIR/OpenHCBridge.framework" 2>&1 | tee artifacts/logs/owner-framework-audit.log
 python3 scripts/test-scan-owner.py 2>&1 | tee artifacts/logs/owner-darwin-core.log
 python3 scripts/test-receiver-candidate.py 2>&1 | tee artifacts/logs/owner-receiver-candidate.log
+python3 scripts/test-receiver-convergence.py 2>&1 | tee artifacts/logs/owner-receiver-convergence.log
 python3 scripts/test-scan-owner-process.py --output artifacts/scan-owner/process 2>&1 | tee artifacts/logs/owner-darwin-process.log
 # Independent OpenSSL/NIST cross-checks run outside every timed CID fixture.
 python3 scripts/test-peer-crypto.py -v 2>&1 | tee artifacts/logs/owner-peer-crypto.log
@@ -127,11 +130,11 @@ for sdk in iphoneos iphonesimulator; do
   else
     echo "$sdk peer collector branch=unsupported-deny production-admission=deny-all"
   fi
-  for source in ScanOwner.c ScanOwnerPeer.c ScanLeaseProtocol.c ScanLeaseChannel.c ScanGuardProcess.c ScanBrokerProcess.c; do
+  for source in ScanOwner.c ScanOwnerPeer.c ScanLeaseProtocol.c ScanLeaseChannel.c ScanGuardProcess.c ScanBrokerProcess.c ScanLaunchCandidate.c ScanLaunchUnavailable.c ScanLaunchCandidateMain.c ScanVideoChannel.c; do
     xcrun --sdk "$sdk" clang -arch arm64 "$minimum" -std=c11 -Wall -Wextra -Werror \
       -c "theos/scan-owner/$source" -o "$RUNNER_TEMP/$sdk-$source.o"
   done
-  for source in ScanOwnerRuntime.m ScanOwnerForeground.m ScanProcessLeaseAdapter.m ../fe35-control-bridge.m ../OHCAppleVideoSink.m; do
+  for source in ScanOwnerRuntime.m ScanOwnerForeground.m ScanProcessLeaseAdapter.m OHCForegroundVideoPipe.m ../fe35-control-bridge.m ../OHCAppleVideoSink.m; do
     xcrun --sdk "$sdk" clang -arch arm64 "$minimum" -Wall -Wextra -Werror -fobjc-arc \
       -F"$PWD/bridge/build/bin/$target/releaseFramework" \
       -c "theos/scan-owner/$source" -o "$RUNNER_TEMP/$sdk-$(basename "$source").o"

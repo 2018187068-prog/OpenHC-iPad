@@ -166,5 +166,15 @@ static void decompressed(void *context,void *source,OSStatus status,VTDecodeInfo
     @try {if(_closed)return;_closed=YES;[self resetDecoder];_sps=nil;_pps=nil;[self flushDisplay];}
     @finally {[_lock unlock];}
 }
+- (BOOL)acceptAnnexB:(NSData *)data pts90k:(int64_t)pts discontinuity:(BOOL)gap {
+    [_lock lock];
+    @try {
+        if(_closed || _failed)return NO;
+        BOOL ok=[self consume:data pts:pts discontinuity:gap];
+        if(!ok) {_failed=YES;[self resetDecoder];[self flushDisplay];}
+        return ok;
+    } @catch(__unused NSException *e) {_failed=YES;[self resetDecoder];[self flushDisplay];return NO;}
+    @finally {[_lock unlock];}
+}
 - (void)dealloc {if(_decoder){VTDecompressionSessionInvalidate(_decoder);CFRelease(_decoder);}if(_format)CFRelease(_format);if(_decodedImage)CVPixelBufferRelease(_decodedImage);}
 @end

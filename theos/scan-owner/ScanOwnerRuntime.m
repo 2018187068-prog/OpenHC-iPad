@@ -14,14 +14,16 @@
  * consumed/dropped return value. No payload or key enters this notification. */
 @interface OHCScanVideoObservation : NSObject <OHCBHiSightVideoConsumer>
 @property(nonatomic, strong) OHCAppleVideoSink *sink;
+@property(nonatomic, strong) id<OHCBHiSightVideoConsumer> consumer;
 @property(nonatomic, copy) void (^firstFrame)(void);
 @property(nonatomic) BOOL observed;
 @end
 @implementation OHCScanVideoObservation
 - (BOOL)acceptUnit:(OHCBAccessUnit *)unit {
-    uint64_t before=self.sink.enqueuedFrames;
-    BOOL accepted=[self.sink acceptUnit:unit];
-    if(!self.observed && ohc_receiver_new_enqueue(accepted,before,self.sink.enqueuedFrames)) {
+    uint64_t before=self.sink ? self.sink.enqueuedFrames : 0;
+    BOOL accepted=self.consumer ? [self.consumer acceptUnit:unit] : [self.sink acceptUnit:unit];
+    uint64_t after=self.sink ? self.sink.enqueuedFrames : before;
+    if(!self.consumer && !self.observed && ohc_receiver_new_enqueue(accepted,before,after)) {
         self.observed=YES;if(self.firstFrame)self.firstFrame();
     }
     return accepted;
@@ -63,6 +65,8 @@ typedef struct { void *runtime; uint64_t owner_generation; } OHCScanWorkerContex
     OHCNearbyWifiTransport *_wifiTransport;
     OHCBHiSightConfig *_videoConfig;
     OHCAppleVideoSink *_videoSink;
+    id<OHCScanOwnerVideoConsumer> _videoConsumer;
+    NSData *_videoProfileCommitment;
     OHCScanVideoObservation *_videoObservation;
     int64_t _publicationDeadline;
     BOOL _networkPublished, _framePublished;
@@ -74,6 +78,10 @@ typedef struct { void *runtime; uint64_t owner_generation; } OHCScanWorkerContex
 - (void)launchWorker;
 - (void)failedLaunch:(int)status;
 - (BOOL)closeUnstartedVideo;
+- (void)revokeForegroundVideo;
+- (void)publishForegroundResult:(uint64_t)generation sequence:(uint64_t)sequence
+                         decoded:(uint64_t)decoded enqueued:(uint64_t)enqueued
+                        displayed:(uint64_t)displayed terminal:(BOOL)terminal;
 - (void)publishKind:(NSString *)kind generation:(uint64_t)g qr:(NSString *)qr pin:(NSString *)pin;
 @end
 static void ownerEffect(void *p, ohc_owner_effect e, uint64_t g, int64_t deadline) {
@@ -176,6 +184,26 @@ static bool testAdmission(const ohc_owner_peer *p) { return p->policy_epoch == 0
         self->_authConfig=config;self->_authTrust=trust;self->_network=network;
         self->_liveControl=YES;self->_videoConfig=profile;self->_videoSink=sink;configured=YES;
     });return configured;
+}
+- (BOOL)configureForegroundVideoAuthentication:(OHCBFe36AuthConfig *)config
+    trust:(id<OHCBTrustStore>)trust network:(id<OHCNearbyNetwork>)network
+    profile:(OHCBHiSightConfig *)profile profileCommitment:(NSData *)profileCommitment
+    consumer:(id<OHCScanOwnerVideoConsumer>)consumer {
+    if(!config || !trust || !network || !profile || !consumer || profileCommitment.length!=32 ||
+       profile.touchInput || profile.keyInput || profile.mediaKeyInput || profile.textInput ||
+       ![consumer respondsToSelector:@selector(bindOwnerGeneration:deadline:profileCommitment:)] ||
+       ![consumer respondsToSelector:@selector(revokeOwnerGeneration:)] ||
+       ![consumer respondsToSelector:@selector(setOwnerResultHandler:)]) return NO;
+    __block BOOL configured=NO;
+    dispatch_sync(_executor,^{
+        if(self->_owner.state!=OHC_IDLE || self->_authConfig || self->_client>=0 ||
+           self->_videoSink || self->_videoConsumer) return;
+        self->_authConfig=config; self->_authTrust=trust; self->_network=network;
+        self->_liveControl=YES; self->_videoConfig=profile;
+        self->_videoConsumer=consumer; self->_videoProfileCommitment=[profileCommitment copy];
+        configured=YES;
+    });
+    return configured;
 }
 #ifdef OPENHC_SCAN_OWNER_TEST
 - (void)acceptTestDescriptor:(int)fd evidence:(ohc_owner_peer)evidence {
@@ -287,6 +315,7 @@ disconnect:
         /* Revoke private key immediately. Provider cleanup runs on worker, outside this executor,
          * so a slow platform provider cannot block Stop/lease heartbeats. */
         [_wifiTransport revoke];
+        [self revokeForegroundVideo];
         if (_stop[1]>=0) { ssize_t n=write(_stop[1],"S",1); (void)n; } break;
     case OHC_HEARTBEAT: [_lease heartbeat:g]; break;
     case OHC_STOP_HEARTBEAT: [_lease stopHeartbeat:g]; break;
@@ -340,22 +369,41 @@ disconnect:
             if(!_wifiTransport) {[self failedLaunch:93];return;}
             if(_liveControl && ![_wifiTransport enableLiveControl:&_input receiverConfig:_config]) {[self failedLaunch:93];return;}
             if(_videoConfig) {
-                _videoObservation=[OHCScanVideoObservation new];_videoObservation.sink=_videoSink;
+                _videoObservation=[OHCScanVideoObservation new];
                 __weak OHCScanVideoObservation *observation=_videoObservation;
-                _videoObservation.firstFrame=^{
-                    OHCScanOwnerRuntime *strong=weak;if(!strong)return;
-                    dispatch_async(strong->_executor,^{
-                        [strong pollConnection];int64_t now=ownerNow();
-                        [strong consume:[strong->_session tickGeneration:strong->_commonGeneration nowMillis:now]];
-                        if(strong->_owner.generation!=ownerGeneration || strong->_owner.state!=OHC_RUNNING ||
-                           strong->_owner.cancelled || strong->_videoObservation!=observation ||
-                           !strong->_networkPublished || strong->_framePublished)return;
-                        strong->_framePublished=YES;
-                        [strong publishKind:@"FIRST_FRAME_ENQUEUED" generation:ownerGeneration qr:nil pin:nil];
-                    });
-                };
+                if(_videoConsumer) {
+                    id<OHCScanOwnerVideoConsumer> consumer=_videoConsumer;
+                    if(![consumer bindOwnerGeneration:ownerGeneration deadline:_publicationDeadline
+                                     profileCommitment:_videoProfileCommitment]) {[self failedLaunch:94];return;}
+                    [consumer setOwnerResultHandler:^(uint64_t generation,uint64_t sequence,
+                        uint64_t decoded,uint64_t enqueued,uint64_t displayed,BOOL terminal) {
+                        OHCScanOwnerRuntime *strong=weak;if(!strong)return;
+                        dispatch_async(strong->_executor,^{
+                            [strong publishForegroundResult:generation sequence:sequence decoded:decoded
+                                enqueued:enqueued displayed:displayed terminal:terminal];
+                        });
+                    }];
+                    _videoObservation.consumer=consumer;
+                } else {
+                    _videoObservation.sink=_videoSink;
+                    _videoObservation.firstFrame=^{
+                        OHCScanOwnerRuntime *strong=weak;if(!strong)return;
+                        dispatch_async(strong->_executor,^{
+                            [strong pollConnection];int64_t now=ownerNow();
+                            [strong consume:[strong->_session tickGeneration:strong->_commonGeneration nowMillis:now]];
+                            if(strong->_owner.generation!=ownerGeneration || strong->_owner.state!=OHC_RUNNING ||
+                               strong->_owner.cancelled || strong->_videoObservation!=observation ||
+                               !strong->_networkPublished || strong->_framePublished)return;
+                            strong->_framePublished=YES;
+                            [strong publishKind:@"FIRST_FRAME_ENQUEUED" generation:ownerGeneration qr:nil pin:nil];
+                        });
+                    };
+                }
                 OHCAppleVideoSink *sink=_videoSink;
-                if(![_wifiTransport enableHiSight:_videoConfig consumer:_videoObservation closeSink:^{[sink close];}]) {
+                if(![_wifiTransport enableHiSight:_videoConfig consumer:_videoObservation closeSink:^{
+                    if(self->_videoConsumer) [self->_videoConsumer revokeOwnerGeneration:ownerGeneration];
+                    [sink close];
+                }]) {
                     [self failedLaunch:94];return;
                 }
             }
@@ -435,9 +483,33 @@ disconnect:
     if(self.finished)self.finished(c,_owner.delegated);
 }
 - (BOOL)closeUnstartedVideo {
+    [self revokeForegroundVideo];
     if(!_videoSink)return YES;
     @try {[_videoSink close];return _videoSink.closed;}
     @catch(__unused NSException *e) {return NO;}
+}
+- (void)revokeForegroundVideo {
+    if(_videoConsumer) {
+        @try {[_videoConsumer revokeOwnerGeneration:_workerGeneration];}
+        @catch(__unused NSException *e) { }
+    }
+}
+- (void)publishForegroundResult:(uint64_t)generation sequence:(uint64_t)sequence
+                         decoded:(uint64_t)decoded enqueued:(uint64_t)enqueued
+                        displayed:(uint64_t)displayed terminal:(BOOL)terminal {
+    (void)sequence; (void)decoded; (void)displayed;
+    if(!_videoConsumer || generation!=_workerGeneration || generation!=_owner.generation ||
+       _owner.state!=OHC_RUNNING || _owner.cancelled || !_networkPublished) return;
+    if(terminal) { [self revokeForegroundVideo]; return; }
+    if(enqueued && !_framePublished) {
+        [self pollConnection];
+        int64_t now=ownerNow();
+        [self consume:[_session tickGeneration:_commonGeneration nowMillis:now]];
+        if(_owner.state==OHC_RUNNING && !_owner.cancelled) {
+            _framePublished=YES;
+            [self publishKind:@"FIRST_FRAME_ENQUEUED" generation:generation qr:nil pin:nil];
+        }
+    }
 }
 - (int)notify:(const char *)kind generation:(int64_t)g ownerGeneration:(uint64_t)captured channel:(int)channel now:(int64_t)now {
     (void)now;
@@ -497,6 +569,7 @@ disconnect:
 }
 - (void)dealloc {
     /* Unstarted configuration has no transport owner to close its sink. */
+    [self revokeForegroundVideo];
     @try {[_videoSink close];} @catch(__unused NSException *e) { }
     if(_timer) dispatch_source_cancel(_timer);
     if(_client>=0) close(_client);

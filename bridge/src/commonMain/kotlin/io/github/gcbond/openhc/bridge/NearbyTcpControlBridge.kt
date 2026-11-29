@@ -25,6 +25,7 @@ class NearbyTcpControlBridge(deviceIdText: String, rootKey: ByteArray, constA: B
     private var listenerPort = 0
     private val pending = arrayListOf<Pair<Int,SocketMessages.Request>>()
     private var hisight:NearbyHiSightLifecycle?=null
+    private var configuredHiSight:Pair<HiSightConfig,HiSightVideoConsumer>?=null
     private val receiver = NearbyReceiverLifecycle({ checkNotNull(key) }) { port ->
         hisight?.begin(port,checkNotNull(key)) ?: listOf(Fe35SessionEvent("DMSDP_HISIGHT_REQUIRED",channel=port))
     }
@@ -33,6 +34,7 @@ class NearbyTcpControlBridge(deviceIdText: String, rootKey: ByteArray, constA: B
      * No default screen profile or local service advertisement is introduced. */
     fun configureHiSight(config:HiSightConfig,consumer:HiSightVideoConsumer):Boolean=lock.withLock {
         if(started || closed || hisight!=null)return@withLock false
+        configuredHiSight= config to consumer
         hisight=NearbyHiSightLifecycle(config,consumer);true
     }
 
@@ -40,6 +42,10 @@ class NearbyTcpControlBridge(deviceIdText: String, rootKey: ByteArray, constA: B
 
     fun configureReceiver(config: NearbyReceiverDeviceConfig): Boolean = lock.withLock {
         if(started || closed || receiverConfigured || config.deviceId!=expectedDeviceId) return@withLock false
+        if(config.display!=null) {
+            val live=configuredHiSight ?: return@withLock false
+            if(!sameHiSight(live.first,config.display.profile) || live.second!==config.display.consumer) return@withLock false
+        }
         receiver.configure(config);receiverConfigured=true;true
     }
 
@@ -123,9 +129,14 @@ class NearbyTcpControlBridge(deviceIdText: String, rootKey: ByteArray, constA: B
     }
 
     private fun finish(kind: String): List<Fe35ControlBridgeEvent> {
-        closed = true; key?.fill(0); key = null; session.close();receiver.close();hisight?.close();pending.clear()
+        closed = true; key?.fill(0); key = null; session.close();receiver.close();hisight?.close();hisight=null;configuredHiSight=null;pending.clear()
         return listOf(Fe35ControlBridgeEvent(Fe35SessionEvent(kind)))
     }
+    private fun sameHiSight(a:HiSightConfig,b:HiSightConfig)=
+        a.screenWidth==b.screenWidth && a.screenHeight==b.screenHeight &&
+        a.videoWidth==b.videoWidth && a.videoHeight==b.videoHeight && a.fps==b.fps && a.dpi==b.dpi &&
+        a.gop==b.gop && a.bitrate==b.bitrate && a.touchInput==b.touchInput &&
+        a.keyInput==b.keyInput && a.mediaKeyInput==b.mediaKeyInput && a.textInput==b.textInput && a.deviceType==b.deviceType
     internal val hasPrivateKey: Boolean get() = key != null
     override fun toString() = "NearbyTcpControlBridge(started=$started, closed=$closed)"
 }

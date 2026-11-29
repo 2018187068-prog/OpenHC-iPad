@@ -14,13 +14,14 @@ class NearbyReceiverLifecycleTest {
     private val a=ByteArray(16){(0x10+it).toByte()}
     private val b=ByteArray(16){(0x20+it).toByte()}
     private val key=ByteArray(16){0x41}
-    private fun deviceConfig(id:String="SYNTHETIC")=NearbyReceiverDeviceConfig(
-        HostIdentity("A1B2C3","D4","Synthetic","Synthetic"),id,"A0:B1:C2:D3:E4:F5","127.0.0.1","127.0.0.1")
+    private fun deviceConfig(id:String="SYNTHETIC",display:NearbyReceiverDisplayBinding?=null)=NearbyReceiverDeviceConfig(
+        HostIdentity("A1B2C3","D4","Synthetic","Synthetic"),id,"A0:B1:C2:D3:E4:F5","127.0.0.1","127.0.0.1",display)
     private fun bridge(configured:Boolean=false,media:Boolean=false,
-                       consumer:HiSightVideoConsumer=HiSightVideoConsumer{true}):NearbyTcpControlBridge {
+                       consumer:HiSightVideoConsumer=HiSightVideoConsumer{true},
+                       display:NearbyReceiverDisplayBinding?=null):NearbyTcpControlBridge {
         val s=NearbyTcpControlBridge("SYNTHETIC",root,a,b)
-        if(configured)assertTrue(s.configureReceiver(deviceConfig()))
-        if(media)assertTrue(s.configureHiSight(io.github.gcbond.openhc.core.hisight.HiSightConfig(1280,720,1280,720,30,160),consumer))
+        if(media || display!=null)assertTrue(s.configureHiSight(display?.profile ?: io.github.gcbond.openhc.core.hisight.HiSightConfig(1280,720,1280,720,30,160),display?.consumer ?: consumer))
+        if(configured)assertTrue(s.configureReceiver(deviceConfig(display=display)))
         s.start(7,9,50000,1,key)
         s.feed(7,9,encrypted(0,ByteWriter().tlv(2,byteArrayOf(2)).tlv(4,byteArrayOf(0x53))
             .tlv(6,byteArrayOf(1)).toByteArray()),2)
@@ -37,15 +38,17 @@ class NearbyReceiverLifecycleTest {
     }
     private fun frame(data:ByteArray):ByteArray=byteArrayOf(0,(data.size ushr 8).toByte(),data.size.toByte())+data
     private fun setup(configured:Boolean=false,media:Boolean=false,
-                      consumer:HiSightVideoConsumer=HiSightVideoConsumer{true}):NearbyTcpControlBridge {
-        val s=bridge(configured,media,consumer);assertEquals("DMSDP_LISTEN",s.feed(7,9,request(),3).single().kind)
+                      consumer:HiSightVideoConsumer=HiSightVideoConsumer{true},
+                      display:NearbyReceiverDisplayBinding?=null):NearbyTcpControlBridge {
+        val s=bridge(configured,media,consumer,display);assertEquals("DMSDP_LISTEN",s.feed(7,9,request(),3).single().kind)
         s.listenerReady(7,9,1,1234,3);s.endpointConnected(7,9,1,3)
         assertEquals(2,s.endpointData(7,9,1,negotiation(),3).single().channel)
         s.listenerReady(7,9,2,2345,3);return s
     }
     private fun select(udp:String="0")=frame("SET_PARAMETER * DMSDP/1.0\r\nCSeq: 2\r\nCryptoVer: 1\r\nCryptoSwitch: 222\r\nCryptoAlg: aes128-ctr\r\nUdpKA: $udp\r\n\r\n".encodeToByteArray())
     private fun deviceReady(configured:Boolean=true,media:Boolean=false,
-                            consumer:HiSightVideoConsumer=HiSightVideoConsumer{true})=setup(configured,media,consumer).also{
+                            consumer:HiSightVideoConsumer=HiSightVideoConsumer{true},
+                            display:NearbyReceiverDisplayBinding?=null)=setup(configured,media,consumer,display).also{
         it.endpointConnected(7,9,2,3);it.endpointData(7,9,2,select(),4)
     }
     private fun cipherFeed(s:NearbyTcpControlBridge,bytes:ByteArray):List<Fe35ControlBridgeEvent> {
@@ -215,6 +218,46 @@ class NearbyReceiverLifecycleTest {
             command(104,byteArrayOf(-1,-1,-1,-1))+command(105,byteArrayOf(0,0,0,1))
         assertEquals(listOf("DMSDP_PEER_SERVICE_INFO","DMSDP_SERVICE_STATUS","DMSDP_SERVICES_EMPTY","DMSDP_DISCONNECT_NOTIFIED"),
             cipherFeed(s,data).map{it.kind});assertTrue(s.hasPrivateKey);s.close()
+    }
+    @Test fun command104AdvertisesOnlyExplicitBoundDisplayAndUsesPinned102Shape() {
+        val default=deviceReady()
+        cipherFeed(default,command(101,info())) // establish peer so absence of display config is decisive
+        val none=cipherFeed(default,command(104,byteArrayOf(0,0,0,8)))
+        assertEquals(listOf("DMSDP_SERVICES_EMPTY"),none.map{it.kind})
+        default.close()
+
+        val consumer=HiSightVideoConsumer{true}
+        val profile=io.github.gcbond.openhc.core.hisight.HiSightConfig(1280,720,1280,720,30,160)
+        val binding=NearbyReceiverDisplayBinding(profile,1.5,consumer)
+        val configured=deviceReady(configured=true,display=binding)
+        assertEquals(listOf("DMSDP_WRITE","DMSDP_PEER_DEVICE_INFO"),cipherFeed(configured,command(101,info())).map{it.kind})
+        val response=cipherFeed(configured,command(104,byteArrayOf(0,0,0,8)))
+        assertEquals(listOf("DMSDP_WRITE","DMSDP_SERVICES_SENT"),response.map{it.kind})
+        val record=NearbyDeviceRecords.parse(open(response.first())).single()
+        val(command,at)=NearbyDeviceRecords.ea(record.data,0)
+        assertEquals(102,command)
+        val service=Json.parseToJsonElement(record.data.copyOfRange(at,record.data.size).decodeToString()).jsonObject
+        assertEquals("SYNTHETIC",service.getValue("deviceId").jsonPrimitive.content)
+        assertEquals("Synthetic",service.getValue("deviceName").jsonPrimitive.content)
+        assertEquals(8,service.getValue("serviceType").jsonPrimitive.int)
+        assertEquals("display1",service.getValue("serviceId").jsonPrimitive.content)
+        assertEquals(buildJsonObject{put("4001",1.5);put("1009",1280);put("1010",720)},service.getValue("properties").jsonObject)
+        assertEquals(JsonObject(emptyMap()),service.getValue("status").jsonObject)
+        assertFalse(response.any{it.kind.contains("READY") || it.kind.contains("PROJECTION")})
+        val masked=cipherFeed(configured,command(104,byteArrayOf(0,0,0,4)))
+        assertEquals(listOf("DMSDP_SERVICES_EMPTY"),masked.map{it.kind})
+        configured.close()
+    }
+    @Test fun displayDeclarationRequiresSameExplicitHiSightProfileAndConsumer() {
+        val profile=io.github.gcbond.openhc.core.hisight.HiSightConfig(1280,720,1280,720,30,160)
+        val first=HiSightVideoConsumer{true};val other=HiSightVideoConsumer{true}
+        val s=NearbyTcpControlBridge("SYNTHETIC",root,a,b)
+        val binding=NearbyReceiverDisplayBinding(profile,1.5,first)
+        assertFalse(s.configureReceiver(deviceConfig(display=binding)))
+        assertTrue(s.configureHiSight(profile,other))
+        assertFalse(s.configureReceiver(deviceConfig(display=binding)))
+        assertTrue(s.configureReceiver(deviceConfig()))
+        s.close()
     }
     @Test fun malformedDeviceJsonUtf8AndRecordLengthsFailClosed() {
         val badJson=listOf(byteArrayOf(0xff.toByte()),"[]".encodeToByteArray(),"{".encodeToByteArray(),

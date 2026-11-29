@@ -32,6 +32,11 @@ static BOOL frameInteger(id value) {
 }
 + (instancetype)productionClient { return nil; }
 + (NSString *)productionBlockReason { return @"TRUSTED_LAUNCH_FD_CALLER_RECOVERY_UNVERIFIED"; }
++ (void)queryProductionOwnerState:(void (^)(BOOL))result {
+    /* Deliberately no idle/restored result, lookup path or test override.
+     * The uninstalled ScanLaunchCandidate requires a trusted backend first. */
+    result(YES);
+}
 - (instancetype)initWithConnectedDescriptor:(int)fd {
     NSAssert(NSThread.isMainThread,@"foreground constructed on main");
     if((self=[super init])) {

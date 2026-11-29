@@ -132,7 +132,13 @@ int main(void) {
     reset();ack(0x65);available_ms=1150;close_case(0,0,FE36_D_TIMEOUT,1);
     reset();close_case(0,0,FE36_D_TIMEOUT,1);REQUIRE(virtual_ms==1150);
     reset();ack(0x65);wire_size=3;end_eof=1;close_case(0,0,FE36_D_EOF,1);
+    REQUIRE(fe36_diag.progress_used==1 && fe36_diag.progress[0].stage==1 &&
+        fe36_diag.progress[0].wanted==6 && fe36_diag.progress[0].bytes==3 &&
+        fe36_diag.progress[0].reason==FE36_D_EOF && fe36_diag.progress[0].result==-1);
     reset();ack(0x65);wire_size=9;end_eof=1;close_case(0,0,FE36_D_EOF,1);
+    REQUIRE(fe36_diag.progress_used==3 && fe36_diag.progress[2].stage==3 &&
+        fe36_diag.progress[2].wanted==2 && fe36_diag.progress[2].bytes==1 &&
+        fe36_diag.progress[2].reason==FE36_D_EOF && !last_read()->match);
     reset();ack(0x66);ack(0x65);close_case(0,1,FE36_D_NONE,2);
     REQUIRE(fe36_diag.records[2].reason==FE36_D_UNEXPECTED && !fe36_diag.records[2].match);
     reset();{uint8_t state[]={0x60,1,2};packet(4,0,state,3);}ack(0x65);
@@ -174,6 +180,10 @@ int main(void) {
     REQUIRE(errno==EACCES && fe36_diag.used==256 && fe36_diag.overflow && fe36_diag.records[0].length==4096);
     fe36_diag_flush();REQUIRE(errno==EACCES);++cases;
     reset();REQUIRE(!fe36_diag.used && !fe36_diag.active && !fe36_diag.overflow);++cases;
+    /* Separate bounded progress buffer: numeric counts only, no content. */
+    reset();fe36_diag.active=2;fe36_diag.reads=1;fe36_diag.stage=1;
+    for(unsigned i=0;i<300;i++) {fe36_diag_progress_begin(6,0);fe36_diag_progress_end(-1,FE36_D_TIMEOUT);}
+    REQUIRE(fe36_diag.progress_used==256 && fe36_diag.progress_overflow && !fe36_diag.reading);
     printf("FE36_AUTH_CLOSE_DIAGNOSTIC_CASES_OK=%u\n",cases);
     return 0;
 }

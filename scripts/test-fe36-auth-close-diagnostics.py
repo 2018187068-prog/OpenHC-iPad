@@ -53,9 +53,14 @@ def main():
                             r'result=-?[0-9]+ reason=(none|timeout|reset|eof|other|cancel|rejected|unexpected|cap) '
                             r'elapsed_ms=-?[0-9]+ length=[0-9]+ count=[0-9]+ type=[0-9]+ event=[0-9]+ match=[01]')
         summary = re.compile(r'FE36_AUTH_IO_SUMMARY records=([0-9]+) overflow=([01])')
-        assert all(record.fullmatch(line) or summary.fullmatch(line) for line in lines[:-1])
+        progress = re.compile(r'FE36_AUTH_READ packet=[0-9]+ stage=[0-9]+ wanted=[0-9]+ bytes=[0-9]+ waits=[0-9]+ '
+                              r'result=-?[0-9]+ reason=[0-9]+ begin_ms=-?[0-9]+ end_ms=-?[0-9]+ '
+                              r'wait_begin_ms=-?[0-9]+ wait_end_ms=-?[0-9]+ wait_result=-?[0-9]+')
+        progress_summary = re.compile(r'FE36_AUTH_READ_SUMMARY records=[0-9]+ overflow=[01] clock_domain=native-monotonic-unmapped')
+        assert all(record.fullmatch(line) or summary.fullmatch(line) or progress.fullmatch(line)
+                   or progress_summary.fullmatch(line) for line in lines[:-1])
         assert sum(bool(summary.fullmatch(line)) for line in lines) == 19
-        assert lines[-2] == 'FE36_AUTH_IO_SUMMARY records=256 overflow=1'
+        assert 'FE36_AUTH_IO_SUMMARY records=256 overflow=1' in lines
         assert lines[-1] == 'FE36_AUTH_CLOSE_DIAGNOSTIC_CASES_OK=24'
         evidence = dict(cases=24, mode='deterministic-native-host-injected-clock-io',
                         production_runtime=False, apple_runtime=False,

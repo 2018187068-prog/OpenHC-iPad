@@ -296,6 +296,9 @@ static int guard_ready(const char *run_dir) {
 
 static int transfer_guarded(int fd, uint8_t *buf, size_t size, int sending,
                             int64_t deadline, const char *run_dir) {
+#if defined(OPENHC_BTSTACK_TEST) || defined(OPENHC_FE35_SIMULATOR_TEST)
+    fe36_diag_progress_begin(size,sending);
+#endif
     while (size) {
         if (scan_poll()) return FE36_IO_FAILURE(FE36_D_CANCEL, 0);
         int64_t now = now_ms();
@@ -303,7 +306,13 @@ static int transfer_guarded(int fd, uint8_t *buf, size_t size, int sending,
         int64_t slice = now + (current_scan ? 20 : 2000);
         if (slice > deadline) slice = deadline;
         struct pollfd p = {fd, sending ? POLLOUT : POLLIN, 0};
+#if defined(OPENHC_BTSTACK_TEST) || defined(OPENHC_FE35_SIMULATOR_TEST)
+        fe36_diag_wait(0,0);
+#endif
         int r = poll(&p, 1, (int)(slice - now));
+#if defined(OPENHC_BTSTACK_TEST) || defined(OPENHC_FE35_SIMULATOR_TEST)
+        fe36_diag_wait(1,r);
+#endif
         if (r < 0 && errno == EINTR) continue;
         if (r == 0) continue;
         if (scan_poll()) return FE36_IO_FAILURE(FE36_D_CANCEL, 0);
@@ -311,10 +320,16 @@ static int transfer_guarded(int fd, uint8_t *buf, size_t size, int sending,
         ssize_t n = sending ? send_without_sigpipe(fd, buf, size) : recv(fd, buf, size, 0);
         if (n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) continue;
         if (n <= 0) return FE36_IO_FAILURE(n==0?FE36_D_EOF:FE36_D_OTHER, n<0?errno:0);
+#if defined(OPENHC_BTSTACK_TEST) || defined(OPENHC_FE35_SIMULATOR_TEST)
+        if(fe36_diag.reading) fe36_diag.reading->bytes+=(unsigned)n;
+#endif
         buf += n;
         size -= (size_t)n;
     }
     (void)run_dir; /* Only the power driver owns guard heartbeat updates. */
+#if defined(OPENHC_BTSTACK_TEST) || defined(OPENHC_FE35_SIMULATOR_TEST)
+    fe36_diag_progress_end(0,0);
+#endif
     return 0;
 }
 
@@ -334,6 +349,9 @@ static int receive_transport_packet(int fd, uint16_t expected_cid, uint16_t *typ
                                     uint16_t *channel, uint8_t *body, size_t *size,
                                     int64_t deadline, const char *run_dir) {
     uint8_t header[6];
+#if defined(OPENHC_BTSTACK_TEST) || defined(OPENHC_FE35_SIMULATOR_TEST)
+    fe36_diag.stage=1;
+#endif
     if (transfer_guarded(fd, header, sizeof(header), 0, deadline, run_dir)) return -1;
     *type = (uint16_t)le16(header);
     *channel = (uint16_t)le16(header + 2);
@@ -343,6 +361,9 @@ static int receive_transport_packet(int fd, uint16_t expected_cid, uint16_t *typ
         if ((expected_cid != UINT16_MAX && *channel != expected_cid) || !*channel || *size > 512) return -2;
     } else if (*type == 4 && *channel == 0 && *size >= 2) {
         uint8_t event_header[2];
+#if defined(OPENHC_BTSTACK_TEST) || defined(OPENHC_FE35_SIMULATOR_TEST)
+        fe36_diag.stage=2;
+#endif
         if (transfer_guarded(fd, event_header, 2, 0, deadline, run_dir)) return -1;
         if (event_header[0] != 0x60 && event_header[0] != 0x80 &&
             event_header[0] != 0x81 && event_header[0] != 0x82) return -2;
@@ -356,6 +377,9 @@ static int receive_transport_packet(int fd, uint16_t expected_cid, uint16_t *typ
             (event_header[0] == 0x81 && *size != 4)) return -2;
         /* Private peer correlation only. Neither these addresses nor data are
          * printed. Both incoming/open BTstack events use reversed BD_ADDR. */
+#if defined(OPENHC_BTSTACK_TEST) || defined(OPENHC_FE35_SIMULATOR_TEST)
+        fe36_diag.stage=3;
+#endif
         if (transfer_guarded(fd, body + 2, *size - 2, 0, deadline, run_dir)) {
             return -1;
         }
@@ -363,6 +387,9 @@ static int receive_transport_packet(int fd, uint16_t expected_cid, uint16_t *typ
     } else {
         return -2;
     }
+#if defined(OPENHC_BTSTACK_TEST) || defined(OPENHC_FE35_SIMULATOR_TEST)
+    fe36_diag.stage=3;
+#endif
     return transfer_guarded(fd, body, *size, 0, deadline, run_dir);
 }
 

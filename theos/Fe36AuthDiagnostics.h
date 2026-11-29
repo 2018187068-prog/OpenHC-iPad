@@ -15,11 +15,42 @@ typedef struct {
     int result;
     int64_t elapsed;
 } fe36_diag_record;
+typedef struct {
+    unsigned packet, stage, wanted, bytes, waits;
+    int result, reason, wait_result;
+    int64_t begin, end, wait_begin, wait_end;
+} fe36_diag_progress;
 static _Thread_local struct {
     fe36_diag_record records[256];
     unsigned used, overflow, active, io_reason, sends, fragments, reads;
     int64_t base;
+    fe36_diag_progress progress[256];
+    unsigned progress_used, progress_overflow, stage;
+    fe36_diag_progress *reading;
 } fe36_diag;
+static void fe36_diag_progress_begin(size_t size,int sending) {
+    int saved=errno;
+    fe36_diag.reading=NULL;
+    if(fe36_diag.active!=2 || sending) return;
+    if(fe36_diag.progress_used==256) {fe36_diag.progress_overflow=1;return;}
+    fe36_diag_progress *p=&fe36_diag.progress[fe36_diag.progress_used++];
+    *p=(fe36_diag_progress){0};p->packet=fe36_diag.reads;p->stage=fe36_diag.stage;
+    p->wanted=(unsigned)size;p->begin=now_ms()-fe36_diag.base;
+    fe36_diag.reading=p;errno=saved;
+}
+static void fe36_diag_progress_end(int result,unsigned reason) {
+    if(!fe36_diag.reading) return;
+    int saved=errno;
+    fe36_diag.reading->result=result;fe36_diag.reading->reason=(int)reason;
+    fe36_diag.reading->end=now_ms()-fe36_diag.base;fe36_diag.reading=NULL;errno=saved;
+}
+static void fe36_diag_wait(int ending,int result) {
+    if(!fe36_diag.reading) return;
+    int saved=errno;
+    if(ending) {fe36_diag.reading->wait_end=now_ms()-fe36_diag.base;fe36_diag.reading->wait_result=result;}
+    else {if(fe36_diag.reading->waits<65535) ++fe36_diag.reading->waits;fe36_diag.reading->wait_begin=now_ms()-fe36_diag.base;}
+    errno=saved;
+}
 static void fe36_diag_reset(void) {
     int saved=errno;
     memset(&fe36_diag,0,sizeof(fe36_diag));fe36_diag.base=now_ms();errno=saved;
@@ -41,6 +72,7 @@ static int fe36_diag_io_failure(unsigned reason,int code) {
         else if(code==ETIMEDOUT) reason=FE36_D_TIMEOUT;
         fe36_diag.io_reason=reason;
     }
+    fe36_diag_progress_end(-1,reason);
     return -1;
 }
 static void fe36_diag_send_begin(size_t length) {
@@ -90,6 +122,13 @@ static void fe36_diag_flush(void) {
             r->length,r->count,r->type,r->event,r->match);
     }
     printf("FE36_AUTH_IO_SUMMARY records=%u overflow=%u\n",fe36_diag.used,fe36_diag.overflow);
+    for(unsigned i=0;i<fe36_diag.progress_used;i++) {
+        const fe36_diag_progress *p=&fe36_diag.progress[i];
+        printf("FE36_AUTH_READ packet=%u stage=%u wanted=%u bytes=%u waits=%u result=%d reason=%d begin_ms=%lld end_ms=%lld wait_begin_ms=%lld wait_end_ms=%lld wait_result=%d\n",
+            p->packet,p->stage,p->wanted,p->bytes,p->waits,p->result,p->reason,
+            (long long)p->begin,(long long)p->end,(long long)p->wait_begin,(long long)p->wait_end,p->wait_result);
+    }
+    printf("FE36_AUTH_READ_SUMMARY records=%u overflow=%u clock_domain=native-monotonic-unmapped\n",fe36_diag.progress_used,fe36_diag.progress_overflow);
     errno=saved;
 }
 #endif

@@ -594,6 +594,106 @@ def acknowledge_negative_close(packet, auth_cid, send_ack, already_closed=False)
     return True
 
 
+def forward_auth_response(h, conn, peer_socket, auth_cid, exchange, case,
+                          phase, pending, observe):
+    """Exact live proxy path; metadata only, buffered by the caller."""
+    response = bytearray()
+    failed = terminal_auth_closed = False
+    ordinal = 0
+    while True:
+        phase('exchange-' + str(exchange) + '-auth-output-read')
+        ordinal += 1
+        observe(1, exchange, ordinal, 0, len(response), 0)
+        try:
+            kind, channel, body = h.read_packet(conn)
+        except BaseException:
+            observe(2, exchange, ordinal, 0, len(response), -1)
+            raise
+        observe(2, exchange, ordinal, len(body), len(response) + len(body), kind)
+        if kind == 1:
+            if consume_negative_auth_close(kind, channel, body, auth_cid):
+                terminal_auth_closed = acknowledge_negative_close(
+                    (kind, channel, body), auth_cid,
+                    lambda: h.send_event(conn, 0x81, struct.pack('<H', auth_cid)),
+                    terminal_auth_closed)
+                phase('auth-close-ack-0x81-sent')
+            else:
+                pending.append((kind, channel, body))
+            failed = True
+            break
+        h.check((kind, channel) == (7, auth_cid) and 0 < len(body) <= 37,
+                'all auth SEND bytes use owned CID and negotiated MTU')
+        response.extend(body)
+        h.check(len(response) <= 4096, 'bounded auth JSON reply')
+        try:
+            json.loads(response)
+            break
+        except (ValueError, UnicodeError):
+            continue
+    terminal_inform = not failed and negative_inform(response, case)
+    if terminal_inform:
+        phase('exchange-' + str(exchange) + '-validated-inform')
+    phase('exchange-' + str(exchange) + '-phone-response-write')
+    observe(3, exchange, ordinal, 4, len(response), 0)
+    try:
+        peer_socket.sendall(struct.pack('!I', 0 if failed else len(response)))
+    except BaseException:
+        observe(4, exchange, ordinal, 4, len(response), -1)
+        raise
+    observe(4, exchange, ordinal, 4, len(response), 0)
+    if not failed:
+        observe(5, exchange, ordinal, len(response), len(response), 0)
+        try:
+            peer_socket.sendall(response)
+        except BaseException:
+            observe(6, exchange, ordinal, len(response), len(response), -1)
+            raise
+        observe(6, exchange, ordinal, len(response), len(response), 0)
+    if failed:
+        h.check(case in ('wrong_pin', 'forged_signature'), 'positive pairing cannot terminate before reply')
+    elif terminal_inform:
+        phase('negative-inform-delivered-auth-close-read')
+        terminal_auth_closed = acknowledge_negative_close(
+            h.read_packet(conn), auth_cid,
+            lambda: h.send_event(conn, 0x81, struct.pack('<H', auth_cid)),
+            terminal_auth_closed)
+        phase('auth-close-ack-0x81-sent')
+    return failed, terminal_inform, terminal_auth_closed
+
+
+def send_positive_close_ack(h, conn, auth_cid, command, observe):
+    # command() retains the exact existing packet validation and one-shot read.
+    command(conn, 0x41, struct.pack('<HB', auth_cid, 0))
+    observe(7, 3, 0, 4, 0, 0)
+    try:
+        h.send_event(conn, 0x81, struct.pack('<H', auth_cid))
+    except BaseException:
+        observe(8, 3, 0, 4, 0, -1)
+        raise
+    observe(8, 3, 0, 4, 0, 0)
+
+
+class AuthProxyObservations:
+    """Fixed numeric records; no formatting or IO on the live path."""
+    CAPACITY = 1024
+
+    def __init__(self):
+        self.records = []
+        self.overflow = False
+
+    def add(self, operation, exchange, ordinal, size, cumulative, result):
+        if len(self.records) == self.CAPACITY:
+            self.overflow = True
+            return
+        self.records.append((time.monotonic_ns(), operation, exchange, ordinal,
+                             size, cumulative, result))
+
+    def render(self):
+        return ''.join('AUTH_PROXY_META ' + ' '.join(map(str, r)) + '\n'
+                       for r in self.records) + 'AUTH_PROXY_META_SUMMARY records=' + str(
+                           len(self.records)) + ' overflow=' + str(int(self.overflow)) + ' clock_domain=host-monotonic-unmapped\n'
+
+
 def _run_case(args, h, case, isolation):
     crypto = PeerCrypto()
     wire = ResidentWire(h, crypto)
@@ -643,6 +743,7 @@ def _run_prepared_case(args, h, case, isolation, request, timing, resources):
     diagnostics = []
     timings = []
     diagnostic_overflow = [False]
+    auth_observations = AuthProxyObservations()
     def phase(label):
         step[0] = label
         if diagnostics and diagnostics[-1] == label:
@@ -684,7 +785,10 @@ def _run_prepared_case(args, h, case, isolation, request, timing, resources):
     def cleanup(conn, owned_auth=True, remote_auth_closed=False, auth_services=True):
         step[0] = 'typed_cleanup'
         if owned_auth and not remote_auth_closed:
-            command(conn, 0x41, struct.pack('<HB', auth_cid, 0))
+            if case == 'success':
+                send_positive_close_ack(h, conn, auth_cid, command, auth_observations.add)
+            else:
+                command(conn, 0x41, struct.pack('<HB', auth_cid, 0))
             if case == 'auth_cid_close_failure':
                 reset_cleanup_peer(conn)
                 return
@@ -692,7 +796,8 @@ def _run_prepared_case(args, h, case, isolation, request, timing, resources):
                 (guard / 'stop').write_text('STOP\n', encoding='ascii')
                 h.check(conn.recv(1) == b'', 'pending verified candidate revoked before unacknowledged close')
                 return
-            h.send_event(conn, 0x81, struct.pack('<H', auth_cid))
+            if case != 'success':
+                h.send_event(conn, 0x81, struct.pack('<H', auth_cid))
         if auth_services:
             command(conn, 0x31, struct.pack('<I', 0x10002))
             command(conn, 0x43, bytes([17, 0]))
@@ -799,62 +904,11 @@ def _run_prepared_case(args, h, case, isolation, request, timing, resources):
                     n = min(1 + at % 37, size - at)
                     h.send_packet(conn, 7, auth_cid, request[at:at + n])
                     at += n
-                response = bytearray()
-                failed = False
-                while True:
-                    phase('exchange-' + str(exchange) + '-auth-output-read')
-                    kind, channel, body = h.read_packet(conn)
-                    if kind == 1:
-                        # A negative authenticator result is followed by the
-                        # production transport's typed auth-CID close. That
-                        # close is the terminal acknowledgement for this
-                        # exchange and must not be replayed into cleanup(),
-                        # which would wait for a second close and then report
-                        # a misleading EOF. Preserve unrelated commands for
-                        # the normal cleanup parser.
-                        if consume_negative_auth_close(kind, channel, body, auth_cid):
-                            # The transport waits for the remote close event
-                            # before releasing the listener/control CIDs.
-                            # Acknowledging it here preserves the real cleanup
-                            # sequence; merely consuming the command would
-                            # make the daemon close the connection as unknown.
-                            terminal_auth_closed = acknowledge_negative_close(
-                                (kind, channel, body), auth_cid,
-                                lambda: h.send_event(conn, 0x81, struct.pack('<H', auth_cid)),
-                                terminal_auth_closed)
-                            phase('auth-close-ack-0x81-sent')
-                        else:
-                            pending.append((kind, channel, body))
-                        failed = True
-                        break
-                    h.check((kind, channel) == (7, auth_cid) and 0 < len(body) <= 37,
-                            'all auth SEND bytes use owned CID and negotiated MTU')
-                    response.extend(body)
-                    h.check(len(response) <= 4096, 'bounded auth JSON reply')
-                    try:
-                        json.loads(response)
-                        break
-                    except (ValueError, UnicodeError):
-                        continue
-                terminal_inform = not failed and negative_inform(response, case)
-                if terminal_inform:
-                    phase('exchange-' + str(exchange) + '-validated-inform')
-                phase('exchange-' + str(exchange) + '-phone-response-write')
-                peer_socket.sendall(struct.pack('!I', 0 if failed else len(response)))
-                if not failed:
-                    peer_socket.sendall(response)
-                if failed:
-                    h.check(case in ('wrong_pin', 'forged_signature'), 'positive pairing cannot terminate before reply')
-                    break
-                if terminal_inform:
-                    # INFORM is a real ordered SEND followed by local failure.
-                    # Phone consumes it as failure and sends no further request.
-                    phase('negative-inform-delivered-auth-close-read')
-                    terminal_auth_closed = acknowledge_negative_close(
-                        h.read_packet(conn), auth_cid,
-                        lambda: h.send_event(conn, 0x81, struct.pack('<H', auth_cid)),
-                        terminal_auth_closed)
-                    phase('auth-close-ack-0x81-sent')
+                failed, terminal_inform, closed = forward_auth_response(
+                    h, conn, peer_socket, auth_cid, exchange, case,
+                    phase, pending, auth_observations.add)
+                terminal_auth_closed = terminal_auth_closed or closed
+                if failed or terminal_inform:
                     break
             h.check(case not in ('success',) + WIFI_CASES + LIVE_CASES or exchange == 3,
                     'complete handshake PAKE1 PAKE2 signed exchange')
@@ -941,10 +995,11 @@ def _run_prepared_case(args, h, case, isolation, request, timing, resources):
         finally:
             try:
                 flush_proxy_evidence(guard, list(diagnostics), list(timings))
+                (guard / 'auth-proxy-meta.log').write_text(auth_observations.render(), encoding='ascii')
             finally:
                 h.preserve_case_evidence(documents, guard, 'fe36-cid-' + case)
                 destination = h.ROOT / 'artifacts/scan-owner/simulator-cases' / ('fe36-cid-' + case)
-                for name in ('proxy-phases.log', 'proxy-timing.log'):
+                for name in ('proxy-phases.log', 'proxy-timing.log', 'auth-proxy-meta.log'):
                     if (guard / name).is_file():
                         shutil.copyfile(guard / name, destination / name)
     if not isolation.get('safe'):

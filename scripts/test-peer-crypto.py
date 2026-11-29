@@ -172,6 +172,103 @@ class CryptoTests(unittest.TestCase):
 
 
 class WiringTests(unittest.TestCase):
+    def test_exact_positive_forwarding_fragment_drain_close_ack_and_eof(self):
+        # Both channels are real loopback TCP; production forwarding and ACK
+        # helpers run unchanged. Scripted endpoints grant no native acceptance.
+        def pair():
+            with socket.socket() as listener:
+                listener.bind(('127.0.0.1',0));listener.listen(1)
+                client=socket.create_connection(listener.getsockname(),timeout=2)
+                server=listener.accept()[0];server.settimeout(2)
+                return client,server
+        native,proxy=pair();phone,forward=pair()
+        observations=cid.AuthProxyObservations();errors=[];pending=[]
+        response=b'{"synthetic":"'+b'X'*201+b'"}'
+        def command(conn,opcode,params):
+            cid.require_cleanup_command(wire.read_packet(conn),opcode,params,wire.check,lambda _:None)
+        def run():
+            try:
+                self.assertEqual(cid.forward_auth_response(wire,proxy,forward,0x3456,3,
+                    'success',lambda _:None,pending,observations.add),(False,False,False))
+                cid.send_positive_close_ack(wire,proxy,0x3456,command,observations.add)
+                proxy.shutdown(socket.SHUT_WR)
+                self.assertEqual(proxy.recv(1),b'')
+            except BaseException as error: errors.append(error)
+        thread=threading.Thread(target=run);thread.start()
+        try:
+            for at in range(0,len(response),17):
+                wire.send_packet(native,7,0x3456,response[at:at+17])
+            wire.send_packet(native,1,0,struct.pack('<HBHB',0xf441,3,0x3456,0))
+            size,=struct.unpack('!I',wire.exact(phone,4))
+            self.assertEqual(wire.exact(phone,size),response)
+            self.assertEqual(wire.read_packet(native),(4,0,b'\x81\x02\x56\x34'))
+            self.assertEqual(native.recv(1),b'')  # no second ACK
+            native.shutdown(socket.SHUT_WR);thread.join(3)
+            self.assertFalse(thread.is_alive());self.assertEqual(errors,[]);self.assertEqual(pending,[])
+            ends=[r for r in observations.records if r[1]==2]
+            self.assertEqual([r[3] for r in ends],list(range(1,len(ends)+1)))
+            self.assertEqual(sum(r[4] for r in ends),len(response))
+            self.assertEqual(ends[-1][5],len(response))
+            self.assertEqual([r[1] for r in observations.records[-6:]],[3,4,5,6,7,8])
+            self.assertNotIn('synthetic',observations.render());self.assertNotIn('X'*10,observations.render())
+            for _ in range(1100):observations.add(1,3,0,0,0,0)
+            self.assertEqual(len(observations.records),1024);self.assertTrue(observations.overflow)
+        finally:
+            for sock in (native,proxy,phone,forward):sock.close()
+            thread.join(3)
+
+    def test_positive_ack_failure_is_numeric_and_never_success(self):
+        observations=cid.AuthProxyObservations()
+        class FailedWire:
+            def send_event(self,*_):raise OSError('PRIVATE_CONTENT')
+        with self.assertRaises(OSError):
+            cid.send_positive_close_ack(FailedWire(),None,0x3456,lambda *_:None,observations.add)
+        self.assertEqual([r[1] for r in observations.records],[7,8])
+        self.assertEqual(observations.records[-1][-1],-1)
+        self.assertNotIn('PRIVATE',observations.render())
+
+    def test_exact_forwarding_partial_eof_and_wrong_close_never_ack(self):
+        left,right=socket.socketpair();left.settimeout(1);right.settimeout(1)
+        observations=cid.AuthProxyObservations()
+        try:
+            right.sendall(struct.pack('<HHH',7,0x3456,12)+b'{}')
+            right.shutdown(socket.SHUT_WR)
+            with self.assertRaises(EOFError):
+                cid.forward_auth_response(wire,left,None,0x3456,3,'success',lambda _:None,[],observations.add)
+            self.assertEqual(observations.records[-1][-1],-1)
+        finally:left.close();right.close()
+        for body in (struct.pack('<HBHB',0xf441,3,0x3457,0), b'\x41\xf4'):
+            left,right=socket.socketpair();left.settimeout(1);right.settimeout(1)
+            observations=cid.AuthProxyObservations()
+            try:
+                wire.send_packet(right,1,0,body)
+                def command(conn,opcode,params):
+                    cid.require_cleanup_command(wire.read_packet(conn),opcode,params,wire.check,lambda _:None)
+                with self.assertRaises(AssertionError):
+                    cid.send_positive_close_ack(wire,left,0x3456,command,observations.add)
+                self.assertEqual(observations.records,[])
+            finally:left.close();right.close()
+
+    def test_exact_negative_forwarding_retains_one_terminal_ack(self):
+        for case,code in (('wrong_pin',17),('forged_signature',29)):
+            left,right=socket.socketpair();phone,forward=socket.socketpair()
+            for sock in (left,right,phone,forward):sock.settimeout(1)
+            try:
+                response=json.dumps({'oper_type':3,'data':json.dumps(
+                    {'message':0x8080,'payload':{'errorCode':code}})}).encode()
+                for at in range(0,len(response),17):wire.send_packet(right,7,0x3456,response[at:at+17])
+                wire.send_packet(right,1,0,struct.pack('<HBHB',0xf441,3,0x3456,0))
+                observations=cid.AuthProxyObservations();pending=[]
+                self.assertEqual(cid.forward_auth_response(wire,left,forward,0x3456,3,case,
+                    lambda _:None,pending,observations.add),(False,True,True))
+                size,=struct.unpack('!I',wire.exact(phone,4))
+                self.assertEqual(wire.exact(phone,size),response)
+                self.assertEqual(wire.read_packet(right),(4,0,b'\x81\x02\x56\x34'))
+                left.shutdown(socket.SHUT_WR);self.assertEqual(right.recv(1),b'')
+                self.assertEqual(pending,[])
+            finally:
+                for sock in (left,right,phone,forward):sock.close()
+
     def test_fixed_request_wire_unchanged_and_live_decode_not_cached(self):
         expected = wire.prepare_handshake_request(wire.HandshakeTiming())
         peer = aes.PeerCrypto(); resident = aes.ResidentWire(wire, peer)

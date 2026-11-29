@@ -40,6 +40,7 @@ for name in (
     'scripts/test-fe36-wifi-diagnostics.py',
     'scripts/test-fe36-cancellation-order.py',
     'scripts/test-fe36-case-matrix.py',
+    'scripts/peer_crypto.py', 'scripts/test-peer-crypto.py', 'docs/FE36-RESIDENT-PEER-CRYPTO.md',
     'scripts/test-fe35-cleanup-certainty.py', 'scripts/fe35-cleanup-certainty-test.c',
     'scripts/test-fe35-incoming-boundary.py', 'scripts/fe35-incoming-boundary-test.c',
     'scripts/test-fe35-handshake-preparation.py', 'docs/FE35-HANDSHAKE-PREPARATION.md',
@@ -86,6 +87,8 @@ export OPENHC_BRIDGE_FRAMEWORK_DIR="$PWD/bridge/build/bin/iosArm64/releaseFramew
 bash scripts/verify-apple-artifact.sh "$OPENHC_BRIDGE_FRAMEWORK_DIR/OpenHCBridge.framework" 2>&1 | tee artifacts/logs/owner-framework-audit.log
 python3 scripts/test-scan-owner.py 2>&1 | tee artifacts/logs/owner-darwin-core.log
 python3 scripts/test-scan-owner-process.py --output artifacts/scan-owner/process 2>&1 | tee artifacts/logs/owner-darwin-process.log
+# Independent OpenSSL/NIST cross-checks run outside every timed CID fixture.
+python3 scripts/test-peer-crypto.py -v 2>&1 | tee artifacts/logs/owner-peer-crypto.log
 python3 scripts/test-fe36-negative-terminal.py 2>&1 | tee artifacts/logs/owner-fe36-negative-terminal.log
 python3 scripts/test-fe36-wifi-diagnostics.py 2>&1 | tee artifacts/logs/owner-fe36-wifi-diagnostics.log
 python3 scripts/test-fe36-cancellation-order.py 2>&1 | tee artifacts/logs/owner-fe36-cancellation-order.log

@@ -246,7 +246,8 @@ class HandshakeTiming:
     """Fixed, bounded numeric diagnostics; durations nest, never sum clocks."""
     LABELS = ('fixture_prepare', 'openssl_encrypt', 'openssl_decrypt',
               'bridge_start_decode', 'handshake_reply_decode', 'command4_decode',
-              'request_send', 'handshake_reply_header')
+              'request_send', 'handshake_reply_header', 'auth_listener_conflict',
+              'auth_listener', 'auth_sdp_read', 'auth_flow')
 
     def __init__(self):
         self.events = []
@@ -278,8 +279,10 @@ def measured(timing, label, operation, *args, **kwargs):
             else operation(*args, **kwargs))
 
 
-def aes_cfb(data, seed, decrypt=False, timing=None):
+def aes_cfb(data, seed, decrypt=False, timing=None, crypto=None):
     key, iv = cipher_material(seed)
+    if crypto is not None:
+        return crypto.transform('cfb', data, key, iv, decrypt=decrypt)
     operation = "-d" if decrypt else "-e"
     result = measured(timing, 'openssl_decrypt' if decrypt else 'openssl_encrypt', subprocess.run,
         ["openssl", "enc", operation, "-aes-128-cfb", "-K", key.hex(), "-iv", iv.hex(), "-nopad"],
@@ -289,14 +292,22 @@ def aes_cfb(data, seed, decrypt=False, timing=None):
     return result.stdout
 
 
-def encrypted_frame(outer_type, plaintext, seed, timing=None):
-    encrypted = aes_cfb(plaintext, seed, timing=timing)
+def aes_ctr(data, key, nonce):
+    # Legacy standalone peer keeps its independent OpenSSL path. CID passes
+    # ResidentWire explicitly and does not invoke a process for live records.
+    result = subprocess.run(['openssl', 'enc', '-aes-128-ctr', '-K', key.hex(),
+        '-iv', nonce.hex()], input=data, capture_output=True, check=True)
+    return result.stdout
+
+
+def encrypted_frame(outer_type, plaintext, seed, timing=None, crypto=None):
+    encrypted = aes_cfb(plaintext, seed, timing=timing, crypto=crypto)
     flags = ea(1) + ea(10) + ea(1) + ea(8) + seed
     body = b"\x7f" + ea(outer_type) + flags + ea(len(encrypted)) + encrypted
     return body + struct.pack("<H", crc16_arc(body))
 
 
-def decode_frame(frame, timing=None):
+def decode_frame(frame, timing=None, crypto=None):
     check(len(frame) >= 8 and frame[0] == 0x7f, "Nearby frame header")
     check(struct.unpack("<H", frame[-2:])[0] == crc16_arc(frame[:-2]), "Nearby frame CRC")
     outer, pos = read_ea(frame, 1)
@@ -313,20 +324,22 @@ def decode_frame(frame, timing=None):
         seed_size, at = read_ea(flag_bytes, at)
         check(tag == 1 and seed_size == 8 and at + seed_size == len(flag_bytes), "Nearby seed TLV")
         seed = flag_bytes[at:]
-        payload = aes_cfb(payload, seed, decrypt=True, timing=timing)
+        payload = aes_cfb(payload, seed, decrypt=True, timing=timing, crypto=crypto)
     return outer, flag, payload
 
 
-def encrypted_command_request(timing=None):
+def encrypted_command_request(timing=None, crypto=None):
     request = ea(2) + ea(19) + ea(9) + b"hicarAuth" + ea(0)
     payload = ea(3) + ea(len(request)) + request
-    return encrypted_frame(2, payload, bytes(range(0xd1, 0xd9)), timing)
+    return encrypted_frame(2, payload, bytes(range(0xd1, 0xd9)), timing, crypto)
 
 
-def prepare_handshake_request(timing):
+def prepare_handshake_request(timing, crypto=None):
     # Only fixed synthetic command3 depends on constants. Never precompute or
     # substitute bridge_start, negotiated inputs, or a live response decode.
-    return measured(timing, 'fixture_prepare', encrypted_command_request, timing)
+    if crypto is None:
+        return measured(timing, 'fixture_prepare', encrypted_command_request, timing)
+    return measured(timing, 'fixture_prepare', encrypted_command_request, timing, crypto)
 
 
 def assert_service_record(params, uuid, channel):
@@ -414,11 +427,13 @@ class IncomingBoundary:
 
 
 def drive_peer(conn, case, set_step, auth_flow=None, observe_packet=None, observe_early=None,
-               observe_boundary=None, prepared_request=None, timing=None):
+               observe_boundary=None, prepared_request=None, timing=None, crypto=None, observe_auth=None):
     def early(branch):
-        if observe_early is None:
+        observer = (observe_auth if branch in ('auth-listener-conflict', 'auth-listener', 'auth-sdp')
+                    else observe_early)
+        if observer is None:
             return None
-        return lambda k, c, s, o, n: observe_early(branch, k, c, s, o, n)
+        return lambda k, c, s, o, n: observer(branch, k, c, s, o, n)
 
     set_step("initial_state")
     conn.settimeout(4)
@@ -456,10 +471,13 @@ def drive_peer(conn, case, set_step, auth_flow=None, observe_packet=None, observ
     kind, channel, start = read_packet(conn, early('bridge-start'))
     set_step("bridge_start")
     check((kind, channel) == (7, cid), "bridge start transport header")
-    start_outer, start_flag, _ = measured(timing, 'bridge_start_decode', decode_frame, start, timing)
+    start_outer, start_flag, _ = measured(timing, 'bridge_start_decode', decode_frame, start, timing, crypto)
     check((start_outer, start_flag) == (0, 0), "bridge start frame bytes")
 
-    request = (encrypted_command_request(timing) if prepared_request is None else prepared_request)
+    request = prepared_request
+    if request is None:
+        request = (encrypted_command_request(timing) if crypto is None else
+                   encrypted_command_request(timing, crypto))
     split = len(PHONE_FIRST) // 3
     set_step("fragmented_phone_first_and_encrypted_request")
     def send_request():
@@ -471,14 +489,14 @@ def drive_peer(conn, case, set_step, auth_flow=None, observe_packet=None, observ
     if observe_packet is not None:
         observe_packet(kind, channel, handshake_reply)
     check((kind, channel) == (7, cid), "handshake reply transport header")
-    outer, flag, payload = measured(timing, 'handshake_reply_decode', decode_frame, handshake_reply, timing)
+    outer, flag, payload = measured(timing, 'handshake_reply_decode', decode_frame, handshake_reply, timing, crypto)
     check((outer, flag, payload) == (0, 1, EXPECTED_HANDSHAKE_REPLY), "handshake reply frame bytes")
 
     set_step("register_auth_listener_channel")
-    register_channel(conn, 16, 0x71)
-    register_channel(conn, 17, 0)
+    measured(timing, 'auth_listener_conflict', register_channel, conn, 16, 0x71, early('auth-listener-conflict'))
+    measured(timing, 'auth_listener', register_channel, conn, 17, 0, early('auth-listener'))
     set_step("register_auth_sdp")
-    kind, channel, sdp = read_packet(conn)
+    kind, channel, sdp = measured(timing, 'auth_sdp_read', read_packet, conn, early('auth-sdp'))
     check((kind, channel, sdp[:3]) == (1, 0, bytes([0x30, 0xf4, len(sdp) - 3])), "auth SDP command")
     uuid128 = bytes.fromhex("1c0000fe3600001000800000805f9b34fb")
     check(uuid128 in sdp[3:], "auth SDP UUID128 callback")
@@ -494,7 +512,7 @@ def drive_peer(conn, case, set_step, auth_flow=None, observe_packet=None, observ
     set_step("encrypted_command4_response")
     kind, channel, response_frame = read_packet(conn)
     check((kind, channel) == (7, cid), "listener response transport header")
-    outer, flag, payload = measured(timing, 'command4_decode', decode_frame, response_frame, timing)
+    outer, flag, payload = measured(timing, 'command4_decode', decode_frame, response_frame, timing, crypto)
     check((outer, flag) == (2, 1), "encrypted command4 frame marker")
     check(payload == EXPECTED_COMMAND4, "encrypted command4 plaintext bytes")
     check(payload.startswith(b"\x84"), "command4 TLV tag")
@@ -502,7 +520,7 @@ def drive_peer(conn, case, set_step, auth_flow=None, observe_packet=None, observ
     check(b"\xfe\x36\x00\x00\x10\x00\x80\x00\x00\x80\x5f\x9b\x34\xfb" in payload,
           "command4 UUID bytes")
     if auth_flow is not None:
-        auth_flow(conn)
+        measured(timing, 'auth_flow', auth_flow, conn)
         return
     set_step("disconnect_and_cleanup")
     send_event(conn, 0x81, struct.pack("<H", cid))

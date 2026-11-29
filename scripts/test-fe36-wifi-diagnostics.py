@@ -166,7 +166,7 @@ class DiagnosticTests(unittest.TestCase):
 
     def test_phase_observer_has_no_disk_writes_and_is_bounded(self):
         tree = ast.parse((root / 'test-fe36-cid-simulator.py').read_text())
-        case = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == '_run_case')
+        case = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == '_run_prepared_case')
         phase = next(node for node in case.body if isinstance(node, ast.FunctionDef) and node.name == 'phase')
         self.assertFalse(any(isinstance(node, ast.Attribute) and node.attr in ('write_text', 'write_bytes', 'open')
                              for node in ast.walk(phase)))
@@ -370,8 +370,8 @@ class DiagnosticTests(unittest.TestCase):
             thread.join(2)
             self.assertFalse(thread.is_alive())
             self.assertEqual(len(errors), 1)
-            self.assertIn('wifi-response-read-error-TimeoutError', phases)
-            self.assertEqual(phases[-1], 'wifi-response-read-error-TimeoutError')
+            self.assertIn('wifi-response-read-error-socket-timeout', phases)
+            self.assertEqual(phases[-1], 'wifi-response-read-error-socket-timeout')
         finally:
             left.close()
             right.close()

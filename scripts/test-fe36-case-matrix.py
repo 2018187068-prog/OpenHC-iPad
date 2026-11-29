@@ -130,7 +130,8 @@ class MatrixTests(unittest.TestCase):
                 return SimpleNamespace(returncode=launch_code,stdout='synthetic: 12345\n')
             def preserve(d,g,label):
                 wire.preserve_case_evidence(d,g,label)
-            harness=SimpleNamespace(ROOT=folder,check=wire.check,preserve_case_evidence=preserve)
+            harness=SimpleNamespace(ROOT=folder,check=wire.check,preserve_case_evidence=preserve,
+                HandshakeTiming=wire.HandshakeTiming, prepare_handshake_request=wire.prepare_handshake_request)
             args=SimpleNamespace(data_dir=str(folder),udid='synthetic',bundle_id='synthetic')
             with patch.object(wire,'ROOT',folder),patch.object(cid.socket,'socket',Socket), \
                  patch.object(cid.threading,'Thread',Thread),patch.object(cid.subprocess,'run',side_effect=launch), \
@@ -176,7 +177,8 @@ class MatrixTests(unittest.TestCase):
                 def join(self,_):pass
                 def is_alive(self):return False
             def launch(*_,**__):return SimpleNamespace(returncode=0,stdout='synthetic: 12345\n')
-            harness=SimpleNamespace(ROOT=folder,check=wire.check,preserve_case_evidence=lambda *_:None)
+            harness=SimpleNamespace(ROOT=folder,check=wire.check,preserve_case_evidence=lambda *_:None,
+                HandshakeTiming=wire.HandshakeTiming, prepare_handshake_request=wire.prepare_handshake_request)
             args=SimpleNamespace(data_dir=str(folder),udid='synthetic',bundle_id='synthetic')
             def observer(_):raise cid.UnsafeCaseFailure('host-process-observation-failed')
             with patch.object(cid.socket,'socket',Socket),patch.object(cid.threading,'Thread',Thread), \
@@ -204,7 +206,8 @@ class MatrixTests(unittest.TestCase):
         selected={
             'test-fe35-cli-inbound-simulator.py': {'drive_peer','decode_frame','read_ea','read_command','assert_service_record'},
             'test-fe36-cid-simulator.py': {'wifi_negotiate','require_cleanup_command','negative_inform',
-                                        'acknowledge_negative_close','_run_case','read_tcp_frame','live_control','dmsdp_control'},
+                                        'acknowledge_negative_close','_run_case','_run_prepared_case',
+                                        'read_tcp_frame','live_control','dmsdp_control'},
         }
         checked=0
         for name,functions in selected.items():

@@ -15,6 +15,8 @@ import threading
 import time
 import re
 import sys
+from contextlib import ExitStack
+from peer_crypto import PeerCrypto, PeerCryptoError, ResidentWire
 
 CASES = ('success', 'wrong_pin', 'forged_signature', 'wrong_peer', 'wrong_open_peer',
          'wrong_cid', 'control_cid_reuse', 'extra_connection', 'malformed_open',
@@ -158,6 +160,17 @@ def simulator_process_exited(pid):
 
 
 def safe_exception_name(error):
+    if isinstance(error, PeerCryptoError):
+        return 'peer-crypto'
+    if isinstance(error, OSError):
+        for cls, label in ((TimeoutError, 'socket-timeout'),
+                           (ConnectionResetError, 'socket-reset'),
+                           (ConnectionAbortedError, 'socket-aborted'),
+                           (BrokenPipeError, 'socket-broken-pipe'),
+                           (ConnectionRefusedError, 'socket-refused')):
+            if isinstance(error, cls):
+                return label
+        return 'os-error'
     known = {'AssertionError', 'EOFError', 'TimeoutError', 'error', 'IndexError',
              'ValueError', 'UnicodeError', 'struct.error'}
     name = type(error).__name__
@@ -167,7 +180,8 @@ def safe_exception_name(error):
 def observe_early_packet(branch, kind, channel, size, opcode, length, phase):
     # Fixed branch names and numeric fields only: no payload or exception text.
     if branch not in ('initial-state', 'control-listener', 'control-sdp',
-                      'incoming-accept', 'bridge-start'):
+                      'incoming-accept', 'bridge-start', 'auth-listener-conflict',
+                      'auth-listener', 'auth-sdp'):
         raise ValueError('unknown early packet branch')
     fields = (kind, channel, size, opcode, length)
     if any(value is not None and (type(value) is not int or not 0 <= value <= 65535)
@@ -445,17 +459,21 @@ def require_dmsdp_terminal_eof(control,h,decrypt=None):
 
 
 def dmsdp_control(tcp,h,guard,case,phase,key=None):
+    phase('dmsdp-resource-request-send-before')
     tlv=lambda tag,value=b'':h.ea(tag)+h.ea(len(value))+value
     request=tlv(3,h.ea(3)+h.ea(20)+h.ea(5)+b'DMSDP'+h.ea(1))
     tcp.sendall(h.encrypted_frame(4,request,bytes.fromhex('a1a2a3a4a5a6a7a8')))
+    phase('dmsdp-resource-request-sent')
     outer,encrypted,response=read_tcp_frame(tcp,h)
     tag,at=h.read_ea(response,0);size,at=h.read_ea(response,at)
     status,at=h.read_ea(response,at);port,at=h.read_ea(response,at)
     expected=tlv(4,h.ea(0)+h.ea(port)+h.ea(3)+h.ea(20)+h.ea(5)+b'DMSDP'+h.ea(1))
     h.check((outer,encrypted,tag,status)==(4,1,4,0) and 0<port<=65535 and response==expected,'DMSDP resource response')
+    phase('dmsdp-resource-response-validated')
     # Closing Nearby must retain actual DMSDP listeners and the same original owner.
     tcp.shutdown(socket.SHUT_WR)
     with socket.create_connection(('127.0.0.1',port),timeout=4) as session:
+        phase('dmsdp-session-connected')
         session.settimeout(4)
         body=b'\x7f\x81\x90'+bytes(16);crc=h.crc16_arc(body)
         frame=body+struct.pack('<H',crc)
@@ -467,6 +485,7 @@ def dmsdp_control(tcp,h,guard,case,phase,key=None):
         control_port=struct.unpack('!H',reply[4:6])[0]
         expected=b'\x7f\x81\x90\x00'+struct.pack('!H',control_port)+bytes(13)
         h.check(0<control_port<=65535 and reply==expected+struct.pack('<H',h.crc16_arc(expected)),'DMSDP session negotiation response')
+        phase('dmsdp-session-response-validated')
         if case=='wifi_live_dmsdp_duplicate':
             with socket.create_connection(('127.0.0.1',port),timeout=4) as duplicate:
                 h.check(duplicate.recv(1)==b'','DMSDP owned endpoints close')
@@ -477,23 +496,26 @@ def dmsdp_control(tcp,h,guard,case,phase,key=None):
             h.check(0<size<=65535,'DMSDP frame bound')
             return head[0],h.exact(control,size)
         with socket.create_connection(('127.0.0.1',control_port),timeout=4) as control:
+            phase('dmsdp-control-connected')
             control.settimeout(4)
             terminal_decrypt=None
             options=b'OPTIONS * DMSDP/1.0\r\nCryptoVer: 1\r\nCryptoAbility: 222\r\nCryptoAlg: aes128-ctr\r\nUdpKA: 0\r\nKaRetry: 160\r\nLowDelay: 1\r\nCSeq: 1\r\n\r\n'
             h.check(read_control(control)==(0,options),'DMSDP plaintext OPTIONS')
+            phase('dmsdp-options-validated')
             if case=='wifi_live_dmsdp_stop':
+                phase('dmsdp-stop-write-before')
                 (guard/'stop').write_text('STOP\n',encoding='ascii')
+                phase('dmsdp-stop-written')
             else:
                 selection=b'SET_PARAMETER * DMSDP/1.0\r\nCSeq: 2\r\nCryptoVer: 1\r\nCryptoSwitch: 222\r\nCryptoAlg: aes128-ctr\r\nUdpKA: 0\r\n\r\n'
                 control.sendall(b'\x00'+struct.pack('!H',len(selection))+selection)
                 ack=b'DMSDP/1.0 200 OK\r\nCSeq: 2\r\nCryptoVer: 1\r\nCryptoSwitch: 222\r\nCryptoAlg: aes128-ctr\r\nPlatform: 0\r\n\r\n'
                 h.check(read_control(control)==(0,ack),'DMSDP plaintext crypto ACK')
                 if key is not None:
-                    # Independent OpenSSL peer; synthetic JVM key only, no Native key export.
+                    # Independent test peer; synthetic JVM key only, no Native key export.
                     iv=bytes(range(16));text=b'GET_PARAMETER * DMSDP/1.0\r\nCSeq: 3\r\n\r\n'
                     def ctr(data,nonce):
-                        result=subprocess.run(['openssl','enc','-aes-128-ctr','-K',key.hex(),'-iv',nonce.hex()],input=data,capture_output=True,check=True)
-                        return result.stdout
+                        return h.aes_ctr(data,key,nonce)
                     terminal_decrypt=ctr
                     sealed=iv+ctr(text,iv);control.sendall(b'\xab'+struct.pack('!H',len(sealed))+sealed)
                     flag,payload=read_control(control)
@@ -573,6 +595,28 @@ def acknowledge_negative_close(packet, auth_cid, send_ack, already_closed=False)
 
 
 def _run_case(args, h, case, isolation):
+    crypto = PeerCrypto()
+    wire = ResidentWire(h, crypto)
+    timing = h.HandshakeTiming()
+    prepared, resources_begin_ns = False, None
+    try:
+        # Only the fixed synthetic request is computed here. No guard, listener,
+        # thread, native launch, negotiated input, or live decode exists yet.
+        request = wire.prepare_handshake_request(timing)
+        prepared = True
+        resources_begin_ns = time.monotonic_ns()
+        with ExitStack() as resources:
+            _run_prepared_case(args, wire, case, isolation, request, timing, resources)
+    finally:
+        crypto.close()
+        destination = h.ROOT / 'artifacts/scan-owner/simulator-cases' / ('fe36-cid-' + case)
+        destination.mkdir(parents=True, exist_ok=True)
+        (destination / 'peer-crypto.json').write_text(json.dumps(dict(
+            preparation_ok=prepared, resources_begin_ns=resources_begin_ns,
+            handshake_events=timing.events, crypto=crypto.snapshot()), sort_keys=True) + '\n', encoding='ascii')
+
+
+def _run_prepared_case(args, h, case, isolation, request, timing, resources):
     documents = Path(args.data_dir) / 'Documents'
     guard = documents / ('auth-cid-' + case)
     if guard.exists():
@@ -585,10 +629,12 @@ def _run_case(args, h, case, isolation):
     result.unlink(missing_ok=True)
     (documents / 'fe35-cli-status.log').unlink(missing_ok=True)
     daemon = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    resources.callback(daemon.close)
     daemon.bind(('127.0.0.1', 0))
     daemon.listen(1)
     daemon.settimeout(45)
     phone = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    resources.callback(phone.close)
     phone.bind(('127.0.0.1', 0))
     phone.listen(1)
     phone.settimeout(6)
@@ -706,7 +752,9 @@ def _run_case(args, h, case, isolation):
             cleanup(conn)
             return
         if case == 'extra_connection':
+            phase('extra-connection-send-before')
             h.send_event(conn, 0x82, peer + bytes([17]) + struct.pack('<H', auth_cid + 1))
+            phase('extra-connection-sent')
             cleanup(conn)
             return
         if case == 'control_close':
@@ -831,9 +879,12 @@ def _run_case(args, h, case, isolation):
             with accept(daemon) as conn:
                 conn.settimeout(6)
                 h.drive_peer(conn, 'success', phase, auth_flow=flow,
+                             prepared_request=request, timing=timing,
                              observe_packet=lambda k, c, b: observe_handshake_packet(
                                  k, c, b, h.crc16_arc, phase),
                              observe_early=lambda branch, k, c, s, o, n: observe_early_packet(
+                                 branch, k, c, s, o, n, phase),
+                             observe_auth=lambda branch, k, c, s, o, n: observe_early_packet(
                                  branch, k, c, s, o, n, phase))
         except Exception as error:
             label = safe_label(str(error)) if isinstance(error, AssertionError) else 'none'
@@ -846,9 +897,11 @@ def _run_case(args, h, case, isolation):
     thread.start()
     pid = None
     try:
+        phase('native-launch-before')
         launch = subprocess.run(['xcrun', 'simctl', 'launch', args.udid, args.bundle_id,
                              'tcp:' + str(daemon.getsockname()[1]), 'Documents/' + guard.name,
                              'auth_' + case], capture_output=True, text=True, timeout=30)
+        phase('native-launch-returned')
         h.check(launch.returncode == 0, 'CID fixture launch')
         pid = simulator_pid(launch, args.bundle_id)
         for _ in range(80):

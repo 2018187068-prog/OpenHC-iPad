@@ -11,6 +11,8 @@ fixed command3 request and a fixed synthetic seed. Original run_case prepares
 that request before creating its guard, listener, thread or Simulator process.
 Preparation failure writes a fixed numeric/boolean timing certificate and
 raises before any connection or launch. Incoming-timeout cases need no request.
+The FE36 CID runner now uses the same prepared_request entry before all guard,
+listener, thread and native-launch work; see FE36-RESIDENT-PEER-CRYPTO.md.
 Other drive_peer callers retain their original generation placement.
 
 Actual bridge_start is still read from the live socket, checked for kind7 and
@@ -24,7 +26,8 @@ response, negotiated-input substitution or fallback is introduced.
 Each original case writes handshake-timing.json once at its completion boundary
 (or once on preparation failure). At most24 in-memory events use fixed labels:
 fixture_prepare, openssl_encrypt/decrypt, bridge_start_decode,
-handshake_reply_decode, command4_decode, request_send, handshake_reply_header.
+handshake_reply_decode, command4_decode, request_send, handshake_reply_header,
+auth_listener_conflict, auth_listener, auth_sdp_read and auth_flow.
 Timing uses peer monotonic nanoseconds; operations can nest. Header events
 contain only numeric kind/channel/size/opcode/length. No payload, seed, key,
 identity or command line is persisted. Native incoming/cleanup records are

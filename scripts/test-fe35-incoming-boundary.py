@@ -12,6 +12,7 @@ import re
 import socket
 import struct
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -222,8 +223,15 @@ def main():
     parser.add_argument('--executable', type=Path)
     parser.add_argument('--output', type=Path)
     args = parser.parse_args()
+    def run_all(executable):
+        run_suite(executable, args.output)
+        command = [sys.executable, str(ROOT / 'scripts/test-fe35-handshake-preparation.py'),
+                   '--executable', str(executable)]
+        if args.output:
+            command += ['--output', str(args.output.with_name(args.output.stem + '-preparation.json'))]
+        subprocess.run(command, check=True)
     if args.executable:
-        run_suite(args.executable, args.output)
+        run_all(args.executable)
     else:
         with tempfile.TemporaryDirectory(prefix='oh-incoming-build-') as directory:
             executable = Path(directory) / 'incoming-test'
@@ -231,7 +239,7 @@ def main():
                             str(ROOT / 'scripts/fe35-incoming-boundary-test.c'),
                             str(ROOT / 'scripts/fe35-control-bridge-test-stub.c'),
                             '-o',str(executable)], check=True)
-            run_suite(executable, args.output)
+            run_all(executable)
 
 
 if __name__ == '__main__':

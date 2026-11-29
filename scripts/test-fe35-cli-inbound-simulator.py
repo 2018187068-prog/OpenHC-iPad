@@ -241,10 +241,46 @@ def cipher_material(seed):
     return material[:16], material[16:32]
 
 
-def aes_cfb(data, seed, decrypt=False):
+class HandshakeTiming:
+    """Fixed, bounded numeric diagnostics; durations nest, never sum clocks."""
+    LABELS = ('fixture_prepare', 'openssl_encrypt', 'openssl_decrypt',
+              'bridge_start_decode', 'handshake_reply_decode', 'command4_decode',
+              'request_send', 'handshake_reply_header')
+
+    def __init__(self):
+        self.events = []
+
+    def measure(self, label, operation, *args, **kwargs):
+        if label not in self.LABELS:
+            raise ValueError('handshake_timing_unknown_stage')
+        start = time.monotonic_ns()
+        ok = False
+        try:
+            value = operation(*args, **kwargs)
+            ok = (value.returncode == 0 if label in ('openssl_encrypt', 'openssl_decrypt') else True)
+            return value
+        finally:
+            if len(self.events) < 24:
+                self.events.append(dict(stage=label, start_ns=start,
+                    end_ns=time.monotonic_ns(), ok=ok))
+
+    def header(self, kind, channel, size, opcode, length):
+        if len(self.events) < 24:
+            self.events.append(dict(stage='handshake_reply_header', at_ns=time.monotonic_ns(),
+                kind=int(kind), channel=int(channel), size=int(size),
+                opcode=-1 if opcode is None else int(opcode),
+                length=-1 if length is None else int(length)))
+
+
+def measured(timing, label, operation, *args, **kwargs):
+    return (timing.measure(label, operation, *args, **kwargs) if timing is not None
+            else operation(*args, **kwargs))
+
+
+def aes_cfb(data, seed, decrypt=False, timing=None):
     key, iv = cipher_material(seed)
     operation = "-d" if decrypt else "-e"
-    result = subprocess.run(
+    result = measured(timing, 'openssl_decrypt' if decrypt else 'openssl_encrypt', subprocess.run,
         ["openssl", "enc", operation, "-aes-128-cfb", "-K", key.hex(), "-iv", iv.hex(), "-nopad"],
         input=data, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
     if result.returncode:
@@ -252,14 +288,14 @@ def aes_cfb(data, seed, decrypt=False):
     return result.stdout
 
 
-def encrypted_frame(outer_type, plaintext, seed):
-    encrypted = aes_cfb(plaintext, seed)
+def encrypted_frame(outer_type, plaintext, seed, timing=None):
+    encrypted = aes_cfb(plaintext, seed, timing=timing)
     flags = ea(1) + ea(10) + ea(1) + ea(8) + seed
     body = b"\x7f" + ea(outer_type) + flags + ea(len(encrypted)) + encrypted
     return body + struct.pack("<H", crc16_arc(body))
 
 
-def decode_frame(frame):
+def decode_frame(frame, timing=None):
     check(len(frame) >= 8 and frame[0] == 0x7f, "Nearby frame header")
     check(struct.unpack("<H", frame[-2:])[0] == crc16_arc(frame[:-2]), "Nearby frame CRC")
     outer, pos = read_ea(frame, 1)
@@ -276,14 +312,20 @@ def decode_frame(frame):
         seed_size, at = read_ea(flag_bytes, at)
         check(tag == 1 and seed_size == 8 and at + seed_size == len(flag_bytes), "Nearby seed TLV")
         seed = flag_bytes[at:]
-        payload = aes_cfb(payload, seed, decrypt=True)
+        payload = aes_cfb(payload, seed, decrypt=True, timing=timing)
     return outer, flag, payload
 
 
-def encrypted_command_request():
+def encrypted_command_request(timing=None):
     request = ea(2) + ea(19) + ea(9) + b"hicarAuth" + ea(0)
     payload = ea(3) + ea(len(request)) + request
-    return encrypted_frame(2, payload, bytes(range(0xd1, 0xd9)))
+    return encrypted_frame(2, payload, bytes(range(0xd1, 0xd9)), timing)
+
+
+def prepare_handshake_request(timing):
+    # Only fixed synthetic command3 depends on constants. Never precompute or
+    # substitute bridge_start, negotiated inputs, or a live response decode.
+    return measured(timing, 'fixture_prepare', encrypted_command_request, timing)
 
 
 def assert_service_record(params, uuid, channel):
@@ -371,7 +413,7 @@ class IncomingBoundary:
 
 
 def drive_peer(conn, case, set_step, auth_flow=None, observe_packet=None, observe_early=None,
-               observe_boundary=None):
+               observe_boundary=None, prepared_request=None, timing=None):
     def early(branch):
         if observe_early is None:
             return None
@@ -413,20 +455,22 @@ def drive_peer(conn, case, set_step, auth_flow=None, observe_packet=None, observ
     kind, channel, start = read_packet(conn, early('bridge-start'))
     set_step("bridge_start")
     check((kind, channel) == (7, cid), "bridge start transport header")
-    start_outer, start_flag, _ = decode_frame(start)
+    start_outer, start_flag, _ = measured(timing, 'bridge_start_decode', decode_frame, start, timing)
     check((start_outer, start_flag) == (0, 0), "bridge start frame bytes")
 
-    request = encrypted_command_request()
+    request = (encrypted_command_request(timing) if prepared_request is None else prepared_request)
     split = len(PHONE_FIRST) // 3
     set_step("fragmented_phone_first_and_encrypted_request")
-    send_packet(conn, 7, cid, PHONE_FIRST[:split])
-    send_packet(conn, 7, cid, PHONE_FIRST[split:] + request)
+    def send_request():
+        send_packet(conn, 7, cid, PHONE_FIRST[:split])
+        send_packet(conn, 7, cid, PHONE_FIRST[split:] + request)
+    measured(timing, 'request_send', send_request)
     set_step("encrypted_handshake_response")
-    kind, channel, handshake_reply = read_packet(conn)
+    kind, channel, handshake_reply = read_packet(conn, timing.header if timing is not None else None)
     if observe_packet is not None:
         observe_packet(kind, channel, handshake_reply)
     check((kind, channel) == (7, cid), "handshake reply transport header")
-    outer, flag, payload = decode_frame(handshake_reply)
+    outer, flag, payload = measured(timing, 'handshake_reply_decode', decode_frame, handshake_reply, timing)
     check((outer, flag, payload) == (0, 1, EXPECTED_HANDSHAKE_REPLY), "handshake reply frame bytes")
 
     set_step("register_auth_listener_channel")
@@ -449,7 +493,7 @@ def drive_peer(conn, case, set_step, auth_flow=None, observe_packet=None, observ
     set_step("encrypted_command4_response")
     kind, channel, response_frame = read_packet(conn)
     check((kind, channel) == (7, cid), "listener response transport header")
-    outer, flag, payload = decode_frame(response_frame)
+    outer, flag, payload = measured(timing, 'command4_decode', decode_frame, response_frame, timing)
     check((outer, flag) == (2, 1), "encrypted command4 frame marker")
     check(payload == EXPECTED_COMMAND4, "encrypted command4 plaintext bytes")
     check(payload.startswith(b"\x84"), "command4 TLV tag")
@@ -469,6 +513,20 @@ def run_case(args, case):
     started_assertions = ASSERTIONS
     data_dir = Path(args.data_dir)
     documents = data_dir / "Documents"
+    timing = HandshakeTiming()
+    prepared_request = None
+    try:
+        if case != 'incoming_timeout':
+            prepared_request = prepare_handshake_request(timing)
+    except BaseException:
+        # No guard/listener/thread/process exists yet. One fixed certificate;
+        # neither stale result nor native cleanup is attributed to this attempt.
+        destination = ROOT / 'artifacts/scan-owner/simulator-cases' / ('fe35-' + case)
+        destination.mkdir(parents=True, exist_ok=True)
+        (destination / 'handshake-timing.json').write_text(json.dumps(dict(
+            version=1, preparation_ok=False, listener_created=False, launch_attempted=False,
+            events=timing.events), sort_keys=True) + '\n', encoding='ascii')
+        raise
     guard = documents / ("fe35-guard-" + case)
     guard.mkdir(parents=True, exist_ok=True)
     (guard / "ready").write_text("READY\n", encoding="ascii")
@@ -508,7 +566,7 @@ def run_case(args, case):
                 def step(value):
                     peer_step[0] = value
                     phase(value)
-                drive_peer(conn, case, step)
+                drive_peer(conn, case, step, prepared_request=prepared_request, timing=timing)
         except Exception as exc:
             errors.append((peer_step[0], repr(exc)))
             phase('peer-failed')
@@ -623,6 +681,15 @@ def run_case(args, case):
             if not evidence['isolation']['safe'] and evidence['failure'] == 'unclassified':
                 evidence['failure'] = 'isolation-unproven'
             persist()
+            destination = ROOT / 'artifacts/scan-owner/simulator-cases' / ('fe35-' + case)
+            status = cli_log.read_text(encoding='ascii', errors='replace') if cli_log.exists() else ''
+            native = IncomingBoundary().finish(status, not worker.is_alive())
+            (destination / 'handshake-timing.json').write_text(json.dumps(dict(
+                version=1, preparation_ok=True, listener_created=True, launch_attempted=True,
+                events=list(timing.events), thread_stopped=not worker.is_alive(), native=dict(
+                    native_records=native['native_records'], native_ms=native['native_ms'],
+                    cleanup_records=native['cleanup_records'], cleanup_facts=native['cleanup_facts'])),
+                sort_keys=True) + '\n', encoding='ascii')
     check(evidence['isolation']['safe'], 'original FE35 case isolation proven')
     evidence.update(outcome='passed', failure='none')
     persist()  # Final certificate is durable before guard deletion or success.

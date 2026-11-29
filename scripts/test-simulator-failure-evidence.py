@@ -76,6 +76,7 @@ class EvidenceTests(unittest.TestCase):
                 def is_alive(self): return alive
                 def join(self, seconds): joins.append(seconds)
             with patch.object(sim, 'ROOT', root), \
+                 patch.object(sim, 'prepare_handshake_request', return_value=b'fixture'), \
                  patch.object(sim.threading, 'Thread', PeerThread), patch.object(sim.subprocess, 'run', side_effect=launch), \
                  patch.object(sim.time, 'sleep', side_effect=sleep), patch.object(sim.time, 'monotonic', side_effect=lambda: clock[0]), \
                  patch.object(sim, 'fixture_process_state', side_effect=observe), \
@@ -200,7 +201,7 @@ class EvidenceTests(unittest.TestCase):
                 if path.name == write_failure:
                     raise OSError('injected evidence disk failure')
                 return write_text(path, *args, **kwargs)
-            def blocked_peer(conn, *_):
+            def blocked_peer(conn, *_, **__):
                 accepted.set()
                 conn.recv(1)
             def launch(argv, **_):
@@ -210,6 +211,7 @@ class EvidenceTests(unittest.TestCase):
                 raise subprocess.TimeoutExpired('redacted', 30)
             try:
                 with patch.object(sim, 'ROOT', root), patch.object(sim, 'drive_peer', side_effect=blocked_peer), \
+                     patch.object(sim, 'prepare_handshake_request', return_value=b'fixture'), \
                      patch.object(sim.subprocess, 'run', side_effect=launch), \
                      patch.object(sim.threading, 'Thread', side_effect=thread_factory), \
                      patch.object(Path, 'write_text', write), \

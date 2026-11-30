@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/socket.h>
+#include <poll.h>
 #include <unistd.h>
 #include <time.h>
 #include <errno.h>
@@ -129,6 +130,10 @@ static OHCBKotlinByteArray *pipeBytes(NSData *data) {
 - (NSUInteger)acceptedBytes {@synchronized(self) {return _acceptedBytes;}}
 - (int64_t)acceptedPts {@synchronized(self) {return _acceptedPts;}}
 - (BOOL)acceptedGap {@synchronized(self) {return _acceptedGap;}}
+/* Transport-only fake receipt: no decoder or display enqueue is exercised.
+ * The reverse-result protocol requires a nonzero enqueued receipt for an
+ * accepted AU; decoded/displayed remain zero in this fixture. */
+- (uint64_t)enqueuedFrames {return self.acceptedUnits;}
 @end
 
 static void foregroundMediaPartialIo(CALayer *parent) {
@@ -143,6 +148,7 @@ static void foregroundMediaPartialIo(CALayer *parent) {
     ohc_video_binding binding={.generation=980,.deadline=socketNow()+10000};
     binding.instance[0]=1;binding.peer[0]=2;binding.profile[0]=3;
     __block BOOL writerRevoked=NO,readerRevoked=NO,readerTerminal=NO;
+    __block unsigned acknowledgements=0;
     OHCVideoPumpAuthorization authorize=^BOOL(uint64_t g,int64_t d){return
         g==binding.generation && d==binding.deadline && socketNow()<binding.deadline;};
     OHCVideoPumpRevocation writerRevoke=^(uint64_t g){dispatch_async(dispatch_get_main_queue(),^{R(g==binding.generation);writerRevoked=YES;});};
@@ -150,8 +156,14 @@ static void foregroundMediaPartialIo(CALayer *parent) {
     OHCForegroundVideoPipe *writer=[[OHCForegroundVideoPipe alloc] initWithDescriptor:fd[0] binding:binding
         writer:YES sink:nil authorize:authorize revoke:writerRevoke ownerQueue:dispatch_get_main_queue()
         result:^(uint64_t g,uint64_t tx,uint64_t decoded,uint64_t enqueued,BOOL terminal){
-            R(g==binding.generation && !decoded && !enqueued);(void)tx;(void)terminal;}];R(writer!=nil);
+            R(g==binding.generation && tx<=1 && !decoded && enqueued<=1);(void)terminal;}];R(writer!=nil);
     bindPipe(writer,binding);
+    [writer setOwnerResultHandler:^(uint64_t g,uint64_t sequence,uint64_t decoded,uint64_t enqueued,uint64_t displayed,BOOL terminal){
+        dispatch_async(dispatch_get_main_queue(),^{
+            R(g==binding.generation && sequence==1 && !decoded && enqueued==1 && !displayed && !terminal);
+            R(++acknowledgements==1);
+        });
+    }];
     OHCBKotlinByteArray *key=[OHCBKotlinByteArray arrayWithSize:16];for(int i=0;i<16;i++)[key setIndex:i value:(int8_t)i];
     OHCBHiSightVideoStream *stream=[[OHCBHiSightVideoStream alloc] initWithSessionKey:key consumer:writer];
     for(int i=0;i<16;i++)[key setIndex:i value:0];
@@ -159,24 +171,41 @@ static void foregroundMediaPartialIo(CALayer *parent) {
         NSUInteger n=MIN((NSUInteger)32768,wire.length-at);
         R([stream feedData:pipeBytes([wire subdataWithRange:NSMakeRange(at,n)])]);
     }
-    /* No reader exists yet: readiness pump must make partial progress, hit a
-     * real EAGAIN, retain the one AU, then resume only when a reader is attached. */
-    awaitSocket(^BOOL{return writer.wouldBlockOperations>0 && writer.partialOperations>0;});
+    /* One send per WRITE callback can exhaust readiness on a short write
+     * without ever issuing another send that returns EAGAIN. Observe the
+     * blocked socket and retained frame, rather than requiring that syscall. */
+    const int writerFD=fd[0];
+    const NSUInteger framedBytes=OHC_VIDEO_CHANNEL_HEADER+annex.length;
+    awaitSocket(^BOOL{
+        struct pollfd state={.fd=writerFD,.events=POLLOUT};
+        int ready=poll(&state,1,0);
+        if(ready<0){R(errno==EINTR);return NO;}
+        R(!(state.revents&(POLLERR|POLLHUP|POLLNVAL)));
+        uint64_t pending=writer.bufferedBytes;
+        return !ready && writer.partialOperations>0 && pending>0 && pending<framedBytes;
+    });
+    R(!writerRevoked && writer.transferredUnits==0 && !acknowledgements);
+    int actualSend=0,actualReceive=0;socklen_t optionLength=sizeof(int);
+    R(!getsockopt(writerFD,SOL_SOCKET,SO_SNDBUF,&actualSend,&optionLength));optionLength=sizeof(int);
+    R(!getsockopt(fd[1],SOL_SOCKET,SO_RCVBUF,&actualReceive,&optionLength));
+    fprintf(stderr,"PARTIAL_IO_NO_READER sndbuf=%d rcvbuf=%d pending=%llu partial=%llu wouldBlock=%llu\n",
+        actualSend,actualReceive,(unsigned long long)writer.bufferedBytes,
+        (unsigned long long)writer.partialOperations,(unsigned long long)writer.wouldBlockOperations);
     AVSampleBufferDisplayLayer *layer=[AVSampleBufferDisplayLayer new];layer.frame=CGRectMake(0,0,32,32);[parent addSublayer:layer];
     OHCForegroundCountingSink *sink=[[OHCForegroundCountingSink alloc] initWithLayer:layer maximumWidth:32 maximumHeight:32];R(sink!=nil);
     OHCForegroundVideoPipe *reader=[[OHCForegroundVideoPipe alloc] initWithDescriptor:fd[1] binding:binding
         writer:NO sink:sink authorize:authorize revoke:readerRevoke ownerQueue:dispatch_get_main_queue()
         result:^(uint64_t g,uint64_t tx,uint64_t decoded,uint64_t enqueued,BOOL terminal){
-            R(g==binding.generation && tx<=1 && !decoded && !enqueued);readerTerminal=terminal;}];R(reader!=nil);
+            R(g==binding.generation && tx<=1 && !decoded && enqueued<=1);readerTerminal=terminal;}];R(reader!=nil);
     bindPipe(reader,binding);
-    awaitSocket(^BOOL{return writer.transferredUnits==1 && reader.transferredUnits==1 && sink.acceptedUnits==1;});
+    awaitSocket(^BOOL{return writer.transferredUnits==1 && reader.transferredUnits==1 && sink.acceptedUnits==1 && acknowledgements==1;});
     R(sink.acceptedBytes==annex.length && sink.acceptedPts==90000 && !sink.acceptedGap);
-    R(writer.partialOperations>0 && writer.wouldBlockOperations>0 && reader.shortReadOperations>0);
+    R(writer.partialOperations>0 && reader.shortReadOperations>0);
     R(writer.bufferedBytes==0 && reader.bufferedBytes==0 && !readerTerminal);
     [writer close];awaitSocket(^BOOL{return readerTerminal && writerRevoked && readerRevoked;});
     R(sink.closed && writer.bufferedBytes==0 && reader.bufferedBytes==0);
     [stream close];[reader close];[layer removeFromSuperlayer];
-    puts("RECEIVER_FOREGROUND_PARTIAL_IO_OK=1;SHORT_WRITE=1;EAGAIN_RESUMED=1;SHORT_READ=1;FRAMING=1;NO_BUFFER_RETAINED=1;DECODE_NOT_CLAIMED=1");
+    puts("RECEIVER_FOREGROUND_PARTIAL_IO_OK=1;SHORT_WRITE=1;WRITE_READY_RESUMED=1;SHORT_READ=1;FRAMING=1;MOCK_RECEIPT_ACK=1;NO_BUFFER_RETAINED=1;DECODE_NOT_CLAIMED=1");
 }
 
 static void foregroundMediaDeadlineRevocation(CALayer *parent) {

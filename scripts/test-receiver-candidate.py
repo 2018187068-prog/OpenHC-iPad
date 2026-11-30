@@ -69,12 +69,15 @@ def main():
     carrier=source('scripts/receiver-candidate-ui-tests.m')
     assert 'RECEIVER_CANDIDATE_UI_FAILED line=%u check=%u' in carrier
     assert 'foregroundMediaPartialIo(c.view.layer);' in carrier
-    assert 'writer.partialOperations>0 && writer.wouldBlockOperations>0 && reader.shortReadOperations>0' in carrier
+    assert 'writer.partialOperations>0 && reader.shortReadOperations>0' in carrier
+    assert 'poll(&state,1,0)' in carrier and 'pending>0 && pending<framedBytes' in carrier
+    assert 'sink.acceptedUnits==1 && acknowledgements==1' in carrier
+    assert 'sequence==1 && !decoded && enqueued==1 && !displayed && !terminal' in carrier
     assert 'bindPipe(writer,binding)' in carrier and 'bindPipe(reader,binding)' in carrier
     assert 'foregroundMediaDeadlineRevocation(c.view.layer);' in carrier
     assert 'reader.transferredUnits==0 && reader.bufferedBytes==0 && sink.closed' in carrier
     gate=source('scripts/check-scan-ui.sh')
-    assert 'RECEIVER_FOREGROUND_PARTIAL_IO_OK=1;SHORT_WRITE=1;EAGAIN_RESUMED=1;SHORT_READ=1;FRAMING=1;NO_BUFFER_RETAINED=1;DECODE_NOT_CLAIMED=1' in gate
+    assert 'RECEIVER_FOREGROUND_PARTIAL_IO_OK=1;SHORT_WRITE=1;WRITE_READY_RESUMED=1;SHORT_READ=1;FRAMING=1;MOCK_RECEIPT_ACK=1;NO_BUFFER_RETAINED=1;DECODE_NOT_CLAIMED=1' in gate
     assert 'RECEIVER_FOREGROUND_DEADLINE_REVOKE_OK=1;SAME_GENERATION=1;NO_READ_AFTER_EXPIRY=1;NO_BUFFER_RETAINED=1' in gate
     config=source('bridge/src/commonMain/kotlin/io/github/gcbond/openhc/bridge/NearbyReceiverDeviceMessages.kt')
     assert 'if(binding==null || mask and 8L==0L || peerId==null) listOf(Fe35SessionEvent("DMSDP_SERVICES_EMPTY"))' in config

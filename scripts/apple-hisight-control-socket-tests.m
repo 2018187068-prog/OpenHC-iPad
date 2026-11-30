@@ -16,6 +16,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdbool.h>
 
 extern NSData *OHCAppleVideoTestAnnexB(void);
 extern NSData *OHCAppleVideoTestPacket(NSData *,uint16_t);
@@ -58,7 +59,26 @@ static void nonblock(int fd){int f=fcntl(fd,F_GETFL);T(f>=0 && !fcntl(fd,F_SETFL
 static int listener(void){int fd=socket(AF_INET,SOCK_STREAM,0);T(fd>=0);nonblock(fd);struct sockaddr_in a={0};a.sin_family=AF_INET;a.sin_addr.s_addr=htonl(INADDR_LOOPBACK);T(!bind(fd,(struct sockaddr *)&a,sizeof(a)) && !listen(fd,1));return fd;}
 static int portOf(int fd){struct sockaddr_in a={0};socklen_t n=sizeof(a);T(!getsockname(fd,(struct sockaddr *)&a,&n) && n==sizeof(a));return ntohs(a.sin_port);}
 static int connectPeer(int port){int fd=socket(AF_INET,SOCK_STREAM,0);T(fd>=0);struct sockaddr_in a={0};a.sin_family=AF_INET;a.sin_addr.s_addr=htonl(INADDR_LOOPBACK);a.sin_port=htons(port);T(!connect(fd,(struct sockaddr *)&a,sizeof(a)));nonblock(fd);return fd;}
-static void sendAll(int fd,NSData *d){ssize_t n=send(fd,d.bytes,d.length,0);T(n==(ssize_t)d.length);}
+static double wall(void);
+/* Fixture only: a nonblocking stream send need not complete a whole frame.
+ * Keep the exact bytes/offset and one absolute test watchdog; never close a
+ * borrowed endpoint or extend an owner deadline while waiting for readiness. */
+static bool sendReady(int fd,const uint8_t *bytes,size_t size,double end){
+    size_t at=0;
+    while(at<size){
+        if(wall()>=end){errno=ETIMEDOUT;return false;}
+        ssize_t n=send(fd,bytes+at,size-at,0);
+        if(n>0){at+=(size_t)n;continue;}
+        if(!n){errno=EIO;return false;}
+        if(errno==EINTR)continue;
+        if(errno!=EAGAIN && errno!=EWOULDBLOCK)return false;
+        struct pollfd p={fd,POLLOUT,0};int ready=poll(&p,1,1);
+        if(ready<0){if(errno==EINTR)continue;return false;}
+        if(p.revents&(POLLERR|POLLHUP|POLLNVAL)){errno=(p.revents&POLLNVAL)?EBADF:EIO;return false;}
+    }
+    return true;
+}
+static void sendAll(int fd,NSData *d){T(sendReady(fd,d.bytes,d.length,wall()+3));}
 static void closedFD(int fd){if(fd<0)return;errno=0;T(fcntl(fd,F_GETFD)==-1 && errno==EBADF);}
 
 @interface IHNetwork:NSObject<OHCNearbyNetwork>

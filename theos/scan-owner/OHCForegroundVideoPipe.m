@@ -30,6 +30,8 @@
 - (void)pumpReadResult;
 - (void)pumpResultWrite;
 - (void)queueResultForSequence:(uint64_t)sequence accepted:(BOOL)accepted;
+- (bool)consumeBytes:(const uint8_t *)bytes length:(size_t)n pts:(int64_t)pts gap:(bool)gap;
+- (bool)acceptResult:(const ohc_video_result *)result;
 - (void)terminate;
 @end
 static int64_t videoNow(void) {
@@ -38,22 +40,28 @@ static int64_t videoNow(void) {
 }
 static bool consumeAU(void *context,const uint8_t *bytes,size_t n,int64_t pts,bool gap) {
     OHCForegroundVideoPipe *self=(__bridge OHCForegroundVideoPipe *)context;
-    NSData *data=[NSData dataWithBytesNoCopy:(void *)bytes length:n freeWhenDone:NO];
-    self->_lastAccepted=[self->_sink acceptAnnexB:data pts90k:pts discontinuity:gap];
-    return self->_lastAccepted;
+    return [self consumeBytes:bytes length:n pts:pts gap:gap];
 }
 static bool acceptResult(void *context,const ohc_video_result *result) {
     OHCForegroundVideoPipe *self=(__bridge OHCForegroundVideoPipe *)context;
-    if(!self->_writer || !ohc_video_channel_acknowledged(&self->_channel,result->sequence,videoNow())) return false;
-    self->_resultDecoded=result->decoded_frames; self->_resultEnqueued=result->enqueued_frames;
-    self->_resultDisplayed=result->displayed_frames;
-    if(self->_ownerResult) self->_ownerResult(self->_channel.binding.generation,result->sequence,
-        result->decoded_frames,result->enqueued_frames,result->displayed_frames,
-        result->state==OHC_VIDEO_RESULT_TERMINAL);
-    @synchronized(self){self->_queued=NO;}
-    return true;
+    return [self acceptResult:result];
 }
 @implementation OHCForegroundVideoPipe
+- (bool)consumeBytes:(const uint8_t *)bytes length:(size_t)n pts:(int64_t)pts gap:(bool)gap {
+    NSData *data=[NSData dataWithBytesNoCopy:(void *)bytes length:n freeWhenDone:NO];
+    _lastAccepted=[_sink acceptAnnexB:data pts90k:pts discontinuity:gap];
+    return _lastAccepted;
+}
+- (bool)acceptResult:(const ohc_video_result *)result {
+    if(!_writer || !ohc_video_channel_acknowledged(&_channel,result->sequence,videoNow())) return false;
+    _resultDecoded=result->decoded_frames; _resultEnqueued=result->enqueued_frames;
+    _resultDisplayed=result->displayed_frames;
+    if(_ownerResult) _ownerResult(_channel.binding.generation,result->sequence,
+        result->decoded_frames,result->enqueued_frames,result->displayed_frames,
+        result->state==OHC_VIDEO_RESULT_TERMINAL);
+    @synchronized(self){_queued=NO;}
+    return true;
+}
 - (instancetype)initWithDescriptor:(int)fd binding:(ohc_video_binding)binding
     writer:(BOOL)writer sink:(OHCAppleVideoSink *)sink
     authorize:(OHCVideoPumpAuthorization)authorize revoke:(OHCVideoPumpRevocation)revoke
@@ -160,9 +168,9 @@ static bool acceptResult(void *context,const ohc_video_result *result) {
 - (void)queueResultForSequence:(uint64_t)sequence accepted:(BOOL)accepted {
     if(_writer || _resultPending || !sequence) { [self terminate]; return; }
     ohc_video_result result={.binding=_channel.binding,.sequence=sequence,
-        .decoded_frames:_sink.decodedFrames,.enqueued_frames:_sink.enqueuedFrames,
-        .displayed_frames:0,.reason:accepted?0:1,
-        .state:accepted?OHC_VIDEO_RESULT_ENQUEUED:OHC_VIDEO_RESULT_REJECTED};
+        .decoded_frames=_sink.decodedFrames,.enqueued_frames=_sink.enqueuedFrames,
+        .displayed_frames=0,.reason=accepted?0:1,
+        .state=accepted?OHC_VIDEO_RESULT_ENQUEUED:OHC_VIDEO_RESULT_REJECTED};
     if(!ohc_video_result_encode(&result,_resultBytes)){[self terminate];return;}
     _resultSequence=sequence; _resultDecoded=result.decoded_frames;
     _resultEnqueued=result.enqueued_frames; _resultDisplayed=result.displayed_frames;

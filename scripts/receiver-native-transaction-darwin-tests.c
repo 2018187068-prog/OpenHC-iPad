@@ -30,6 +30,22 @@ static const char *self;
 static bool failSpawn,daemonPresent=true,toolPresent=true,stackPresent=true,finalized;
 static unsigned assertions,commands,spawns;
 #define CHECK(v) do {if(!(v)) {fprintf(stderr,"native line=%d errno=%d\n",__LINE__,errno);abort();}assertions++;} while(0)
+/* fd3/fd4 retain O_NONBLOCK across exec. Readiness is not delivery; retry
+ * EAGAIN/EINTR within one absolute fixture budget, never a renewed timeout. */
+static bool receive_byte(int fd,char *value,int64_t deadline) {
+    for(;;) {
+        int64_t t=now();if(t<0 || t>=deadline)return false;
+        ssize_t n=recv(fd,value,1,0);
+        if(n==1)return true;
+        if(n==0)return false;
+        if(errno==EINTR)continue;
+        if(errno!=EAGAIN && errno!=EWOULDBLOCK)return false;
+        struct pollfd p={fd,POLLIN,0};
+        int ready=poll(&p,1,(int)(deadline-t));
+        if(ready<0 && errno==EINTR)continue;
+        if(ready<=0 || (p.revents&(POLLERR|POLLNVAL)) || !(p.revents&(POLLIN|POLLHUP)))return false;
+    }
+}
 static int fixture_spawn(pid_t *p,const char *path,const posix_spawn_file_actions_t *f,
     const posix_spawnattr_t *attr,char *const args[],char *const env[]) {
     bool owner=!strcmp(path,"/var/jb/usr/libexec/openhc-owner-candidate/openhc-scan-owner");
@@ -88,7 +104,15 @@ int main(int argc,char **argv) {
         if(!ohc_private_connected_stream(3) || !ohc_private_connected_stream(4))return 81;
         if((fcntl(3,F_GETFD)&FD_CLOEXEC) || (fcntl(4,F_GETFD)&FD_CLOEXEC))return 84;
         for(int fd=5;fd<256;fd++)if(fcntl(fd,F_GETFD)>=0)return 82;
-        char input=0;if(recv(3,&input,1,0)!=1 || input!='C')return 85;
+        char input=0;
+        /* Parent cannot send C until W: deterministically exercise the empty
+         * nonblocking read that the former single-recv child treated as exit. */
+        if(recv(3,&input,1,0)!=-1 || (errno!=EAGAIN && errno!=EWOULDBLOCK))return 88;
+        /* Announce readiness before the parent sends C; late scheduling of
+         * either peer must not turn a nonblocking empty read into exit. */
+        if(send(4,"W",1,0)!=1)return 86;
+        int64_t begin=now();if(begin<0)return 87;
+        if(!receive_byte(3,&input,begin+3000) || input!='C')return 85;
         if(send(4,"R",1,0)!=1)return 83;
         for(;;)pause();
     }
@@ -141,9 +165,10 @@ int main(int argc,char **argv) {
         int againControl=-1,againMedia=-1;
         CHECK(!ohc_native_authority_owner_descriptors(&issuer,now(),&againControl,&againMedia));
         CHECK(againControl==-1 && againMedia==-1);
+        int64_t handshake=now();CHECK(handshake>=0);
+        char ready=0;CHECK(receive_byte(foreground,&ready,handshake+3000) && ready=='W');
         CHECK(send(foregroundControl,"C",1,0)==1);
-        char ready=0;struct pollfd p={foreground,POLLIN,0};CHECK(poll(&p,1,3000)==1);
-        CHECK(recv(foreground,&ready,1,0)==1 && ready=='R'); /* real exec/fd allowlist */
+        CHECK(receive_byte(foreground,&ready,handshake+3000) && ready=='R'); /* real exec/fd allowlist */
         if(!strcmp(argv[1],"storage-failure")) {
             close(journal.file);journal.file=-1;
             CHECK(!ohc_native_stop(&candidate,b->launch.generation));

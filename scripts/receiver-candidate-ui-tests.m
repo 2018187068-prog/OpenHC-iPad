@@ -269,12 +269,13 @@ static void foregroundOneSlotBackpressure(void) {
     NSData *one=OHCAppleVideoTestPacket(annex,110),*two=OHCAppleVideoTestPacket(annex,111);
     R([stream feedData:pipeBytes(one)]);R(![stream feedData:pipeBytes(two)]);
     awaitSocket(^BOOL{return terminal && revoked && writer.bufferedBytes==0;});[stream close];R(writer.bufferedBytes==0);
-    R(!fcntl(fd[1],F_SETFL,fcntl(fd[1],F_GETFL)|O_NONBLOCK));size_t drained=0;BOOL eof=NO;
-    awaitSocket(^BOOL{uint8_t bytes[65536];ssize_t n=recv(fd[1],bytes,sizeof(bytes),0);
+    const int peerFD=fd[1];
+    R(!fcntl(peerFD,F_SETFL,fcntl(peerFD,F_GETFL)|O_NONBLOCK));__block size_t drained=0;__block BOOL eof=NO;
+    awaitSocket(^BOOL{uint8_t bytes[65536];ssize_t n=recv(peerFD,bytes,sizeof(bytes),0);
         if(n==0){eof=YES;return YES;}
         if(n<0){R(errno==EAGAIN || errno==EWOULDBLOCK || errno==EINTR);return NO;}
         R(n>0 && drained+(size_t)n<=filled);for(ssize_t i=0;i<n;i++)R(bytes[i]==0x5a);drained+=(size_t)n;return NO;});
-    R(eof && drained==filled);close(fd[1]);[writer close];
+    R(eof && drained==filled);close(peerFD);[writer close];
     puts("RECEIVER_FOREGROUND_PUMP_BACKPRESSURE_OK=1;ONE_SLOT_REJECTED=1;EOF=1;NO_BUFFER_RETAINED=1");
 }
 void OHCCheckReceiverCandidateUI(void) {

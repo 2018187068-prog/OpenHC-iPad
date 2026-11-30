@@ -1,0 +1,115 @@
+#include "../theos/scan-owner/ScanNativeRecoveryCandidate.h"
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+/* Separate inert link. None of the native fixed effect code is linked here. */
+struct ohc_native_authority {ohc_native_binding binding;ohc_native_sample sample;};
+static struct ohc_native_authority actor;
+static unsigned effects[OHC_N_EFFECT_COUNT],mode;static int failedEffect=-1;
+ohc_native_authority *ohc_native_authority_acquire(void) {return NULL;}
+bool ohc_native_authority_binding(ohc_native_authority *a,ohc_native_binding *b) {
+    assert(a==&actor);*b=a->binding;return true;
+}
+bool ohc_native_authority_effect(ohc_native_authority *a,ohc_native_effect e) {(void)a;(void)e;return false;}
+bool ohc_native_authority_descriptors(ohc_native_authority *a,int *c,int *m) {(void)a;(void)c;(void)m;return false;}
+ohc_native_child ohc_native_fixed_original_state(ohc_native_authority *a) {assert(a==&actor);return actor.sample.original;}
+bool ohc_native_fixed_apply(ohc_native_authority *a,ohc_native_effect e) {
+    assert(a==&actor && e>=0 && e<OHC_N_EFFECT_COUNT);effects[e]++;return (int)e!=failedEffect;
+}
+bool ohc_native_authority_sample(ohc_native_authority *a,uint64_t q,ohc_native_sample *o) {
+    assert(a==&actor);*o=a->sample;o->binding=a->binding;o->query=q;
+    switch(mode) {
+        case 1:return false;case 2:o->query--;break;case 3:o->binding.launch.instance[15]++;break;
+        case 4:o->binding.launch.caller_token[7]++;break;case 5:o->binding.launch.guard_token[7]++;break;
+        case 6:o->binding.launch.generation++;break;case 7:o->binding.launch.policy_epoch++;break;
+        case 8:o->binding.launch.connection++;break;case 9:o->binding.launch.deadline++;break;
+        case 10:o->binding.video.instance[15]++;break;case 11:o->binding.video.peer[31]++;break;
+        case 12:o->binding.video.profile[31]++;break;case 13:o->binding.video.generation++;break;
+        case 14:o->binding.video.deadline++;break;case 15:o->fence=OHC_N_FENCE_UNKNOWN;break;
+        case 16:o->original=OHC_N_CHILD_UNKNOWN;break;case 17:o->apple_jobs=OHC_N_UNKNOWN;break;
+        case 18:o->apple_processes=OHC_N_UNKNOWN;break;case 19:o->stack_job=OHC_N_UNKNOWN;break;
+        case 20:o->off=OHC_N_OFF_UNKNOWN;break;case 21:o->stack_process=OHC_N_UNKNOWN;break;
+    }return true;
+}
+static void reset(void) {
+    memset(&actor,0,sizeof(actor));memset(effects,0,sizeof(effects));mode=0;failedEffect=-1;
+    actor.binding.launch=(ohc_launch_binding){.generation=7,.connection=19,.policy_epoch=2,.deadline=1000};
+    actor.binding.launch.instance[0]=1;actor.binding.launch.caller_token[7]=3;actor.binding.launch.guard_token[7]=4;
+    actor.binding.video=(ohc_video_binding){.generation=7,.deadline=1000};
+    actor.binding.video.instance[0]=1;actor.binding.video.peer[0]=2;actor.binding.video.profile[0]=3;
+}
+static void seed(const ohc_native_candidate *s) {
+    actor.sample=(ohc_native_sample){.fence=OHC_N_FENCE_ARMED,
+        .original=s->state<OHC_N_ACTIVE?OHC_N_NOT_STARTED:OHC_N_CHILD_RUNNING,
+        .apple_jobs=OHC_N_ABSENT,.apple_processes=OHC_N_ABSENT,
+        .stack_job=OHC_N_ABSENT,.stack_process=OHC_N_ABSENT};
+    if(s->state>=OHC_N_WAIT_EXIT)actor.sample.original=OHC_N_CHILD_EXITED;
+    if(s->state>=OHC_N_RESTORE_APPLE) {actor.sample.apple_jobs=OHC_N_PRESENT;actor.sample.apple_processes=OHC_N_PRESENT;}
+    if(s->state>=OHC_N_VERIFY_BASELINE)actor.sample.stack_job=OHC_N_PRESENT;
+    if(s->state>=OHC_N_VERIFY_OFF)actor.sample.off=OHC_N_OFF_OBSERVED;
+    if(s->state>=OHC_N_VERIFY_FINAL)actor.sample.fence=OHC_N_FENCE_FINALIZED;
+}
+static void start(ohc_native_candidate *s) {
+    assert(ohc_native_begin(s,&actor,10));
+    while(s->state!=OHC_N_ACTIVE) {seed(s);assert(ohc_native_tick(s,20));}
+    seed(s);assert(ohc_native_tick(s,21));
+}
+static void recover(ohc_native_candidate *s) {
+    assert(ohc_native_stop(s,7));
+    while(s->state!=OHC_N_RESTORED) {seed(s);assert(ohc_native_tick(s,1100));}
+}
+int main(void) {
+    unsigned cases=0;
+    for(unsigned mutation=1;mutation<=15;mutation++) {
+        reset();ohc_native_candidate s={0};start(&s);mode=mutation;seed(&s);
+        assert(!ohc_native_tick(&s,30));assert(s.state==OHC_N_UNRESOLVED);
+        assert(effects[OHC_N_REVOKE]==1 && !effects[OHC_N_LOAD_TOOL] && !effects[OHC_N_FINALIZE]);cases++;
+    }
+    for(unsigned mutation=16;mutation<=20;mutation++) {
+        reset();ohc_native_candidate s={0};start(&s);recover(&s);mode=mutation;seed(&s);
+        ohc_launch_observation o={0};assert(!ohc_native_recovery_observation(&s,1,1101,&o));
+        assert(s.state==OHC_N_UNRESOLVED && !o.actor_live);cases++;
+    }
+    for(int effect=0;effect<OHC_N_EFFECT_COUNT;effect++) {
+        reset();ohc_native_candidate s={0};failedEffect=effect;
+        if(effect==OHC_N_ARM)assert(!ohc_native_begin(&s,&actor,10));
+        else {
+            assert(ohc_native_begin(&s,&actor,10));
+            for(unsigned n=0;n<20 && s.state!=OHC_N_UNRESOLVED;n++) {
+                if(s.state==OHC_N_ACTIVE)(void)ohc_native_stop(&s,7);
+                if(s.state!=OHC_N_UNRESOLVED) {seed(&s);(void)ohc_native_tick(&s,20);}
+            }
+        }
+        assert(s.state==OHC_N_UNRESOLVED && (effect==OHC_N_FINALIZE || effects[OHC_N_FINALIZE]==0));cases++;
+    }
+    reset();ohc_native_candidate s={0};start(&s);
+    assert(!ohc_native_stop(&s,8) && !effects[OHC_N_REVOKE]);
+    assert(ohc_native_stop(&s,7) && ohc_native_stop(&s,7) && effects[OHC_N_REVOKE]==1);
+    seed(&s);actor.sample.original=OHC_N_CHILD_RUNNING;
+    unsigned before=effects[OHC_N_UNLOAD_STACK];assert(!ohc_native_tick(&s,30));
+    assert(s.state==OHC_N_WAIT_EXIT && effects[OHC_N_UNLOAD_STACK]==before);
+    recover(&s);seed(&s);ohc_launch_observation result={0};
+    assert(ohc_native_recovery_observation(&s,42,1101,&result));
+    assert(result.query==42 && result.binding.generation==7 && result.binding.deadline==1000 &&
+        result.original_execution_exited && result.btstack_off_observed && result.guard_finalized);cases++;
+    reset();s=(ohc_native_candidate){0};start(&s);seed(&s);assert(!ohc_native_tick(&s,1000));
+    assert(s.state==OHC_N_WAIT_EXIT && effects[OHC_N_REVOKE]==1);
+    seed(&s);actor.sample.original=OHC_N_CHILD_UNKNOWN;assert(!ohc_native_tick(&s,1001));
+    assert(s.state==OHC_N_WAIT_EXIT);cases++;
+    reset();s=(ohc_native_candidate){0};start(&s);seed(&s);assert(!ohc_native_tick(&s,9));
+    assert(s.state==OHC_N_UNRESOLVED && effects[OHC_N_REVOKE]==1);cases++;
+    reset();s=(ohc_native_candidate){0};assert(!ohc_native_begin(&s,&actor,1000));cases++;
+    reset();s=(ohc_native_candidate){0};actor.binding.video.peer[0]=0;
+    assert(!ohc_native_begin(&s,&actor,10) && !effects[OHC_N_ARM]);cases++;
+    reset();s=(ohc_native_candidate){0};actor.binding.video.deadline++;
+    assert(!ohc_native_begin(&s,&actor,10) && !effects[OHC_N_ARM]);cases++;
+    reset();s=(ohc_native_candidate){0};start(&s);
+    assert(!ohc_native_begin(&s,&actor,30) && effects[OHC_N_ARM]==1);cases++;
+    reset();s=(ohc_native_candidate){0};assert(ohc_native_begin(&s,&actor,10));
+    seed(&s);assert(ohc_native_tick(&s,20));seed(&s);mode=21;
+    /* Absence of the independent stack process sample is required before
+     * starting original work, not inferred from a launchctl exit code. */
+    assert(ohc_native_tick(&s,21));seed(&s);assert(!ohc_native_tick(&s,22));
+    assert(s.state==OHC_N_UNRESOLVED && !effects[OHC_N_START_ORIGINAL]);cases++;
+    printf("RECEIVER_NATIVE_RECOVERY_CANDIDATE_CASES_OK=%u;INERT_LINK;TARGET_UNPROVEN\n",cases);return 0;
+}

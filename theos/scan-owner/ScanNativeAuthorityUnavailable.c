@@ -1,0 +1,10 @@
+#include "ScanNativeRecoveryCandidate.h"
+/* Unconditional deployment link. No compile-time test flag, preferences, UID,
+ * inherited fd, path, PID, caller token or verified boolean can issue a grant.
+ * Missing: pinned launch/caller capability, durable independent recovery actor,
+ * native Apple/BTstack OFF observers and target descriptor/exec lifetime proof. */
+ohc_native_authority *ohc_native_authority_acquire(void) {return NULL;}
+bool ohc_native_authority_binding(ohc_native_authority *a,ohc_native_binding *b) {(void)a;(void)b;return false;}
+bool ohc_native_authority_sample(ohc_native_authority *a,uint64_t q,ohc_native_sample *s) {(void)a;(void)q;(void)s;return false;}
+bool ohc_native_authority_effect(ohc_native_authority *a,ohc_native_effect e) {(void)a;(void)e;return false;}
+bool ohc_native_authority_descriptors(ohc_native_authority *a,int *c,int *m) {(void)a;(void)c;(void)m;return false;}

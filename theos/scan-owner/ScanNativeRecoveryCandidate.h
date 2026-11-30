@@ -1,0 +1,58 @@
+#ifndef OHC_SCAN_NATIVE_RECOVERY_CANDIDATE_H
+#define OHC_SCAN_NATIVE_RECOVERY_CANDIDATE_H
+#include "ScanLaunchCandidate.h"
+#include "ScanVideoChannel.h"
+/* Uninstalled, separate-link candidate. Neither a client record nor fd/PID/UID/
+ * path/verified flag constructs an authority. The deployment issuer is NULL.
+ * The future issuer must pin the original launch transaction and independent
+ * guard incarnation; LOCAL_PEERTOKEN alone is explicitly insufficient. */
+typedef struct ohc_native_authority ohc_native_authority;
+typedef struct { ohc_launch_binding launch; ohc_video_binding video; } ohc_native_binding;
+bool ohc_native_bindings_equal(const ohc_native_binding *,const ohc_native_binding *);
+typedef enum { OHC_N_UNKNOWN, OHC_N_ABSENT, OHC_N_PRESENT } ohc_native_presence;
+typedef enum { OHC_N_CHILD_UNKNOWN, OHC_N_NOT_STARTED, OHC_N_CHILD_RUNNING,
+    OHC_N_CHILD_EXITED } ohc_native_child;
+typedef enum { OHC_N_FENCE_UNKNOWN, OHC_N_FENCE_ARMED, OHC_N_FENCE_FINALIZED } ohc_native_fence;
+typedef enum { OHC_N_OFF_UNKNOWN, OHC_N_OFF_OBSERVED } ohc_native_off;
+typedef struct {
+    ohc_native_binding binding; uint64_t query;
+    ohc_native_child original; ohc_native_fence fence;
+    ohc_native_presence apple_jobs, apple_processes, stack_job, stack_process;
+    ohc_native_off off;
+} ohc_native_sample;
+typedef enum { OHC_N_ARM, OHC_N_UNLOAD_DAEMON, OHC_N_UNLOAD_TOOL,
+    OHC_N_UNLOAD_STACK, OHC_N_LOAD_STACK, OHC_N_START_ORIGINAL,
+    OHC_N_REVOKE, OHC_N_LOAD_TOOL, OHC_N_LOAD_DAEMON, OHC_N_FINALIZE,
+    OHC_N_EFFECT_COUNT } ohc_native_effect;
+typedef enum { OHC_N_NEW, OHC_N_RELEASE_APPLE, OHC_N_RELEASE_STACK,
+    OHC_N_START, OHC_N_ACTIVE, OHC_N_WAIT_EXIT, OHC_N_RESTORE_STACK_ABSENT,
+    OHC_N_RESTORE_APPLE, OHC_N_VERIFY_BASELINE, OHC_N_VERIFY_OFF,
+    OHC_N_VERIFY_FINAL, OHC_N_RESTORED, OHC_N_UNRESOLVED } ohc_native_state;
+typedef struct {
+    ohc_native_authority *authority; ohc_native_binding binding;
+    ohc_native_state state; uint64_t query; int64_t last_now;
+    bool revoked;
+} ohc_native_candidate;
+bool ohc_native_begin(ohc_native_candidate *,ohc_native_authority *,int64_t now);
+bool ohc_native_tick(ohc_native_candidate *,int64_t now);
+bool ohc_native_stop(ohc_native_candidate *,uint64_t generation);
+/* Only releases a typed SAME actor recovery result after all distinct gates.
+ * Intended for existing ohc_launch_recovery_complete, never a UI boolean. */
+bool ohc_native_recovery_observation(ohc_native_candidate *,uint64_t query,int64_t now,ohc_launch_observation *);
+/* Sealed linked issuer/observer. No callback table, env grant or input parser.
+ * A production implementation is intentionally NOT supplied. Tests link a
+ * different inert implementation in an executable with no platform effects. */
+ohc_native_authority *ohc_native_authority_acquire(void);
+bool ohc_native_authority_binding(ohc_native_authority *,ohc_native_binding *);
+bool ohc_native_authority_sample(ohc_native_authority *,uint64_t,ohc_native_sample *);
+bool ohc_native_authority_effect(ohc_native_authority *,ohc_native_effect);
+/* Native fixed backend: no command/path/uid/pid parameter can cross this API.
+ * Not a trust check: every effect still needs the unavailable sealed issuer. */
+const char *const *ohc_native_fixed_argv(ohc_native_effect);
+bool ohc_native_fixed_apply(ohc_native_authority *,ohc_native_effect);
+bool ohc_native_fixed_launch_guard(ohc_native_authority *);
+ohc_native_child ohc_native_fixed_original_state(ohc_native_authority *);
+/* Private FD transfer is borrowed from the issuer's pinned launch transaction.
+ * Never exposed on the endpoint; unavailable provider always refuses. */
+bool ohc_native_authority_descriptors(ohc_native_authority *,int *control,int *media);
+#endif

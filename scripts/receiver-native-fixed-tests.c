@@ -1,0 +1,25 @@
+#include "../theos/scan-owner/ScanNativeRecoveryCandidate.h"
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+int main(void) {
+    assert(ohc_native_authority_acquire()==NULL);
+    for(int i=-1;i<=OHC_N_EFFECT_COUNT;i++) {
+        assert(!ohc_native_fixed_apply(NULL,(ohc_native_effect)i));
+        const char *const *v=ohc_native_fixed_argv((ohc_native_effect)i);
+        if((i>=OHC_N_UNLOAD_DAEMON && i<=OHC_N_START_ORIGINAL) || i==OHC_N_LOAD_TOOL || i==OHC_N_LOAD_DAEMON) {
+            assert(v && v[0]);
+            if(i!=OHC_N_START_ORIGINAL) {
+                assert(!strcmp(v[0],"/var/jb/usr/bin/launchctl"));
+                assert(!strcmp(v[1],"unload") || !strcmp(v[1],"load"));
+                assert(v[2] && v[3]==NULL);
+                assert(!strcmp(v[2],"/System/Library/LaunchDaemons/com.apple.bluetoothd.plist") ||
+                       !strcmp(v[2],"/System/Library/LaunchDaemons/com.apple.BlueTool.plist") ||
+                       !strcmp(v[2],"/var/jb/Library/LaunchDaemons/ch.ringwald.BTstack.plist"));
+            }else assert(v[1]==NULL);
+        }else assert(v==NULL);
+    }
+    assert(!ohc_native_fixed_launch_guard(NULL));
+    assert(ohc_native_fixed_original_state(NULL)==OHC_N_CHILD_UNKNOWN);
+    puts("RECEIVER_NATIVE_FIXED_ALLOWLIST_OK=7;DEPLOYMENT_AUTHORITY_NULL;NO_EFFECTS_EXECUTED");return 0;
+}

@@ -1,0 +1,47 @@
+{
+  "schema": 1,
+  "classification": "uninstalled-native-launch-and-independent-recovery-candidate",
+  "deploymentAdmission": "unavailable-deny-all",
+  "issuer": "ScanNativeAuthorityUnavailable.c: unconditional NULL; no test switch",
+  "entrypoints": ["ScanNativeLauncherCandidateMain.c", "ScanNativeGuardCandidateMain.c"],
+  "sourceContract": [
+    "scripts/btstack-power-trial.py: Trial.takeover and Trial.restore",
+    "scripts/btstack-power-recovery.sh: sole independent recovery actor",
+    "theos/scan-owner/ScanOwnerPeer.c: LOCAL_PEERTOKEN is not exec-safe admission",
+    "theos/scan-owner/ScanLaunchCandidate.h: immutable binding and same-actor query",
+    "theos/scan-owner/ScanOwnerRuntime.m: owner-bound foreground consumer and result revocation",
+    "theos/scan-owner/ScanVideoChannel.h: existing compressed-AU and reverse-result binding"
+  ],
+  "fixedExecutableCandidates": [
+    "/var/jb/usr/libexec/openhc-owner-candidate/openhc-native-guard",
+    "/var/jb/usr/libexec/openhc-owner-candidate/openhc-scan-owner"
+  ],
+  "fixedExecutableStatus": "designated names only; no installed executable or deployable owner entrypoint proven",
+  "effects": {
+    "executable": "/var/jb/usr/bin/launchctl",
+    "verbs": ["unload", "load"],
+    "plists": [
+      "/System/Library/LaunchDaemons/com.apple.bluetoothd.plist",
+      "/System/Library/LaunchDaemons/com.apple.BlueTool.plist",
+      "/var/jb/Library/LaunchDaemons/ch.ringwald.BTstack.plist"
+    ],
+    "commandBudgetMillis": 8000,
+    "ownedCommandKillReapGraceMillis": 2000,
+    "arbitraryShellPathPidUidOrCommandInput": "absent",
+    "staleSocketDeletion": "not implemented; absence/transport proof required or remain fenced"
+  },
+  "binding": ["original-owner-generation", "launch-instance", "caller-token", "guard-token", "policy-epoch", "connection", "original-absolute-deadline", "video-peer-commitment", "profile-commitment"],
+  "descriptorContract": "sealed issuer supplies distinct already-connected AF_UNIX streams; fixed child fd3 control and fd4 existing AU/result media; all other descriptors CLOEXEC",
+  "completionGates": ["native original-child wait relation exited", "Apple jobs including BlueTool/bluetoothd/BTServer.le and processes independently observed", "BTstack baseline registered", "BTstack OFF independently observed", "same-generation durable fence finalized", "fresh same-actor query"],
+  "targetUnproven": [
+    "sealed caller/launch-transaction issuer and exec race protection",
+    "independent guard crash/restart authority and durable fence lookup/finalization",
+    "native exact job/process observations and BTstack OFF observer",
+    "actual original owner executable and runtime assembly",
+    "private FD capability provenance, revocation and root/mobile decoder ownership",
+    "Darwin SDK compile and target rootless permission/signing/lifetime behavior"
+  ],
+  "existingConditionalDmsdpDisplayBinding": "unchanged",
+  "targetEffectsExecuted": false,
+  "deviceAcceptance": false
+}

@@ -209,6 +209,7 @@ static void foregroundMedia(CALayer *parent) {
         __block BOOL writerAllowed=YES,readerAllowed=YES,writerRevoked=NO,readerRevoked=NO,readerTerminal=NO;
         __block uint64_t writerAckCount=0,writerAckSequence=0,writerAckDecoded=0,writerAckEnqueued=0,writerAckDisplayed=0;
         __block uint64_t writerResultDecoded=0,writerResultEnqueued=0;
+        __block uint64_t readerResultDecoded=0,readerResultEnqueued=0;
         __block BOOL writerTerminal=NO;
         OHCVideoPumpAuthorization writerAuth=^BOOL(uint64_t g,int64_t d){__block BOOL ok=NO;
             dispatch_sync(dispatch_get_main_queue(),^{ok=writerAllowed && g==binding.generation && d==binding.deadline && socketNow()<d;});return ok;};

@@ -67,3 +67,14 @@ int ohc_private_descriptors_take(ohc_private_descriptors *p,ohc_native_authority
        !ohc_native_bindings_equal(&p->binding,&fresh)) {ohc_private_descriptors_revoke(p);return -1;}
     p->last_now=now;int fd=p->fd[role];p->fd[role]=-1;return fd;
 }
+bool ohc_private_descriptors_take_owner_pair(ohc_private_descriptors *p,
+        ohc_native_authority *a,int64_t now,int *ownerControl,int *ownerMedia) {
+    if(ownerControl)*ownerControl=-1;
+    if(ownerMedia)*ownerMedia=-1;
+    if(!ownerControl || !ownerMedia || ownerControl==ownerMedia)return false;
+    int control=ohc_private_descriptors_take(p,a,OHC_P_OWNER_CONTROL,now);
+    if(control<0)return false;
+    int media=ohc_private_descriptors_take(p,a,OHC_P_OWNER_MEDIA,now);
+    if(media<0) {close(control);return false;}
+    *ownerControl=control;*ownerMedia=media;return true;
+}

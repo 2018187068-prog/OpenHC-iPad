@@ -52,9 +52,15 @@ const char *const *ohc_native_fixed_argv(ohc_native_effect);
 bool ohc_native_fixed_apply(ohc_native_authority *,ohc_native_effect);
 bool ohc_native_fixed_launch_guard(ohc_native_authority *);
 ohc_native_child ohc_native_fixed_original_state(ohc_native_authority *);
-/* Private FD transfer is borrowed from the issuer's pinned launch transaction.
- * Never exposed on the endpoint; unavailable provider always refuses. */
-bool ohc_native_authority_descriptors(ohc_native_authority *,int *control,int *media);
+/* One-time owner-only pair from the issuer's pinned role provisioner.
+ * OWNER_CONTROL maps to fixed child fd3; OWNER_MEDIA maps to fd4. The issuer
+ * validates the same authority/binding/deadline and leaves every non-NULL
+ * output -1 on failure; both outputs must be distinct and non-NULL. Success
+ * transfers ownership to the caller, which closes both source descriptors
+ * after spawn setup on every outcome.
+ * Foreground and lease roles are not transferred by this owner launch API. */
+bool ohc_native_authority_owner_descriptors(ohc_native_authority *,int64_t now,
+    int *owner_control,int *owner_media);
 /* Borrowed pinned recovery directory and guard incarnation, issued internally
  * by the same sealed transaction. An fd/path/cookie supplied by a client is
  * never an authority. Deployment provider refuses unconditionally. */

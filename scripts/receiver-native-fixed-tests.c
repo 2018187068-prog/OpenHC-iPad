@@ -4,6 +4,9 @@
 #include <string.h>
 int main(void) {
     assert(ohc_native_authority_acquire()==NULL);
+    int ownerControl=4,ownerMedia=5;
+    assert(!ohc_native_authority_owner_descriptors(NULL,0,&ownerControl,&ownerMedia));
+    assert(ownerControl==-1 && ownerMedia==-1);
     for(int i=-1;i<=OHC_N_EFFECT_COUNT;i++) {
         assert(!ohc_native_fixed_apply(NULL,(ohc_native_effect)i));
         const char *const *v=ohc_native_fixed_argv((ohc_native_effect)i);

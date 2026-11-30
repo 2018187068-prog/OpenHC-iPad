@@ -14,6 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <unistd.h>
 static int fixture_spawn(pid_t *,const char *,const posix_spawn_file_actions_t *,
@@ -24,6 +25,7 @@ static int fixture_spawn(pid_t *,const char *,const posix_spawn_file_actions_t *
 struct ohc_native_authority {ohc_native_binding binding;int control,media;};
 static struct ohc_native_authority issuer;
 static ohc_private_descriptors *pairs;
+static int64_t provisionerStart;
 static const char *self;
 static bool failSpawn,daemonPresent=true,toolPresent=true,stackPresent=true,finalized;
 static unsigned assertions,commands,spawns;
@@ -50,8 +52,11 @@ ohc_native_authority *ohc_native_authority_acquire(void) {return NULL;}
 bool ohc_native_authority_binding(ohc_native_authority *a,ohc_native_binding *b) {
     if(a!=&issuer || !b)return false;*b=a->binding;return true;
 }
-bool ohc_native_authority_descriptors(ohc_native_authority *a,int *c,int *m) {
-    if(a!=&issuer)return false;*c=a->control;*m=a->media;return true;
+bool ohc_native_authority_owner_descriptors(ohc_native_authority *a,int64_t t,int *c,int *m) {
+    if(c)*c=-1;if(m)*m=-1;
+    if(a!=&issuer || t<provisionerStart)return false;
+    if(!ohc_private_descriptors_take_owner_pair(pairs,a,t,c,m))return false;
+    a->control=*c;a->media=*m;return true;
 }
 bool ohc_native_authority_effect(ohc_native_authority *a,ohc_native_effect e) {
     CHECK(a==&issuer && recoveryJournal!=NULL);
@@ -81,11 +86,14 @@ int main(int argc,char **argv) {
     alarm(15);
     if(argc==2 && !strcmp(argv[1],"--inert-child")) {
         if(!ohc_private_connected_stream(3) || !ohc_private_connected_stream(4))return 81;
-        for(int fd=5;fd<64;fd++)if(fcntl(fd,F_GETFD)>=0)return 82;
+        if((fcntl(3,F_GETFD)&FD_CLOEXEC) || (fcntl(4,F_GETFD)&FD_CLOEXEC))return 84;
+        for(int fd=5;fd<256;fd++)if(fcntl(fd,F_GETFD)>=0)return 82;
+        char input=0;if(recv(3,&input,1,0)!=1 || input!='C')return 85;
         if(send(4,"R",1,0)!=1)return 83;
         for(;;)pause();
     }
     CHECK(argc==2);self=argv[0];failSpawn=!strcmp(argv[1],"spawn-failure");
+    struct rlimit descriptorLimit={256,256};CHECK(!setrlimit(RLIMIT_NOFILE,&descriptorLimit));
     struct sigaction disposition={0};disposition.sa_handler=SIG_DFL;sigemptyset(&disposition.sa_mask);
     CHECK(!sigaction(SIGCHLD,&disposition,NULL));
     int64_t start=now();CHECK(start>=0);ohc_native_binding *b=&issuer.binding;
@@ -93,11 +101,24 @@ int main(int argc,char **argv) {
     b->launch.generation=9;b->launch.policy_epoch=11;b->launch.connection=13;b->launch.deadline=start+10000;
     memcpy(b->video.instance,b->launch.instance,16);b->video.generation=9;b->video.deadline=b->launch.deadline;
     memset(b->video.peer,4,32);memset(b->video.profile,5,32);
+    provisionerStart=start;
+    /* A previously consumed media role makes the owner-pair issue partial.
+     * The adapter must close its newly consumed control endpoint and return
+     * no descriptor to the caller. */
+    int expectedPartialControl=8;while(fcntl(expectedPartialControl,F_GETFD)>=0)expectedPartialControl++;
+    ohc_private_descriptors *partialPairs=ohc_private_descriptors_create(&issuer,start);CHECK(partialPairs!=NULL);
+    int partialPeer=ohc_private_descriptors_take(partialPairs,&issuer,OHC_P_FOREGROUND_CONTROL,now());
+    CHECK(partialPeer>=8 && ohc_private_connected_stream(partialPeer));
+    int consumedMedia=ohc_private_descriptors_take(partialPairs,&issuer,OHC_P_OWNER_MEDIA,now());CHECK(consumedMedia>=8);
+    pairs=partialPairs;int partialControl=-1,partialMedia=-1;
+    CHECK(!ohc_native_authority_owner_descriptors(&issuer,now(),&partialControl,&partialMedia));
+    CHECK(partialControl==-1 && partialMedia==-1);
+    CHECK(fcntl(expectedPartialControl,F_GETFD)<0 && errno==EBADF);
+    ohc_private_descriptors_destroy(partialPairs);close(partialPeer);close(consumedMedia);
     pairs=ohc_private_descriptors_create(&issuer,start);CHECK(pairs!=NULL);
-    issuer.control=ohc_private_descriptors_take(pairs,&issuer,OHC_P_OWNER_CONTROL,now());
-    issuer.media=ohc_private_descriptors_take(pairs,&issuer,OHC_P_OWNER_MEDIA,now());
+    int foregroundControl=ohc_private_descriptors_take(pairs,&issuer,OHC_P_FOREGROUND_CONTROL,now());
     int foreground=ohc_private_descriptors_take(pairs,&issuer,OHC_P_FOREGROUND_MEDIA,now());
-    CHECK(issuer.control>4 && issuer.media>4 && foreground>4);
+    CHECK(foregroundControl>4 && foreground>4);
     char directoryPath[]="/tmp/ohc-native-fixed-inert-XXXXXX";CHECK(mkdtemp(directoryPath)!=NULL);
     CHECK(!chmod(directoryPath,0700));int directory=open(directoryPath,O_RDONLY|O_DIRECTORY|O_CLOEXEC);CHECK(directory>=0);
     uint8_t incarnation[16]={7};ohc_recovery_journal journal;
@@ -111,8 +132,16 @@ int main(int argc,char **argv) {
         else CHECK(tick);
         CHECK(ohc_native_fixed_checkpoint(&issuer,&candidate));
     }
+    if(spawns==1) {
+        CHECK(fcntl(issuer.control,F_GETFD)<0 && errno==EBADF);
+        CHECK(fcntl(issuer.media,F_GETFD)<0 && errno==EBADF);
+    }
     if(!failSpawn) {
         CHECK(candidate.state==OHC_N_ACTIVE && spawns==1);
+        int againControl=-1,againMedia=-1;
+        CHECK(!ohc_native_authority_owner_descriptors(&issuer,now(),&againControl,&againMedia));
+        CHECK(againControl==-1 && againMedia==-1);
+        CHECK(send(foregroundControl,"C",1,0)==1);
         char ready=0;struct pollfd p={foreground,POLLIN,0};CHECK(poll(&p,1,3000)==1);
         CHECK(recv(foreground,&ready,1,0)==1 && ready=='R'); /* real exec/fd allowlist */
         if(!strcmp(argv[1],"storage-failure")) {
@@ -143,7 +172,7 @@ int main(int argc,char **argv) {
     CHECK(reopened==(!strcmp(argv[1],"restore")?OHC_R_FINALIZED:OHC_R_OUTSTANDING));
     CHECK(!journal.writable && ohc_native_bindings_equal(&saved.binding,&journal.last.binding));
     ohc_recovery_journal_close(&journal);ohc_private_descriptors_destroy(pairs);
-    close(issuer.control);close(issuer.media);close(foreground);
+    close(foregroundControl);close(foreground);
     CHECK(!unlinkat(directory,"recovery.journal",0));CHECK(!unlinkat(directory,"recovery.lock",0));
     close(directory);CHECK(!rmdir(directoryPath));
     printf("NATIVE_FIXED_TRANSACTION=%s;ASSERTIONS=%u;REAL_EXEC_WAIT_FD_JOURNAL;SYNTHETIC_SERVICE_OBSERVERS\n",argv[1],assertions);

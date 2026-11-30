@@ -19,6 +19,10 @@ static int directory(char path[64]) {
     strcpy(path,"/tmp/ohc-recovery-inert-XXXXXX");CHECK(mkdtemp(path)!=NULL);
     CHECK(!chmod(path,0700));int fd=open(path,O_RDONLY|O_DIRECTORY|O_CLOEXEC);CHECK(fd>=0);return fd;
 }
+static int first_free_private_fd(void) {
+    for(int fd=8;fd<1024;fd++)if(fcntl(fd,F_GETFD)<0 && errno==EBADF)return fd;
+    return -1;
+}
 static void remove_directory(int d,const char *path) {
     (void)unlinkat(d,"recovery.journal",0);(void)unlinkat(d,"recovery.lock",0);
     (void)unlinkat(d,"hardlink",0);(void)unlinkat(d,"target",0);close(d);CHECK(!rmdir(path));
@@ -133,6 +137,14 @@ static void private_pairs(void) {
         CHECK(recv(fd[i],&got,1,0)==0);
     }
     ohc_private_descriptors_destroy(p);for(unsigned i=0;i<OHC_P_ROLE_COUNT;i++)close(fd[i]);
+    /* Teardown closes every unissued role and the retained anchor shuts down
+     * the opposite peer of a role already transferred to a child. */
+    issuer.binding=test_binding();p=ohc_private_descriptors_create(&issuer,100);CHECK(p!=NULL);
+    int transferred=ohc_private_descriptors_take(p,&issuer,OHC_P_OWNER_CONTROL,101);
+    CHECK(transferred>=8 && ohc_private_connected_stream(transferred));
+    ohc_private_descriptors_destroy(p);
+    struct pollfd closedPeer={transferred,POLLIN,0};CHECK(poll(&closedPeer,1,1000)==1);
+    char eof;CHECK(recv(transferred,&eof,1,0)==0);close(transferred);
     /* Mutation, clock rollback and original expiry revoke the entire transaction. */
     for(unsigned mode=0;mode<3;mode++) {
         issuer.binding=test_binding();p=ohc_private_descriptors_create(&issuer,100);CHECK(p!=NULL);
@@ -142,7 +154,56 @@ static void private_pairs(void) {
         ohc_private_descriptors_destroy(p);
     }
 }
+static void private_owner_pair(void) {
+    struct ohc_native_authority issuer={.binding=test_binding()},wrong={.binding=test_binding()};
+    ohc_private_descriptors *p=ohc_private_descriptors_create(&issuer,100);CHECK(p!=NULL);
+    int alias=9,control=-2,media=-2;
+    CHECK(!ohc_private_descriptors_take_owner_pair(p,&issuer,101,&alias,&alias));
+    CHECK(alias==-1);
+    CHECK(!ohc_private_descriptors_take_owner_pair(p,&issuer,101,NULL,&media));CHECK(media==-1);
+    control=media=-2;
+    CHECK(!ohc_private_descriptors_take_owner_pair(p,&wrong,101,&control,&media));
+    CHECK(control==-1 && media==-1);
+    CHECK(ohc_private_descriptors_take_owner_pair(p,&issuer,101,&control,&media));
+    CHECK(control>=8 && media>=8 && control!=media);
+    CHECK(ohc_private_connected_stream(control) && ohc_private_connected_stream(media));
+    CHECK((fcntl(control,F_GETFD)&FD_CLOEXEC)!=0 && (fcntl(media,F_GETFD)&FD_CLOEXEC)!=0);
+    int againControl=12,againMedia=13;
+    CHECK(!ohc_private_descriptors_take_owner_pair(p,&issuer,102,&againControl,&againMedia));
+    CHECK(againControl==-1 && againMedia==-1);
+    int foregroundControl=ohc_private_descriptors_take(p,&issuer,OHC_P_FOREGROUND_CONTROL,102);
+    int foregroundMedia=ohc_private_descriptors_take(p,&issuer,OHC_P_FOREGROUND_MEDIA,102);
+    CHECK(foregroundControl>=8 && foregroundMedia>=8);
+    close(control);close(media);close(foregroundControl);close(foregroundMedia);
+    ohc_private_descriptors_destroy(p);
+
+    /* A consumed second role forces a partial take; the production helper
+     * must close the first role before returning with unpublished outputs. */
+    issuer.binding=test_binding();int expectedControl=first_free_private_fd();CHECK(expectedControl>=8);
+    p=ohc_private_descriptors_create(&issuer,100);CHECK(p!=NULL);
+    int foreground=ohc_private_descriptors_take(p,&issuer,OHC_P_FOREGROUND_CONTROL,101);
+    int consumedMedia=ohc_private_descriptors_take(p,&issuer,OHC_P_OWNER_MEDIA,101);
+    CHECK(foreground>=8 && consumedMedia>=8);
+    control=media=-2;
+    CHECK(!ohc_private_descriptors_take_owner_pair(p,&issuer,102,&control,&media));
+    CHECK(control==-1 && media==-1);
+    CHECK(fcntl(expectedControl,F_GETFD)<0 && errno==EBADF);
+    close(foreground);close(consumedMedia);ohc_private_descriptors_destroy(p);
+
+    /* A stale immutable binding, expired original deadline, and revoked
+     * provisioner each reject without publishing either descriptor. */
+    for(unsigned mode=0;mode<3;mode++) {
+        issuer.binding=test_binding();p=ohc_private_descriptors_create(&issuer,100);CHECK(p!=NULL);
+        if(mode==0)issuer.binding.video.profile[0]++;
+        else if(mode==2)ohc_private_descriptors_revoke(p);
+        control=media=-2;
+        int64_t sample=mode==1?issuer.binding.launch.deadline:101;
+        CHECK(!ohc_private_descriptors_take_owner_pair(p,&issuer,sample,&control,&media));
+        CHECK(control==-1 && media==-1);
+        ohc_private_descriptors_destroy(p);
+    }
+}
 int main(void) {
-    alarm(15);durable_restart();crash_window();finalized_status();unsafe_storage();private_pairs();
+    alarm(15);durable_restart();crash_window();finalized_status();unsafe_storage();private_pairs();private_owner_pair();
     printf("RECOVERY_POSIX_ASSERTIONS=%u;REAL_FSYNC_FLOCK_FORK_SOCKETPAIR;NO_SERVICE_EFFECTS\n",checked);return 0;
 }

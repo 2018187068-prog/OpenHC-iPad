@@ -207,7 +207,9 @@ static void foregroundMedia(CALayer *parent) {
         ohc_video_binding binding={.generation=900+scenario,.deadline=socketNow()+10000};
         binding.instance[0]=1;binding.peer[0]=2;binding.profile[0]=3;
         __block BOOL writerAllowed=YES,readerAllowed=YES,writerRevoked=NO,readerRevoked=NO,readerTerminal=NO;
-        __block uint64_t writerResult=0,readerResultDecoded=0,readerResultEnqueued=0;
+        __block uint64_t writerAckCount=0,writerAckSequence=0,writerAckDecoded=0,writerAckEnqueued=0,writerAckDisplayed=0;
+        __block uint64_t writerResultDecoded=0,writerResultEnqueued=0;
+        __block BOOL writerTerminal=NO;
         OHCVideoPumpAuthorization writerAuth=^BOOL(uint64_t g,int64_t d){__block BOOL ok=NO;
             dispatch_sync(dispatch_get_main_queue(),^{ok=writerAllowed && g==binding.generation && d==binding.deadline && socketNow()<d;});return ok;};
         OHCVideoPumpAuthorization readerAuth=^BOOL(uint64_t g,int64_t d){__block BOOL ok=NO;
@@ -215,12 +217,22 @@ static void foregroundMedia(CALayer *parent) {
         OHCVideoPumpRevocation writerRevoke=^(uint64_t g){dispatch_async(dispatch_get_main_queue(),^{R(g==binding.generation);writerAllowed=NO;writerRevoked=YES;});};
         OHCVideoPumpRevocation readerRevoke=^(uint64_t g){dispatch_async(dispatch_get_main_queue(),^{R(g==binding.generation);readerAllowed=NO;readerRevoked=YES;});};
         OHCVideoPumpResult writerUpdate=^(uint64_t g,uint64_t transferred,uint64_t decoded,uint64_t enqueued,BOOL terminal){
-            R(g==binding.generation && !decoded && !enqueued);writerResult=transferred;(void)terminal;};
+            R(g==binding.generation);
+            if(scenario) R(transferred<=1 && !decoded && !enqueued);
+            else R(transferred<=2 && transferred>=decoded && decoded==enqueued && decoded<=2 && decoded>=writerResultDecoded);
+            writerResultDecoded=decoded;writerResultEnqueued=enqueued;writerTerminal=terminal;};
         OHCVideoPumpResult readerUpdate=^(uint64_t g,uint64_t transferred,uint64_t decoded,uint64_t enqueued,BOOL terminal){
-            R(g==binding.generation && transferred<=1);readerResultDecoded=decoded;readerResultEnqueued=enqueued;readerTerminal=terminal;};
+            R(g==binding.generation && transferred<=2);readerResultDecoded=decoded;readerResultEnqueued=enqueued;readerTerminal=terminal;};
         OHCForegroundVideoPipe *writer=[[OHCForegroundVideoPipe alloc] initWithDescriptor:fd[0] binding:binding
             writer:YES sink:nil authorize:writerAuth revoke:writerRevoke ownerQueue:dispatch_get_main_queue() result:writerUpdate];R(writer!=nil);
         bindPipe(writer,binding);
+        [writer setOwnerResultHandler:^(uint64_t g,uint64_t sequence,uint64_t decoded,uint64_t enqueued,uint64_t displayed,BOOL terminal){
+            dispatch_async(dispatch_get_main_queue(),^{
+                R(g==binding.generation && sequence==writerAckCount+1 && decoded==enqueued && decoded==sequence);
+                R(displayed==0 && !terminal);writerAckSequence=sequence;writerAckDecoded=decoded;
+                writerAckEnqueued=enqueued;writerAckDisplayed=displayed;++writerAckCount;
+            });
+        }];
         AVSampleBufferDisplayLayer *layer=[AVSampleBufferDisplayLayer new];layer.frame=CGRectMake(0,0,32,32);[parent addSublayer:layer];
         OHCAppleVideoSink *sink=[[OHCAppleVideoSink alloc] initWithLayer:layer maximumWidth:32 maximumHeight:32];R(sink!=nil);
         if(scenario)binding.peer[31]^=1; /* wrong original-peer commitment */
@@ -235,13 +247,24 @@ static void foregroundMedia(CALayer *parent) {
         /* Encrypted fixture enters existing depacketizer; only compressed AUs
          * cross the actual private socket. No key or raw image crosses it. */
         for(NSUInteger at=0;at<wire.length;at++)R([stream feedData:pipeBytes([NSData dataWithBytes:p+at length:1])]);
-        awaitSocket(^BOOL{return scenario?readerTerminal:sink.enqueuedFrames==1 && writerResult==1;});
+        awaitSocket(^BOOL{return scenario?readerTerminal:sink.enqueuedFrames==1 && writerAckCount==1;});
         if(!scenario) {
             R(!readerTerminal && reader.transferredUnits==1 && writer.transferredUnits==1);
             R(sink.decodedFrames==1 && sink.enqueuedFrames==1); /* NOT visible-frame evidence */
+            R(writerAckSequence==1 && writerAckDecoded==1 && writerAckEnqueued==1 && writerAckDisplayed==0);
+            /* A second AU is accepted only after the first reverse-result acknowledgement clears the one-slot writer. */
+            NSData *nextWire=OHCAppleVideoTestPacket(annex,101);const uint8_t *nextBytes=nextWire.bytes;
+            for(NSUInteger at=0;at<nextWire.length;at++)R([stream feedData:pipeBytes([NSData dataWithBytes:nextBytes+at length:1])]);
+            awaitSocket(^BOOL{return sink.enqueuedFrames==2 && writerAckCount==2;});
+            R(reader.transferredUnits==2 && writer.transferredUnits==2);
+            R(writerAckSequence==2 && writerAckDecoded==2 && writerAckEnqueued==2 && writerAckDisplayed==0);
             [writer close];
-            awaitSocket(^BOOL{return readerTerminal && writerRevoked && readerRevoked;});R(sink.closed);
-        } else R(readerTerminal && readerRevoked && sink.closed && sink.decodedFrames==0 && reader.transferredUnits==0);
+            awaitSocket(^BOOL{return readerTerminal && writerRevoked && readerRevoked && writerTerminal;});
+            R(writerResultDecoded==2 && writerResultEnqueued==2 && sink.closed);
+        } else {
+            R(readerTerminal && readerRevoked && sink.closed && sink.decodedFrames==0 && reader.transferredUnits==0);
+            R(writerAckCount==0 && writerResultDecoded==0 && writerResultEnqueued==0);
+        }
         R(readerResultDecoded==sink.decodedFrames && readerResultEnqueued==sink.enqueuedFrames);
         [stream close];[writer close];[reader close];[layer removeFromSuperlayer];
     }

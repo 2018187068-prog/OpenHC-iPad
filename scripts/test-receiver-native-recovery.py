@@ -51,6 +51,9 @@ def main():
         p=build('recovery',['scripts/receiver-native-recovery-tests.c',OWNER+'ScanNativeRecoveryCandidate.c'])
         subprocess.run([p],check=True,timeout=10)
         backend=[OWNER+'ScanNativeFixedCandidate.c',OWNER+'ScanNativeAuthorityUnavailable.c']
+        if os.name!='nt':
+            backend += [OWNER+'ScanRecoveryRecord.c', OWNER+'ScanRecoveryJournal.c',
+                        OWNER+'ScanPrivateDescriptors.c']
         p=build('fixed',['scripts/receiver-native-fixed-tests.c',OWNER+'ScanNativeRecoveryCandidate.c']+backend)
         subprocess.run([p],check=True,timeout=10)
         for kind in ['Launcher','Guard']:

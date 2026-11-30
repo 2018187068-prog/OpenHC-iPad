@@ -16,7 +16,23 @@
     "/var/jb/usr/libexec/openhc-owner-candidate/openhc-native-guard",
     "/var/jb/usr/libexec/openhc-owner-candidate/openhc-scan-owner"
   ],
-  "fixedExecutableStatus": "designated names only; no installed executable or deployable owner entrypoint proven",
+  "fixedExecutableStatus": "guard executable source now uses durable journal before native effects; owner designated name still lacks deployed runtime entrypoint; neither installed",
+  "durableRecovery": {
+    "implementation": ["ScanRecoveryRecord.c", "ScanRecoveryJournal.c"],
+    "storage": "sealed issuer-pinned private 0700 directory; fixed recovery.lock/recovery.journal; root deployment ownership required externally; current-euid storage checks are not admission",
+    "records": "bounded 64 x 256 bytes; explicit little endian; CRC corruption check only; full original launch/video binding and guard incarnation; no key/address/identity/PID",
+    "ordering": "exclusive flock; fsync append and directory before ARM/effect/spawn; waitpid exit persisted before recovery",
+    "restart": "existing journal always read-only, original binding preserved; outstanding/spawn-intent/running/unknown remain fenced; no automatic resume from saved PID or finalized historical status",
+    "failure": "retain fence; bounded cancellation/reap only of original direct child; never claim service restoration after unknown state",
+    "recoveryBudgetMillisAfterOriginalDeadline": 60000
+  },
+  "privateDescriptorProvisioner": {
+    "implementation": "ScanPrivateDescriptors.c",
+    "pairs": ["owner/foreground control", "owner/foreground compressed AU and reverse result", "owner/guard existing lease"],
+    "ownership": "sealed authority required; distinct AF_UNIX nonblocking streams above fd7, CLOEXEC; role take once; retained original socket duplicates permit shutdown after both endpoints transfer; destroy closes only untaken endpoints and anchors",
+    "revocation": "same-authority original binding and absolute deadline checked on transfer; mutation/rollback/expiry revokes all pairs; no lease extension",
+    "integrationRemaining": "sealed issuer must retain provisioner and route roles to exact owner/foreground/guard launch transaction; structural socket validation alone grants nothing"
+  },
   "effects": {
     "executable": "/var/jb/usr/bin/launchctl",
     "verbs": ["unload", "load"],
@@ -35,7 +51,7 @@
   "completionGates": ["native original-child wait relation exited", "Apple jobs including BlueTool/bluetoothd/BTServer.le and processes independently observed", "BTstack baseline registered", "BTstack OFF independently observed", "same-generation durable fence finalized", "fresh same-actor query"],
   "targetUnproven": [
     "sealed caller/launch-transaction issuer and exec race protection",
-    "independent guard crash/restart authority and durable fence lookup/finalization",
+    "sealed guard crash/restart authority and fresh independent child custody after crash; durable status exists but restart deliberately cannot resume effects",
     "native exact job/process observations and BTstack OFF observer",
     "actual original owner executable and runtime assembly",
     "private FD capability provenance, revocation and root/mobile decoder ownership",

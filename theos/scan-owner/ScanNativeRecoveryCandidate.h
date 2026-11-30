@@ -55,4 +55,8 @@ ohc_native_child ohc_native_fixed_original_state(ohc_native_authority *);
 /* Private FD transfer is borrowed from the issuer's pinned launch transaction.
  * Never exposed on the endpoint; unavailable provider always refuses. */
 bool ohc_native_authority_descriptors(ohc_native_authority *,int *control,int *media);
+/* Borrowed pinned recovery directory and guard incarnation, issued internally
+ * by the same sealed transaction. An fd/path/cookie supplied by a client is
+ * never an authority. Deployment provider refuses unconditionally. */
+bool ohc_native_authority_recovery(ohc_native_authority *,int *directory,uint8_t incarnation[16]);
 #endif

@@ -8,3 +8,4 @@ bool ohc_native_authority_binding(ohc_native_authority *a,ohc_native_binding *b)
 bool ohc_native_authority_sample(ohc_native_authority *a,uint64_t q,ohc_native_sample *s) {(void)a;(void)q;(void)s;return false;}
 bool ohc_native_authority_effect(ohc_native_authority *a,ohc_native_effect e) {(void)a;(void)e;return false;}
 bool ohc_native_authority_descriptors(ohc_native_authority *a,int *c,int *m) {(void)a;(void)c;(void)m;return false;}
+bool ohc_native_authority_recovery(ohc_native_authority *a,int *d,uint8_t i[16]) {(void)a;(void)d;(void)i;return false;}

@@ -1,4 +1,5 @@
 #include "ScanNativeRecoveryCandidate.h"
+#include "ScanRecoveryJournal.h"
 /* Trial's fixed rootless effect map, not an arbitrary launcher. Kept separate
  * from installed broker/guard/Makefile. No shell, argv/env/path/PID/UID input.
  * The sealed issuer must reauthorize the exact binding and phase before EACH
@@ -20,6 +21,7 @@ const char *const *ohc_native_fixed_argv(ohc_native_effect e) {
     }
 }
 #ifdef __APPLE__
+#include "ScanPrivateDescriptors.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -32,22 +34,42 @@ const char *const *ohc_native_fixed_argv(ohc_native_effect e) {
 static pid_t originalChild=-1;
 static ohc_native_authority *originalAuthority;
 static ohc_native_child originalState=OHC_N_NOT_STARTED;
+static ohc_recovery_journal *recoveryJournal;
+static ohc_native_authority *recoveryAuthority;
+static int64_t revokeAt=-1;
+static bool checkpoint(ohc_recovery_record r) {
+    if(!recoveryJournal || recoveryJournal->last.sequence==UINT64_MAX)return false;
+    r.sequence=recoveryJournal->last.sequence+1;
+    return ohc_recovery_journal_write(recoveryJournal,&r);
+}
+bool ohc_native_fixed_attach_recovery(ohc_native_authority *a,ohc_recovery_journal *j) {
+    ohc_native_binding b;
+    if(!a || !j || recoveryJournal || originalAuthority || !j->writable || j->failed ||
+       j->last.sequence!=1 || j->last.state!=OHC_N_NEW ||
+       !ohc_native_authority_binding(a,&b) || !ohc_native_bindings_equal(&b,&j->last.binding))return false;
+    recoveryJournal=j;recoveryAuthority=a;return true;
+}
+bool ohc_native_fixed_checkpoint(ohc_native_authority *a,const ohc_native_candidate *s) {
+    if(!s || !recoveryJournal || a!=recoveryAuthority || s->authority!=a ||
+       !ohc_native_bindings_equal(&s->binding,&recoveryJournal->last.binding))return false;
+    ohc_recovery_record r=recoveryJournal->last;
+    if(r.state==s->state && r.revoked==s->revoked)return !recoveryJournal->failed;
+    r.state=s->state;r.revoked=s->revoked;return checkpoint(r);
+}
 static int64_t now(void) {
     struct timespec t;if(clock_gettime(CLOCK_MONOTONIC,&t))return -1;
     return (int64_t)t.tv_sec*1000+t.tv_nsec/1000000;
 }
-static bool connected(int fd) {
-    struct sockaddr_un peer={0};socklen_t n=sizeof(peer);int type=0;socklen_t size=sizeof(type);
-    return fcntl(fd,F_GETFD)>=0 && !getsockopt(fd,SOL_SOCKET,SO_TYPE,&type,&size) &&
-        type==SOCK_STREAM && !getpeername(fd,(struct sockaddr *)&peer,&n) && peer.sun_family==AF_UNIX;
-}
 static bool spawnFixed(ohc_native_authority *a,const char *const *args,bool descriptors,pid_t *child) {
     posix_spawn_file_actions_t f;posix_spawnattr_t attr;int control=-1,media=-1;
     if(descriptors && (!ohc_native_authority_descriptors(a,&control,&media) || control<=4 || media<=4 ||
-       control==media || !connected(control) || !connected(media)))return false;
+       control==media || !ohc_private_connected_stream(control) || !ohc_private_connected_stream(media)))return false;
     if(posix_spawn_file_actions_init(&f))return false;
     if(posix_spawnattr_init(&attr)) {posix_spawn_file_actions_destroy(&f);return false;}
-    bool ok=!posix_spawnattr_setflags(&attr,POSIX_SPAWN_CLOEXEC_DEFAULT);
+    sigset_t defaults,mask;sigemptyset(&defaults);sigemptyset(&mask);
+    sigaddset(&defaults,SIGCHLD);sigaddset(&defaults,SIGTERM);sigaddset(&defaults,SIGINT);
+    bool ok=!posix_spawnattr_setflags(&attr,POSIX_SPAWN_CLOEXEC_DEFAULT|POSIX_SPAWN_SETSIGDEF|POSIX_SPAWN_SETSIGMASK) &&
+        !posix_spawnattr_setsigdefault(&attr,&defaults) && !posix_spawnattr_setsigmask(&attr,&mask);
     for(int fd=0;fd<3;fd++)if(posix_spawn_file_actions_addopen(&f,fd,"/dev/null",fd?O_WRONLY:O_RDONLY,0))ok=false;
     if(descriptors && (posix_spawn_file_actions_adddup2(&f,control,3) ||
                        posix_spawn_file_actions_adddup2(&f,media,4)))ok=false;
@@ -74,14 +96,57 @@ ohc_native_child ohc_native_fixed_original_state(ohc_native_authority *a) {
     if(!a || (originalAuthority && originalAuthority!=a))return OHC_N_CHILD_UNKNOWN;
     if(originalChild>0) {
         int status;pid_t r=waitpid(originalChild,&status,WNOHANG);
-        if(r==originalChild) {originalState=OHC_N_CHILD_EXITED;originalChild=-1;}
-        else if(r<0 && errno!=EINTR)originalState=OHC_N_CHILD_UNKNOWN;
+        if(r==originalChild) {
+            originalState=OHC_N_CHILD_EXITED;originalChild=-1;
+            if(!recoveryJournal)originalState=OHC_N_CHILD_UNKNOWN;
+            else {
+                ohc_recovery_record record=recoveryJournal->last;record.child=OHC_R_EXITED;
+                if(!checkpoint(record))originalState=OHC_N_CHILD_UNKNOWN;
+            }
+        }
+        else if(r<0 && errno!=EINTR) {
+            /* Lost wait ownership can never leave a later kill(saved_pid)
+             * path. Preserve UNKNOWN and the durable fence, discard the PID. */
+            originalState=OHC_N_CHILD_UNKNOWN;originalChild=-1;
+        }
+        else if(revokeAt>=0) {
+            int64_t t=now();
+            if(t>=revokeAt && t-revokeAt>=2000)(void)kill(originalChild,SIGKILL);
+        }
     }
     return originalState;
 }
+bool ohc_native_fixed_quiesce(ohc_native_authority *a) {
+    if(!a || a!=recoveryAuthority)return false;
+    if(originalChild<=0)return originalState==OHC_N_NOT_STARTED || originalState==OHC_N_CHILD_EXITED;
+    /* No effects or recovery receipt here. Even a failed journal must not
+     * prevent cancellation of a child we still own by the wait relation. */
+    int64_t begin=now();
+    (void)kill(originalChild,SIGTERM);
+    while(originalChild>0) {
+        int status;pid_t r=waitpid(originalChild,&status,WNOHANG);
+        if(r==originalChild) {
+            originalChild=-1;originalState=OHC_N_CHILD_EXITED;
+            if(recoveryJournal && recoveryJournal->writable && !recoveryJournal->failed) {
+                ohc_recovery_record record=recoveryJournal->last;record.child=OHC_R_EXITED;
+                (void)checkpoint(record);
+            }
+            return true;
+        }
+        if(r<0 && errno!=EINTR) {originalState=OHC_N_CHILD_UNKNOWN;originalChild=-1;return false;}
+        int64_t t=now();
+        if(begin<0 || t<begin || t-begin>=3000)return false;
+        if(t-begin>=2000)(void)kill(originalChild,SIGKILL);
+        struct timespec pause={0,10000000};(void)nanosleep(&pause,NULL);
+    }
+    return false;
+}
 bool ohc_native_fixed_apply(ohc_native_authority *a,ohc_native_effect e) {
-    if(!a || e<0 || e>=OHC_N_EFFECT_COUNT)return false;
-    ohc_native_binding binding;if(!ohc_native_authority_binding(a,&binding))return false;
+    if(!a || e<0 || e>=OHC_N_EFFECT_COUNT || a!=recoveryAuthority || !recoveryJournal ||
+       !recoveryJournal->writable || recoveryJournal->failed)return false;
+    ohc_native_binding binding;
+    if(!ohc_native_authority_binding(a,&binding) ||
+       !ohc_native_bindings_equal(&binding,&recoveryJournal->last.binding))return false;
     int64_t t=now();if(t<0)return false;
     /* The caller's tick time cannot extend native work. Recovery alone may
      * continue after original expiry; original execution must already exit. */
@@ -89,15 +154,31 @@ bool ohc_native_fixed_apply(ohc_native_authority *a,ohc_native_effect e) {
        (binding.launch.deadline<=t || binding.launch.deadline-t>OHC_LEASE_MAX_MS))return false;
     if((e==OHC_N_LOAD_TOOL || e==OHC_N_LOAD_DAEMON || e==OHC_N_FINALIZE) &&
        ohc_native_fixed_original_state(a)!=OHC_N_CHILD_EXITED)return false;
-    if(!ohc_native_authority_effect(a,e))return false;
-    if(e==OHC_N_ARM || e==OHC_N_REVOKE || e==OHC_N_FINALIZE)return true;
-    if(e==OHC_N_START_ORIGINAL) {
+    ohc_recovery_record record=recoveryJournal->last;record.intent=(unsigned)e+1;
+    if(e==OHC_N_REVOKE)record.revoked=true;
+    if(e==OHC_N_START_ORIGINAL)record.child=OHC_R_SPAWN_INTENT;
+    /* A failed/torn write can never precede an effect. Persist spawn intent
+     * before posix_spawn, leaving restart fenced even in the return window. */
+    if(!checkpoint(record) || !ohc_native_authority_effect(a,e))return false;
+    bool ok=false;
+    if(e==OHC_N_ARM || e==OHC_N_FINALIZE)ok=true;
+    else if(e==OHC_N_REVOKE) {
+        /* Cancellation targets only the unreaped original direct child.
+         * Neither a saved PID nor an issuer/client PID can enter this path. */
+        if(originalChild>0) {
+            revokeAt=t;ok=!kill(originalChild,SIGTERM) || errno==ESRCH;
+        } else ok=originalState==OHC_N_NOT_STARTED || originalState==OHC_N_CHILD_EXITED;
+    }
+    else if(e==OHC_N_START_ORIGINAL) {
         if(originalState!=OHC_N_NOT_STARTED || originalAuthority)return false;
         originalAuthority=a;
         if(!spawnFixed(a,original,true,&originalChild)) {originalState=OHC_N_CHILD_UNKNOWN;return false;}
-        originalState=OHC_N_CHILD_RUNNING;return true;
+        originalState=OHC_N_CHILD_RUNNING;record.child=OHC_R_RUNNING;ok=true;
+    } else {
+        const char *const *args=ohc_native_fixed_argv(e);ok=args && command(a,args);
     }
-    const char *const *args=ohc_native_fixed_argv(e);return args && command(a,args);
+    if(!ok)return false;
+    record.intent=0;return checkpoint(record);
 }
 bool ohc_native_fixed_launch_guard(ohc_native_authority *a) {
     /* A separate process, owning the original child, can survive launcher/UI
@@ -116,6 +197,9 @@ bool ohc_native_fixed_launch_guard(ohc_native_authority *a) {
         ready.original==OHC_N_NOT_STARTED;
 }
 #else
+bool ohc_native_fixed_attach_recovery(ohc_native_authority *a,ohc_recovery_journal *j) {(void)a;(void)j;return false;}
+bool ohc_native_fixed_checkpoint(ohc_native_authority *a,const ohc_native_candidate *s) {(void)a;(void)s;return false;}
+bool ohc_native_fixed_quiesce(ohc_native_authority *a) {(void)a;return false;}
 ohc_native_child ohc_native_fixed_original_state(ohc_native_authority *a) {(void)a;return OHC_N_CHILD_UNKNOWN;}
 bool ohc_native_fixed_apply(ohc_native_authority *a,ohc_native_effect e) {(void)a;(void)e;return false;}
 bool ohc_native_fixed_launch_guard(ohc_native_authority *a) {(void)a;(void)guard;return false;}

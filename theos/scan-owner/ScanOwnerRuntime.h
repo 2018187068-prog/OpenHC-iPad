@@ -15,7 +15,7 @@ typedef void (^OHCScanOwnerVideoResult)(uint64_t generation, uint64_t sequence,
  * constructed only from the trusted launch adapter's paired descriptors and
  * opaque binding; the public UI has no admission path. It carries compressed
  * access units and bounded reverse results, never keys or pixels. */
-@protocol OHCScanOwnerVideoConsumer <OHCBHiSightVideoConsumer>
+@protocol OHCScanOwnerVideoConsumer <OHCBHiSightVideoConsumer, NSObject>
 - (BOOL)bindOwnerGeneration:(uint64_t)generation
                     deadline:(int64_t)deadline
           profileCommitment:(NSData *)profileCommitment;

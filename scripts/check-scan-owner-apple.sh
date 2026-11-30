@@ -32,6 +32,11 @@ for name in (
     'scripts/test-scan-owner.py', 'scripts/scan-owner-tests.c',
     'scripts/test-receiver-candidate.py', 'scripts/receiver-candidate-view-tests.c',
     'scripts/test-receiver-convergence.py', 'scripts/receiver-convergence-tests.c',
+    'scripts/test-receiver-native-recovery.py', 'scripts/receiver-native-recovery-tests.c',
+    'scripts/receiver-native-fixed-tests.c', 'scripts/test-receiver-native-transaction.py',
+    'scripts/receiver-recovery-test-support.h', 'scripts/receiver-recovery-record-tests.c',
+    'scripts/receiver-recovery-posix-tests.c',
+    'scripts/receiver-native-transaction-darwin-tests.c',
     'scripts/receiver-socket-load-tests.c',
     'scripts/receiver-candidate-ui-tests.m', 'docs/RECEIVER-CANDIDATE-FIELD-CARD.md',
     'theos/scan-ui/control',
@@ -83,6 +88,10 @@ for p in sorted(paths):
 PY
 }
 source_manifest > artifacts/scan-owner/source-inputs.sha256
+# Run the new bounded native gates before framework/SDK/UI/package work.
+# Neither runner can invoke target fixed effects or issue deployment authority.
+python3 scripts/test-receiver-native-recovery.py 2>&1 | tee artifacts/logs/owner-native-recovery.log
+python3 scripts/test-receiver-native-transaction.py 2>&1 | tee artifacts/logs/owner-native-transaction.log
 python3 scripts/prepare-scan-owner-crypto.py "$1" 2>&1 | tee artifacts/logs/owner-crypto-source.log
 bash scripts/build-dmsdp-adapter.sh 2>&1 | tee artifacts/logs/owner-dmsdp-adapter.log
 # Gradle tracks current inputs. NEVER copy an old framework from the ZIP.

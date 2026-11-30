@@ -112,7 +112,8 @@ assert match, 'current generated NearbyReceiverDeviceConfig interface missing'
 print(match.group(0))
 methods = re.findall(r'-\s*\(instancetype\)\s*(initWithHost:.*?);', match.group(0), re.S)
 expected = ['initWithHost', 'deviceId', 'bluetoothMac', 'localIp', 'phoneIp', 'display']
-assert any(re.findall(r'\b(\w+)\s*:', method) == expected for method in methods), 'current generated receiver initializer selector changed'
+# Method attributes contain Swift argument labels, not Objective-C selector parts.
+assert any(re.findall(r'\b(\w+)\s*:', method.split('__attribute__', 1)[0]) == expected for method in methods), 'current generated receiver initializer selector changed'
 print('NEARBY_CONFIG_CURRENT_GENERATED_SELECTOR_OK=1')
 PY
 bash scripts/verify-apple-artifact.sh "$OPENHC_BRIDGE_FRAMEWORK_DIR/OpenHCBridge.framework" 2>&1 | tee artifacts/logs/owner-framework-audit.log

@@ -127,6 +127,21 @@ static void ownerEffect(void *context,ohc_owner_effect e,uint64_t g,int64_t dead
 @end
 /* Three-second TEST watchdog only, never a production clock/lease extension. */
 static double wall(void){return NSProcessInfo.processInfo.systemUptime;}
+/* Test-only listener wait. Readiness is advisory: accept may still return
+ * EAGAIN or EINTR, and neither retry renews the original watchdog. Ownership
+ * transfers only on success; this helper never closes the borrowed listener. */
+static int acceptReady(int server,double end){
+    while(wall()<end){
+        struct pollfd p={server,POLLIN,0};int ready=poll(&p,1,1);
+        if(ready<0){if(errno==EINTR)continue;return -1;}
+        if(!ready)continue;
+        if(p.revents&(POLLERR|POLLHUP|POLLNVAL)){errno=(p.revents&POLLNVAL)?EBADF:EIO;return -1;}
+        if(!(p.revents&POLLIN))continue;
+        int fd=accept(server,NULL,NULL);if(fd>=0)return fd;
+        if(errno!=EAGAIN && errno!=EWOULDBLOCK && errno!=EINTR)return -1;
+    }
+    errno=ETIMEDOUT;return -1;
+}
 static NSData *readN(IHRun *r,int fd,NSUInteger n){NSMutableData *d=[NSMutableData dataWithLength:n];NSUInteger at=0;double end=wall()+3;while(at<n){[r pump];ssize_t got=recv(fd,(uint8_t *)d.mutableBytes+at,n-at,0);if(got>0)at+=(NSUInteger)got;else{T(got<0 && (errno==EAGAIN || errno==EWOULDBLOCK || errno==EINTR));T(wall()<end);struct pollfd p={fd,POLLIN,0};T(poll(&p,1,1)>=0);}}return d;}
 static void fin(IHRun *r,int fd){if(fd<0)return;double end=wall()+3;uint8_t b;for(;;){[r pump];ssize_t n=recv(fd,&b,1,0);if(!n)return;T(n<0 && (errno==EAGAIN || errno==EWOULDBLOCK || errno==EINTR));T(wall()<end);struct pollfd p={fd,POLLIN,0};T(poll(&p,1,1)>=0);}}
 static unsigned readEA(IHRun *r,int fd,NSMutableData *capture){unsigned value=0;for(int i=0;i<4;i++){NSData *d=readN(r,fd,1);[capture appendData:d];uint8_t b=((const uint8_t *)d.bytes)[0];value|=(b&127)<<(i*7);if(b&128)return value;}T(NO);return 0;}
@@ -148,7 +163,7 @@ static IHRun *begin(CALayer *parent,BOOL throwing,int size){
     ohc_owner_init(&r->owner,ownerEffect,(__bridge void *)r);r->owner.test_admit=admitSynthetic;T(ohc_owner_open(&r->command,&r->peer));
     T(ohc_owner_feed(&r->owner,&r->command,&r->peer,"START\n",6,10));ohc_owner_guard_ready(&r->owner,1,true,11);ohc_owner_working(&r->owner,1,true,12);
     T(ohc_owner_transport_event(&r->owner,1,"RFCOMM_READY",13));T(ohc_owner_transport_event(&r->owner,1,"SDP_READY",14));T(ohc_owner_pairing(&r->owner,1));T(ohc_owner_transport_event(&r->owner,1,"ACCEPTED",15));T(ohc_owner_handoff(&r->owner,1));T(r->owner.state==OHC_RUNNING && !r->owner.cancelled && r->owner.deadline==240010);
-    r.network=[IHNetwork new];r.network.fd=listener();r->mainPeer=connectPeer(portOf(r.network.fd));r->mainFD=accept(r.network.fd,NULL,NULL);T(r->mainFD>=0);nonblock(r->mainFD);
+    r.network=[IHNetwork new];r.network.fd=listener();r->mainPeer=connectPeer(portOf(r.network.fd));r->mainFD=acceptReady(r.network.fd,wall()+3);T(r->mainFD>=0);nonblock(r->mainFD);
     __weak IHRun *weak=r;
     r.transport=[[OHCNearbyWifiTransport alloc] initWithNetwork:r.network accept:^BOOL(OHCNearbyWifiTransport *adapter,int fd,int64_t now){IHRun *s=weak;if(!s)return NO;ohc_owner_tick(&s->owner,now);return adapter==s.transport && fd==s->mainFD && s->owner.generation==1 && s->owner.state==OHC_RUNNING && !s->owner.cancelled && now<s->owner.deadline;}];T(r.transport!=nil);
     fe35_bridge_input input={0};strcpy(input.device_id,"SYNTHETIC");input.root_key_size=input.const_a_size=input.const_b_size=16;for(int i=0;i<16;i++){input.const_a[i]=0x10+i;input.const_b[i]=0x20+i;}

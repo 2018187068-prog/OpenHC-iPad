@@ -146,7 +146,7 @@ def loopback_negative(case, code, cleanup_failure=False):
             checked(all(not thread.is_alive() for thread in workers), 'loopback bounded completion')
             (guard / 'scan-events').write_text('SYNTHETIC_PROXY_ONLY\n')
             (root / 'Documents/fe35-cli-result').write_text('0')
-            return SimpleNamespace(returncode=0, stdout='synthetic: 12345\n')
+            return SimpleNamespace(returncode=0, stdout='synthetic: 12345\n', stderr='')
         harness = SimpleNamespace(ROOT=root, check=checked, exact=base.exact, read_packet=base.read_packet,
             send_packet=base.send_packet, send_event=base.send_event, read_command=base.read_command,
             HandshakeTiming=base.HandshakeTiming, prepare_handshake_request=base.prepare_handshake_request,

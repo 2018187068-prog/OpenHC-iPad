@@ -127,7 +127,7 @@ class MatrixTests(unittest.TestCase):
                 guard=folder/'Documents/auth-cid-wrong_pin'
                 (guard/'scan-events').write_text('SYNTHETIC_LIFECYCLE_ONLY\n')
                 if result:(folder/'Documents/fe35-cli-result').write_text('0')
-                return SimpleNamespace(returncode=launch_code,stdout='synthetic: 12345\n')
+                return SimpleNamespace(returncode=launch_code,stdout='synthetic: 12345\n',stderr='')
             def preserve(d,g,label):
                 wire.preserve_case_evidence(d,g,label)
             harness=SimpleNamespace(ROOT=folder,check=wire.check,preserve_case_evidence=preserve,
@@ -176,7 +176,7 @@ class MatrixTests(unittest.TestCase):
                 def start(self):pass
                 def join(self,_):pass
                 def is_alive(self):return False
-            def launch(*_,**__):return SimpleNamespace(returncode=0,stdout='synthetic: 12345\n')
+            def launch(*_,**__):return SimpleNamespace(returncode=0,stdout='synthetic: 12345\n',stderr='')
             harness=SimpleNamespace(ROOT=folder,check=wire.check,preserve_case_evidence=lambda *_:None,
                 HandshakeTiming=wire.HandshakeTiming, prepare_handshake_request=wire.prepare_handshake_request)
             args=SimpleNamespace(data_dir=str(folder),udid='synthetic',bundle_id='synthetic')
@@ -199,7 +199,7 @@ class MatrixTests(unittest.TestCase):
     def test_launch_failure_stops_even_when_thread_stopped(self):
         _,error,data=self.lifecycle(launch_code=1)
         self.assertIsInstance(error,cid.UnsafeCaseFailure)
-        self.assertEqual(data['label'],'fixture-launch')
+        self.assertEqual(data['label'],'simulator-launch-nonzero')
         self.assertFalse(data['isolation']['safe'])
 
     def test_every_reachable_literal_assertion_has_fixed_token(self):

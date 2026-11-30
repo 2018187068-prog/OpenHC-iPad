@@ -1013,7 +1013,7 @@ def _run_prepared_case(args, h, case, isolation, request, timing, resources):
         except subprocess.TimeoutExpired as error:
             destination=h.ROOT/'artifacts/scan-owner/simulator-cases'/('fe36-cid-'+case)
             _record_launch_result(None,error.stdout,error.stderr,args.bundle_id,destination,timed_out=True)
-            raise AssertionError('unreachable simulator launch timeout')
+            raise UnsafeCaseFailure('simulator-launch-timeout')
         phase('native-launch-returned')
         destination=h.ROOT/'artifacts/scan-owner/simulator-cases'/('fe36-cid-'+case)
         pid = _record_launch_result(launch.returncode,launch.stdout,launch.stderr,args.bundle_id,destination)

@@ -303,7 +303,7 @@ static fe35_bridge_batch wifiTcpStep(void *p,int fd,const uint8_t *bytes,size_t 
             OHCBNearbyReceiverDeviceConfig *config=[[OHCBNearbyReceiverDeviceConfig alloc]
                 initWithHost:_receiverConfig.host deviceId:_receiverDeviceId
                 bluetoothMac:_receiverConfig.bluetoothAddress localIp:[NSString stringWithUTF8String:localText]
-                phoneIp:[NSString stringWithUTF8String:peerText]];
+                phoneIp:[NSString stringWithUTF8String:peerText] display:nil];
             if(![_tcpControl configureReceiverConfig:config])return NULL;
             OHCBKotlinByteArray *key=kotlinBytes(_key,16);
             _keyTaken=YES;wipeSessionKey(_key);

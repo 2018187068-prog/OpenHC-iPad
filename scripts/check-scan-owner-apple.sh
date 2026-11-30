@@ -100,6 +100,21 @@ gradle :bridge:linkReleaseFrameworkIosArm64 \
   :bridge:linkReleaseFrameworkIosSimulatorArm64 :bridge:iosSimulatorArm64Test \
   --no-daemon --stacktrace 2>&1 | tee artifacts/logs/owner-current-frameworks.log
 export OPENHC_BRIDGE_FRAMEWORK_DIR="$PWD/bridge/build/bin/iosArm64/releaseFramework"
+# Preserve the actual current Kotlin/Native interface for initializer compatibility
+# review; never substitute declarations or restore a historical framework header.
+cp "$OPENHC_BRIDGE_FRAMEWORK_DIR/OpenHCBridge.framework/Headers/OpenHCBridge.h" artifacts/scan-owner/OpenHCBridge-current.h
+python3 - <<'PY' 2>&1 | tee artifacts/logs/owner-nearby-config-export.log
+from pathlib import Path
+import re
+header = Path('artifacts/scan-owner/OpenHCBridge-current.h').read_text()
+match = re.search(r'@interface OHCBNearbyReceiverDeviceConfig\b.*?@end', header, re.S)
+assert match, 'current generated NearbyReceiverDeviceConfig interface missing'
+print(match.group(0))
+methods = re.findall(r'-\s*\(instancetype\)\s*(initWithHost:.*?);', match.group(0), re.S)
+expected = ['initWithHost', 'deviceId', 'bluetoothMac', 'localIp', 'phoneIp', 'display']
+assert any(re.findall(r'\b(\w+)\s*:', method) == expected for method in methods), 'current generated receiver initializer selector changed'
+print('NEARBY_CONFIG_CURRENT_GENERATED_SELECTOR_OK=1')
+PY
 bash scripts/verify-apple-artifact.sh "$OPENHC_BRIDGE_FRAMEWORK_DIR/OpenHCBridge.framework" 2>&1 | tee artifacts/logs/owner-framework-audit.log
 python3 scripts/test-scan-owner.py 2>&1 | tee artifacts/logs/owner-darwin-core.log
 python3 scripts/test-receiver-candidate.py 2>&1 | tee artifacts/logs/owner-receiver-candidate.log

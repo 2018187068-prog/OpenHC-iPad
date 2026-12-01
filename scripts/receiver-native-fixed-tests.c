@@ -4,9 +4,21 @@
 #include <string.h>
 int main(void) {
     assert(ohc_native_authority_acquire()==NULL);
+    ohc_native_binding binding;memset(&binding,0xa5,sizeof(binding));
+    assert(!ohc_native_authority_binding(NULL,&binding));
+    for(size_t i=0;i<sizeof(binding);i++)assert(((const unsigned char *)&binding)[i]==0);
+    ohc_native_sample sample;memset(&sample,0xa5,sizeof(sample));
+    assert(!ohc_native_authority_sample(NULL,99,&sample));
+    for(size_t i=0;i<sizeof(sample);i++)assert(((const unsigned char *)&sample)[i]==0);
     int ownerControl=4,ownerMedia=5;
     assert(!ohc_native_authority_owner_descriptors(NULL,0,&ownerControl,&ownerMedia));
     assert(ownerControl==-1 && ownerMedia==-1);
+    int recoveryDirectory=6;uint8_t incarnation[16];memset(incarnation,0xa5,sizeof(incarnation));
+    assert(!ohc_native_authority_recovery(NULL,&recoveryDirectory,incarnation));
+    assert(recoveryDirectory==-1);
+    for(size_t i=0;i<sizeof(incarnation);i++)assert(incarnation[i]==0);
+    assert(!ohc_native_authority_recovery(NULL,NULL,NULL));
+    assert(ohc_native_authority_lease_descriptor(NULL,false,0)==-1);
     for(int i=-1;i<=OHC_N_EFFECT_COUNT;i++) {
         assert(!ohc_native_fixed_apply(NULL,(ohc_native_effect)i));
         const char *const *v=ohc_native_fixed_argv((ohc_native_effect)i);

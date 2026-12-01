@@ -67,6 +67,7 @@ typedef void (^OHCScanOwnerVideoResult)(uint64_t generation, uint64_t sequence,
  * platform adapter. Passing a caller-created object does not authorize Start;
  * selfAuthId must match the original bounded bridge device_id, as for the
  * same-process sink route. This consistency check is not issuer authority.
+ * Reject incomplete consumer adapters before retaining any configuration.
  * Production admission remains deny-by-default. */
 - (BOOL)configureForegroundVideoAuthentication:(OHCBFe36AuthConfig *)config
     trust:(id<OHCBTrustStore>)trust network:(id<OHCNearbyNetwork>)network

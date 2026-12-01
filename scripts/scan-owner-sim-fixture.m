@@ -114,16 +114,25 @@ static int fixture_guard_decision(const char *path, bool cleanup, bool delegated
 - (NSString *)acceptedPeerIPv4 { self.calls++;return @""; }
 - (BOOL)close { self.calls++;return YES; }
 @end
-@interface OHCConfigConsumer : NSObject <OHCScanOwnerVideoConsumer>
+/* Deliberately incomplete dynamic adapter: all control methods, no AU method.
+ * A cast is not evidence that a future platform object implements the contract. */
+@interface OHCConfigControlConsumer : NSObject
 @property(nonatomic) unsigned calls;
+- (BOOL)bindOwnerGeneration:(uint64_t)g deadline:(int64_t)d profileCommitment:(NSData *)p;
+- (void)revokeOwnerGeneration:(uint64_t)g;
+- (void)setOwnerResultHandler:(OHCScanOwnerVideoResult)handler;
 @end
-@implementation OHCConfigConsumer
-- (BOOL)acceptUnit:(OHCBAccessUnit *)unit { (void)unit;self.calls++;return NO; }
+@implementation OHCConfigControlConsumer
 - (BOOL)bindOwnerGeneration:(uint64_t)g deadline:(int64_t)d profileCommitment:(NSData *)p {
     (void)g;(void)d;(void)p;self.calls++;return NO;
 }
 - (void)revokeOwnerGeneration:(uint64_t)g { (void)g;self.calls++; }
 - (void)setOwnerResultHandler:(OHCScanOwnerVideoResult)handler { (void)handler;self.calls++; }
+@end
+@interface OHCConfigConsumer : OHCConfigControlConsumer <OHCScanOwnerVideoConsumer>
+@end
+@implementation OHCConfigConsumer
+- (BOOL)acceptUnit:(OHCBAccessUnit *)unit { (void)unit;self.calls++;return NO; }
 @end
 static BOOL fixture_foreground_config(OHCBScanReceiverConfig *receiver) {
     OHCBAuthServiceIdentity *service=[[OHCBAuthServiceIdentity alloc] initWithPackageName:@"org.example.auth" serviceType:@"EXAMPLE"];
@@ -141,9 +150,12 @@ static BOOL fixture_foreground_config(OHCBScanReceiverConfig *receiver) {
         if(scenario==2){input.device_id[0]=(char)0xff;input.device_id[1]=0;} /* invalid UTF-8 */
         OHCFixtureLease *lease=[OHCFixtureLease new];OHCConfigNetwork *network=[OHCConfigNetwork new];
         OHCConfigConsumer *consumer=[OHCConfigConsumer new];
+        OHCConfigControlConsumer *incomplete=[OHCConfigControlConsumer new];
         OHCScanOwnerRuntime *runtime=[[OHCScanOwnerRuntime alloc] initWithConfig:receiver bridgeInput:&input lease:lease];
         if(!runtime)return NO;
         memset(&input,0,sizeof(input)); /* runtime must retain the original copy */
+        if([runtime configureForegroundVideoAuthentication:auth trust:trust network:network profile:profile
+            profileCommitment:commitment consumer:(id<OHCScanOwnerVideoConsumer>)incomplete])return NO;
         if([runtime configureForegroundVideoAuthentication:other trust:trust network:network profile:profile
             profileCommitment:commitment consumer:consumer])return NO;
         BOOL configured=[runtime configureForegroundVideoAuthentication:auth trust:trust network:network profile:profile
@@ -151,7 +163,7 @@ static BOOL fixture_foreground_config(OHCBScanReceiverConfig *receiver) {
         if(configured!=(scenario==0))return NO;
         if([runtime configureForegroundVideoAuthentication:auth trust:trust network:network profile:profile
             profileCommitment:commitment consumer:consumer])return NO; /* one-time or still invalid */
-        if(network.calls || consumer.calls || lease.armed || lease.taken || lease.beats ||
+        if(network.calls || consumer.calls || incomplete.calls || lease.armed || lease.taken || lease.beats ||
            lease.stopped || lease.restores || lease.delegated)return NO;
     }
     return YES;

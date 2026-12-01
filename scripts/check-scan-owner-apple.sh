@@ -28,7 +28,7 @@ for name in (
     'theos/main.m', 'theos/fe35-bridge-smoke.m',
     'theos/session-owner-probe.c', 'theos/scan-supervisor/ScanHelperClient.h',
     'theos/scan-supervisor/ScanHelperClient.m',
-    'scripts/check-scan-owner-apple.sh', 'scripts/prepare-scan-owner-crypto.py', 'scripts/build-dmsdp-adapter.sh',
+    'scripts/check-scan-owner-apple.sh', 'scripts/test-owner-simulator-gate-order.py', 'scripts/prepare-scan-owner-crypto.py', 'scripts/build-dmsdp-adapter.sh',
     'scripts/resolve-owner-dependencies.py', 'scripts/test-owner-dependency-resolution.py',
     'scripts/test-scan-owner.py', 'scripts/scan-owner-tests.c',
     'scripts/test-receiver-candidate.py', 'scripts/receiver-candidate-view-tests.c',
@@ -93,6 +93,7 @@ for p in sorted(paths):
 PY
 }
 source_manifest > artifacts/scan-owner/source-inputs.sha256
+python3 scripts/test-owner-simulator-gate-order.py 2>&1 | tee artifacts/logs/owner-simulator-gate-order.log
 # Run the new bounded native gates before framework/SDK/UI/package work.
 # Neither runner can invoke target fixed effects or issue deployment authority.
 python3 scripts/test-receiver-native-recovery.py 2>&1 | tee artifacts/logs/owner-native-recovery.log
@@ -199,11 +200,14 @@ for name in openhc-scan-owner openhc-native-guard openhc-native-launcher; do
   shasum -a 256 "$binary"
 done
 } 2>&1 | tee artifacts/logs/owner-denied-candidate-package.log
-# Original 3 FE35 + 8 scan cases retained, plus 11 real owner/native/common cases.
-# Only daemon/admission/lease effects are synthetic.
-bash scripts/test-fe35-cli-smoke-simulator.sh 2>&1 | tee artifacts/logs/owner-fe35-common-simulator.log
+# Run the iPad UI/ACK regression on its own Simulator before the FE35 matrix,
+# which uses an iPhone Simulator. A UI failure stops here; no later Simulator
+# control occurs with unknown UI isolation. FE35 remains a fatal required gate.
 # CPU golden/3 system decoders, UIKit, integrated control/socket/VT13 and App DEB; no helper.
 bash scripts/check-scan-ui.sh 2>&1 | tee artifacts/logs/owner-ui-app.log
+# Original 3 FE35 + 8 scan cases retained, plus 11 real owner/native/common cases.
+# Only daemon/admission/lease effects are synthetic. Unsafe FE35 isolation stops its own matrix.
+bash scripts/test-fe35-cli-smoke-simulator.sh 2>&1 | tee artifacts/logs/owner-fe35-common-simulator.log
 # Build-only inert components: no enabled launch job, no helper replacement.
 {
 make -C theos/scan-owner package FINALPACKAGE=1 THEOS="$THEOS" TARGET_CODESIGN=ldid TARGET_CODESIGN_FLAGS=-S

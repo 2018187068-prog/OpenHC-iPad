@@ -53,7 +53,9 @@ static void seed(const ohc_native_candidate *s) {
         actor.sample.apple_btserver_le_job=OHC_N_PRESENT;
     }
     if(s->state>=OHC_N_VERIFY_BASELINE)actor.sample.stack_job=OHC_N_PRESENT;
-    if(s->state>=OHC_N_VERIFY_OFF)actor.sample.off=OHC_N_OFF_OBSERVED;
+    if(s->state>=OHC_N_VERIFY_OFF) {
+        actor.sample.off=OHC_N_OFF_OBSERVED;actor.sample.recovery_helpers=OHC_N_ABSENT;
+    }
     if(s->state>=OHC_N_VERIFY_FINAL)actor.sample.fence=OHC_N_FENCE_FINALIZED;
 }
 static void start(ohc_native_candidate *s) {
@@ -167,6 +169,22 @@ int main(void) {
             if(s.state==OHC_N_RESTORED) {
                 assert(!ohc_native_recovery_observation(&s,42,1101,&result));
                 assert(!result.actor_live && !result.apple_jobs_restored && !result.guard_finalized);
+            } else assert(!ohc_native_tick(&s,1101));
+            assert(s.state==OHC_N_UNRESOLVED && !memcmp(saved,effects,sizeof(saved)));cases++;
+        }
+    }
+    const ohc_native_state helper_gates[]={OHC_N_VERIFY_OFF,OHC_N_VERIFY_FINAL,OHC_N_RESTORED};
+    const ohc_native_presence unsafe_helpers[]={OHC_N_UNKNOWN,OHC_N_PRESENT};
+    for(size_t i=0;i<sizeof(helper_gates)/sizeof(*helper_gates);i++) {
+        for(size_t j=0;j<sizeof(unsafe_helpers)/sizeof(*unsafe_helpers);j++) {
+            reset();s=(ohc_native_candidate){0};start(&s);assert(ohc_native_stop(&s,7));
+            while(s.state!=helper_gates[i]) {seed(&s);assert(ohc_native_tick(&s,1100));}
+            seed(&s);actor.sample.recovery_helpers=unsafe_helpers[j];
+            unsigned saved[OHC_N_EFFECT_COUNT];memcpy(saved,effects,sizeof(saved));
+            result=(ohc_launch_observation){0};
+            if(s.state==OHC_N_RESTORED) {
+                assert(!ohc_native_recovery_observation(&s,42,1101,&result));
+                assert(!result.actor_live && !result.original_execution_exited && !result.guard_finalized);
             } else assert(!ohc_native_tick(&s,1101));
             assert(s.state==OHC_N_UNRESOLVED && !memcmp(saved,effects,sizeof(saved)));cases++;
         }

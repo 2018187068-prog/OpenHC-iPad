@@ -23,6 +23,9 @@ typedef struct {
      * Populate separately from the same live sample, never infer from load. */
     ohc_native_presence apple_jobs, apple_processes, apple_btserver_le_job;
     ohc_native_presence stack_job, stack_process;
+    /* ABSENT only after observing both CarDisplaySim and carplay_bt absent.
+     * Reaping the original owner child does not establish this fact. */
+    ohc_native_presence recovery_helpers;
     ohc_native_off off;
 } ohc_native_sample;
 bool ohc_native_sample_matches(const ohc_native_sample *,const ohc_native_binding *,

@@ -1127,10 +1127,23 @@ static int transport_inbound(const char *path, const char *run_dir, fe35_bridge_
 #ifdef OPENHC_TRANSPORT_TEST_TIMEOUTS
         deadline = now_ms() + 150;
 #endif
+#if defined(OPENHC_BTSTACK_TEST) || defined(OPENHC_FE35_SIMULATOR_TEST)
+        fe35_open_diag.active=true;
+        fe35_open_diag.start=now_ms();
+        fe35_open_diag.deadline=deadline;
+#endif
         int found = 0;
         for (unsigned n = 0; n < 64; ++n) {
             int received = receive_transport_packet(fd, 0, &packet_type, &packet_channel,
                                                     body, &size, deadline, run_dir);
+#if defined(OPENHC_BTSTACK_TEST) || defined(OPENHC_FE35_SIMULATOR_TEST)
+            fe35_open_diag.end=now_ms();
+            fe35_open_diag.count=n+1;
+            fe35_open_diag.received=received;
+            /* Failed/incomplete packets must not publish stale parsed fields. */
+            fe35_open_diag.type=received?0:packet_type;
+            fe35_open_diag.event=(!received && packet_type==4)?body[0]:0;
+#endif
             if (received) { if (received == -2) stage = "OPEN_EVENT_REJECTED"; goto done; }
             if (packet_type != 4 || body[0] != 0x80) continue;
             if (size == 16 && body[2] != 0) { stage = "ACCEPT_FAILED"; goto done; }
@@ -1143,6 +1156,10 @@ static int transport_inbound(const char *path, const char *run_dir, fe35_bridge_
                 goto done;
             }
             found = opened = 1;
+#if defined(OPENHC_BTSTACK_TEST) || defined(OPENHC_FE35_SIMULATOR_TEST)
+            fe35_open_diag.outcome=1;
+            fe35_open_diag.active=false;
+#endif
             acl=(uint16_t)le16(body+9);
             if(auth) control_mtu=(uint16_t)le16(body+14);
             if (scan_event("ACCEPTED", owned_channel)) goto done;
@@ -1237,6 +1254,9 @@ static int transport_inbound(const char *path, const char *run_dir, fe35_bridge_
         if(wifi_stream(fd,run_dir,bridge,wifi,cid,control_mtu,&tcp,&disconnected,&tcp_control_settled,&cleanup_uncertain)) result=1;
     }
 done:;
+#if defined(OPENHC_BTSTACK_TEST) || defined(OPENHC_FE35_SIMULATOR_TEST)
+    fe35_open_diag.active=false;
+#endif
 #if defined(OPENHC_BTSTACK_TEST) || defined(OPENHC_FE35_SIMULATOR_TEST)
     cleanup_start = now_ms();
 #endif
@@ -1361,6 +1381,14 @@ done:;
     memset(peer,0,sizeof(peer));
     printf("BTSTACK_FE35_INBOUND_PRIMARY_STAGE=%s\n", primary_failure_stage);
 #if defined(OPENHC_BTSTACK_TEST) || defined(OPENHC_FE35_SIMULATOR_TEST)
+    if(fe35_open_diag.count) {
+        const fe36_diag_progress *p=&fe35_open_diag.last;
+        printf("BTSTACK_FE35_OPEN_READ start_ms=%lld deadline_ms=%lld end_ms=%lld "
+               "attempts=%u received=%d subread=%u bytes=%u wanted=%u reason=%d type=%u event=%u opened=%u\n",
+               (long long)fe35_open_diag.start,(long long)fe35_open_diag.deadline,(long long)fe35_open_diag.end,
+               fe35_open_diag.count,fe35_open_diag.received,p->stage,p->bytes,p->wanted,p->reason,
+               fe35_open_diag.type,fe35_open_diag.event,fe35_open_diag.outcome);
+    }
     fe36_diag_flush();
 #endif
     printf("BTSTACK_FE35_INBOUND_CLEANUP_FACTS=%d,%d,%d,%d,%d,%d,%d,%d,%d,%d\n",

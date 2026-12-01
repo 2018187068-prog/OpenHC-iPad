@@ -798,8 +798,7 @@ def _run_prepared_case(args, h, case, isolation, request, timing, resources):
     timings = []
     diagnostic_overflow = [False]
     auth_observations = AuthProxyObservations()
-    def phase(label):
-        step[0] = label
+    def observe_phase(label):
         if diagnostics and diagnostics[-1] == label:
             return
         if len(diagnostics) >= 4095:
@@ -810,6 +809,9 @@ def _run_prepared_case(args, h, case, isolation, request, timing, resources):
             return
         diagnostics.append(label)
         timings.append(str(time.monotonic_ns()) + ' ' + label)
+    def phase(label):
+        step[0] = label
+        observe_phase(label)
     pending = []
     socket_lock = threading.Lock()
     sockets, closing = [daemon, phone], [False]
@@ -870,7 +872,9 @@ def _run_prepared_case(args, h, case, isolation, request, timing, resources):
             # before the close ACK must revoke it, never be silently skipped.
             h.send_packet(conn, 7, control_cid, b'{}')
         if case != 'wifi_live_remote_close':
+            observe_phase('cleanup-control-ack-send-before')
             h.send_event(conn, 0x81, struct.pack('<H', control_cid))
+            observe_phase('cleanup-control-ack-send-after')
         command(conn, 0x31, struct.pack('<I', 0x10001))
         command(conn, 0x43, bytes([16, 0]))
         command(conn, 1, b'')
@@ -880,8 +884,11 @@ def _run_prepared_case(args, h, case, isolation, request, timing, resources):
         if case == 'cleanup_failure':
             conn.shutdown(socket.SHUT_RDWR)
         else:
+            observe_phase('cleanup-final-barrier-send-before')
             h.send_event(conn, 0x60, bytes([2]))
+            observe_phase('cleanup-final-barrier-send-after')
             h.check(conn.recv(1) == b'', 'CID transport socket released')
+            observe_phase('cleanup-final-barrier-eof')
 
     def flow(conn):
         step[0] = 'fe36_incoming'
@@ -987,7 +994,7 @@ def _run_prepared_case(args, h, case, isolation, request, timing, resources):
             with accept(daemon) as conn:
                 conn.settimeout(DAEMON_SOCKET_TIMEOUT_SECONDS)
                 h.drive_peer(conn, 'success', phase, auth_flow=flow,
-                             prepared_request=request, timing=timing,
+                             prepared_request=request, timing=timing, observe_open=observe_phase,
                              observe_packet=lambda k, c, b: observe_handshake_packet(
                                  k, c, b, h.crc16_arc, phase),
                              observe_early=lambda branch, k, c, s, o, n: observe_early_packet(

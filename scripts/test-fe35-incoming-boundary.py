@@ -31,6 +31,7 @@ def event(code, params):
 def run_case(executable, case, mode):
     evidence = peer.IncomingBoundary()
     commands, errors = [], []
+    reached_open = case == 'prequeued_open' or case.startswith('open_')
     with tempfile.TemporaryDirectory(prefix='oh-incoming-') as directory:
         guard = Path(directory)
         (guard / 'ready').write_text('READY\n', encoding='ascii')
@@ -83,30 +84,38 @@ def run_case(executable, case, mode):
                     evidence.stage('control_sdp_ack_before')
                     # Prequeued event provides a deterministic before-deadline
                     # control, without changing the C deadline or mocking time.
-                    conn.sendall(ack + incoming if case == 'prequeued_open' else ack)
+                    conn.sendall(ack + incoming if reached_open else ack)
                     evidence.stage('control_sdp_ack_after')
                     if case.startswith('late_'):
                         time.sleep(.35)  # deliberately exceeds original test150ms
                         evidence.stage('incoming_send_before')
                         conn.sendall(incoming)
                         evidence.stage('incoming_send_after')
-                    if case == 'prequeued_open':
+                    if reached_open:
                         command(conn, 0x44, struct.pack('<H', 0x2345))
-                        conn.sendall(event(0x80, b'\x00' + bytes.fromhex('010203040506') +
-                                           struct.pack('<H', 0x5678) + bytes([16]) +
-                                           struct.pack('<HHB', 0x2345, 512, 1)))
-                        kind, channel, body = peer.read_packet(conn)
-                        assert (kind, channel, body) == (7, 0x2345, b'\x7f\x80\x80\x80')
-                        conn.sendall(event(0x81, struct.pack('<H', 0x2345)))
-                        command(conn, 0x41, struct.pack('<HB', 0x2345, 0))
-                        conn.sendall(event(0x81, struct.pack('<H', 0x2345)))
+                        opened = event(0x80, b'\x00' + bytes.fromhex('010203040506') +
+                                       struct.pack('<H', 0x5678) + bytes([16]) +
+                                       struct.pack('<HHB', 0x2345, 512, 1))
+                        if case == 'prequeued_open':
+                            conn.sendall(opened)
+                            kind, channel, body = peer.read_packet(conn)
+                            assert (kind, channel, body) == (7, 0x2345, b'\x7f\x80\x80\x80')
+                            conn.sendall(event(0x81, struct.pack('<H', 0x2345)))
+                            command(conn, 0x41, struct.pack('<HB', 0x2345, 0))
+                            conn.sendall(event(0x81, struct.pack('<H', 0x2345)))
+                        elif case == 'open_partial_body_timeout':
+                            conn.sendall(opened[:11])  # complete headers, three body bytes
+                        elif case == 'open_eof':
+                            conn.shutdown(socket.SHUT_WR)  # client still sends cleanup
+                        elif case == 'open_rejected':
+                            conn.sendall(opened[:6] + b'\x99' + opened[7:8])
                     if mode != 1:
                         command(conn, 0x31, struct.pack('<I', 0x10001))
                     if mode != 2:
                         command(conn, 0x43, bytes([16, 0]))
                     if mode != 3:
                         command(conn, 1, b'')
-                        if case == 'late_barrier_eof':
+                        if case in ('late_barrier_eof', 'open_eof'):
                             return
                         if case == 'barrier_timeout':
                             assert conn.recv(1) == b''
@@ -136,7 +145,9 @@ def run_case(executable, case, mode):
             assert 'FE35_INCOMING_C_CALLBACKS=1,1,1\n' in proc.stdout
             assert 'FE35_INCOMING_C_FAULTS=' + str(int(mode != 0)) + '\n' in proc.stdout
             assert proc.stdout.count('BTSTACK_TEST_BRIDGE_CLOSE_CALLED\n') == 1
-            stage = 'CONTROL_DISCONNECTED_EARLY' if case == 'prequeued_open' else 'INCOMING_TIMEOUT'
+            stage = ('CONTROL_DISCONNECTED_EARLY' if case == 'prequeued_open' else
+                     'OPEN_EVENT_REJECTED' if case == 'open_rejected' else
+                     'INCOMING_OPEN' if reached_open else 'INCOMING_TIMEOUT')
             assert 'BTSTACK_FE35_INBOUND_PRIMARY_STAGE=' + stage + '\n' in proc.stdout
             certificate = evidence.finish(proc.stdout, not thread.is_alive())
             assert certificate['native_records'] == certificate['cleanup_records'] == 1
@@ -144,9 +155,33 @@ def run_case(executable, case, mode):
             assert 0 < deadline - start <= 150
             assert start <= end <= cleanup_start <= cleanup_end
             assert status == 1 and confirmed == int(cleanup)
+            records = re.findall(r'^BTSTACK_FE35_OPEN_READ (.*)$', proc.stdout, re.M)
+            assert len(records) == int(reached_open), (case, records)
+            if reached_open:
+                fields = {key: int(value) for key, value in (item.split('=') for item in records[0].split())}
+                assert end <= fields['start_ms'] <= fields['deadline_ms'] <= fields['start_ms'] + 150
+                assert fields['start_ms'] <= fields['end_ms'] <= cleanup_start
+                assert fields['attempts'] == 1
+                expected_open = {
+                    'prequeued_open': (0, 3, 15, 15, 0, 4, 128, 1),
+                    'open_no_header_timeout': (-1, 1, 0, 6, 1, 0, 0, 0),
+                    'open_partial_body_timeout': (-1, 3, 3, 15, 1, 0, 0, 0),
+                    'open_eof': (-1, 1, 0, 6, fields['reason'], 0, 0, 0),
+                    'open_rejected': (-2, 2, 2, 2, 0, 0, 0, 0),
+                }[case]
+                assert tuple(fields[k] for k in ('received','subread','bytes','wanted','reason','type','event','opened')) == expected_open, (case, fields)
+                if case == 'open_eof':
+                    # A half-close may report POLLHUP without readiness on Winsock.
+                    assert fields['reason'] in (3, 4) and fields['end_ms'] < fields['deadline_ms']
+                if case.endswith('_timeout'):
+                    assert fields['end_ms'] >= fields['deadline_ms']
             if case == 'prequeued_open':
                 assert received == 0 and end < deadline
                 assert certificate['cleanup_facts'] == [1,1,0,0,1,1,1,0,0,0]
+            elif reached_open:
+                assert received == 0 and end < deadline
+                assert certificate['cleanup_facts'] == [int(case != 'open_eof'),1,0,0,1,0,0,0,0,
+                                                        10 if case == 'open_eof' else 0]
             else:
                 assert received == -1 and end >= deadline
                 failure = {1:8, 2:9, 3:10, 4:11}.get(mode, 0 if cleanup else 10)
@@ -203,7 +238,8 @@ def diagnostic_regression():
 
 def run_suite(executable, output=None):
     diagnostic_regression()
-    cases = [('prequeued_open',0), ('missing_clean',0), ('late_clean',0),
+    cases = [('prequeued_open',0), ('open_no_header_timeout',0), ('open_partial_body_timeout',0),
+             ('open_eof',0), ('open_rejected',0), ('missing_clean',0), ('late_clean',0),
              ('late_barrier_eof',0), ('original_strict_late',0),
              ('barrier_wrong_channel',0), ('barrier_timeout',0),
              ('remove_handle_send_failure',1), ('remove_channel_send_failure',2),

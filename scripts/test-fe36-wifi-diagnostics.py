@@ -63,6 +63,7 @@ class DiagnosticTests(unittest.TestCase):
             def drive():
                 try:
                     wire.drive_peer(left, 'success', phases.append,
+                        observe_open=phases.append,
                         observe_early=lambda branch, k, c, s, o, n: cid.observe_early_packet(
                             branch, k, c, s, o, n, phases.append))
                 except Exception as error:
@@ -94,6 +95,10 @@ class DiagnosticTests(unittest.TestCase):
                 self.assertEqual(list(dict.fromkeys(branches)), [
                     'early-initial-state', 'early-control-listener', 'early-control-sdp',
                     'early-incoming-accept', 'early-bridge-start'])
+                labels = ['open_accept_validated', 'open_send_before', 'open_send_after']
+                self.assertEqual([item for item in phases if item.startswith('open_')], labels)
+                self.assertLess(phases.index(labels[-1]), next(i for i, item in enumerate(phases)
+                                                               if item.startswith('early-bridge-start-')))
                 if expected is AssertionError:
                     self.assertIn(cid.safe_label(str(errors[0])), ('bridge-start-transport', 'bridge-start-frame'))
                 self.assertNotIn('SECRET', repr(phases))
@@ -167,10 +172,11 @@ class DiagnosticTests(unittest.TestCase):
     def test_phase_observer_has_no_disk_writes_and_is_bounded(self):
         tree = ast.parse((root / 'test-fe36-cid-simulator.py').read_text())
         case = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == '_run_prepared_case')
-        phase = next(node for node in case.body if isinstance(node, ast.FunctionDef) and node.name == 'phase')
+        phase = next(node for node in case.body if isinstance(node, ast.FunctionDef) and node.name == 'observe_phase')
         self.assertFalse(any(isinstance(node, ast.Attribute) and node.attr in ('write_text', 'write_bytes', 'open')
                              for node in ast.walk(phase)))
         self.assertIn('4095', ast.unparse(phase))
+        self.assertNotIn('step[', ast.unparse(phase))
 
     def test_flush_attempts_both_files_if_one_write_fails(self):
         with tempfile.TemporaryDirectory() as directory:

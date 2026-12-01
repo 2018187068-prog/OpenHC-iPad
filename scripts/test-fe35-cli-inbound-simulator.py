@@ -460,7 +460,8 @@ class IncomingBoundary:
 
 
 def drive_peer(conn, case, set_step, auth_flow=None, observe_packet=None, observe_early=None,
-               observe_boundary=None, prepared_request=None, timing=None, crypto=None, observe_auth=None):
+               observe_boundary=None, prepared_request=None, timing=None, crypto=None, observe_auth=None,
+               observe_open=None):
     def early(branch):
         observer = (observe_auth if branch in ('auth-listener-conflict', 'auth-listener', 'auth-sdp')
                     else observe_early)
@@ -498,8 +499,18 @@ def drive_peer(conn, case, set_step, auth_flow=None, observe_packet=None, observ
     if observe_boundary:
         observe_boundary('incoming_send_after')
     read_command(conn, 0x44, struct.pack("<H", cid), early('incoming-accept'))
-    send_event(conn, 0x80, bytes([0]) + bytes.fromhex("a1a2a3a4a5a6" if auth_flow else "010203040506") +
-               struct.pack("<H", 0x5678) + bytes([16]) + struct.pack("<HHB", cid, 512, 1))
+    if observe_open:
+        observe_open('open_accept_validated')
+        observe_open('open_send_before')
+    try:
+        send_event(conn, 0x80, bytes([0]) + bytes.fromhex("a1a2a3a4a5a6" if auth_flow else "010203040506") +
+                   struct.pack("<H", 0x5678) + bytes([16]) + struct.pack("<HHB", cid, 512, 1))
+    except OSError:
+        if observe_open:
+            observe_open('open_send_failed')
+        raise
+    if observe_open:
+        observe_open('open_send_after')
 
     kind, channel, start = read_packet(conn, early('bridge-start'))
     set_step("bridge_start")

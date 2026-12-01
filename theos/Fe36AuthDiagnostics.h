@@ -20,6 +20,14 @@ typedef struct {
     int result, reason, wait_result;
     int64_t begin, end, wait_begin, wait_end;
 } fe36_diag_progress;
+/* One last subread and one terminal record, regardless of event count. */
+static _Thread_local struct {
+    bool active;
+    int64_t start, deadline, end;
+    unsigned count, type, event, outcome;
+    int received;
+    fe36_diag_progress last;
+} fe35_open_diag;
 static _Thread_local struct {
     fe36_diag_record records[256];
     unsigned used, overflow, active, io_reason, sends, fragments, reads;
@@ -31,6 +39,12 @@ static _Thread_local struct {
 static void fe36_diag_progress_begin(size_t size,int sending) {
     int saved=errno;
     fe36_diag.reading=NULL;
+    if(fe35_open_diag.active && !sending) {
+        fe36_diag_progress *p=&fe35_open_diag.last;
+        *p=(fe36_diag_progress){.stage=fe36_diag.stage,.wanted=(unsigned)size};
+        fe36_diag.reading=p;
+        return;
+    }
     if(fe36_diag.active!=2 || sending) return;
     if(fe36_diag.progress_used==256) {fe36_diag.progress_overflow=1;return;}
     fe36_diag_progress *p=&fe36_diag.progress[fe36_diag.progress_used++];
@@ -42,10 +56,11 @@ static void fe36_diag_progress_end(int result,unsigned reason) {
     if(!fe36_diag.reading) return;
     int saved=errno;
     fe36_diag.reading->result=result;fe36_diag.reading->reason=(int)reason;
-    fe36_diag.reading->end=now_ms()-fe36_diag.base;fe36_diag.reading=NULL;errno=saved;
+    if(!fe35_open_diag.active) fe36_diag.reading->end=now_ms()-fe36_diag.base;
+    fe36_diag.reading=NULL;errno=saved;
 }
 static void fe36_diag_wait(int ending,int result) {
-    if(!fe36_diag.reading) return;
+    if(!fe36_diag.reading || fe35_open_diag.active) return;
     int saved=errno;
     if(ending) {fe36_diag.reading->wait_end=now_ms()-fe36_diag.base;fe36_diag.reading->wait_result=result;}
     else {if(fe36_diag.reading->waits<65535) ++fe36_diag.reading->waits;fe36_diag.reading->wait_begin=now_ms()-fe36_diag.base;}
@@ -53,6 +68,7 @@ static void fe36_diag_wait(int ending,int result) {
 }
 static void fe36_diag_reset(void) {
     int saved=errno;
+    memset(&fe35_open_diag,0,sizeof(fe35_open_diag));
     memset(&fe36_diag,0,sizeof(fe36_diag));fe36_diag.base=now_ms();errno=saved;
 }
 static void fe36_diag_record_add(unsigned op,int result,unsigned reason,size_t length,
@@ -67,7 +83,7 @@ static void fe36_diag_record_add(unsigned op,int result,unsigned reason,size_t l
     errno=saved;
 }
 static int fe36_diag_io_failure(unsigned reason,int code) {
-    if(fe36_diag.active) {
+    if(fe36_diag.active || fe35_open_diag.active) {
         if(code==ECONNRESET || code==EPIPE) reason=FE36_D_RESET;
         else if(code==ETIMEDOUT) reason=FE36_D_TIMEOUT;
         fe36_diag.io_reason=reason;

@@ -61,6 +61,9 @@ ohc_native_child ohc_native_fixed_original_state(ohc_native_authority *);
  * Foreground and lease roles are not transferred by this owner launch API. */
 bool ohc_native_authority_owner_descriptors(ohc_native_authority *,int64_t now,
     int *owner_control,int *owner_media);
+/* Exactly-once role transfer from the SAME provisioner. Owner lease maps to
+ * fd5; independent guard retains the opposite role. No inherited fd is trust. */
+int ohc_native_authority_lease_descriptor(ohc_native_authority *,bool owner,int64_t now);
 /* Borrowed pinned recovery directory and guard incarnation, issued internally
  * by the same sealed transaction. An fd/path/cookie supplied by a client is
  * never an authority. Deployment provider refuses unconditionally. */

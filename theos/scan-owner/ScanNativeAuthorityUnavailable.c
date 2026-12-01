@@ -11,3 +11,4 @@ bool ohc_native_authority_owner_descriptors(ohc_native_authority *a,int64_t n,in
     (void)a;(void)n;if(c)*c=-1;if(m)*m=-1;return false;
 }
 bool ohc_native_authority_recovery(ohc_native_authority *a,int *d,uint8_t i[16]) {(void)a;(void)d;(void)i;return false;}
+int ohc_native_authority_lease_descriptor(ohc_native_authority *a,bool o,int64_t n) {(void)a;(void)o;(void)n;return -1;}

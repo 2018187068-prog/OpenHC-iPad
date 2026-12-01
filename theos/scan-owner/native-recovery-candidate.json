@@ -3,7 +3,7 @@
   "classification": "uninstalled-native-launch-and-independent-recovery-candidate",
   "deploymentAdmission": "unavailable-deny-all",
   "issuer": "ScanNativeAuthorityUnavailable.c: unconditional NULL; no test switch",
-  "entrypoints": ["ScanNativeLauncherCandidateMain.c", "ScanNativeGuardCandidateMain.c"],
+  "entrypoints": ["ScanNativeLauncherCandidateMain.c", "ScanNativeGuardCandidateMain.c", "ScanOwnerCandidateMain.m"],
   "sourceContract": [
     "scripts/btstack-power-trial.py: Trial.takeover and Trial.restore",
     "scripts/btstack-power-recovery.sh: sole independent recovery actor",
@@ -16,7 +16,14 @@
     "/var/jb/usr/libexec/openhc-owner-candidate/openhc-native-guard",
     "/var/jb/usr/libexec/openhc-owner-candidate/openhc-scan-owner"
   ],
-  "fixedExecutableStatus": "guard executable source now uses durable journal before native effects; owner designated name still lacks deployed runtime entrypoint; neither installed",
+  "fixedExecutableStatus": "separate denied candidate Theos package links launcher, independent durable guard and actual original owner/runtime/auth/network/foreground-video assembly; no launch job/config/test authority and not installed",
+  "ownerAssembly": {
+    "entry": "ScanOwnerCandidateMain.m -> ScanOwnerAssembly.m -> existing OHCScanOwnerRuntime",
+    "configuration": "shared real snapshot consistency preflight before guard ARM/effects and again before owner adapter effects; unavailable sealed config provider remains unconditional nil",
+    "binding": "original launch generation and absolute deadline also start the common scan session; no public START mint or renewal",
+    "lease": "existing immutable lease protocol over owner fd5 and same-provisioner guard endpoint; ARM/TAKEOVER ACK only after native guard is ACTIVE; native durable guard remains sole fixed-effect owner",
+    "recovery": "Stop/background/EOF/expiry revoke existing transports; RESTORE ACK never proves independent recovery and is denied; owner exits for guard waitpid and independent durable restoration; unknown remains fenced"
+  },
   "durableRecovery": {
     "implementation": ["ScanRecoveryRecord.c", "ScanRecoveryJournal.c"],
     "storage": "sealed issuer-pinned private 0700 directory; fixed recovery.lock/recovery.journal; root deployment ownership required externally; current-euid storage checks are not admission",
@@ -31,7 +38,7 @@
     "pairs": ["owner/foreground control", "owner/foreground compressed AU and reverse result", "owner/guard existing lease"],
     "ownership": "sealed authority required; distinct AF_UNIX nonblocking streams above fd7, CLOEXEC; role take once; retained original socket duplicates permit shutdown after both endpoints transfer; destroy closes only untaken endpoints and anchors",
     "revocation": "same-authority original binding and absolute deadline checked on transfer; mutation/rollback/expiry revokes all pairs; no lease extension",
-    "integrationRemaining": "sealed issuer must retain provisioner and route roles to exact owner/foreground/guard launch transaction; structural socket validation alone grants nothing"
+    "integrationRemaining": "candidate fixed spawn maps owner control/media/lease to fd3/4/5 and guard consumes its distinct lease role; sealed issuer must prove and route original exec/foreground/guard provenance; structural socket validation alone grants nothing"
   },
   "effects": {
     "executable": "/var/jb/usr/bin/launchctl",
@@ -47,13 +54,13 @@
     "staleSocketDeletion": "not implemented; absence/transport proof required or remain fenced"
   },
   "binding": ["original-owner-generation", "launch-instance", "caller-token", "guard-token", "policy-epoch", "connection", "original-absolute-deadline", "video-peer-commitment", "profile-commitment"],
-  "descriptorContract": "sealed issuer supplies distinct already-connected AF_UNIX streams; fixed child fd3 control and fd4 existing AU/result media; all other descriptors CLOEXEC",
+  "descriptorContract": "sealed issuer supplies distinct already-connected AF_UNIX streams from same role provisioner; fixed child fd3 control, fd4 existing AU/result media, fd5 owner lease; all other descriptors CLOEXEC",
   "completionGates": ["native original-child wait relation exited", "Apple jobs including BlueTool/bluetoothd/BTServer.le and processes independently observed", "BTstack baseline registered", "BTstack OFF independently observed", "same-generation durable fence finalized", "fresh same-actor query"],
   "targetUnproven": [
     "sealed caller/launch-transaction issuer and exec race protection",
     "sealed guard crash/restart authority and fresh independent child custody after crash; durable status exists but restart deliberately cannot resume effects",
     "native exact job/process observations and BTstack OFF observer",
-    "actual original owner executable and runtime assembly",
+    "authentic target config/trust/network/profile provider and sealed same-exec owner role/caller validation; executable/runtime assembly is implemented but deployment providers refuse",
     "private FD capability provenance, revocation and root/mobile decoder ownership",
     "Darwin SDK compile and target rootless permission/signing/lifetime behavior"
   ],

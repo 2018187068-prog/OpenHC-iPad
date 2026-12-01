@@ -60,23 +60,42 @@ class ScanReceiverSession internal constructor(
     private var rfcommChannel: Int? = null
     private var sdpReady = false
     private var handedOff = false
+    private var originalBound = false
 
     val generation: Long get() = lock.withLock { currentGeneration }
     val state: String get() = lock.withLock { currentState }
     val deadlineMillis: Long? get() = lock.withLock { if (active()) deadline else null }
 
     fun start(nowMillis: Long): List<ScanReceiverEvent> = lock.withLock {
+        if (originalBound) return@withLock listOf(event("REJECTED", "ORIGINAL_BOUND"))
         if (active()) return@withLock listOf(event("REJECTED", "ALREADY_ACTIVE"))
         require(nowMillis >= 0 && nowMillis <= Long.MAX_VALUE - config.lifetimeMillis) { "TIME_INVALID" }
         check(currentGeneration < Long.MAX_VALUE) { "GENERATION_EXHAUSTED" }
         currentGeneration++
+        begin(nowMillis, nowMillis + config.lifetimeMillis)
+    }
+
+    /** Internal owner assembly consistency, NOT caller authorization. The sealed native
+     * issuer must authorize before this is called. Never mint or renew an original lease. */
+    fun startOriginal(generation: Long, absoluteDeadline: Long, nowMillis: Long): List<ScanReceiverEvent> = lock.withLock {
+        if (originalBound || currentGeneration != 0L)
+            return@withLock listOf(event("REJECTED", "ORIGINAL_BOUND"))
+        require(generation > 0 && nowMillis >= 0 && absoluteDeadline > nowMillis &&
+            absoluteDeadline - nowMillis <= config.lifetimeMillis &&
+            absoluteDeadline - nowMillis <= 240000) { "ORIGINAL_BINDING_INVALID" }
+        originalBound = true
+        currentGeneration = generation
+        begin(nowMillis, absoluteDeadline)
+    }
+
+    private fun begin(nowMillis: Long, absoluteDeadline: Long): List<ScanReceiverEvent> {
         currentState = "STARTING"
-        deadline = nowMillis + config.lifetimeMillis
+        deadline = absoluteDeadline
         lastNow = nowMillis
         rfcommChannel = null
         sdpReady = false
         handedOff = false
-        try {
+        return try {
             pin = ScanPins.next(entropy)
             listOf(event("OPEN_CONTROL_LISTENER"))
         } catch (_: Exception) {

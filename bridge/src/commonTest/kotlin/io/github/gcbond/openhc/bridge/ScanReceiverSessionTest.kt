@@ -7,6 +7,31 @@ import kotlin.test.*
 
 /** Synthetic inputs only. Source oracle: OpenHC 8132399bea6aa86d68da6d3e1d9e3e001c0a7643. */
 class ScanReceiverSessionTest {
+    @Test fun originalBindingPreservesGenerationDeadlineAndCannotRestart() {
+        val s = session()
+        assertEquals("OPEN_CONTROL_LISTENER", s.startOriginal(41, 900, 100).single().kind)
+        assertEquals(41L, s.generation)
+        assertEquals(900L, s.deadlineMillis)
+        assertEquals("REJECTED", s.start(101).single().kind)
+        assertEquals("REJECTED", s.startOriginal(42, 1000, 101).single().kind)
+        assertTrue(s.onControlRfcommReady(40, 16, 102).isEmpty())
+        assertTrue(s.onControlRfcommReady(41, 16, 102).isEmpty())
+        assertEquals("PAIRING_READY", s.onControlSdpReady(41, 103).single().kind)
+        assertEquals(listOf("CLEAR_PAIRING", "CLOSE_CONTROL_TRANSPORT", "STOPPED"), kinds(s.tick(41, 900)))
+        assertEquals("REJECTED", s.start(901).single().kind)
+        assertEquals(41L, s.generation)
+    }
+    @Test fun originalBindingRejectsMissingStaleAndOverBudgetBeforeEntropy() {
+        for ((generation, deadline, now) in listOf(Triple(0L,900L,100L), Triple(1L,100L,100L),
+            Triple(1L,99L,100L), Triple(1L,1101L,100L), Triple(1L,100L,-1L))) {
+            var calls = 0
+            val s = ScanReceiverSession(config()) { calls++; byteArrayOf(0,0,7) }
+            assertFailsWith<IllegalArgumentException> { s.startOriginal(generation,deadline,now) }
+            assertEquals(0,calls)
+            assertEquals(0L,s.generation)
+            assertNull(s.deadlineMillis)
+        }
+    }
     private fun host(name: String = "演示车机") = HostIdentity("A1B2C3", "D4", "Test", name)
     private fun config(lifetime: Long = 1000) = ScanReceiverConfig(host(), "a0-b1-c2-d3-e4-f5", false, lifetime)
     private fun session(lifetime: Long = 1000) = ScanReceiverSession(config(lifetime)) { byteArrayOf(0, 0, 7) }

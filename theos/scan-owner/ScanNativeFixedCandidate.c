@@ -61,15 +61,17 @@ static int64_t now(void) {
     return (int64_t)t.tv_sec*1000+t.tv_nsec/1000000;
 }
 static bool spawnFixed(ohc_native_authority *a,const char *const *args,bool descriptors,pid_t *child) {
-    posix_spawn_file_actions_t f;posix_spawnattr_t attr;int control=-1,media=-1;
+    posix_spawn_file_actions_t f;posix_spawnattr_t attr;int control=-1,media=-1,lease=-1;
     bool actionsReady=false,attrReady=false,ok=true;
     if(!a || !args || !args[0] || !child)return false;
     if(descriptors) {
         int64_t t=now();
         bool taken=t>=0 && ohc_native_authority_owner_descriptors(a,t,&control,&media);
         if(!taken) {control=-1;media=-1;ok=false;}
-        if(ok && (control<=4 || media<=4 || control==media ||
-           !ohc_private_connected_stream(control) || !ohc_private_connected_stream(media)))ok=false;
+        if(ok)lease=ohc_native_authority_lease_descriptor(a,true,t);
+        if(ok && (control<=5 || media<=5 || lease<=5 || control==media || control==lease || media==lease ||
+           !ohc_private_connected_stream(control) || !ohc_private_connected_stream(media) ||
+           !ohc_private_connected_stream(lease)))ok=false;
     }
     if(!ok)goto cleanup;
     if(posix_spawn_file_actions_init(&f)) {ok=false;goto cleanup;}
@@ -82,16 +84,18 @@ static bool spawnFixed(ohc_native_authority *a,const char *const *args,bool desc
         !posix_spawnattr_setsigdefault(&attr,&defaults) && !posix_spawnattr_setsigmask(&attr,&mask);
     for(int fd=0;fd<3;fd++)if(posix_spawn_file_actions_addopen(&f,fd,"/dev/null",fd?O_WRONLY:O_RDONLY,0))ok=false;
     if(descriptors && (posix_spawn_file_actions_adddup2(&f,control,3) ||
-                       posix_spawn_file_actions_adddup2(&f,media,4)))ok=false;
+                       posix_spawn_file_actions_adddup2(&f,media,4) ||
+                       posix_spawn_file_actions_adddup2(&f,lease,5)))ok=false;
     char *const env[]={"PATH=/var/jb/usr/bin:/var/jb/bin:/usr/bin:/bin:/usr/sbin:/sbin",NULL};
     if(ok)ok=posix_spawn(child,args[0],&f,&attr,(char *const *)args,env)==0;
 cleanup:
     if(attrReady)posix_spawnattr_destroy(&attr);
     if(actionsReady)posix_spawn_file_actions_destroy(&f);
     /* take() transferred these source endpoints to this function. dup2 makes
-     * child fd3/fd4; close the parent copies on every setup/spawn outcome. */
+     * child fd3/fd4/fd5; close the parent copies on every setup/spawn outcome. */
     if(control>=0)close(control);
     if(media>=0 && media!=control)close(media);
+    if(lease>=0 && lease!=control && lease!=media)close(lease);
     return ok;
 }
 static bool command(ohc_native_authority *a,const char *const *args) {
@@ -204,9 +208,9 @@ bool ohc_native_fixed_launch_guard(ohc_native_authority *a) {
     ohc_native_binding binding;
     if(launched || !a || !ohc_native_authority_binding(a,&binding))return false;
     int64_t t=now();if(t<0 || binding.launch.deadline<=t || binding.launch.deadline-t>OHC_LEASE_MAX_MS)return false;
-    /* The guard's fixed entrypoint uses the sealed recovery API for its
-     * directory/incarnation. It has no fd3/fd4 lease protocol; do not issue
-     * owner or GUARD_LEASE roles to it. */
+    /* The guard's fixed entrypoint acquires its sealed recovery directory,
+     * incarnation and GUARD_LEASE role itself. No owner roles are inherited
+     * by this spawn; the issuer must preserve the original exec transaction. */
     launched=true;if(!spawnFixed(a,guard,false,&child))return false;
     /* Spawn success is not an armed guard receipt. The sealed issuer must
      * query that exact independent incarnation over its own private channel.

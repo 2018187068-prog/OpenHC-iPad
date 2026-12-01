@@ -1,0 +1,30 @@
+ARCHS = arm64
+TARGET = iphone:clang:latest:15.0
+THEOS_PACKAGE_SCHEME = rootless
+THEOS_PLATFORM_DEB_COMPRESSION_TYPE = xz
+include $(THEOS)/makefiles/common.mk
+override _THEOS_PLATFORM_DPKG_DEB := $(THEOS_PROJECT_DIR)/../../scripts/scan-demo-dpkg-deb.sh
+
+# Separate explicitly denied candidate package. No job, postinst, grant, config
+# or test authority. Manual installation/execution is NOT authorized by build.
+TOOL_NAME = openhc-scan-owner openhc-native-guard openhc-native-launcher
+OHC_OWNER_SOURCE = ../scan-owner
+OHC_OWNER_COMMON = $(OHC_OWNER_SOURCE)/ScanNativeRecoveryCandidate.c $(OHC_OWNER_SOURCE)/ScanNativeFixedCandidate.c $(OHC_OWNER_SOURCE)/ScanNativeAuthorityUnavailable.c $(OHC_OWNER_SOURCE)/ScanPrivateDescriptors.c $(OHC_OWNER_SOURCE)/ScanRecoveryRecord.c $(OHC_OWNER_SOURCE)/ScanRecoveryJournal.c
+OHC_OWNER_CONFIG = $(OHC_OWNER_SOURCE)/ScanOwnerConfiguration.m $(OHC_OWNER_SOURCE)/ScanOwnerConfigurationUnavailable.m
+openhc-scan-owner_FILES = $(OHC_OWNER_COMMON) $(OHC_OWNER_CONFIG) $(OHC_OWNER_SOURCE)/ScanOwnerCandidateMain.m $(OHC_OWNER_SOURCE)/ScanOwnerAssembly.m $(OHC_OWNER_SOURCE)/ScanOwnerOriginal.c $(OHC_OWNER_SOURCE)/ScanOwnerOriginalUnavailable.c $(OHC_OWNER_SOURCE)/ScanOwner.c $(OHC_OWNER_SOURCE)/ScanOwnerPeer.c $(OHC_OWNER_SOURCE)/ScanOwnerRuntime.m $(OHC_OWNER_SOURCE)/ScanProcessLeaseAdapter.m $(OHC_OWNER_SOURCE)/ScanLeaseOriginal.c $(OHC_OWNER_SOURCE)/ScanLeaseProtocol.c $(OHC_OWNER_SOURCE)/ScanLeaseChannel.c $(OHC_OWNER_SOURCE)/ScanVideoChannel.c $(OHC_OWNER_SOURCE)/OHCForegroundVideoPipe.m ../fe35-control-bridge.m ../OHCAppleVideoSink.m ../btstack-probe.c
+openhc-native-guard_FILES = $(OHC_OWNER_COMMON) $(OHC_OWNER_CONFIG) $(OHC_OWNER_SOURCE)/ScanNativeGuardCandidateMain.c $(OHC_OWNER_SOURCE)/ScanNativeLease.c $(OHC_OWNER_SOURCE)/ScanLeaseProtocol.c $(OHC_OWNER_SOURCE)/ScanLeaseChannel.c
+openhc-native-launcher_FILES = $(OHC_OWNER_COMMON) $(OHC_OWNER_SOURCE)/ScanNativeLauncherCandidateMain.c
+OPENHC_BRIDGE_FRAMEWORK_DIR ?= $(THEOS_PROJECT_DIR)/../../artifacts/iosArm64
+openhc-scan-owner_CFLAGS = -F$(OPENHC_BRIDGE_FRAMEWORK_DIR) -Wall -Wextra -Werror
+openhc-native-guard_CFLAGS = -F$(OPENHC_BRIDGE_FRAMEWORK_DIR) -Wall -Wextra -Werror
+openhc-native-launcher_CFLAGS = -Wall -Wextra -Werror
+openhc-scan-owner_OBJCFLAGS = -fobjc-arc
+openhc-native-guard_OBJCFLAGS = -fobjc-arc
+openhc-scan-owner_LDFLAGS = -F$(OPENHC_BRIDGE_FRAMEWORK_DIR)
+openhc-native-guard_LDFLAGS = -F$(OPENHC_BRIDGE_FRAMEWORK_DIR)
+openhc-scan-owner_FRAMEWORKS = Foundation CoreFoundation OpenHCBridge QuartzCore VideoToolbox CoreMedia CoreVideo AVFoundation
+openhc-native-guard_FRAMEWORKS = Foundation OpenHCBridge
+openhc-scan-owner_INSTALL_PATH = /usr/libexec/openhc-owner-candidate
+openhc-native-guard_INSTALL_PATH = /usr/libexec/openhc-owner-candidate
+openhc-native-launcher_INSTALL_PATH = /usr/libexec/openhc-owner-candidate
+include $(THEOS_MAKE_PATH)/tool.mk

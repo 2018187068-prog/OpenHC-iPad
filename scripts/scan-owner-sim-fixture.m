@@ -15,6 +15,7 @@
 #include <string.h>
 #include <stdatomic.h>
 int openhc_fe36_auth_fixture(OHCBScanReceiverEvent *handoff);
+BOOL OHCCheckOwnerAssembly(void);
 /* Static labels only: never include QR, PIN, keys or identity in diagnostics. */
 #define OWNER_CHECK(condition, label) do { \
     if (!(condition)) { \
@@ -169,6 +170,8 @@ static BOOL fixture_foreground_config(OHCBScanReceiverConfig *receiver) {
     return YES;
 }
 int openhc_scan_owner_fixture(const char *run_dir, const char *scenario) {
+    static BOOL assemblyChecked=NO;
+    if(!assemblyChecked) {if(!OHCCheckOwnerAssembly())return 91;assemblyChecked=YES;}
     NSString *caseName=[NSString stringWithUTF8String:scenario];
     BOOL processLease=[caseName hasPrefix:@"process_"];
     if(processLease) { caseName=[caseName substringFromIndex:8]; }

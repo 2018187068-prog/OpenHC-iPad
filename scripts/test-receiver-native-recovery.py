@@ -53,11 +53,13 @@ def main():
         backend=[OWNER+'ScanNativeFixedCandidate.c',OWNER+'ScanNativeAuthorityUnavailable.c']
         if os.name!='nt':
             backend += [OWNER+'ScanRecoveryRecord.c', OWNER+'ScanRecoveryJournal.c',
-                        OWNER+'ScanPrivateDescriptors.c']
+                        OWNER+'ScanPrivateDescriptors.c',OWNER+'ScanNativeLease.c',
+                        OWNER+'ScanLeaseProtocol.c',OWNER+'ScanLeaseChannel.c']
         p=build('fixed',['scripts/receiver-native-fixed-tests.c',OWNER+'ScanNativeRecoveryCandidate.c']+backend)
         subprocess.run([p],check=True,timeout=10)
         for kind in ['Launcher','Guard']:
-            p=build(kind,[OWNER+'ScanNative'+kind+'CandidateMain.c',OWNER+'ScanNativeRecoveryCandidate.c']+backend)
+            p=build(kind,[OWNER+'ScanNative'+kind+'CandidateMain.c',OWNER+'ScanNativeRecoveryCandidate.c',
+                          'scripts/owner-configuration-inert-denial.c']+backend)
             # Even conflicting deployment-looking input does not issue grants.
             env=dict(os.environ,OPENHC_SCAN_OWNER_PROCESS_TEST='1',OPENHC_NATIVE_VERIFIED='1')
             for args in [[],['--verified','--pid','1','--path','/tmp/forged']]:

@@ -2,6 +2,7 @@
 #import <OpenHCBridge/OpenHCBridge.h>
 #include "ScanOwner.h"
 #import "ScanLeaseAdapter.h"
+#include "ScanOwnerOriginal.h"
 #import "../Fe36AuthTransport.h"
 #import "../NearbyWifiTransport.h"
 NS_ASSUME_NONNULL_BEGIN
@@ -77,6 +78,13 @@ typedef void (^OHCScanOwnerVideoResult)(uint64_t generation, uint64_t sequence,
 /* Ownership of accepted fd transfers here. Nonblocking read, fresh kernel and
  * endpoint sampling each tick, fixed bounded grammar. No claimed identity. */
 - (void)acceptConnectedDescriptor:(int)fd;
+/* Private fixed-exec route, after complete config assembly. Consumes control
+ * on every result, borrows media/lease for issuer role validation. No START
+ * request is needed or admitted; original generation/deadline are retained. */
+- (BOOL)startOriginalAuthority:(ohc_native_authority *)authority binding:(ohc_native_binding)binding
+    control:(int)control media:(int)media lease:(int)lease;
+- (void)stopOriginal;
+- (BOOL)originalCanExit;
 /* Trusted recovery actor only; never exposed through endpoint grammar. */
 - (void)observeVerifiedRecovery:(BOOL)verified generation:(uint64_t)generation;
 /* Trusted internal scan/auth sink, serial off-main. Common generation belongs

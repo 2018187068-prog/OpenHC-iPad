@@ -66,10 +66,10 @@ static bool acceptResult(void *context,const ohc_video_result *result) {
     writer:(BOOL)writer sink:(OHCAppleVideoSink *)sink
     authorize:(OHCVideoPumpAuthorization)authorize revoke:(OHCVideoPumpRevocation)revoke
     ownerQueue:(dispatch_queue_t)ownerQueue result:(OHCVideoPumpResult)result {
-    if(!authorize || !revoke || !ownerQueue || !result)return nil;
     if((self=[super init])) {
         _fd=fd;_writer=writer;_sink=sink;_authorize=[authorize copy];_revoke=[revoke copy];_bound=NO;
         _ownerQueue=ownerQueue;_result=[result copy];
+        if(!authorize || !revoke || !ownerQueue || !result)return nil;
         struct sockaddr_un peer={0};socklen_t n=sizeof(peer);int kind=0;socklen_t k=sizeof(kind);
         int flags=fd>=0?fcntl(fd,F_GETFL):-1,one=1;
         if(flags<0 || (writer && sink) || (!writer && !sink) ||
@@ -86,23 +86,25 @@ static bool acceptResult(void *context,const ohc_video_result *result) {
         }
         _queue=dispatch_queue_create("org.openhc.scan-video-pump",DISPATCH_QUEUE_SERIAL);
         _source=dispatch_source_create(writer?DISPATCH_SOURCE_TYPE_WRITE:DISPATCH_SOURCE_TYPE_READ,(uintptr_t)fd,0,_queue);
+        /* One source owns the descriptor independently of this object's
+         * lifetime. A weak-self cancellation handler can lose the fd when a
+         * failed assembly releases its last pipe reference before delivery. */
+        if(_source)dispatch_source_set_cancel_handler(_source,^{close(fd);});
         _resultSource=dispatch_source_create(writer?DISPATCH_SOURCE_TYPE_READ:DISPATCH_SOURCE_TYPE_WRITE,(uintptr_t)fd,0,_queue);
+        _writeSuspended=_source!=nil;_resultSuspended=_resultSource!=nil;
         if(!_source || !_resultSource){[self terminate];return nil;}
         __weak OHCForegroundVideoPipe *weak=self;
         dispatch_source_set_event_handler(_source,^{OHCForegroundVideoPipe *strong=weak;if(!strong)return;
             if(strong->_writer)[strong pumpWrite];else [strong pumpRead];});
         dispatch_source_set_event_handler(_resultSource,^{OHCForegroundVideoPipe *strong=weak;if(!strong)return;
             if(strong->_writer)[strong pumpReadResult];else [strong pumpResultWrite];});
-        dispatch_source_set_cancel_handler(_source,^{OHCForegroundVideoPipe *strong=weak;
-            if(strong && strong->_fd>=0){close(strong->_fd);strong->_fd=-1;}});
-        dispatch_source_set_cancel_handler(_resultSource,^{OHCForegroundVideoPipe *strong=weak;
-            if(strong && strong->_fd>=0){close(strong->_fd);strong->_fd=-1;}});
         if(writer) {
             _writeSuspended=YES; _resultSuspended=NO; dispatch_resume(_resultSource);
         } else {
             _writeSuspended=NO; _resultSuspended=YES; dispatch_resume(_source);
         }
-    }return self;
+    } else if(fd>=0)close(fd);
+    return self;
 }
 - (BOOL)authorized {
     return !_closed && _bound && _fd>=0 && _authorize(_channel.binding.generation,_channel.binding.deadline) &&
@@ -218,6 +220,7 @@ static bool acceptResult(void *context,const ohc_video_result *result) {
 }
 - (void)publishTerminal:(BOOL)terminal {
     OHCVideoPumpResult callback=_result;uint64_t generation=_channel.binding.generation;
+    if(!callback || !_ownerQueue)return; /* partially initialized final release */
     uint64_t transferred,decoded=_writer?_resultDecoded:_sink.decodedFrames;
     uint64_t enqueued=_writer?_resultEnqueued:_sink.enqueuedFrames;
     @synchronized(self){transferred=_transferred;if(terminal){if(_terminalSent)return;_terminalSent=YES;}}
@@ -230,6 +233,7 @@ static bool acceptResult(void *context,const ohc_video_result *result) {
      * backing allocation at terminal teardown instead of pinning it to the UI. */
     _storage=nil;
     if(_source) {
+        _fd=-1; /* cancellation now exclusively owns the captured fd */
         if(_writeSuspended){_writeSuspended=NO;dispatch_resume(_source);}
         dispatch_source_cancel(_source);_source=nil;
     } else if(_fd>=0){close(_fd);_fd=-1;}
@@ -238,7 +242,7 @@ static bool acceptResult(void *context,const ohc_video_result *result) {
         dispatch_source_cancel(_resultSource);_resultSource=nil;
     }
     [_sink close];
-    if(!_revoked){_revoked=YES;OHCVideoPumpRevocation callback=_revoke;uint64_t g=_channel.binding.generation;callback(g);}
+    if(!_revoked){_revoked=YES;OHCVideoPumpRevocation callback=_revoke;uint64_t g=_channel.binding.generation;if(callback)callback(g);}
     [self publishTerminal:YES];
 }
 - (void)close {
@@ -253,5 +257,13 @@ static bool acceptResult(void *context,const ohc_video_result *result) {
 - (uint64_t)partialOperations {@synchronized(self){return _partial;}}
 - (uint64_t)shortReadOperations {@synchronized(self){return _shortRead;}}
 - (uint64_t)bufferedBytes {@synchronized(self){return _channel.closed?0:_writer?_channel.used-_channel.offset:_channel.used;}}
-- (void)dealloc {[self close];}
+- (void)dealloc {
+    /* Final release cannot enqueue a block retaining a deallocating self.
+     * Existing queued operations/event handlers retain their live receiver;
+     * therefore final release has no concurrent receiver operation to await.
+     * Teardown works inline even on the pump queue, with no dispatch_sync.
+     * Cancellation owns the fd independently; terminal delivery copies only
+     * callbacks/scalars, never this object. */
+    [self terminate];
+}
 @end

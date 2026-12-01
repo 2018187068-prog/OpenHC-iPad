@@ -16,10 +16,10 @@ paths = set()
 for directory in ('theos/scan-owner', 'bridge/src', 'native/crypto', 'native/dmsdp'):
     paths.update(p for p in Path(directory).rglob('*')
                  if p.is_file() and not {'.theos', 'packages', 'build'}.intersection(p.parts))
-for directory in ('theos/scan-ui',):
+for directory in ('theos/scan-ui','theos/scan-owner-candidate'):
     paths.update(p for p in Path(directory).rglob('*')
                  if p.is_file() and not {'.theos', 'packages', 'build'}.intersection(p.parts)
-                 and (p.suffix in ('.c', '.h', '.m', '.plist') or p.name == 'Makefile'))
+                 and (p.suffix in ('.c', '.h', '.m', '.plist') or p.name in ('Makefile','control')))
 for name in (
     'build.gradle.kts', 'settings.gradle.kts', 'gradle.properties', 'bridge/build.gradle.kts',
     '.github/workflows/scan-app-focused.yml',
@@ -38,6 +38,8 @@ for name in (
     'scripts/receiver-recovery-posix-tests.c',
     'scripts/receiver-native-transaction-darwin-tests.c',
     'scripts/test-launch-preflight.py', 'scripts/check-launch-preflight.py',
+    'scripts/test-owner-original.py','scripts/owner-original-tests.c',
+    'scripts/owner-assembly-sim-tests.m','scripts/owner-configuration-inert-denial.c',
     'docs/LAUNCH-PREFLIGHT-FIELD-CARD.md',
     'scripts/receiver-socket-load-tests.c',
     'scripts/receiver-candidate-ui-tests.m', 'docs/RECEIVER-CANDIDATE-FIELD-CARD.md',
@@ -95,6 +97,7 @@ source_manifest > artifacts/scan-owner/source-inputs.sha256
 python3 scripts/test-receiver-native-recovery.py 2>&1 | tee artifacts/logs/owner-native-recovery.log
 python3 scripts/test-receiver-native-transaction.py 2>&1 | tee artifacts/logs/owner-native-transaction.log
 python3 scripts/test-launch-preflight.py 2>&1 | tee artifacts/logs/owner-launch-preflight.log
+python3 scripts/test-owner-original.py 2>&1 | tee artifacts/logs/owner-original-core.log
 python3 scripts/prepare-scan-owner-crypto.py "$1" 2>&1 | tee artifacts/logs/owner-crypto-source.log
 bash scripts/build-dmsdp-adapter.sh 2>&1 | tee artifacts/logs/owner-dmsdp-adapter.log
 # Gradle tracks current inputs. NEVER copy an old framework from the ZIP.
@@ -158,11 +161,11 @@ for sdk in iphoneos iphonesimulator; do
   else
     echo "$sdk peer collector branch=unsupported-deny production-admission=deny-all"
   fi
-  for source in ScanOwner.c ScanOwnerPeer.c ScanLeaseProtocol.c ScanLeaseChannel.c ScanGuardProcess.c ScanBrokerProcess.c ScanLaunchCandidate.c ScanLaunchUnavailable.c ScanLaunchCandidateMain.c ScanVideoChannel.c; do
+  for source in ScanOwner.c ScanOwnerPeer.c ScanLeaseProtocol.c ScanLeaseChannel.c ScanGuardProcess.c ScanBrokerProcess.c ScanLaunchCandidate.c ScanLaunchUnavailable.c ScanLaunchCandidateMain.c ScanVideoChannel.c ScanOwnerOriginal.c ScanOwnerOriginalUnavailable.c ScanLeaseOriginal.c ScanNativeLease.c; do
     xcrun --sdk "$sdk" clang -arch arm64 "$minimum" -std=c11 -Wall -Wextra -Werror \
       -c "theos/scan-owner/$source" -o "$RUNNER_TEMP/$sdk-$source.o"
   done
-  for source in ScanOwnerRuntime.m ScanOwnerForeground.m ScanProcessLeaseAdapter.m OHCForegroundVideoPipe.m ../fe35-control-bridge.m ../OHCAppleVideoSink.m; do
+  for source in ScanOwnerRuntime.m ScanOwnerForeground.m ScanProcessLeaseAdapter.m OHCForegroundVideoPipe.m ScanOwnerConfiguration.m ScanOwnerConfigurationUnavailable.m ScanOwnerAssembly.m ScanOwnerCandidateMain.m ../fe35-control-bridge.m ../OHCAppleVideoSink.m; do
     xcrun --sdk "$sdk" clang -arch arm64 "$minimum" -Wall -Wextra -Werror -fobjc-arc \
       -F"$PWD/bridge/build/bin/$target/releaseFramework" \
       -c "theos/scan-owner/$source" -o "$RUNNER_TEMP/$sdk-$(basename "$source").o"
@@ -174,6 +177,23 @@ for sdk in iphoneos iphonesimulator; do
   # run's generated framework before any FE35 Simulator launch can fail.
   bash scripts/check-scan-ui.sh --compile-only "$sdk" 2>&1 | tee "artifacts/logs/owner-$sdk-video-carrier-preflight.log"
 done
+# Link/sign the actual designated executable chain separately, always with the
+# unavailable deployment issuers. No test authority, install, job or execution.
+{
+make -C theos/scan-owner-candidate package FINALPACKAGE=1 THEOS="$THEOS" TARGET_CODESIGN=ldid TARGET_CODESIGN_FLAGS=-S
+candidate="$(find theos/scan-owner-candidate/packages -name '*.deb' -print -quit)"
+python3 scripts/check-scan-owner-package.py --candidate "$candidate"
+mkdir -p artifacts/scan-owner/denied-candidate-package
+cp "$candidate" artifacts/scan-owner/denied-candidate-package/
+dpkg-deb -x "$candidate" "$RUNNER_TEMP/owner-denied-candidate-package"
+for name in openhc-scan-owner openhc-native-guard openhc-native-launcher; do
+  binary="$RUNNER_TEMP/owner-denied-candidate-package/var/jb/usr/libexec/openhc-owner-candidate/$name"
+  lipo "$binary" -verify_arch arm64
+  ldid -h "$binary" 2>&1 | grep CodeDirectory
+  otool -L "$binary"
+  shasum -a 256 "$binary"
+done
+} 2>&1 | tee artifacts/logs/owner-denied-candidate-package.log
 # Original 3 FE35 + 8 scan cases retained, plus 11 real owner/native/common cases.
 # Only daemon/admission/lease effects are synthetic.
 bash scripts/test-fe35-cli-smoke-simulator.sh 2>&1 | tee artifacts/logs/owner-fe35-common-simulator.log

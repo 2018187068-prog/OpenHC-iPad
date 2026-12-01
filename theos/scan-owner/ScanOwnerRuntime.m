@@ -70,6 +70,9 @@ typedef struct { void *runtime; uint64_t owner_generation; } OHCScanWorkerContex
     OHCScanVideoObservation *_videoObservation;
     int64_t _publicationDeadline;
     BOOL _networkPublished, _framePublished;
+    ohc_native_authority *_originalAuthority;
+    ohc_native_binding _originalBinding;
+    int _originalMedia, _originalLease;
 }
 - (void)effect:(ohc_owner_effect)e generation:(uint64_t)g;
 - (void)pollConnection;
@@ -121,7 +124,10 @@ static bool testAdmission(const ohc_owner_peer *p) { return p->policy_epoch == 0
                     if(generation!=strong->_owner.generation) { return; }
                     /* Revoke/cancel first, then retain fence and delegate. A
                      * lost guard is NOT independent execution-exit knowledge. */
-                    (void)ohc_owner_transport_event(&strong->_owner,generation,"STOP",ownerNow());
+                    if(strong->_originalAuthority) {
+                        ohc_owner_cancel_original(&strong->_owner,&strong->_connection,generation,ownerNow());
+                        [strong revokeForegroundVideo];
+                    } else (void)ohc_owner_transport_event(&strong->_owner,generation,"STOP",ownerNow());
                     ohc_owner_execution_exited(&strong->_owner,generation,false);
                 });
             };
@@ -141,6 +147,42 @@ static bool testAdmission(const ohc_owner_peer *p) { return p->policy_epoch == 0
         if (!ohc_owner_collect_peer(fd,++self->_nonce,1,&p) || !ohc_owner_open(&self->_connection,&p)) { close(fd); return; }
         self->_client=fd;
     });
+}
+- (BOOL)startOriginalAuthority:(ohc_native_authority *)authority binding:(ohc_native_binding)binding
+    control:(int)control media:(int)media lease:(int)lease {
+    __block BOOL started=NO;
+    dispatch_sync(_executor,^{
+        if(self->_client>=0 || self->_originalAuthority || !self->_authConfig ||
+           !self->_authTrust || !self->_network || !self->_videoConfig || !self->_videoConsumer ||
+           self->_videoProfileCommitment.length!=32 ||
+           memcmp(self->_videoProfileCommitment.bytes,binding.video.profile,32))return;
+        int flags=fcntl(control,F_GETFL),one=1;
+        if(flags<0 || fcntl(control,F_SETFD,FD_CLOEXEC) || fcntl(control,F_SETFL,flags|O_NONBLOCK) ||
+           setsockopt(control,SOL_SOCKET,SO_NOSIGPIPE,&one,sizeof(one)))return;
+        self->_originalAuthority=authority;self->_originalBinding=binding;
+        self->_originalMedia=media;self->_originalLease=lease;self->_client=control;
+        started=ohc_owner_start_original(&self->_owner,&self->_connection,authority,&binding,
+            control,media,lease,ownerNow());
+        if(!started) {self->_client=-1;self->_originalAuthority=NULL;}
+    });
+    if(!started && control>=0)close(control);return started;
+}
+- (void)stopOriginal {
+    dispatch_async(_executor,^{
+        if(self->_originalAuthority) {
+            ohc_owner_cancel_original(&self->_owner,&self->_connection,self->_owner.generation,ownerNow());
+            [self revokeForegroundVideo];
+        }
+    });
+}
+- (BOOL)originalCanExit {
+    __block BOOL ready=NO;
+    dispatch_sync(_executor,^{ready=self->_originalAuthority && self->_owner.state>=OHC_STOPPING &&
+        (!self->_owner.worker_started || self->_owner.worker_returned);
+        /* Process entry is handing execution back to its wait-owning guard.
+         * Drop process-local retention, without releasing any recovery fence. */
+        if(ready)self->_keepAlive=nil;
+    });return ready;
 }
 - (BOOL)configureAuthentication:(OHCBFe36AuthConfig *)config trust:(id<OHCBTrustStore>)trust
     keySink:(OHCScanOwnerKeySink)sink {
@@ -231,7 +273,10 @@ static bool testAdmission(const ohc_owner_peer *p) { return p->policy_epoch == 0
 #ifdef OPENHC_SCAN_OWNER_TEST
         if (_testEvidence) { p=_injectedEvidence; valid=YES; }
 #endif
-        if (!valid) valid=ohc_owner_collect_peer(_client,_connection.peer.connection,1,&p);
+        if (!valid) valid=_originalAuthority ?
+            ohc_owner_original_peer(_originalAuthority,&_originalBinding,_client,
+                _originalMedia,_originalLease,now,&p) :
+            ohc_owner_collect_peer(_client,_connection.peer.connection,1,&p);
         if (!valid || !ohc_owner_feed(&_owner,&_connection,&p,NULL,0,now)) goto disconnect;
         char frame[64]; ssize_t n=recv(_client,frame,sizeof(frame),0);
         if (n==0 || (n<0 && errno!=EAGAIN && errno!=EWOULDBLOCK && errno!=EINTR)) goto disconnect;
@@ -333,12 +378,17 @@ disconnect:
 }
 - (void)launchWorker {
     _workerGeneration=_owner.generation;
+    [self pollConnection];
+    if(_owner.state!=OHC_RUNNING || _owner.cancelled) {[self failedLaunch:1];return;}
+    if(_originalAuthority && ownerNow()>=_owner.deadline) {[self failedLaunch:1];return;}
     if (pipe(_stop) || fcntl(_stop[0],F_SETFD,FD_CLOEXEC) ||
         fcntl(_stop[1],F_SETFD,FD_CLOEXEC) || fcntl(_stop[1],F_SETFL,O_NONBLOCK)) {
         [self failedLaunch:90]; return;
     }
     _session=[[OHCBScanReceiverSession alloc] initWithConfig:_config];
-    NSArray *start=[_session startNowMillis:ownerNow()];
+    NSArray *start=_originalAuthority ?
+        [_session startOriginalGeneration:(int64_t)_owner.generation absoluteDeadline:_owner.deadline nowMillis:ownerNow()] :
+        [_session startNowMillis:ownerNow()];
     _commonGeneration=_session.generation;
     _publicationDeadline=MIN(_owner.deadline,_session.deadlineMillis.longLongValue);
     _binding=(fe35_scan_binding){(__bridge void *)_session,(__bridge void *)self,ownerSink};
@@ -493,7 +543,8 @@ disconnect:
 }
 - (void)revokeForegroundVideo {
     if(_videoConsumer) {
-        @try {[_videoConsumer revokeOwnerGeneration:_workerGeneration];}
+        uint64_t generation=_originalAuthority ? _originalBinding.video.generation : _workerGeneration;
+        @try {[_videoConsumer revokeOwnerGeneration:generation];}
         @catch(__unused NSException *e) { }
     }
 }

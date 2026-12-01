@@ -32,13 +32,19 @@ xcrun --sdk iphonesimulator clang -arch arm64 -mios-simulator-version-min=15.0 \
   -fobjc-arc -DOPENHC_CLI_NO_MAIN -DOPENHC_FE35_SIMULATOR_TEST \
   -DOPENHC_TRANSPORT_TEST_TIMEOUTS -DOPENHC_SCAN_OWNER_TEST -DOPENHC_SCAN_OWNER_PROCESS_TEST \
   -F"$(dirname "$framework")" -framework OpenHCBridge -framework Foundation -framework CoreFoundation \
-  -framework UIKit -framework CoreGraphics \
+  -framework UIKit -framework CoreGraphics -framework QuartzCore -framework VideoToolbox -framework CoreMedia -framework CoreVideo -framework AVFoundation \
   "$repo_root/theos/main.m" "$repo_root/theos/fe35-bridge-smoke.m" \
   "$repo_root/theos/fe35-control-bridge.m" "$repo_root/theos/btstack-probe.c" \
   "$repo_root/scripts/fe35-cli-smoke-runner.m" \
   "$repo_root/scripts/scan-transport-sim-fixture.m" \
   "$repo_root/theos/scan-owner/ScanOwner.c" "$repo_root/theos/scan-owner/ScanOwnerPeer.c" \
   "$repo_root/theos/scan-owner/ScanOwnerRuntime.m" \
+  "$repo_root/theos/scan-owner/ScanOwnerOriginal.c" "$repo_root/theos/scan-owner/ScanLeaseOriginal.c" \
+  "$repo_root/theos/scan-owner/ScanNativeRecoveryCandidate.c" "$repo_root/theos/scan-owner/ScanRecoveryRecord.c" \
+  "$repo_root/theos/scan-owner/ScanPrivateDescriptors.c" \
+  "$repo_root/theos/scan-owner/ScanOwnerConfiguration.m" "$repo_root/theos/scan-owner/ScanOwnerAssembly.m" \
+  "$repo_root/theos/scan-owner/OHCForegroundVideoPipe.m" "$repo_root/theos/scan-owner/ScanVideoChannel.c" \
+  "$repo_root/theos/OHCAppleVideoSink.m" "$repo_root/scripts/owner-assembly-sim-tests.m" \
   "$repo_root/theos/scan-owner/ScanOwnerForeground.m" \
   "$repo_root/theos/scan-owner/ScanProcessLeaseAdapter.m" \
   "$repo_root/theos/scan-owner/ScanLeaseProtocol.c" \

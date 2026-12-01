@@ -1,0 +1,9 @@
+Package: com.gcbond.openhc-owner-candidate
+Name: OpenHC Original Owner Candidate (Denied)
+Version: 0.1.0
+Architecture: iphoneos-arm64
+Description: Bounded original owner assembly; missing sealed issuer/config denies; no launch job
+Maintainer: OpenHC
+Author: OpenHC
+Section: Development
+Depends: firmware (>= 15.0)

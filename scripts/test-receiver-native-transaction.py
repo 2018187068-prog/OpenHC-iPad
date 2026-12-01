@@ -41,13 +41,13 @@ def main():
             sources = ['ScanRecoveryRecord.c', 'ScanRecoveryJournal.c', 'ScanPrivateDescriptors.c',
                        'ScanNativeRecoveryCandidate.c', 'ScanNativeFixedCandidate.c',
                        'ScanNativeAuthorityUnavailable.c', 'ScanNativeGuardCandidateMain.c',
-                       'ScanNativeLauncherCandidateMain.c']
+                       'ScanNativeLauncherCandidateMain.c', 'ScanNativeLease.c']
             for name in sources:
                 subprocess.run(['xcrun', '--sdk', 'iphoneos', 'clang', '-isysroot', sdk,
                                 '-arch', 'arm64', '-miphoneos-version-min=15.0'] + COMMON +
                                ['-c', OWNER + name, '-o', str(Path(tmp) / (name + '.o'))],
                                cwd=ROOT, check=True, timeout=60)
-            print('RECOVERY_IPHONEOS_ARM64_OBJECTS_OK=8;NOT_LINKED_OR_DEPLOYED')
+            print('RECOVERY_IPHONEOS_ARM64_OBJECTS_OK=9;NOT_LINKED_OR_DEPLOYED')
     print('NATIVE_TRANSACTION_FOCUSED_OK;NO_TARGET_OR_PHONE_ACCEPTANCE')
 
 if __name__ == '__main__':

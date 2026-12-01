@@ -74,6 +74,9 @@ bool ohc_native_authority_owner_descriptors(ohc_native_authority *a,int64_t t,in
     if(!ohc_private_descriptors_take_owner_pair(pairs,a,t,c,m))return false;
     a->control=*c;a->media=*m;return true;
 }
+int ohc_native_authority_lease_descriptor(ohc_native_authority *a,bool owner,int64_t t) {
+    return ohc_private_descriptors_take(pairs,a,owner?OHC_P_OWNER_LEASE:OHC_P_GUARD_LEASE,t);
+}
 bool ohc_native_authority_effect(ohc_native_authority *a,ohc_native_effect e) {
     CHECK(a==&issuer && recoveryJournal!=NULL);
     CHECK(recoveryJournal->last.intent==(unsigned)e+1);
@@ -101,9 +104,9 @@ bool ohc_native_authority_sample(ohc_native_authority *a,uint64_t q,ohc_native_s
 int main(int argc,char **argv) {
     alarm(15);
     if(argc==2 && !strcmp(argv[1],"--inert-child")) {
-        if(!ohc_private_connected_stream(3) || !ohc_private_connected_stream(4))return 81;
-        if((fcntl(3,F_GETFD)&FD_CLOEXEC) || (fcntl(4,F_GETFD)&FD_CLOEXEC))return 84;
-        for(int fd=5;fd<256;fd++)if(fcntl(fd,F_GETFD)>=0)return 82;
+        if(!ohc_private_connected_stream(3) || !ohc_private_connected_stream(4) || !ohc_private_connected_stream(5))return 81;
+        if((fcntl(3,F_GETFD)&FD_CLOEXEC) || (fcntl(4,F_GETFD)&FD_CLOEXEC) || (fcntl(5,F_GETFD)&FD_CLOEXEC))return 84;
+        for(int fd=6;fd<256;fd++)if(fcntl(fd,F_GETFD)>=0)return 82;
         char input=0;
         /* Parent cannot send C until W: deterministically exercise the empty
          * nonblocking read that the former single-recv child treated as exit. */

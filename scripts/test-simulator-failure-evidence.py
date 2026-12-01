@@ -482,13 +482,16 @@ class EvidenceTests(unittest.TestCase):
     def test_cid_launch_failure(self): self.cid_failure(False)
     def test_cid_launch_exception(self): self.cid_failure(True)
 
-    def scan_launch_timeout(self, owner=False, connected=False, write_failure=False):
+    def scan_launch_timeout(self, owner=False, connected=False, write_failure=False, progress=None):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             documents = root / 'Documents'
             documents.mkdir()
             (documents / 'fe35-cli-status.log').write_text('stale-previous-case')
             (documents / 'fe35-cli-result').write_text('0')
+            guard = documents / (('owner-guard-' if owner else 'scan-guard-') + 'rfcomm_failure')
+            guard.mkdir()
+            (guard / 'fixture-launch-progress').write_bytes(b'ED')
             args = SimpleNamespace(data_dir=str(root), udid='synthetic', bundle_id='synthetic')
             peers, calls = [], []
             peer_connected = threading.Event()
@@ -505,6 +508,10 @@ class EvidenceTests(unittest.TestCase):
             def launch(command, **kwargs):
                 calls.append(command)
                 self.assertEqual(kwargs['timeout'], 30)
+                marker = root / command[6] / 'fixture-launch-progress'
+                self.assertFalse(marker.exists())
+                if progress is not None:
+                    marker.write_bytes(progress)
                 if connected:
                     port = int(command[5].split(':')[1])
                     conn = socket.create_connection(('127.0.0.1', port), timeout=2)
@@ -535,12 +542,15 @@ class EvidenceTests(unittest.TestCase):
             raw = (destination / 'launch-evidence.json').read_text()
             evidence = json.loads(raw)
             self.assertEqual(evidence['outcome'], 'timeout')
+            self.assertEqual(evidence['fixture_progress'], {
+                None: 'not-observed', b'E': 'entered', b'ED': 'dispatch-ready',
+            }.get(progress, 'invalid'))
             if write_failure:
                 self.assertEqual(evidence['secondary_errors'], ['case-evidence-copy'])
             self.assertEqual(evidence['timeout_seconds'], 30)
             self.assertEqual(evidence['pid'], 12345)
             self.assertIsNone(evidence['returncode'])
-            self.assertFalse(evidence['process_exited'])
+            self.assertFalse(evidence['process_exited'] or evidence['safe'])
             self.assertTrue(evidence['thread_stopped'] and evidence['sockets_closed'])
             self.assertEqual(evidence['peer']['connected'], connected)
             self.assertNotIn('secret', raw)
@@ -552,6 +562,15 @@ class EvidenceTests(unittest.TestCase):
     def test_owner_timeout_cancels_real_idle_peer(self): self.scan_launch_timeout(owner=True)
     def test_owner_timeout_closes_real_connected_peer(self): self.scan_launch_timeout(owner=True, connected=True)
     def test_owner_timeout_evidence_failure_still_closes_peer(self): self.scan_launch_timeout(owner=True, write_failure=True)
+
+    def test_scan_timeout_preserves_fixture_progress_without_claiming_exit(self):
+        for marker in (b'E', b'ED', b'EDsecret'):
+            with self.subTest(marker=marker):
+                self.scan_launch_timeout(progress=marker)
+
+    def test_scan_progress_read_error_is_diagnostic_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(sim.fixture_launch_progress(Path(tmp)), 'read-failed')
 
     def check_failure(self, process, launch_failure):
         with tempfile.TemporaryDirectory() as directory:

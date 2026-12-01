@@ -58,16 +58,36 @@ int main(int argc, char *argv[]) {
         if (argc == 2 && strcmp(argv[1], "--fe35-bridge-smoke") == 0) {
             result = openhc_cli_main(argc, (const char **)argv);
         } else if (argc == 3 || argc == 4) {
-            if (chdir(NSHomeDirectory().fileSystemRepresentation) != 0 ||
-                setenv("OPENHC_FE35_TEST_SOCKET", argv[1], 1) != 0 || setup_bridge_input()) return 91;
-            NSString *logPath = [NSHomeDirectory() stringByAppendingPathComponent:
+            NSString *home = NSHomeDirectory();
+            int progress = -1;
+            if (argc == 4 && strncmp(argv[3], "auth_", 5)) {
+                NSString *guard = [NSString stringWithUTF8String:argv[2]];
+                if (guard) {
+                    NSString *path = [[home stringByAppendingPathComponent:guard]
+                        stringByAppendingPathComponent:@"fixture-launch-progress"];
+                    progress = open(path.fileSystemRepresentation,
+                                    O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+                    if (progress >= 0) (void)write_all(progress, (const uint8_t *)"E", 1);
+                }
+            }
+            if (chdir(home.fileSystemRepresentation) != 0 ||
+                setenv("OPENHC_FE35_TEST_SOCKET", argv[1], 1) != 0 || setup_bridge_input()) {
+                if (progress >= 0) close(progress);
+                return 91;
+            }
+            NSString *logPath = [home stringByAppendingPathComponent:
                 @"Documents/fe35-cli-status.log"];
             int logFD = open(logPath.fileSystemRepresentation, O_WRONLY | O_CREAT | O_TRUNC, 0600);
             if (logFD < 0 || dup2(logFD, STDOUT_FILENO) < 0 || dup2(logFD, STDERR_FILENO) < 0) {
                 if (logFD >= 0) close(logFD);
+                if (progress >= 0) close(progress);
                 return 91;
             }
             close(logFD);
+            if (progress >= 0) {
+                (void)write_all(progress, (const uint8_t *)"D", 1);
+                close(progress);
+            }
             const char *cli_argv[] = {"openhc-bridge-check", "--btstack-control-inbound", argv[2]};
             result = argc == 4 ? (!strncmp(argv[3], "auth_", 5) ?
                 openhc_fe36_cid_fixture(argv[2],argv[3]+5) : !strncmp(argv[3], "owner_", 6) ?

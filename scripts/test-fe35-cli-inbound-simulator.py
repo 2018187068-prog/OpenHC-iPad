@@ -11,6 +11,7 @@ import re
 import select
 import shutil
 import socket
+import stat
 import struct
 import subprocess
 import threading
@@ -168,6 +169,22 @@ def fixture_process_state(pid):
     except OSError as error:
         return 'exited' if error.errno == errno.ESRCH else 'observation-failed'
     return 'present'
+
+
+def fixture_launch_progress(path):
+    """Classify two fixture-only bytes without copying arbitrary file content."""
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, 'O_NONBLOCK', 0) | getattr(os, 'O_NOFOLLOW', 0))
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                return 'read-failed'
+            return {b'E': 'entered', b'ED': 'dispatch-ready'}.get(os.read(fd, 3), 'invalid')
+        finally:
+            os.close(fd)
+    except FileNotFoundError:
+        return 'not-observed'
+    except OSError:
+        return 'read-failed'
 
 
 def exact(conn, count):
@@ -861,6 +878,8 @@ def run_scan_case(args, case, owner=False, process=False):
     result_file.unlink(missing_ok=True)
     # A failed launch must never inherit another case's native status.
     (documents / 'fe35-cli-status.log').unlink(missing_ok=True)
+    launch_progress = guard / 'fixture-launch-progress'
+    launch_progress.unlink(missing_ok=True)
     errors = []
     boundary = IncomingBoundary() if owner and case == 'success' and not process else None
     broker = listener = None
@@ -1096,7 +1115,7 @@ def run_scan_case(args, case, owner=False, process=False):
         peer_facts = final_step('peer-facts', peer.facts)
         launch_metadata.update(thread_stopped=thread_stopped, sockets_closed=sockets_closed,
                                safe=process_exited and thread_stopped and sockets_closed,
-                               peer=peer_facts)
+                               peer=peer_facts, fixture_progress=fixture_launch_progress(launch_progress))
 
         final_step('case-evidence-copy', lambda: preserve_case_evidence(documents, guard, label))
         if boundary is not None:

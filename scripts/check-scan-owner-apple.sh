@@ -37,6 +37,8 @@ for name in (
     'scripts/receiver-recovery-test-support.h', 'scripts/receiver-recovery-record-tests.c',
     'scripts/receiver-recovery-posix-tests.c',
     'scripts/receiver-native-transaction-darwin-tests.c',
+    'scripts/test-launch-preflight.py', 'scripts/check-launch-preflight.py',
+    'docs/LAUNCH-PREFLIGHT-FIELD-CARD.md',
     'scripts/receiver-socket-load-tests.c',
     'scripts/receiver-candidate-ui-tests.m', 'docs/RECEIVER-CANDIDATE-FIELD-CARD.md',
     'theos/scan-ui/control',
@@ -92,6 +94,7 @@ source_manifest > artifacts/scan-owner/source-inputs.sha256
 # Neither runner can invoke target fixed effects or issue deployment authority.
 python3 scripts/test-receiver-native-recovery.py 2>&1 | tee artifacts/logs/owner-native-recovery.log
 python3 scripts/test-receiver-native-transaction.py 2>&1 | tee artifacts/logs/owner-native-transaction.log
+python3 scripts/test-launch-preflight.py 2>&1 | tee artifacts/logs/owner-launch-preflight.log
 python3 scripts/prepare-scan-owner-crypto.py "$1" 2>&1 | tee artifacts/logs/owner-crypto-source.log
 bash scripts/build-dmsdp-adapter.sh 2>&1 | tee artifacts/logs/owner-dmsdp-adapter.log
 # Gradle tracks current inputs. NEVER copy an old framework from the ZIP.
@@ -185,7 +188,7 @@ mkdir -p artifacts/scan-owner/inert-package
 cp "$package" artifacts/scan-owner/inert-package/
 dpkg-deb -c "$package"
 dpkg-deb -x "$package" "$RUNNER_TEMP/owner-inert-package"
-for name in broker guard; do
+for name in broker guard preflight; do
   binary="$RUNNER_TEMP/owner-inert-package/var/jb/usr/libexec/openhc-owner-inert/openhc-scan-$name"
   lipo "$binary" -verify_arch arm64
   ldid -h "$binary" 2>&1 | grep CodeDirectory

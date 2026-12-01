@@ -1,16 +1,17 @@
 # Receiver R1 — default-deny integration candidate
 
-Current base: c24925d83345ff191e6f69cb62993958ee86216d; owner run
-46272604594 failed at injected send_failure because simctl launch returned
-nonzero before exact PID certification. That run retained no launch return/output
-classification, so its environmental cause remains unknown; the current
-uncommitted candidate adds bounded sanitized launch evidence without relaxing
-nonzero/PID predicates. Its own UI socketpair, media-pipe, package and source-cmp
-gates have NOT RUN. The candidate has no device binary. App bundle
-com.gcbond.openhc-scan-demo/executable OpenHCScanDemo retains package layout and
-version0.1.0; App build2, revision receiver-r1-default-deny, name OpenHC Receiver.
-The delivery inventory has exact source/diff hashes; no new DEB, Apple compile or
-device execution is claimed locally.
+Software evidence: owner run46577973080, attempt1, exact source
+4e1ef240f49294036ec6fb77f89f329a185690b8 passed and was audited, including
+private foreground sockets, Apple control/video, UI and rootless package gates.
+This is software/Simulator evidence, not real issuer, target config, independent
+recovery or device acceptance. Historical failed runs remain failed.
+
+The next executable target evidence step is consolidated in
+[LAUNCH-PREFLIGHT-FIELD-CARD.md](LAUNCH-PREFLIGHT-FIELD-CARD.md).
+The new manual preflight requires its own new-source CI/artifact audit; the
+earlier successful run does not contain it. No target execution is authorized
+by either field card. The full receiver admission/effect candidate below
+remains uninstalled and deny-all.
 
 ## Gaps and exact seams
 

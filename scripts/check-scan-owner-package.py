@@ -22,7 +22,7 @@ def check(raw):
     assert fields['Depends'] == 'firmware (>= 15.0)'
     parent = 'var/jb/usr/libexec/openhc-owner-inert'
     directories = {'var', 'var/jb', 'var/jb/usr', 'var/jb/usr/libexec', parent}
-    binaries = {parent + '/openhc-scan-broker', parent + '/openhc-scan-guard'}
+    binaries = {parent + '/openhc-scan-' + name for name in ('broker', 'guard', 'preflight')}
     assert set(data) == directories | binaries, 'no launch job/config/links/extra payload'
     for name, (member, body) in data.items():
         assert member.mode == 0o755

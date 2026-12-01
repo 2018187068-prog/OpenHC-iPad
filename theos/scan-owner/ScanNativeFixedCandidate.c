@@ -26,6 +26,7 @@ const char *const *ohc_native_fixed_argv(ohc_native_effect e) {
 #include <fcntl.h>
 #include <signal.h>
 #include <spawn.h>
+#include <string.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <sys/wait.h>
@@ -51,7 +52,8 @@ bool ohc_native_fixed_attach_recovery(ohc_native_authority *a,ohc_recovery_journ
 }
 bool ohc_native_fixed_checkpoint(ohc_native_authority *a,const ohc_native_candidate *s) {
     if(!s || !recoveryJournal || a!=recoveryAuthority || s->authority!=a ||
-       !ohc_native_bindings_equal(&s->binding,&recoveryJournal->last.binding))return false;
+       !ohc_native_bindings_equal(&s->binding,&recoveryJournal->last.binding) ||
+       memcmp(s->guard_incarnation,recoveryJournal->last.guard_incarnation,16))return false;
     ohc_recovery_record r=recoveryJournal->last;
     if(r.state==s->state && r.revoked==s->revoked)return !recoveryJournal->failed;
     r.state=s->state;r.revoked=s->revoked;return checkpoint(r);
@@ -205,8 +207,10 @@ bool ohc_native_fixed_launch_guard(ohc_native_authority *a) {
     /* A separate process, owning the original child, can survive launcher/UI
      * exit. Not a launchd installation or a claim of crash/reboot persistence. */
     static bool launched;pid_t child=-1;
-    ohc_native_binding binding;
-    if(launched || !a || !ohc_native_authority_binding(a,&binding))return false;
+    ohc_native_binding binding;int directory=-1;uint8_t incarnation[16]={0};
+    if(launched || !a || !ohc_native_authority_binding(a,&binding) ||
+       !ohc_native_authority_recovery(a,&directory,incarnation) ||
+       !ohc_guard_incarnation_valid(incarnation))return false;
     int64_t t=now();if(t<0 || binding.launch.deadline<=t || binding.launch.deadline-t>OHC_LEASE_MAX_MS)return false;
     /* The guard's fixed entrypoint acquires its sealed recovery directory,
      * incarnation and GUARD_LEASE role itself. No owner roles are inherited
@@ -216,8 +220,8 @@ bool ohc_native_fixed_launch_guard(ohc_native_authority *a) {
      * query that exact independent incarnation over its own private channel.
      * A missing ready result remains unresolved, never an IDLE/retry grant. */
     ohc_native_sample ready={0};
-    return ohc_native_authority_sample(a,1,&ready) && ready.query==1 &&
-        ohc_native_bindings_equal(&binding,&ready.binding) && ready.fence==OHC_N_FENCE_ARMED &&
+    return ohc_native_authority_sample(a,1,&ready) &&
+        ohc_native_sample_matches(&ready,&binding,incarnation,1) && ready.fence==OHC_N_FENCE_ARMED &&
         ready.original==OHC_N_NOT_STARTED;
 }
 #else

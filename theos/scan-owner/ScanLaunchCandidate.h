@@ -13,6 +13,11 @@ typedef struct {
     uint64_t generation, policy_epoch, connection;
     int64_t deadline;
 } ohc_launch_binding;
+static inline bool ohc_guard_incarnation_valid(const uint8_t incarnation[16]) {
+    if(!incarnation)return false;
+    for(size_t i=0;i<16;i++)if(incarnation[i])return true;
+    return false;
+}
 typedef struct ohc_launch_actor ohc_launch_actor;
 typedef enum { OHC_LAUNCH_UNKNOWN, OHC_LAUNCH_ACTIVE,
     OHC_LAUNCH_FENCED, OHC_LAUNCH_RESTORED } ohc_launch_status;
@@ -21,6 +26,7 @@ typedef enum { OHC_LAUNCH_UNKNOWN, OHC_LAUNCH_ACTIVE,
  * OFF verification and fence finalization are distinct from shell RESTORED. */
 typedef struct {
     ohc_launch_binding binding;
+    uint8_t guard_incarnation[16];
     uint64_t query;
     bool actor_live, original_execution_exited, apple_jobs_restored;
     bool baseline_registered, btstack_off_observed, guard_finalized;
@@ -28,6 +34,7 @@ typedef struct {
 typedef struct {
     ohc_launch_actor *actor;
     ohc_launch_binding binding;
+    uint8_t guard_incarnation[16];
     uint64_t query;
     int64_t last_now;
     ohc_launch_status status;
@@ -47,7 +54,7 @@ bool ohc_launch_query(ohc_launch_candidate *,int64_t now,ohc_launch_observation 
 bool ohc_launch_recovery_complete(ohc_launch_candidate *,int64_t now);
 /* Fresh query over the SAME trusted actor transport; query binds the reply.
  * Missing/EOF/wrong-incarnation/worker ACK/local WITHDRAWN never releases fence.
- * Restart requires platform_reopen's authoritative outstanding-owner lookup,
+ * Restart requires platform_open's authoritative outstanding-owner lookup,
  * never a fresh local IDLE guess. */
 bool ohc_launch_refresh(ohc_launch_candidate *,int64_t now);
 bool ohc_launch_resume(ohc_launch_candidate *,int connected_fd,int64_t now);
@@ -55,7 +62,9 @@ void ohc_launch_dispose(ohc_launch_candidate *);
 /* Private linked backend interface, not RPC or a caller-supplied vtable. Fixed
  * deployment implementation below is unavailable. Test executable links its
  * own inert actor implementation, not a switch compiled into production. */
-ohc_launch_actor *ohc_launch_platform_open(int fd,bool resume,ohc_launch_binding *);
+/* Outputs are pinned by verified attachment to the original transaction,
+ * independently of query replies. Historical journal status is not an actor. */
+ohc_launch_actor *ohc_launch_platform_open(int fd,bool resume,ohc_launch_binding *,uint8_t guard_incarnation[16]);
 bool ohc_launch_platform_arm(ohc_launch_actor *,const ohc_launch_binding *);
 bool ohc_launch_platform_start_original(ohc_launch_actor *,const ohc_launch_binding *);
 void ohc_launch_platform_stop(ohc_launch_actor *,const ohc_launch_binding *);

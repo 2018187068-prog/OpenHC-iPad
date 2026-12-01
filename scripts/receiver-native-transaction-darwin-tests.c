@@ -24,6 +24,7 @@ static int fixture_spawn(pid_t *,const char *,const posix_spawn_file_actions_t *
 #undef posix_spawn
 struct ohc_native_authority {ohc_native_binding binding;int control,media;};
 static struct ohc_native_authority issuer;
+static const uint8_t incarnation[16]={7};
 static ohc_private_descriptors *pairs;
 static int64_t provisionerStart;
 static const char *self;
@@ -68,6 +69,10 @@ ohc_native_authority *ohc_native_authority_acquire(void) {return NULL;}
 bool ohc_native_authority_binding(ohc_native_authority *a,ohc_native_binding *b) {
     if(a!=&issuer || !b)return false;*b=a->binding;return true;
 }
+bool ohc_native_authority_recovery(ohc_native_authority *a,int *directory,uint8_t pin[16]) {
+    if(a!=&issuer || !directory || !pin || !recoveryJournal)return false;
+    *directory=recoveryJournal->directory;memcpy(pin,incarnation,16);return true;
+}
 bool ohc_native_authority_owner_descriptors(ohc_native_authority *a,int64_t t,int *c,int *m) {
     if(c)*c=-1;if(m)*m=-1;
     if(a!=&issuer || t<provisionerStart)return false;
@@ -99,7 +104,7 @@ bool ohc_native_authority_sample(ohc_native_authority *a,uint64_t q,ohc_native_s
         .apple_processes=daemonPresent&&toolPresent?OHC_N_PRESENT:OHC_N_ABSENT,
         .stack_job=stackPresent?OHC_N_PRESENT:OHC_N_ABSENT,
         .stack_process=stackPresent?OHC_N_PRESENT:OHC_N_ABSENT,.off=OHC_N_OFF_OBSERVED};
-    return true;
+    memcpy(s->guard_incarnation,incarnation,16);return true;
 }
 int main(int argc,char **argv) {
     alarm(15);
@@ -148,10 +153,10 @@ int main(int argc,char **argv) {
     CHECK(foregroundControl>4 && foreground>4);
     char directoryPath[]="/tmp/ohc-native-fixed-inert-XXXXXX";CHECK(mkdtemp(directoryPath)!=NULL);
     CHECK(!chmod(directoryPath,0700));int directory=open(directoryPath,O_RDONLY|O_DIRECTORY|O_CLOEXEC);CHECK(directory>=0);
-    uint8_t incarnation[16]={7};ohc_recovery_journal journal;
+    ohc_recovery_journal journal;
     CHECK(ohc_recovery_journal_open(&journal,directory,b,incarnation)==OHC_R_FRESH);
     CHECK(ohc_native_fixed_attach_recovery(&issuer,&journal));
-    ohc_native_candidate candidate={0};CHECK(ohc_native_begin(&candidate,&issuer,now()));
+    ohc_native_candidate candidate={0};CHECK(ohc_native_begin(&candidate,&issuer,journal.last.guard_incarnation,now()));
     CHECK(ohc_native_fixed_checkpoint(&issuer,&candidate));
     for(unsigned i=0;i<3;i++) {
         bool tick=ohc_native_tick(&candidate,now());
@@ -191,7 +196,8 @@ int main(int argc,char **argv) {
             }
             CHECK(candidate.state==OHC_N_RESTORED && journal.last.child==OHC_R_EXITED && finalized);
             ohc_launch_observation result;CHECK(ohc_native_recovery_observation(&candidate,99,now(),&result));
-            CHECK(result.query==99 && result.original_execution_exited && result.guard_finalized);
+            CHECK(result.query==99 && !memcmp(result.guard_incarnation,incarnation,16) &&
+                result.original_execution_exited && result.guard_finalized);
             CHECK(commands==8 && spawns==1);
         }
     } else CHECK(spawns==1 && journal.last.child==OHC_R_SPAWN_INTENT && journal.last.state==OHC_N_UNRESOLVED);

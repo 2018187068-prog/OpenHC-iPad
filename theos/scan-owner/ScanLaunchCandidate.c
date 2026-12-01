@@ -23,8 +23,13 @@ static bool attach(ohc_launch_candidate *s,int fd,bool resume,int64_t now) {
     if(s->actor || s->status!=OHC_LAUNCH_UNKNOWN)return false;
     /* Fence BEFORE consulting the platform: failure is not proof of no owner. */
     s->status=OHC_LAUNCH_FENCED;
-    s->actor=ohc_launch_platform_open(fd,resume,&s->binding);
-    if(!s->actor || !valid(&s->binding,now,resume))return false;
+    ohc_launch_binding binding={0};uint8_t incarnation[16]={0};
+    ohc_launch_actor *actor=ohc_launch_platform_open(fd,resume,&binding,incarnation);
+    if(!actor)return false;
+    if(!valid(&binding,now,resume) || !ohc_guard_incarnation_valid(incarnation)) {
+        ohc_launch_platform_close(actor);return false;
+    }
+    s->actor=actor;s->binding=binding;memcpy(s->guard_incarnation,incarnation,16);
     s->last_now=now;
     return true;
 }
@@ -54,7 +59,8 @@ bool ohc_launch_query(ohc_launch_candidate *s,int64_t now,ohc_launch_observation
     if(now>=s->binding.deadline) ohc_launch_stop(s);
     uint64_t q=++s->query; ohc_launch_observation o={0};
     if(!ohc_launch_platform_query(s->actor,q,&o) || o.query!=q ||
-       !same(&s->binding,&o.binding) || !o.actor_live) { ohc_launch_stop(s); return false; }
+       !same(&s->binding,&o.binding) || memcmp(s->guard_incarnation,o.guard_incarnation,16) ||
+       !o.actor_live) { ohc_launch_stop(s); return false; }
     *out=o; return true;
 }
 bool ohc_launch_recovery_complete(ohc_launch_candidate *s,int64_t now) {

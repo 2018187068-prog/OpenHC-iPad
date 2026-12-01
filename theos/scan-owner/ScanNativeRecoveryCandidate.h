@@ -16,10 +16,13 @@ typedef enum { OHC_N_FENCE_UNKNOWN, OHC_N_FENCE_ARMED, OHC_N_FENCE_FINALIZED } o
 typedef enum { OHC_N_OFF_UNKNOWN, OHC_N_OFF_OBSERVED } ohc_native_off;
 typedef struct {
     ohc_native_binding binding; uint64_t query;
+    uint8_t guard_incarnation[16];
     ohc_native_child original; ohc_native_fence fence;
     ohc_native_presence apple_jobs, apple_processes, stack_job, stack_process;
     ohc_native_off off;
 } ohc_native_sample;
+bool ohc_native_sample_matches(const ohc_native_sample *,const ohc_native_binding *,
+    const uint8_t guard_incarnation[16],uint64_t query);
 typedef enum { OHC_N_ARM, OHC_N_UNLOAD_DAEMON, OHC_N_UNLOAD_TOOL,
     OHC_N_UNLOAD_STACK, OHC_N_LOAD_STACK, OHC_N_START_ORIGINAL,
     OHC_N_REVOKE, OHC_N_LOAD_TOOL, OHC_N_LOAD_DAEMON, OHC_N_FINALIZE,
@@ -30,10 +33,12 @@ typedef enum { OHC_N_NEW, OHC_N_RELEASE_APPLE, OHC_N_RELEASE_STACK,
     OHC_N_VERIFY_FINAL, OHC_N_RESTORED, OHC_N_UNRESOLVED } ohc_native_state;
 typedef struct {
     ohc_native_authority *authority; ohc_native_binding binding;
+    uint8_t guard_incarnation[16];
     ohc_native_state state; uint64_t query; int64_t last_now;
     bool revoked;
 } ohc_native_candidate;
-bool ohc_native_begin(ohc_native_candidate *,ohc_native_authority *,int64_t now);
+/* Incarnation comes from the fresh, attached original journal, not a sample. */
+bool ohc_native_begin(ohc_native_candidate *,ohc_native_authority *,const uint8_t guard_incarnation[16],int64_t now);
 bool ohc_native_tick(ohc_native_candidate *,int64_t now);
 bool ohc_native_stop(ohc_native_candidate *,uint64_t generation);
 /* Only releases a typed SAME actor recovery result after all distinct gates.
@@ -64,8 +69,9 @@ bool ohc_native_authority_owner_descriptors(ohc_native_authority *,int64_t now,
 /* Exactly-once role transfer from the SAME provisioner. Owner lease maps to
  * fd5; independent guard retains the opposite role. No inherited fd is trust. */
 int ohc_native_authority_lease_descriptor(ohc_native_authority *,bool owner,int64_t now);
-/* Borrowed pinned recovery directory and guard incarnation, issued internally
- * by the same sealed transaction. An fd/path/cookie supplied by a client is
- * never an authority. Deployment provider refuses unconditionally. */
+/* Borrowed recovery directory and expected guard incarnation, pinned by the
+ * same sealed transaction before guard spawn; guard reads the same pin for
+ * its initial journal record. Not derived from a sample or a client claim.
+ * Deployment provider refuses unconditionally. */
 bool ohc_native_authority_recovery(ohc_native_authority *,int *directory,uint8_t incarnation[16]);
 #endif

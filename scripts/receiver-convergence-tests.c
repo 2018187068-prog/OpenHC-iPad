@@ -8,6 +8,7 @@
  * Exercise original lease grammar, fixed sequencing and recovery consumption. */
 struct ohc_launch_actor {ohc_lease_guard lease;ohc_launch_binding binding;};
 static struct ohc_launch_actor actor;
+static const uint8_t incarnation[16]={7};
 static unsigned mode,arm_count,start_count,stop_count,queries;
 static bool complete;
 static void reset(void) {
@@ -15,10 +16,12 @@ static void reset(void) {
     actor.binding=(ohc_launch_binding){.generation=7,.connection=19,.policy_epoch=2,.deadline=1000};
     actor.binding.instance[0]=1;actor.binding.caller_token[7]=3;actor.binding.guard_token[7]=4;
 }
-ohc_launch_actor *ohc_launch_platform_open(int fd,bool resume,ohc_launch_binding *b) {
+ohc_launch_actor *ohc_launch_platform_open(int fd,bool resume,ohc_launch_binding *b,uint8_t pin[16]) {
     if(fd!=3 || mode==1)return NULL;
     if(!resume)assert(!actor.lease.armed);
-    *b=actor.binding;return &actor;
+    *b=actor.binding;
+    if(mode!=19)memcpy(pin,incarnation,16);
+    return &actor;
 }
 bool ohc_launch_platform_arm(ohc_launch_actor *a,const ohc_launch_binding *b) {
     arm_count++;ohc_lease_frame f={OHC_L_ARM,b->generation,1,b->deadline,0,0};
@@ -37,6 +40,7 @@ bool ohc_launch_platform_query(ohc_launch_actor *a,uint64_t q,ohc_launch_observa
     *o=(ohc_launch_observation){.binding=a->binding,.query=q,.actor_live=true,
         .original_execution_exited=complete,.apple_jobs_restored=complete,
         .baseline_registered=complete,.btstack_off_observed=complete,.guard_finalized=complete};
+    memcpy(o->guard_incarnation,incarnation,16);
     switch(mode) {
         case 5:o->query--;break;case 6:o->binding.instance[15]^=1;break;
         case 7:o->binding.generation++;break;case 8:o->binding.guard_token[7]++;break;
@@ -45,6 +49,8 @@ bool ohc_launch_platform_query(ohc_launch_actor *a,uint64_t q,ohc_launch_observa
         case 13:o->baseline_registered=false;break;case 14:o->btstack_off_observed=false;break;
         case 15:o->guard_finalized=false;break;case 16:o->binding.caller_token[7]++;break;
         case 17:o->binding.connection++;break;case 18:o->binding.policy_epoch++;break;
+        case 20:memset(o->guard_incarnation,0,16);break;
+        case 21:o->guard_incarnation[15]++;break;
     }return true;
 }
 void ohc_launch_platform_close(ohc_launch_actor *a) {assert(a==&actor);}
@@ -74,8 +80,24 @@ static void launch(void) {
     ohc_launch_init(&s);assert(!ohc_launch_resume(&s,3,20));assert(s.status==OHC_LAUNCH_FENCED);
     complete=true;assert(ohc_launch_refresh(&s,1001));assert(s.status==OHC_LAUNCH_RESTORED);
     ohc_launch_dispose(&s);
-    reset();complete=true;ohc_launch_init(&s);assert(ohc_launch_resume(&s,3,1001));ohc_launch_dispose(&s);
-    puts("RECEIVER_LAUNCH_CANDIDATE_CASES_OK=22;INERT_BACKEND;PRODUCTION_ADMISSION=DENIED");
+    reset();complete=true;ohc_launch_init(&s);assert(ohc_launch_resume(&s,3,1001));
+    assert(s.status==OHC_LAUNCH_RESTORED && s.binding.deadline==1000 && queries==1 &&
+        !arm_count && !start_count && stop_count==1);
+    ohc_launch_dispose(&s);
+    const unsigned rejected_resume[]={5,10,19,20,21}; /* stale, historical-only, missing pin, zero, different */
+    for(size_t i=0;i<sizeof(rejected_resume)/sizeof(*rejected_resume);i++) {
+        reset();mode=rejected_resume[i];complete=true;ohc_launch_init(&s);
+        assert(!ohc_launch_resume(&s,3,1001));
+        assert(s.status==OHC_LAUNCH_FENCED && !arm_count && !start_count);
+        if(mode==19) {
+            assert(!s.actor && !queries && !stop_count);
+            assert(!ohc_launch_refresh(&s,1002));
+        } else assert(queries==1 && stop_count==1 && s.binding.deadline==1000);
+        ohc_launch_dispose(&s);assert(s.status==OHC_LAUNCH_FENCED);
+    }
+    reset();mode=19;ohc_launch_init(&s);assert(!ohc_launch_begin(&s,3,10));
+    assert(s.status==OHC_LAUNCH_FENCED && !s.actor && !queries && !arm_count && !start_count);
+    puts("RECEIVER_LAUNCH_CANDIDATE_CASES_OK=28;INERT_BACKEND;PRODUCTION_ADMISSION=DENIED");
 }
 static const uint8_t au[]={0,0,0,1,0x65,0x11,0x22,0x33};
 static unsigned units;

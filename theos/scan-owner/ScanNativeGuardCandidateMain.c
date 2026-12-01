@@ -24,11 +24,11 @@ int main(int argc,char **argv) {
     struct sigaction childDisposition={0};childDisposition.sa_handler=SIG_DFL;
     sigemptyset(&childDisposition.sa_mask);
     if(sigaction(SIGCHLD,&childDisposition,NULL))return 79;
-    ohc_native_candidate s={0};ohc_native_binding binding;int directory=-1,lease=-1;uint8_t incarnation[16];
+    ohc_native_candidate s={0};ohc_native_binding binding;int directory=-1,lease=-1;uint8_t incarnation[16]={0};
     ohc_recovery_journal journal={.directory=-1,.lock=-1,.file=-1};
     if(a && ohc_native_authority_binding(a,&binding) &&
        ohc_owner_configuration_preflight(a,&binding,now()) &&
-       ohc_native_authority_recovery(a,&directory,incarnation) &&
+       ohc_native_authority_recovery(a,&directory,incarnation) && ohc_guard_incarnation_valid(incarnation) &&
        (lease=ohc_native_authority_lease_descriptor(a,false,now()))>5 &&
        ohc_private_connected_stream(lease)) {
         ohc_recovery_open_result opened=ohc_recovery_journal_open(&journal,directory,&binding,incarnation);
@@ -38,7 +38,7 @@ int main(int argc,char **argv) {
             close(lease);ohc_recovery_journal_close(&journal);
             fputs("NATIVE_GUARD_DURABLE_OWNER_RETAINED_DENIED\n",stderr);return 79;
         }
-        bool began=ohc_native_begin(&s,a,now());
+        bool began=ohc_native_begin(&s,a,journal.last.guard_incarnation,now());
         if(!ohc_native_fixed_checkpoint(a,&s) || !began) {
             (void)ohc_native_fixed_quiesce(a);
             close(lease);ohc_recovery_journal_close(&journal);return 79;

@@ -23,6 +23,11 @@ static bool valid(const ohc_native_binding *b,int64_t now) {
         l->generation==v->generation && l->deadline==v->deadline &&
         nonzero(v->peer,32) && nonzero(v->profile,32);
 }
+bool ohc_native_sample_matches(const ohc_native_sample *o,const ohc_native_binding *b,
+    const uint8_t incarnation[16],uint64_t query) {
+    return o && b && query && o->query==query && ohc_guard_incarnation_valid(incarnation) &&
+        !memcmp(incarnation,o->guard_incarnation,16) && ohc_native_bindings_equal(b,&o->binding);
+}
 bool ohc_native_stop(ohc_native_candidate *s,uint64_t generation) {
     if(!s || !s->authority || !generation || generation!=s->binding.launch.generation)return false;
     if(s->state==OHC_N_RESTORED)return true;
@@ -36,10 +41,12 @@ bool ohc_native_stop(ohc_native_candidate *s,uint64_t generation) {
 static bool fail(ohc_native_candidate *s) {
     (void)ohc_native_stop(s,s->binding.launch.generation);s->state=OHC_N_UNRESOLVED;return false;
 }
-bool ohc_native_begin(ohc_native_candidate *s,ohc_native_authority *a,int64_t now) {
+bool ohc_native_begin(ohc_native_candidate *s,ohc_native_authority *a,const uint8_t incarnation[16],int64_t now) {
     if(!s || s->state!=OHC_N_NEW || s->authority || !a)return false;
     s->authority=a;s->state=OHC_N_UNRESOLVED;
-    if(!ohc_native_authority_binding(a,&s->binding) || !valid(&s->binding,now))return false;
+    if(!ohc_guard_incarnation_valid(incarnation) ||
+       !ohc_native_authority_binding(a,&s->binding) || !valid(&s->binding,now))return false;
+    memcpy(s->guard_incarnation,incarnation,16);
     s->last_now=now;
     /* Independent guard owns the durable fence before first service effect. */
     if(!ohc_native_fixed_apply(a,OHC_N_ARM))return false;
@@ -53,7 +60,8 @@ bool ohc_native_tick(ohc_native_candidate *s,int64_t now) {
     if(now>=s->binding.launch.deadline && s->state<OHC_N_WAIT_EXIT &&
        !ohc_native_stop(s,s->binding.launch.generation))return false;
     ohc_native_sample o={0};uint64_t q=++s->query;
-    if(!ohc_native_authority_sample(s->authority,q,&o) || o.query!=q || !ohc_native_bindings_equal(&s->binding,&o.binding) ||
+    if(!ohc_native_authority_sample(s->authority,q,&o) ||
+       !ohc_native_sample_matches(&o,&s->binding,s->guard_incarnation,q) ||
        o.original!=ohc_native_fixed_original_state(s->authority))return fail(s);
     if(s->state==OHC_N_VERIFY_FINAL) {
         if(o.fence!=OHC_N_FENCE_FINALIZED || o.original!=OHC_N_CHILD_EXITED ||
@@ -120,13 +128,14 @@ bool ohc_native_recovery_observation(ohc_native_candidate *s,uint64_t query,int6
     if(!s || !o || !query || s->state!=OHC_N_RESTORED)return false;
     if(now<s->last_now || s->query==UINT64_MAX)return fail(s);
     s->last_now=now;ohc_native_sample fresh={0};uint64_t q=++s->query;
-    if(!ohc_native_authority_sample(s->authority,q,&fresh) || fresh.query!=q ||
-       !ohc_native_bindings_equal(&s->binding,&fresh.binding) || fresh.fence!=OHC_N_FENCE_FINALIZED ||
+    if(!ohc_native_authority_sample(s->authority,q,&fresh) ||
+       !ohc_native_sample_matches(&fresh,&s->binding,s->guard_incarnation,q) || fresh.fence!=OHC_N_FENCE_FINALIZED ||
        fresh.original!=ohc_native_fixed_original_state(s->authority) ||
        fresh.original!=OHC_N_CHILD_EXITED || fresh.apple_jobs!=OHC_N_PRESENT ||
        fresh.apple_processes!=OHC_N_PRESENT || fresh.stack_job!=OHC_N_PRESENT ||
        fresh.off!=OHC_N_OFF_OBSERVED)return fail(s);
     *o=(ohc_launch_observation){.binding=s->binding.launch,.query=query,.actor_live=true,
         .original_execution_exited=true,.apple_jobs_restored=true,.baseline_registered=true,
-        .btstack_off_observed=true,.guard_finalized=true};return true;
+        .btstack_off_observed=true,.guard_finalized=true};
+    memcpy(o->guard_incarnation,s->guard_incarnation,16);return true;
 }

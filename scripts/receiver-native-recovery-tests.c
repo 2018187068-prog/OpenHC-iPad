@@ -48,7 +48,10 @@ static void seed(const ohc_native_candidate *s) {
         .apple_jobs=OHC_N_ABSENT,.apple_processes=OHC_N_ABSENT,
         .stack_job=OHC_N_ABSENT,.stack_process=OHC_N_ABSENT};
     if(s->state>=OHC_N_WAIT_EXIT)actor.sample.original=OHC_N_CHILD_EXITED;
-    if(s->state>=OHC_N_RESTORE_APPLE) {actor.sample.apple_jobs=OHC_N_PRESENT;actor.sample.apple_processes=OHC_N_PRESENT;}
+    if(s->state>=OHC_N_RESTORE_APPLE) {
+        actor.sample.apple_jobs=OHC_N_PRESENT;actor.sample.apple_processes=OHC_N_PRESENT;
+        actor.sample.apple_btserver_le_job=OHC_N_PRESENT;
+    }
     if(s->state>=OHC_N_VERIFY_BASELINE)actor.sample.stack_job=OHC_N_PRESENT;
     if(s->state>=OHC_N_VERIFY_OFF)actor.sample.off=OHC_N_OFF_OBSERVED;
     if(s->state>=OHC_N_VERIFY_FINAL)actor.sample.fence=OHC_N_FENCE_FINALIZED;
@@ -96,6 +99,7 @@ int main(void) {
     assert(ohc_native_recovery_observation(&s,42,1101,&result));
     assert(result.query==42 && result.binding.generation==7 && result.binding.deadline==1000 &&
         !memcmp(result.guard_incarnation,incarnation,16) && result.original_execution_exited &&
+        result.apple_jobs_restored && result.baseline_registered &&
         result.btstack_off_observed && result.guard_finalized);cases++;
     reset();s=(ohc_native_candidate){0};start(&s);seed(&s);assert(!ohc_native_tick(&s,1000));
     assert(s.state==OHC_N_WAIT_EXIT && effects[OHC_N_REVOKE]==1);
@@ -147,6 +151,25 @@ int main(void) {
         assert(!ohc_native_recovery_observation(&s,42,1101,&result));
         assert(s.state==OHC_N_UNRESOLVED && !result.actor_live && !result.guard_finalized &&
             !memcmp(saved,effects,sizeof(saved)));cases++;
+    }
+    /* Even a fresh, correctly pinned sample with both fixed Apple jobs, the
+     * process and the baseline/OFF evidence cannot fill in the LE job. */
+    const ohc_native_state apple_gates[]={OHC_N_RESTORE_APPLE,OHC_N_VERIFY_BASELINE,
+        OHC_N_VERIFY_OFF,OHC_N_VERIFY_FINAL,OHC_N_RESTORED};
+    const ohc_native_presence unproven_le[]={OHC_N_UNKNOWN,OHC_N_ABSENT};
+    for(size_t i=0;i<sizeof(apple_gates)/sizeof(*apple_gates);i++) {
+        for(size_t j=0;j<sizeof(unproven_le)/sizeof(*unproven_le);j++) {
+            reset();s=(ohc_native_candidate){0};start(&s);assert(ohc_native_stop(&s,7));
+            while(s.state!=apple_gates[i]) {seed(&s);assert(ohc_native_tick(&s,1100));}
+            seed(&s);actor.sample.apple_btserver_le_job=unproven_le[j];
+            unsigned saved[OHC_N_EFFECT_COUNT];memcpy(saved,effects,sizeof(saved));
+            result=(ohc_launch_observation){0};
+            if(s.state==OHC_N_RESTORED) {
+                assert(!ohc_native_recovery_observation(&s,42,1101,&result));
+                assert(!result.actor_live && !result.apple_jobs_restored && !result.guard_finalized);
+            } else assert(!ohc_native_tick(&s,1101));
+            assert(s.state==OHC_N_UNRESOLVED && !memcmp(saved,effects,sizeof(saved)));cases++;
+        }
     }
     printf("RECEIVER_NATIVE_RECOVERY_CANDIDATE_CASES_OK=%u;INERT_LINK;TARGET_UNPROVEN\n",cases);return 0;
 }

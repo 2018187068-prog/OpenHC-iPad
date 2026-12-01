@@ -102,6 +102,7 @@ bool ohc_native_authority_sample(ohc_native_authority *a,uint64_t q,ohc_native_s
         .fence=finalized?OHC_N_FENCE_FINALIZED:OHC_N_FENCE_ARMED,
         .apple_jobs=daemonPresent&&toolPresent?OHC_N_PRESENT:OHC_N_ABSENT,
         .apple_processes=daemonPresent&&toolPresent?OHC_N_PRESENT:OHC_N_ABSENT,
+        .apple_btserver_le_job=daemonPresent?OHC_N_PRESENT:OHC_N_ABSENT,
         .stack_job=stackPresent?OHC_N_PRESENT:OHC_N_ABSENT,
         .stack_process=stackPresent?OHC_N_PRESENT:OHC_N_ABSENT,.off=OHC_N_OFF_OBSERVED};
     memcpy(s->guard_incarnation,incarnation,16);return true;

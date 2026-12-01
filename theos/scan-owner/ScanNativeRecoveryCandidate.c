@@ -52,6 +52,10 @@ bool ohc_native_begin(ohc_native_candidate *s,ohc_native_authority *a,const uint
     if(!ohc_native_fixed_apply(a,OHC_N_ARM))return false;
     s->state=OHC_N_RELEASE_APPLE;return true;
 }
+static bool apple_restored(const ohc_native_sample *o) {
+    return o->apple_jobs==OHC_N_PRESENT && o->apple_processes==OHC_N_PRESENT &&
+        o->apple_btserver_le_job==OHC_N_PRESENT;
+}
 bool ohc_native_tick(ohc_native_candidate *s,int64_t now) {
     if(!s || !s->authority || s->state==OHC_N_NEW || s->state==OHC_N_UNRESOLVED ||
        s->state==OHC_N_RESTORED)return false;
@@ -65,7 +69,7 @@ bool ohc_native_tick(ohc_native_candidate *s,int64_t now) {
        o.original!=ohc_native_fixed_original_state(s->authority))return fail(s);
     if(s->state==OHC_N_VERIFY_FINAL) {
         if(o.fence!=OHC_N_FENCE_FINALIZED || o.original!=OHC_N_CHILD_EXITED ||
-           o.apple_jobs!=OHC_N_PRESENT || o.apple_processes!=OHC_N_PRESENT ||
+           !apple_restored(&o) ||
            o.stack_job!=OHC_N_PRESENT || o.off!=OHC_N_OFF_OBSERVED)return fail(s);
         s->state=OHC_N_RESTORED;return true;
     }
@@ -106,17 +110,14 @@ bool ohc_native_tick(ohc_native_candidate *s,int64_t now) {
                !ohc_native_fixed_apply(s->authority,OHC_N_LOAD_DAEMON))return fail(s);
             s->state=OHC_N_RESTORE_APPLE;break;
         case OHC_N_RESTORE_APPLE:
-            if(o.original!=OHC_N_CHILD_EXITED || o.apple_jobs!=OHC_N_PRESENT ||
-               o.apple_processes!=OHC_N_PRESENT)return fail(s);
+            if(o.original!=OHC_N_CHILD_EXITED || !apple_restored(&o))return fail(s);
             if(!ohc_native_fixed_apply(s->authority,OHC_N_LOAD_STACK))return fail(s);
             s->state=OHC_N_VERIFY_BASELINE;break;
         case OHC_N_VERIFY_BASELINE:
-            if(o.original!=OHC_N_CHILD_EXITED || o.apple_jobs!=OHC_N_PRESENT ||
-               o.apple_processes!=OHC_N_PRESENT || o.stack_job!=OHC_N_PRESENT)return fail(s);
+            if(o.original!=OHC_N_CHILD_EXITED || !apple_restored(&o) || o.stack_job!=OHC_N_PRESENT)return fail(s);
             s->state=OHC_N_VERIFY_OFF;break;
         case OHC_N_VERIFY_OFF:
-            if(o.original!=OHC_N_CHILD_EXITED || o.apple_jobs!=OHC_N_PRESENT ||
-               o.apple_processes!=OHC_N_PRESENT || o.stack_job!=OHC_N_PRESENT ||
+            if(o.original!=OHC_N_CHILD_EXITED || !apple_restored(&o) || o.stack_job!=OHC_N_PRESENT ||
                o.off!=OHC_N_OFF_OBSERVED)return fail(s);
             if(!ohc_native_fixed_apply(s->authority,OHC_N_FINALIZE))return fail(s);
             s->state=OHC_N_VERIFY_FINAL;break;
@@ -131,8 +132,7 @@ bool ohc_native_recovery_observation(ohc_native_candidate *s,uint64_t query,int6
     if(!ohc_native_authority_sample(s->authority,q,&fresh) ||
        !ohc_native_sample_matches(&fresh,&s->binding,s->guard_incarnation,q) || fresh.fence!=OHC_N_FENCE_FINALIZED ||
        fresh.original!=ohc_native_fixed_original_state(s->authority) ||
-       fresh.original!=OHC_N_CHILD_EXITED || fresh.apple_jobs!=OHC_N_PRESENT ||
-       fresh.apple_processes!=OHC_N_PRESENT || fresh.stack_job!=OHC_N_PRESENT ||
+       fresh.original!=OHC_N_CHILD_EXITED || !apple_restored(&fresh) || fresh.stack_job!=OHC_N_PRESENT ||
        fresh.off!=OHC_N_OFF_OBSERVED)return fail(s);
     *o=(ohc_launch_observation){.binding=s->binding.launch,.query=query,.actor_live=true,
         .original_execution_exited=true,.apple_jobs_restored=true,.baseline_registered=true,

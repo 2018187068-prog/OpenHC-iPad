@@ -18,7 +18,11 @@ typedef struct {
     ohc_native_binding binding; uint64_t query;
     uint8_t guard_incarnation[16];
     ohc_native_child original; ohc_native_fence fence;
-    ohc_native_presence apple_jobs, apple_processes, stack_job, stack_process;
+    /* Release checks the two fixed Apple jobs and relevant processes; restored
+     * Apple service additionally requires its exact BTServer.le registration.
+     * Populate separately from the same live sample, never infer from load. */
+    ohc_native_presence apple_jobs, apple_processes, apple_btserver_le_job;
+    ohc_native_presence stack_job, stack_process;
     ohc_native_off off;
 } ohc_native_sample;
 bool ohc_native_sample_matches(const ohc_native_sample *,const ohc_native_binding *,

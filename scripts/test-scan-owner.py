@@ -33,7 +33,7 @@ def guard_observation(completed=1199, cleanup=True, tick_first=False):
           1200 if delegated else completed + 3000)
     phase(9, 0, completed + 1, 1200 if delegated else completed + 3000)
     decision = 2 if cleanup and delegated else 1 if cleanup else 3
-    return '\n'.join(lines) + '\n', f'OWNER_GUARD_DECISION={decision}\n', decision
+    return 'OWNER_ASSEMBLY_PRELUDE_BEGIN\nOWNER_ASSEMBLY_PRELUDE_END\n' + '\n'.join(lines) + '\n', f'OWNER_GUARD_DECISION={decision}\n', decision
 
 
 def guard_regressions(exe, tmp):
@@ -90,6 +90,39 @@ def guard_regressions(exe, tmp):
     timely, trace, _ = guard_observation()
     timely = timely.replace('now=1199', 'now=1201').replace('now=1200 deadline', 'now=1202 deadline')
     verify(timely, trace, True, 1)
+    # Assembly leases have independent deadlines and tolerate repeated ARM
+    # across modes. Neither affects the generation-1 clock or exact counts.
+    begin = 'OWNER_ASSEMBLY_PRELUDE_BEGIN\n'
+    end = 'OWNER_ASSEMBLY_PRELUDE_END\n'
+    arm = 'OWNER_PHASE effect=0 state=1 generation=41 now=901 deadline=10900 phase_deadline=3900 worker_started=0\n'
+    expiration = 'OWNER_EXPIRY cause=phase state=1 now=3900 phase_deadline=3900\n'
+    second = arm.replace('now=901', 'now=3901').replace('deadline=10900', 'deadline=13901')
+    prelude = arm + expiration + second
+    for complete, marker, cleanup, expected in ((timely, trace, True, 1),
+            (*guard_observation(1217)[:2], True, 2), (*guard_observation(201, cleanup=False)[:2], False, 3)):
+        combined = complete.replace(begin + end, begin + prelude + end)
+        verify(combined, marker, cleanup, expected)
+    combined = timely.replace(begin + end, begin + prelude + end)
+    first = timely.splitlines(keepends=True)[2]
+    for bad in (
+        combined.replace(begin, ''),
+        combined.replace(end, ''),
+        combined.replace(end, end + end),
+        combined.replace(end, 'OWNER_ASSEMBLY_PRELUDE_END extra\n'),
+        combined.replace(end, first + end),                       # cannot hide gen1 in prelude
+        combined.replace(end, end + arm),                         # cannot add gen41 to scenario
+        combined.replace(arm, arm.replace('generation=41', 'generation=42')),
+        combined.replace(arm, arm.replace('OWNER_PHASE ', 'OWNER_PHASE:')),
+        combined.replace(arm, arm.replace('worker_started=0', 'worker_started=1')),
+        combined.replace(arm, arm.replace('effect=0', 'effect=2')),
+        combined.replace(first, first + first),                  # duplicate real ARM
+        combined.replace(first, first.replace('state=1', 'state=unknown')),
+        combined.replace(first, first.replace('OWNER_PHASE ', 'OWNER_PHASE:')),
+    ):
+        verify(bad, trace, True, 0)
+    uncertain, marker, _ = guard_observation(1217, cleanup=False)
+    duplicate_expiry = uncertain.replace('OWNER_PHASE effect=6', expiry * 2 + 'OWNER_PHASE effect=6')
+    verify(duplicate_expiry, marker, False, 0)
     # Trace marker is independently checked by Python, never arbitrary output.
     for bad_trace in ('', 'OWNER_GUARD_DECISION=1\n', trace + trace):
         try:

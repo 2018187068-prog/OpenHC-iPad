@@ -66,26 +66,42 @@ def validate_owner_guard_trace(status, trace, cleanup, process=False):
     owner observations. A completed cleanup cannot undo an expired owner phase.
     """
     phases, expiries = {}, []
-    last, lease = -1, None
+    last, lease, prelude_last, section = -1, None, -1, 0
     lines = status.splitlines()
     check(len(lines) <= 4096, "owner_guard_evidence_bound")
     for order, line in enumerate(lines):
-        if line.startswith("OWNER_PHASE "):
+        if line.startswith("OWNER_ASSEMBLY_PRELUDE_"):
+            check((section, line) in ((0, "OWNER_ASSEMBLY_PRELUDE_BEGIN"),
+                                      (1, "OWNER_ASSEMBLY_PRELUDE_END")), "owner_guard_prelude_boundary")
+            section += 1
+        elif line.startswith("OWNER_PHASE"):
             match = re.fullmatch(r'OWNER_PHASE effect=([0-9]+) state=([0-9]+) generation=([0-9]+) now=([0-9]+) deadline=([0-9]+) phase_deadline=([0-9]+) worker_started=([01])', line)
             check(match is not None, "owner_guard_phase_shape")
             effect, state, generation, now, deadline, phase, worker = map(int, match.groups())
-            check(effect <= 9 and state <= 6 and generation == 1, "owner_guard_generation_state")
+            check(effect <= 9 and state <= 6, "owner_guard_generation_state")
+            if section == 1:
+                check(generation == 41 and not worker and effect in (0, 1, 3, 5, 6, 8) and
+                      now >= prelude_last and deadline > 0, "owner_guard_prelude_phase")
+                prelude_last = now
+                continue
+            check(section == 2 and generation == 1, "owner_guard_generation_state")
             check(now >= last and deadline > 0 and lease in (None, deadline), "owner_guard_clock_lease")
             lease, last = deadline, now
             phases.setdefault(effect, []).append(dict(order=order, state=state, now=now,
                                                      phase=phase, worker=worker))
-        elif line.startswith("OWNER_EXPIRY "):
-            match = re.fullmatch(r'OWNER_EXPIRY cause=phase state=4 now=([0-9]+) phase_deadline=([0-9]+)', line)
+        elif line.startswith("OWNER_EXPIRY"):
+            match = re.fullmatch(r'OWNER_EXPIRY cause=phase state=([124]) now=([0-9]+) phase_deadline=([0-9]+)', line)
             check(match is not None, "owner_guard_expiry_shape")
-            now, phase = map(int, match.groups())
-            check(now >= last and now >= phase > 0, "owner_guard_expiry_clock")
+            state, now, phase = map(int, match.groups())
+            if section == 1:
+                check(now >= prelude_last >= 0 and now >= phase > 0, "owner_guard_prelude_expiry")
+                prelude_last = now
+                continue
+            check(section == 2 and state == 4 and now >= last and now >= phase > 0, "owner_guard_expiry_clock")
+            check(not expiries, "owner_guard_expiry_once")
             expiries.append(dict(order=order, now=now, phase=phase))
             last = now
+    check(section == 2, "owner_guard_prelude_boundary")
     # A private-process guard may recover only after the host broker closes;
     # run_scan_case verifies its actual recovery separately after this check.
     required = (0, 1, 2, 3, 4, 6)

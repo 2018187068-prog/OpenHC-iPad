@@ -34,27 +34,47 @@ static int fixture_guard_decision(const char *path, bool cleanup, bool delegated
     if(!file) return 0;
     struct { int count, state, order; long long now, phase; } effects[10]={0};
     char line[512]; int lines=0, sequence=0, expiry=0, expiryOrder=0, valid=1;
-    long long last=-1, lease=-1, expiryNow=-1, expiryDeadline=-1;
+    long long last=-1, lease=-1, expiryNow=-1, expiryDeadline=-1, preludeLast=-1;
+    int section=0; /* before prelude, assembly prelude, actual guard scenario */
     while(fgets(line,sizeof(line),file)) {
         if(++lines>4096 || !strchr(line,'\n')) { valid=0; break; }
-        if(!strncmp(line,"OWNER_PHASE ",12)) {
+        if(!strncmp(line,"OWNER_ASSEMBLY_PRELUDE_",23)) {
+            if(!strcmp(line,"OWNER_ASSEMBLY_PRELUDE_BEGIN\n") && section==0) section=1;
+            else if(!strcmp(line,"OWNER_ASSEMBLY_PRELUDE_END\n") && section==1) section=2;
+            else { valid=0; break; }
+        } else if(!strncmp(line,"OWNER_PHASE",11)) {
             int e,s,w,n=0; unsigned long long g; long long now,d,p;
             if(sscanf(line,"OWNER_PHASE effect=%d state=%d generation=%llu now=%lld deadline=%lld phase_deadline=%lld worker_started=%d%n",
                 &e,&s,&g,&now,&d,&p,&w,&n)!=7 || strcmp(line+n,"\n") ||
-                e<0 || e>9 || s<0 || s>6 || g!=1 || now<last || now<0 ||
-                d<=0 || p<0 || (w!=0 && w!=1) || (lease!=-1 && lease!=d)) { valid=0; break; }
+                e<0 || e>9 || s<0 || s>6 || now<0 || d<=0 || p<0 || (w!=0 && w!=1)) { valid=0; break; }
+            if(section==1) {
+                /* Inert generation 41 may arm/stop/delegate, never run a
+                 * worker or report restore. Each assembly mode has its own lease. */
+                if(g!=41 || w || now<preludeLast || (e!=OHC_ARM_GUARD && e!=OHC_TAKEOVER &&
+                    e!=OHC_CLEAR && e!=OHC_HEARTBEAT && e!=OHC_STOP_HEARTBEAT && e!=OHC_DELEGATE_GUARD)) {
+                    valid=0; break;
+                }
+                preludeLast=now; continue;
+            }
+            if(section!=2 || g!=1 || now<last || (lease!=-1 && lease!=d)) { valid=0; break; }
             lease=d; last=now; ++sequence;
             effects[e].count++; effects[e].state=s; effects[e].order=sequence;
             effects[e].now=now; effects[e].phase=p;
-        } else if(!strncmp(line,"OWNER_EXPIRY ",13)) {
+        } else if(!strncmp(line,"OWNER_EXPIRY",12)) {
             int s,n=0; long long now,p;
             if(sscanf(line,"OWNER_EXPIRY cause=phase state=%d now=%lld phase_deadline=%lld%n",
-                &s,&now,&p,&n)!=3 || strcmp(line+n,"\n") || s!=OHC_STOPPING ||
-                now<last || now<p || p<=0 || ++expiry!=1) { valid=0; break; }
+                &s,&now,&p,&n)!=3 || strcmp(line+n,"\n") || now<p || p<=0) { valid=0; break; }
+            if(section==1) {
+                if(preludeLast<0 || now<preludeLast || (s!=OHC_ARMING && s!=OHC_TAKING && s!=OHC_STOPPING)) {
+                    valid=0; break;
+                }
+                preludeLast=now; continue;
+            }
+            if(section!=2 || s!=OHC_STOPPING || now<last || ++expiry!=1) { valid=0; break; }
             last=now; expiryNow=now; expiryDeadline=p; expiryOrder=++sequence;
         }
     }
-    if(ferror(file)) valid=0;
+    if(ferror(file) || section!=2) valid=0;
     fclose(file);
     const int once[]={OHC_ARM_GUARD,OHC_TAKEOVER,OHC_RUN_WORKER,OHC_CLEAR,OHC_CANCEL_WORKER,OHC_STOP_HEARTBEAT};
     for(unsigned i=0;i<sizeof(once)/sizeof(*once);i++) {
@@ -171,7 +191,9 @@ static BOOL fixture_foreground_config(OHCBScanReceiverConfig *receiver) {
 }
 int openhc_scan_owner_fixture(const char *run_dir, const char *scenario) {
     static BOOL assemblyChecked=NO;
+    fputs("OWNER_ASSEMBLY_PRELUDE_BEGIN\n",stderr);
     if(!assemblyChecked) {if(!OHCCheckOwnerAssembly())return 91;assemblyChecked=YES;}
+    fputs("OWNER_ASSEMBLY_PRELUDE_END\n",stderr);fflush(stderr);
     NSString *caseName=[NSString stringWithUTF8String:scenario];
     BOOL processLease=[caseName hasPrefix:@"process_"];
     if(processLease) { caseName=[caseName substringFromIndex:8]; }

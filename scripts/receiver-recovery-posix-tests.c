@@ -7,6 +7,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <spawn.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/socket.h>
@@ -203,7 +204,138 @@ static void private_owner_pair(void) {
         ohc_private_descriptors_destroy(p);
     }
 }
-int main(void) {
-    alarm(15);durable_restart();crash_window();finalized_status();unsafe_storage();private_pairs();private_owner_pair();
+/* Test-only local bootstrap: no privilege, authentication, or service effect.
+ * The harness constructs both connected channels; no listener or external input.
+ * Request and lifecycle synchronization are separate so the request process can
+ * exit and be reaped while the custodian and both role recipients remain live. */
+static void wait_success(pid_t child) {
+    int status;CHECK(waitpid(child,&status,0)==child && WIFEXITED(status) && !WEXITSTATUS(status));
+}
+static void put_byte(int fd,char c) { CHECK(send(fd,&c,1,0)==1); }
+static void get_byte(int fd,int expected) {
+    char c=0;struct pollfd ready={fd,POLLIN,0};
+    CHECK(poll(&ready,1,2000)==1);
+    CHECK(recv(fd,&c,1,0)==(expected<0?0:1));
+    if(expected>=0)CHECK(c==expected);
+}
+static void private_sync(int pair[2]) {
+    CHECK(!socketpair(AF_UNIX,SOCK_STREAM,0,pair));
+    for(unsigned i=0;i<2;i++) {
+        int moved=fcntl(pair[i],F_DUPFD_CLOEXEC,8);CHECK(moved>=8);
+        close(pair[i]);pair[i]=moved;
+    }
+}
+static int custody_recipient(bool owner) {
+    /* Linux and macOS exercise real file actions and exec. Every provisioner
+     * anchor stays CLOEXEC; fd6 is only a test sequencing channel. */
+    CHECK(ohc_private_connected_stream(3) && ohc_private_connected_stream(4));
+    if(owner) {
+        CHECK(ohc_private_connected_stream(5));
+        put_byte(3,'C');put_byte(4,'M');put_byte(5,'L');
+    } else {
+        CHECK(fcntl(5,F_GETFD)<0 && errno==EBADF);
+        get_byte(3,'C');get_byte(4,'M');
+    }
+    put_byte(6,'R');get_byte(6,'P');
+    if(owner) {
+        put_byte(3,'c');put_byte(4,'m');put_byte(5,'l');
+    } else {
+        get_byte(3,'c');get_byte(4,'m');
+    }
+    put_byte(6,'P');
+    get_byte(3,-1);get_byte(4,-1);if(owner)get_byte(5,-1);
+    put_byte(6,'E');get_byte(6,'Q'); /* Neither exit can produce the other's EOF. */
+    return 0;
+}
+static pid_t spawn_recipient(const char *self,bool owner,int control,int media,int lease,int *sync) {
+    int pair[2];private_sync(pair);posix_spawn_file_actions_t actions;
+    CHECK(!posix_spawn_file_actions_init(&actions));
+    CHECK(!posix_spawn_file_actions_adddup2(&actions,control,3));
+    CHECK(!posix_spawn_file_actions_adddup2(&actions,media,4));
+    if(owner)CHECK(!posix_spawn_file_actions_adddup2(&actions,lease,5));
+    else if(fcntl(5,F_GETFD)>=0)CHECK(!posix_spawn_file_actions_addclose(&actions,5));
+    CHECK(!posix_spawn_file_actions_adddup2(&actions,pair[1],6));
+    char *const args[]={(char *)self,owner?"custody-owner":"custody-foreground",NULL};
+    char *const env[]={NULL};pid_t child=-1;
+    int result=posix_spawn(&child,self,&actions,NULL,args,env);
+    posix_spawn_file_actions_destroy(&actions);
+    close(pair[1]);close(control);close(media);if(owner)close(lease);
+    CHECK(!result && child>0);*sync=pair[0];return child;
+}
+static void after_launcher_exit(int request,int sync) {
+    put_byte(request,'G');get_byte(request,-1);close(request);
+    get_byte(sync,'X'); /* Confirms the request child exited and was reaped. */
+}
+static void custody(const char *self,int request,int sync,bool partial) {
+    struct ohc_native_authority issuer={.binding=test_binding()};
+    ohc_private_descriptors *p=NULL;bool used=false;
+    /* Fixed synthetic transaction: a malformed request does not consume it,
+     * and even an exact replay cannot allocate or take roles again. */
+    for(unsigned i=0;i<3;i++) {
+        char c;CHECK(recv(request,&c,1,0)==1);
+        if(c=='T' && !used) {
+            used=true;p=ohc_private_descriptors_create(&issuer,100);CHECK(p);
+            put_byte(request,'A');
+        } else put_byte(request,'D');
+    }
+    int fc=ohc_private_descriptors_take(p,&issuer,OHC_P_FOREGROUND_CONTROL,101);
+    int fm=ohc_private_descriptors_take(p,&issuer,OHC_P_FOREGROUND_MEDIA,101);
+    CHECK(fc>=8 && fm>=8);
+    int c=-1,m=-1;
+    if(partial) {
+        int consumed=ohc_private_descriptors_take(p,&issuer,OHC_P_OWNER_MEDIA,101);
+        CHECK(consumed>=8);
+        CHECK(!ohc_private_descriptors_take_owner_pair(p,&issuer,102,&c,&m));
+        CHECK(c==-1 && m==-1);
+        after_launcher_exit(request,sync);
+        ohc_private_descriptors_destroy(p);
+        get_byte(fc,-1);get_byte(fm,-1);get_byte(consumed,-1);
+        close(fc);close(fm);close(consumed);
+        int status;CHECK(waitpid(-1,&status,WNOHANG)==-1 && errno==ECHILD);
+        put_byte(sync,'F');return;
+    }
+    CHECK(ohc_private_descriptors_take_owner_pair(p,&issuer,102,&c,&m));
+    int lease=ohc_private_descriptors_take(p,&issuer,OHC_P_OWNER_LEASE,102);
+    int guard=ohc_private_descriptors_take(p,&issuer,OHC_P_GUARD_LEASE,102);
+    CHECK(lease>=8 && guard>=8);
+    int fgSync,ownerSync;
+    pid_t fg=spawn_recipient(self,false,fc,fm,-1,&fgSync);
+    pid_t owner=spawn_recipient(self,true,c,m,lease,&ownerSync);
+    get_byte(guard,'L');get_byte(fgSync,'R');get_byte(ownerSync,'R');
+    CHECK(ohc_private_descriptors_take(p,&issuer,OHC_P_OWNER_LEASE,103)==-1);
+    after_launcher_exit(request,sync);
+    put_byte(fgSync,'P');put_byte(ownerSync,'P');
+    get_byte(guard,'l');get_byte(fgSync,'P');get_byte(ownerSync,'P');
+    ohc_private_descriptors_revoke(p);
+    CHECK(ohc_private_descriptors_take(p,&issuer,OHC_P_GUARD_LEASE,103)==-1);
+    get_byte(guard,-1);get_byte(fgSync,'E');get_byte(ownerSync,'E');
+    put_byte(fgSync,'Q');put_byte(ownerSync,'Q');wait_success(owner);wait_success(fg);
+    close(guard);close(fgSync);close(ownerSync);ohc_private_descriptors_destroy(p);put_byte(sync,'V');
+}
+static void independent_custodian(const char *self,bool partial) {
+    int request[2],sync[2];private_sync(request);private_sync(sync);
+    pid_t keeper=fork();CHECK(keeper>=0);
+    if(!keeper) {
+        alarm(6);close(request[0]);close(sync[0]);custody(self,request[1],sync[1],partial);
+        close(sync[1]);_exit(0);
+    }
+    close(request[1]);close(sync[1]);
+    pid_t launcher=fork();CHECK(launcher>=0);
+    if(!launcher) {
+        alarm(4);close(sync[0]);put_byte(request[0],'?');get_byte(request[0],'D');
+        put_byte(request[0],'T');get_byte(request[0],'A');
+        put_byte(request[0],'T');get_byte(request[0],'D');get_byte(request[0],'G');
+        close(request[0]);_exit(0);
+    }
+    close(request[0]);wait_success(launcher);put_byte(sync[0],'X');
+    get_byte(sync[0],partial?'F':'V');close(sync[0]);wait_success(keeper);
+}
+int main(int argc,char **argv) {
+    alarm(15);
+    if(argc==2 && !strcmp(argv[1],"custody-owner"))return custody_recipient(true);
+    if(argc==2 && !strcmp(argv[1],"custody-foreground"))return custody_recipient(false);
+    CHECK(argc==1);durable_restart();crash_window();finalized_status();unsafe_storage();private_pairs();private_owner_pair();
+    independent_custodian(argv[0],false);independent_custodian(argv[0],true);
+    puts("RECOVERY_INERT_CUSTODY_CASES_OK=2;REAL_REQUEST_EXIT_ROLE_EXEC_REVOKE;SYNTHETIC_ISSUER");
     printf("RECOVERY_POSIX_ASSERTIONS=%u;REAL_FSYNC_FLOCK_FORK_SOCKETPAIR;NO_SERVICE_EFFECTS\n",checked);return 0;
 }

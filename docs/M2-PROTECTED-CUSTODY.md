@@ -1,0 +1,77 @@
+# M2: Local custodian decision and proof boundary
+
+**Selected for an inert experiment only:** a trusted local custodian is a
+separate process from the request launcher. It creates and retains the socket
+pairs and revocation anchors; it directly spawns and reaps its original child.
+Production remains deny-all. No production transport or privilege grant is
+selected by the experiment.
+
+## Origin and threat scope
+
+- Project route: the original receiver/lease stays on one generation and
+  absolute deadline; Stop or loss revokes its access. The locally administered
+  rootless Theos/`ldid -S` route does not require official Apple signing.
+  `docs/SCAN-OWNER-INTEGRATION.md` (historical `dd061e5`) explicitly excludes
+  protection against an attacker who already controls root. The trusted local
+  administrator/bootstrap and installed trusted code are the proposed TCB;
+  foreground inputs, peers, ordinary mobile apps, paths supplied by clients and
+  all request metadata are outside it. Installer trust is not app admission.
+- Restoration safety is not optional. `5b4ee73` and
+  `scripts/btstack-power-recovery.sh` establish independent recovery;
+  `3605d6e` adds durability and private-role ownership; `1f170ca` binds native
+  recovery and resume evidence to the independently pinned guard incarnation.
+  Unknown exit/baseline/OFF stays fenced, publication must come from the
+  independent guard, and restart must not turn a historical record into a
+  live result or renew the original deadline.
+- Exact-exec/provenance details were added as implementation safeguards, not
+  as a claim that the device defends against malicious root. The historical
+  `dd061e5` integration notes require a reviewed root-controlled caller policy
+  with exec/PID-reuse and endpoint replacement coverage; `053bace` expressly
+  rules out making socket peer metadata authority; `8a48616` limits the field
+  preflight to inert self-exec and FD mechanics. Keep the established admission
+  check: the issuer must bind foreground and guard/owner roles to the intended
+  original execution, not a look-up by PID, path, UID, socket or echoed token.
+  No contract change is required for this experiment. If a later design relies
+  on administrator-managed execution constraints, the specific constraints
+  and race handling must be reviewed rather than implicitly trusted.
+
+## Mechanism comparison
+
+| Design | Privilege, custody and replay | Exit/crash and recovery | Target proof still needed |
+| --- | --- | --- | --- |
+| Local trusted helper, separate from the requester (selected for inert test) | Admin-controlled custodian; any real fixed service access would be separately privileged. It owns anchors and directly owns its original child, issues fixed roles once per protected original transaction and offers no arbitrary privileged command API. | Requester exit does not remove anchors. A custodian/guard crash can sever wait custody and drop anchors; two surviving delivered endpoints may still be live, so crash is not revocation or restoration proof. Persist unresolved state; no adoption by saved PID, automatic replacement or publication. | How the authorized mobile foreground and exact intended guard exec obtain protected, instance-bound roles; constrained native permissions, lifecycle, peer loss and durable independent observations. |
+| `launchd`-style managed custodian (potential later lifecycle wrapper) | Trusted admin config may select process and domain. The managed process, not the plist, owns anchors and child; it still needs the same single-use protected issuer. The existing ping helper is not this policy. | Management may decouple launcher exit and supervise crashes; restart loses the original live child/FD custody unless separately proven, and cannot publish recovery from restart or prior state. | Actual target launch domain, permissions and lifecycle; exact exec and foreground authorization are not implied by launchd or DAC. |
+| Current denied path and descriptor provisioner | Fixed spawns can map owner fd3/4/5, with anchors in the provisioner. No role issuer is linked; guard spawn does not carry a bootstrap capability. Socket metadata cannot construct a grant. | No deployed custodian across launcher exit. Journal and independent incarnation checks are useful but never a substitute for live actor custody or recovery evidence. | Protected issuer and custody, plus separate native observers. No authority from paths/PIDs/UIDs, FD numbers, or `LOCAL_PEERTOKEN`. |
+
+## Narrow offline evidence and next proof card
+
+`receiver-recovery-posix-tests.c` uses one fixed, synthetic request on a private
+channel supplied by the test parent, not an external API or proof of caller
+identity. In the success case an independent custodian uses the real
+`ScanPrivateDescriptors` provisioner, gives disjoint roles to two real inert
+exec children, verifies the requester has exited and been reaped, verifies all
+three original role pairs still carry data, then revokes and observes EOF
+while both recipients remain alive. The same request is refused on replay;
+invalid input does not consume the request. A separate partial-take case leaves
+no role child or published owner pair and finishes by revoking the taken peers.
+No service calls, ARM, provider configuration, target identity, or recovery
+publication occur. It does not exercise target privilege, exec authentication,
+production spawn flags, or guard crash recovery. The test is part of the
+existing POSIX runner; compile/link alone is not execution evidence.
+
+The next separately authorized target proof, once an enforcing protection is
+named, is a no-ARM test with inert images on the actual install: issue once
+only to the pinned foreground and guard, refuse unauthorized same-user,
+substituted/re-executed and replay instances with otherwise unchanged request
+data; launcher exit must leave the custodian able to revoke. Retain only
+bounded yes/no outcomes, no identity material. No install, bootstrap, target
+access or execution is authorized by this card.
+
+Independent work does not need to wait for issuer selection: keep structural
+snapshot consistency/refusal in the existing config adapter, identify real
+local config provenance without copying credentials, and define narrow typed
+observations for original child exit, exact Apple/BTstack jobs/processes,
+baseline registration, OFF and durable finalization. Unknown observations
+must not publish restoration. The incarnation/fresh-query and structural
+config checks are already covered in the audited software; this slice changes
+none of those providers.

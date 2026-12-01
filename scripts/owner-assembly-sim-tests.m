@@ -5,6 +5,7 @@
 #import "../theos/scan-owner/OHCForegroundVideoPipe.h"
 #include "../theos/scan-owner/ScanOwnerConfigurationGate.h"
 #include "../theos/scan-owner/ScanPrivateDescriptors.h"
+#include <errno.h>
 #include <fcntl.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -42,7 +43,19 @@ ohc_native_child ohc_native_fixed_original_state(ohc_native_authority *a) {(void
 - (NSString *)acceptedPeerIPv4 {self.calls++;return @"";}
 - (BOOL)close {self.calls++;return YES;}
 @end
-static BOOL closed(int fd) {return fcntl(fd,F_GETFD)<0;}
+static BOOL closed(int fd) {return fcntl(fd,F_GETFD)<0 && errno==EBADF;}
+/* Called only after failure. Capture fixed role facts without numbers or bytes.
+ * Peer EOF can distinguish a closed original endpoint from a now-reused slot.
+ * The control queue is bounded to 8192 bytes; consume at most that much here. */
+static const char *peerState(int fd) {
+    char bytes[1024];
+    for(unsigned i=0;i<=8;i++) {
+        ssize_t n=recv(fd,bytes,i==8?1:sizeof(bytes),MSG_DONTWAIT | (i==8?MSG_PEEK:0));
+        if(n==0)return "eof";
+        if(n<0)return (errno==EAGAIN || errno==EWOULDBLOCK)?"pending":"unknown";
+    }
+    return "buffered";
+}
 static BOOL drainUntil(BOOL (^condition)(void)) {
     int64_t deadline=ohc_lease_now()+2500;
     do {
@@ -132,8 +145,10 @@ BOOL OHCCheckOwnerAssembly(void) {
         if(mode==11) {b->launch.deadline=ohc_lease_now();b->video.deadline=b->launch.deadline;}
         BOOL good=mode==0 || mode>=13;
         VERIFY(ohc_owner_configuration_preflight(&fixture,b,ohc_lease_now())==(good || mode==7 || mode==12));
+        __weak OHCScanOwnerRuntime *releasedRuntime=nil;
         @autoreleasepool {
         OHCScanOwnerRuntime *runtime=ohc_owner_assemble(&fixture,control[0],media[0],lease[0]);
+        releasedRuntime=runtime;
         VERIFY((runtime!=nil)==good);
         if(good) {
             ohc_lease_frame request;
@@ -164,7 +179,12 @@ BOOL OHCCheckOwnerAssembly(void) {
         }
         }
         int c=control[0],m=media[0],l=lease[0];
-        VERIFY(drainUntil(^BOOL{return closed(c) && closed(m) && closed(l);}));
+        BOOL released=drainUntil(^BOOL{return closed(c) && closed(m) && closed(l);});
+        if(!released)fprintf(stderr,
+            "OWNER_ASSEMBLY_RELEASE mode=%u runtime_alive=%d control_closed=%d media_closed=%d lease_closed=%d "
+            "control_peer=%s media_peer=%s lease_peer=%s\n",mode,releasedRuntime!=nil,closed(c),closed(m),closed(l),
+            peerState(control[1]),peerState(media[1]),peerState(lease[1]));
+        VERIFY(released);
         int reused[3];
         for(unsigned i=0;i<3;i++) {reused[i]=open("/dev/null",O_RDONLY);VERIFY(reused[i]>=0);}
         VERIFY(reused[0]==m || reused[1]==m || reused[2]==m);

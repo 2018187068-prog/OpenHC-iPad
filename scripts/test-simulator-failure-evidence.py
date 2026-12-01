@@ -523,7 +523,7 @@ class EvidenceTests(unittest.TestCase):
                  patch.object(sim, 'preserve_case_evidence', side_effect=preserve):
                 output = io.StringIO()
                 with contextlib.redirect_stdout(output):
-                    with self.assertRaises(OSError if write_failure else subprocess.TimeoutExpired):
+                    with self.assertRaises(subprocess.TimeoutExpired):
                         sim.run_scan_case(args, 'rfcomm_failure', owner=owner)
                 self.assertNotIn('CASE_OK', output.getvalue())
             self.assertEqual(len(calls), 1)  # no control/retry after ambiguous launch
@@ -535,6 +535,8 @@ class EvidenceTests(unittest.TestCase):
             raw = (destination / 'launch-evidence.json').read_text()
             evidence = json.loads(raw)
             self.assertEqual(evidence['outcome'], 'timeout')
+            if write_failure:
+                self.assertEqual(evidence['secondary_errors'], ['case-evidence-copy'])
             self.assertEqual(evidence['timeout_seconds'], 30)
             self.assertEqual(evidence['pid'], 12345)
             self.assertIsNone(evidence['returncode'])
@@ -594,6 +596,94 @@ class EvidenceTests(unittest.TestCase):
             if process:
                 self.assertEqual((evidence / 'broker-exit.txt').read_text(), 'returncode=0')
             self.assertFalse((evidence / 'fe35-cli-result').exists())
+
+    def test_owner_assembly_failure_precedes_missing_trace_and_exit(self):
+        for observed_state in ('present', 'exited'):
+            with self.subTest(observed_state=observed_state), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                documents = root / 'Documents'
+                args = SimpleNamespace(data_dir=str(root), udid='synthetic', bundle_id='synthetic')
+                diagnostic = 'OWNER_ASSEMBLY_ASSERT_FAIL line=167 check=14'
+
+                def launch(*_, **__):
+                    (documents / 'fe35-cli-status.log').write_text(diagnostic + '\n')
+                    (documents / 'fe35-cli-result').write_text('91\n')
+                    return subprocess.CompletedProcess([], 0, 'synthetic: 12345', '')
+
+                with patch.object(sim, 'ROOT', root), \
+                     patch.object(sim.subprocess, 'run', side_effect=launch) as simctl, \
+                     patch.object(sim, 'fixture_process_state', return_value=observed_state) as observer:
+                    with self.assertRaisesRegex(AssertionError, r'(?s)result=91.*' + diagnostic + '.*trace: unavailable'):
+                        sim.run_scan_case(args, 'success', owner=True)
+                simctl.assert_called_once()  # no retry/terminate
+                observer.assert_called_once_with(12345)
+                evidence = root / 'artifacts/scan-owner/simulator-cases/owner-success'
+                self.assertEqual((evidence / 'fe35-cli-result').read_text(), '91\n')
+                self.assertEqual((evidence / 'fe35-cli-status.log').read_text().strip(), diagnostic)
+                self.assertFalse((evidence / 'scan-events').exists())
+                isolation = json.loads((evidence / 'launch-evidence.json').read_text())
+                self.assertEqual(isolation['process_state'], observed_state)
+                self.assertTrue(isolation['sockets_closed'] and isolation['thread_stopped'])
+                self.assertFalse(isolation['peer']['connected'])
+                self.assertEqual(isolation['process_exited'], observed_state == 'exited')
+                self.assertEqual(isolation['safe'], observed_state == 'exited')
+
+    def test_owner_assembly_result_survives_status_and_evidence_io_failure(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            documents = root / 'Documents'
+            status_file = documents / 'fe35-cli-status.log'
+            args = SimpleNamespace(data_dir=str(root), udid='synthetic', bundle_id='synthetic')
+
+            def launch(*_, **__):
+                status_file.write_text('OWNER_ASSEMBLY_ASSERT_FAIL line=167 check=14\n')
+                (documents / 'fe35-cli-result').write_text('91\n')
+                return subprocess.CompletedProcess([], 0, 'synthetic: 12345', '')
+
+            actual_read = Path.read_text
+
+            def read(path, *args, **kwargs):
+                if path == status_file:
+                    raise OSError('unpublishable status error')
+                return actual_read(path, *args, **kwargs)
+
+            with patch.object(sim, 'ROOT', root), \
+                 patch.object(sim.subprocess, 'run', side_effect=launch) as simctl, \
+                 patch.object(sim, 'fixture_process_state', return_value='present'), \
+                 patch.object(sim, 'preserve_case_evidence', side_effect=OSError('unpublishable copy error')), \
+                 patch.object(Path, 'read_text', read):
+                with self.assertRaisesRegex(AssertionError, 'result=91; CLI status: unavailable') as raised:
+                    sim.run_scan_case(args, 'success', owner=True)
+            simctl.assert_called_once()
+            self.assertEqual(raised.exception.__notes__, [
+                'scan secondary failures: native-status-read, case-evidence-copy, boundary-write'])
+            evidence = root / 'artifacts/scan-owner/simulator-cases/owner-success/launch-evidence.json'
+            isolation = json.loads(evidence.read_text())
+            self.assertEqual(isolation['secondary_errors'], ['native-status-read', 'case-evidence-copy', 'boundary-write'])
+            self.assertTrue(isolation['sockets_closed'] and isolation['thread_stopped'])
+            self.assertFalse(isolation['process_exited'] or isolation['safe'])
+            self.assertNotIn('unpublishable', evidence.read_text())
+
+    def test_scan_success_result_cannot_replace_exact_exit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            documents = root / 'Documents'
+            args = SimpleNamespace(data_dir=str(root), udid='synthetic', bundle_id='synthetic')
+
+            def launch(*_, **__):
+                (documents / 'fe35-cli-result').write_text('0\n')
+                return subprocess.CompletedProcess([], 0, 'synthetic: 12345', '')
+
+            with patch.object(sim, 'ROOT', root), \
+                 patch.object(sim.subprocess, 'run', side_effect=launch) as simctl, \
+                 patch.object(sim, 'fixture_process_state', return_value='observation-failed'):
+                with self.assertRaisesRegex(AssertionError, 'exact scan fixture process exit proven'):
+                    sim.run_scan_case(args, 'success', owner=True)
+            simctl.assert_called_once()
+            evidence = root / 'artifacts/scan-owner/simulator-cases/owner-success'
+            isolation = json.loads((evidence / 'launch-evidence.json').read_text())
+            self.assertEqual(isolation['process_state'], 'observation-failed')
+            self.assertFalse(isolation['process_exited'] or isolation['safe'])
 
     def test_result_missing(self): self.check_failure(False, False)
     def test_process_result_missing(self): self.check_failure(True, False)

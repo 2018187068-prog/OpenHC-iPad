@@ -948,6 +948,26 @@ def run_scan_case(args, case, owner=False, process=False):
     peer = OriginalCasePeer(serve, lambda _: None)
     thread = None
     launch_metadata = dict(outcome='not-attempted', returncode=None, process_exited=False)
+    join_deadline = None
+    primary = None
+    secondary = []
+
+    def final_step(label, run):
+        try:
+            return run()
+        except Exception as error:
+            # Fixed labels only; do not publish arbitrary I/O or broker errors.
+            secondary.append((label, error))
+            return None
+
+    def observe_scan_process():
+        try:
+            state = fixture_process_state(launch_metadata.get('pid'))
+        except Exception:
+            state = 'observation-failed'
+        launch_metadata.update(process_state=state, process_exited=state == 'exited')
+        return state
+
     try:
         thread = peer.worker
         peer.start()
@@ -963,24 +983,42 @@ def run_scan_case(args, case, owner=False, process=False):
             raise
         launch_metadata.update(safe_launch_metadata(launch.stdout, launch.stderr, args.bundle_id),
                                outcome='returned', returncode=launch.returncode)
-        (destination / 'launch-status.txt').write_text(
+        final_step('launch-status-write', lambda: (destination / 'launch-status.txt').write_text(
             'returncode=' + str(launch.returncode) + '\nstdout=' + launch.stdout +
-            '\nstderr=' + launch.stderr, encoding='utf-8')
+            '\nstderr=' + launch.stderr, encoding='utf-8'))
         check(launch.returncode == 0, "scan fixture launched")
         for _ in range(60):
             if result_file.exists():
                 break
             time.sleep(.25)
-        preserve_case_evidence(documents, guard, label)
         check(result_file.exists(), "scan fixture bounded completion; evidence=" + label)
-        thread.join(8)
-        check(peer.stop(time.monotonic() + 8), "scan peer sockets closed")
-        status = (documents / "fe35-cli-status.log").read_text(encoding="ascii", errors="replace")
-        preserve_case_evidence(documents, guard, ("owner-process-" if process else "owner-" if owner else "scan-") + case)
+        join_deadline = time.monotonic() + 8
+        result = result_file.read_text(encoding="ascii").strip()
+        status_file = documents / "fe35-cli-status.log"
+        trace_file = guard / "scan-events"
+        if result != "0":
+            # The assembly prelude may fail before the normal owner creates
+            # scan-events or connects. Neither missing trace nor cleanup may
+            # replace the first explicit native result/status failure.
+            status = final_step('native-status-read', lambda: status_file.read_text(
+                encoding="ascii", errors="replace"))
+            try:
+                failed_trace = trace_file.read_text(encoding="ascii", errors="replace")
+            except OSError:
+                failed_trace = "unavailable"
+            check(False, "scan fixture result=" + result + "; CLI status: " +
+                  (status if status is not None else "unavailable") + "; named fixture trace: " + failed_trace)
+        while observe_scan_process() == 'present':
+            remaining = join_deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            time.sleep(min(.05, remaining))
+        check(launch_metadata['process_exited'], 'exact scan fixture process exit proven')
+        thread.join(max(0, join_deadline - time.monotonic()))
+        check(peer.stop(join_deadline), "scan peer sockets closed")
+        status = status_file.read_text(encoding="ascii", errors="replace")
         check(not thread.is_alive() and not errors and not peer.failed, "scan socket assertions " + repr(errors) + status)
-        trace = (guard / "scan-events").read_text(encoding="ascii")
-        check(result_file.read_text(encoding="ascii").strip() == "0",
-              "real common sink assertions " + status + "; named fixture trace: " + trace)
+        trace = trace_file.read_text(encoding="ascii")
         expected_ready = int(case in ("ready_stop", "ready_timeout", "cleanup_failure", "background", "disconnect", "success"))
         check(trace.count("EVENT=PAIRING_READY\n") == expected_ready, "dual readiness once " + trace)
         expected_clear = 2 if owner and case == "success" else 1
@@ -1027,42 +1065,50 @@ def run_scan_case(args, case, owner=False, process=False):
                 check('RETURN_CLEAN_EXITED' in process_events, 'typed completion precedes guard restore')
         check((guard / "heartbeat").read_text(encoding="ascii") == "POWER_DRIVER_OWNS_THIS\n",
               "scan never owns power heartbeat")
-        shutil.rmtree(guard)
-        print(("SCAN_OWNER_NATIVE_COMMON_CASE_OK=" if owner else "SCAN_NATIVE_SOCKET_CASE_OK=") + case)
+    except BaseException as error:
+        primary = error
+        raise
     finally:
-        # Never let an early assertion discard the only Simulator trace. Broker
-        # exit is cleanup evidence, not proof of owner/guard recovery success.
-        # Cleanup must execute even if preserving diagnostics fails. Socket
-        # closure proves neither app exit nor independent owner recovery.
-        try:
-            preserve_case_evidence(documents, guard, label)
-        finally:
-            sockets_closed = peer.stop(time.monotonic() + 8)
-            launch_metadata.update(thread_stopped=not peer.worker.is_alive(),
-                                   sockets_closed=sockets_closed, peer=peer.facts())
-            (destination / 'launch-evidence.json').write_text(
-                json.dumps(launch_metadata, sort_keys=True) + '\n', encoding='ascii')
-        destination = ROOT / "artifacts/scan-owner/simulator-cases" / label
-        destination.mkdir(parents=True, exist_ok=True)
+        # Preserve the pending native/launch/assertion failure. Each step is
+        # attempted independently, and the first teardown failure alone still
+        # fails an otherwise successful case.
+        if join_deadline is None:
+            join_deadline = time.monotonic() + 8
+        sockets_closed = final_step('peer-stop', lambda: peer.stop(join_deadline)) is True
+        process_exited = observe_scan_process() == 'exited'
+        thread_stopped = final_step('peer-thread-state', lambda: not peer.worker.is_alive()) is True
+        peer_facts = final_step('peer-facts', peer.facts)
+        launch_metadata.update(thread_stopped=thread_stopped, sockets_closed=sockets_closed,
+                               safe=process_exited and thread_stopped and sockets_closed,
+                               peer=peer_facts)
+
+        final_step('case-evidence-copy', lambda: preserve_case_evidence(documents, guard, label))
         if boundary is not None:
-            log = documents / 'fe35-cli-status.log'
-            status = log.read_text(encoding='ascii', errors='replace') if log.exists() else ''
-            (destination / 'incoming-boundary.json').write_text(
-                json.dumps(boundary.finish(status, thread is not None and not thread.is_alive()),
-                           sort_keys=True) + '\n', encoding='ascii')
-        (destination / 'peer-status.txt').write_text(
-            'thread_alive=' + str(thread.is_alive() if thread else None) + '\nerrors=' + repr(errors),
-            encoding='utf-8')
-        if process and not broker.log.closed:
-            try:
-                broker.close()
-            except Exception as exc:
-                destination = ROOT / "artifacts/scan-owner/simulator-cases" / label
-                (destination / 'broker-cleanup-error.txt').write_text(repr(exc), encoding='utf-8')
+            def write_boundary():
+                log = documents / 'fe35-cli-status.log'
+                status = log.read_text(encoding='ascii', errors='replace') if log.is_file() else ''
+                (destination / 'incoming-boundary.json').write_text(
+                    json.dumps(boundary.finish(status, thread_stopped), sort_keys=True) + '\n', encoding='ascii')
+            final_step('boundary-write', write_boundary)
+        final_step('peer-status-write', lambda: (destination / 'peer-status.txt').write_text(
+            'thread_alive=' + str(not thread_stopped) + '\nerrors=' + repr(errors), encoding='utf-8'))
         if process:
-            (destination / 'broker-exit.txt').write_text(
-                'returncode=' + str(broker.process.poll()), encoding='ascii')
-        preserve_case_evidence(documents, guard, label)
+            def close_broker():
+                if not broker.log.closed:
+                    broker.close()
+            final_step('broker-close', close_broker)
+            final_step('broker-exit-write', lambda: (destination / 'broker-exit.txt').write_text(
+                'returncode=' + str(broker.process.poll()), encoding='ascii'))
+        if secondary:
+            launch_metadata['secondary_errors'] = [step for step, _ in secondary]
+        final_step('launch-evidence-write', lambda: (destination / 'launch-evidence.json').write_text(
+            json.dumps(launch_metadata, sort_keys=True) + '\n', encoding='ascii'))
+        if secondary:
+            if primary is None:
+                raise secondary[0][1]
+            primary.add_note('scan secondary failures: ' + ', '.join(step for step, _ in secondary))
+    shutil.rmtree(guard)
+    print(("SCAN_OWNER_NATIVE_COMMON_CASE_OK=" if owner else "SCAN_NATIVE_SOCKET_CASE_OK=") + case)
 
 
 def main():

@@ -56,10 +56,12 @@ static bool acceptResult(void *context,const ohc_video_result *result) {
     if(!_writer || !ohc_video_channel_acknowledged(&_channel,result->sequence,videoNow())) return false;
     _resultDecoded=result->decoded_frames; _resultEnqueued=result->enqueued_frames;
     _resultDisplayed=result->displayed_frames;
+    /* An ACK handler may submit the next AU before returning. Its queued
+     * write still runs after the reverse-result parser on the pump queue. */
+    @synchronized(self){_queued=NO;}
     if(_ownerResult) _ownerResult(_channel.binding.generation,result->sequence,
         result->decoded_frames,result->enqueued_frames,result->displayed_frames,
         result->state==OHC_VIDEO_RESULT_TERMINAL);
-    @synchronized(self){_queued=NO;}
     return true;
 }
 - (instancetype)initWithDescriptor:(int)fd binding:(ohc_video_binding)binding

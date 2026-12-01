@@ -256,13 +256,6 @@ static void foregroundMedia(CALayer *parent) {
         OHCForegroundVideoPipe *writer=[[OHCForegroundVideoPipe alloc] initWithDescriptor:fd[0] binding:binding
             writer:YES sink:nil authorize:writerAuth revoke:writerRevoke ownerQueue:dispatch_get_main_queue() result:writerUpdate];R(writer!=nil);
         bindPipe(writer,binding);
-        [writer setOwnerResultHandler:^(uint64_t g,uint64_t sequence,uint64_t decoded,uint64_t enqueued,uint64_t displayed,BOOL terminal){
-            dispatch_async(dispatch_get_main_queue(),^{
-                R(g==binding.generation && sequence==writerAckCount+1 && decoded==enqueued && decoded==sequence);
-                R(displayed==0 && !terminal);writerAckSequence=sequence;writerAckDecoded=decoded;
-                writerAckEnqueued=enqueued;writerAckDisplayed=displayed;++writerAckCount;
-            });
-        }];
         AVSampleBufferDisplayLayer *layer=[AVSampleBufferDisplayLayer new];layer.frame=CGRectMake(0,0,32,32);[parent addSublayer:layer];
         OHCAppleVideoSink *sink=[[OHCAppleVideoSink alloc] initWithLayer:layer maximumWidth:32 maximumHeight:32];R(sink!=nil);
         if(scenario)binding.peer[31]^=1; /* wrong original-peer commitment */
@@ -272,20 +265,34 @@ static void foregroundMedia(CALayer *parent) {
         OHCBKotlinByteArray *key=[OHCBKotlinByteArray arrayWithSize:16];for(int i=0;i<16;i++)[key setIndex:i value:(int8_t)i];
         OHCBHiSightVideoStream *stream=[[OHCBHiSightVideoStream alloc] initWithSessionKey:key consumer:writer];
         for(int i=0;i<16;i++)[key setIndex:i value:0];
+        NSData *nextWire=scenario?nil:OHCAppleVideoTestPacket(annex,101);
+        __weak OHCBHiSightVideoStream *weakStream=stream;
+        __weak OHCForegroundVideoPipe *weakWriter=writer;
+        [writer setOwnerResultHandler:^(uint64_t g,uint64_t sequence,uint64_t decoded,uint64_t enqueued,uint64_t displayed,BOOL terminal){
+            dispatch_sync(dispatch_get_main_queue(),^{
+                R(!scenario && g==binding.generation && sequence==writerAckCount+1 && decoded==enqueued && decoded==sequence);
+                R(displayed==0 && !terminal);writerAckSequence=sequence;writerAckDecoded=decoded;
+                writerAckEnqueued=enqueued;writerAckDisplayed=displayed;++writerAckCount;
+                if(sequence==1) {
+                    R(!readerTerminal && reader.transferredUnits==1 && weakWriter.transferredUnits==1);
+                    R(sink.decodedFrames==1 && sink.enqueuedFrames==1); /* NOT visible-frame evidence */
+                    R(writerAckSequence==1 && writerAckDecoded==1 && writerAckEnqueued==1 && writerAckDisplayed==0);
+                    /* Submit before returning to the writer pump. Previously
+                     * the first AU's slot stayed occupied until that return. */
+                    OHCBHiSightVideoStream *nextStream=weakStream;
+                    const uint8_t *nextBytes=nextWire.bytes;
+                    R(nextStream && nextWire.length);
+                    for(NSUInteger at=0;at<nextWire.length;at++)R([nextStream feedData:pipeBytes([NSData dataWithBytes:nextBytes+at length:1])]);
+                }
+            });
+        }];
         NSData *wire=OHCAppleVideoTestPacket(annex,100);
         const uint8_t *p=wire.bytes;
         /* Encrypted fixture enters existing depacketizer; only compressed AUs
          * cross the actual private socket. No key or raw image crosses it. */
         for(NSUInteger at=0;at<wire.length;at++)R([stream feedData:pipeBytes([NSData dataWithBytes:p+at length:1])]);
-        awaitSocket(^BOOL{return scenario?readerTerminal:sink.enqueuedFrames==1 && writerAckCount==1;});
+        awaitSocket(^BOOL{return scenario?readerTerminal:sink.enqueuedFrames==2 && writerAckCount==2;});
         if(!scenario) {
-            R(!readerTerminal && reader.transferredUnits==1 && writer.transferredUnits==1);
-            R(sink.decodedFrames==1 && sink.enqueuedFrames==1); /* NOT visible-frame evidence */
-            R(writerAckSequence==1 && writerAckDecoded==1 && writerAckEnqueued==1 && writerAckDisplayed==0);
-            /* A second AU is accepted only after the first reverse-result acknowledgement clears the one-slot writer. */
-            NSData *nextWire=OHCAppleVideoTestPacket(annex,101);const uint8_t *nextBytes=nextWire.bytes;
-            for(NSUInteger at=0;at<nextWire.length;at++)R([stream feedData:pipeBytes([NSData dataWithBytes:nextBytes+at length:1])]);
-            awaitSocket(^BOOL{return sink.enqueuedFrames==2 && writerAckCount==2;});
             R(reader.transferredUnits==2 && writer.transferredUnits==2);
             R(writerAckSequence==2 && writerAckDecoded==2 && writerAckEnqueued==2 && writerAckDisplayed==0);
             [writer close];

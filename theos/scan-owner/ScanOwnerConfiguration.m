@@ -41,6 +41,9 @@ OHCScanOwnerConfiguration *ohc_owner_configuration_checked(ohc_native_authority 
                 config.profile.videoWidth>0 && config.profile.videoHeight>0 &&
                 !config.profile.touchInput && !config.profile.keyInput &&
                 !config.profile.mediaKeyInput && !config.profile.textInput;
+            /* Acquisition can outlive its authority binding. Refuse before
+             * the guard takes the lease descriptor or opens the journal. */
+            if(valid)valid=ohc_native_authority_binding(a,&fresh) && ohc_native_bindings_equal(binding,&fresh);
         }
     } @catch(__unused NSException *exception) {valid=NO;}
     volatile unsigned char *bytes=(volatile unsigned char *)&input;

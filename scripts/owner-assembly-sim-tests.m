@@ -16,7 +16,7 @@
 struct ohc_native_authority {ohc_native_binding binding;int control,media,lease;};
 static struct ohc_native_authority fixture;
 static OHCScanOwnerConfiguration *snapshot;
-static unsigned checks,providerCalls,roleChecks,failRoleAt;static BOOL rejectRole;
+static unsigned checks,providerCalls,roleChecks,failRoleAt;static BOOL rejectRole,changeBindingOnAcquire;
 #define VERIFY(x) do {if(!(x)) {fprintf(stderr,"OWNER_ASSEMBLY_ASSERT_FAIL line=%u check=%u",__LINE__,checks);fputc(10,stderr);return NO;}checks++;} while(0)
 ohc_native_authority *ohc_native_authority_acquire(void) {return NULL;}
 bool ohc_native_authority_binding(ohc_native_authority *a,ohc_native_binding *b) {
@@ -31,7 +31,10 @@ bool ohc_native_authority_owner_validate(ohc_native_authority *a,const ohc_nativ
         .kernel_verified=true,.endpoint_verified=true};memcpy(p->token,b->launch.caller_token,32);return true;
 }
 OHCScanOwnerConfiguration *ohc_owner_configuration_acquire(ohc_native_authority *a,const ohc_native_binding *b) {
-    (void)b;providerCalls++;return a==&fixture?snapshot:nil;
+    (void)b;providerCalls++;
+    if(a!=&fixture)return nil;
+    if(changeBindingOnAcquire)a->binding.video.profile[31]^=1;
+    return snapshot;
 }
 bool ohc_native_authority_sample(ohc_native_authority *a,uint64_t q,ohc_native_sample *s) {(void)a;(void)q;(void)s;return false;}
 bool ohc_native_fixed_apply(ohc_native_authority *a,ohc_native_effect e) {(void)a;(void)e;return false;}
@@ -165,8 +168,9 @@ BOOL OHCCheckOwnerAssembly(void) {
     OHCBInMemoryTrustStore *trust=[[OHCBInMemoryTrustStore alloc] initWithInitial:[[OHCBTrustStoreSnapshot alloc] initWithIdentities:@[] peers:@[]]];
     OHCBHiSightConfig *profile=[[OHCBHiSightConfig alloc] initWithScreenWidth:32 screenHeight:32 videoWidth:32 videoHeight:32
         fps:30 dpi:160 gop:nil bitrate:nil touchInput:NO keyInput:NO mediaKeyInput:NO textInput:NO deviceType:4];
-    for(unsigned mode=0;mode<18;mode++) {@autoreleasepool {
+    for(unsigned mode=0;mode<19;mode++) {@autoreleasepool {
         fixture=(struct ohc_native_authority){0};rejectRole=NO;roleChecks=failRoleAt=0;
+        changeBindingOnAcquire=mode==18;
         ohc_native_binding *b=&fixture.binding;
         memset(b->launch.instance,1,16);memset(b->launch.caller_token,2,32);memset(b->launch.guard_token,3,32);
         b->launch.generation=41;b->launch.connection=11;b->launch.policy_epoch=13;b->launch.deadline=ohc_lease_now()+10000;
@@ -198,12 +202,20 @@ BOOL OHCCheckOwnerAssembly(void) {
         if(mode==1)snapshot=nil;
         if(mode==11) {b->launch.deadline=ohc_lease_now();b->video.deadline=b->launch.deadline;}
         BOOL good=mode==0 || mode==13 || mode==14;
-        VERIFY(ohc_owner_configuration_preflight(&fixture,b,ohc_lease_now())==(good || mode==7 || mode==12));
+        ohc_native_binding requested=*b;
+        unsigned beforeAcquire=providerCalls;
+        VERIFY(ohc_owner_configuration_preflight(&fixture,&requested,ohc_lease_now())==(good || mode==7 || mode==12));
+        if(changeBindingOnAcquire) {
+            VERIFY(providerCalls==beforeAcquire+1 && !ohc_native_bindings_equal(&requested,b));
+            *b=requested; /* Recreate the original request for independent owner assembly. */
+        }
         __weak OHCScanOwnerRuntime *releasedRuntime=nil;
         @autoreleasepool {
         OHCScanOwnerRuntime *runtime=ohc_owner_assemble(&fixture,control[0],media[0],lease[0]);
         releasedRuntime=runtime;
         VERIFY((runtime!=nil)==good);
+        if(changeBindingOnAcquire)VERIFY(providerCalls==beforeAcquire+2 && roleChecks==1 &&
+            !ohc_native_bindings_equal(&requested,b));
         if(good) {
             ohc_lease_frame request;
             VERIFY(ohc_lease_read(lease[1],&request,1000));
@@ -249,7 +261,7 @@ BOOL OHCCheckOwnerAssembly(void) {
         for(unsigned i=0;i<3;i++) {VERIFY(fcntl(reused[i],F_GETFD)>=0);close(reused[i]);}
         if(!good) {char byte=0;VERIFY(recv(lease[1],&byte,1,MSG_DONTWAIT)==0);}
         VERIFY(network.calls==0); /* no provider/native/network effects before takeover */
-        close(control[1]);close(media[1]);close(lease[1]);close(queue);snapshot=nil;
+        close(control[1]);close(media[1]);close(lease[1]);close(queue);snapshot=nil;changeBindingOnAcquire=NO;
     }}
     VERIFY(checkSocketSlotIdentity());
     VERIFY(checkPipeLastRelease(0));VERIFY(checkPipeLastRelease(1));VERIFY(checkPipeLastRelease(2));

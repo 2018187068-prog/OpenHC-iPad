@@ -482,6 +482,75 @@ class EvidenceTests(unittest.TestCase):
     def test_cid_launch_failure(self): self.cid_failure(False)
     def test_cid_launch_exception(self): self.cid_failure(True)
 
+    def scan_launch_timeout(self, owner=False, connected=False, write_failure=False):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            documents = root / 'Documents'
+            documents.mkdir()
+            (documents / 'fe35-cli-status.log').write_text('stale-previous-case')
+            (documents / 'fe35-cli-result').write_text('0')
+            args = SimpleNamespace(data_dir=str(root), udid='synthetic', bundle_id='synthetic')
+            peers, calls = [], []
+            peer_connected = threading.Event()
+            actual_peer = sim.OriginalCasePeer
+            def make_peer(*args):
+                driver, phase = args
+                def observe(label):
+                    if label == 'peer-connected':
+                        peer_connected.set()
+                    phase(label)
+                peer = actual_peer(driver, observe)
+                peers.append(peer)
+                return peer
+            def launch(command, **kwargs):
+                calls.append(command)
+                self.assertEqual(kwargs['timeout'], 30)
+                if connected:
+                    port = int(command[5].split(':')[1])
+                    conn = socket.create_connection(('127.0.0.1', port), timeout=2)
+                    self.addCleanup(conn.close)
+                    self.assertTrue(peer_connected.wait(2))
+                raise subprocess.TimeoutExpired('secret-command', 30,
+                    output=b'synthetic: 12345', stderr=b'secret PIN key credentials')
+            actual_preserve = sim.preserve_case_evidence
+            def preserve(*args):
+                if write_failure:
+                    raise OSError('injected evidence failure')
+                return actual_preserve(*args)
+            with patch.object(sim, 'ROOT', root), \
+                 patch.object(sim, 'OriginalCasePeer', side_effect=make_peer), \
+                 patch.object(sim.subprocess, 'run', side_effect=launch), \
+                 patch.object(sim, 'preserve_case_evidence', side_effect=preserve):
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output):
+                    with self.assertRaises(OSError if write_failure else subprocess.TimeoutExpired):
+                        sim.run_scan_case(args, 'rfcomm_failure', owner=owner)
+                self.assertNotIn('CASE_OK', output.getvalue())
+            self.assertEqual(len(calls), 1)  # no control/retry after ambiguous launch
+            self.assertEqual(len(peers), 1)
+            self.assertFalse(peers[0].worker.is_alive())
+            self.assertTrue(all(s.fileno() == -1 for s in peers[0].resources.values()))
+            label = ('owner-' if owner else 'scan-') + 'rfcomm_failure'
+            destination = root / 'artifacts/scan-owner/simulator-cases' / label
+            raw = (destination / 'launch-evidence.json').read_text()
+            evidence = json.loads(raw)
+            self.assertEqual(evidence['outcome'], 'timeout')
+            self.assertEqual(evidence['timeout_seconds'], 30)
+            self.assertEqual(evidence['pid'], 12345)
+            self.assertIsNone(evidence['returncode'])
+            self.assertFalse(evidence['process_exited'])
+            self.assertTrue(evidence['thread_stopped'] and evidence['sockets_closed'])
+            self.assertEqual(evidence['peer']['connected'], connected)
+            self.assertNotIn('secret', raw)
+            self.assertFalse((destination / 'fe35-cli-status.log').exists())
+            self.assertFalse((destination / 'fe35-cli-result').exists())
+            self.assertFalse((destination / 'launch-status.txt').exists())
+
+    def test_scan_timeout_cancels_real_idle_peer(self): self.scan_launch_timeout()
+    def test_owner_timeout_cancels_real_idle_peer(self): self.scan_launch_timeout(owner=True)
+    def test_owner_timeout_closes_real_connected_peer(self): self.scan_launch_timeout(owner=True, connected=True)
+    def test_owner_timeout_evidence_failure_still_closes_peer(self): self.scan_launch_timeout(owner=True, write_failure=True)
+
     def check_failure(self, process, launch_failure):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -503,9 +572,19 @@ class EvidenceTests(unittest.TestCase):
                 (documents / 'fe35-cli-status.log').write_text('synthetic lease phase\n')
                 return subprocess.CompletedProcess([], 1 if launch_failure else 0, 'synthetic pid', '')
 
+            class InjectedPeer:
+                def __init__(self, *_):
+                    self.worker = Thread()
+                    self.endpoint = 'tcp:12345'
+                    self.failed = False
+                def start(self): self.worker.start()
+                def stop(self, _): return True
+                def facts(self): return dict(injected=True)
+
             with patch.object(sim, 'ROOT', root), patch.object(sim.socket, 'socket', return_value=Socket()), \
                  patch.object(sim.threading, 'Thread', Thread), patch.object(sim.subprocess, 'run', side_effect=launch), \
-                 patch.object(sim.time, 'sleep'), patch.object(sim._process, 'Broker', Broker):
+                 patch.object(sim.time, 'sleep'), patch.object(sim._process, 'Broker', Broker), \
+                 patch.object(sim, 'OriginalCasePeer', InjectedPeer):
                 with self.assertRaisesRegex(AssertionError, 'scan fixture launched' if launch_failure else 'bounded completion'):
                     sim.run_scan_case(args, 'ready_stop', owner=process, process=process)
             evidence = root / 'artifacts/scan-owner/simulator-cases' / label

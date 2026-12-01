@@ -843,18 +843,10 @@ def run_scan_case(args, case, owner=False, process=False):
     (guard / "heartbeat").write_text("POWER_DRIVER_OWNS_THIS\n", encoding="ascii")
     result_file = documents / "fe35-cli-result"
     result_file.unlink(missing_ok=True)
+    # A failed launch must never inherit another case's native status.
+    (documents / 'fe35-cli-status.log').unlink(missing_ok=True)
     errors = []
     boundary = IncomingBoundary() if owner and case == 'success' and not process else None
-    if boundary is not None:
-        # A failed launch must not attribute the previous case's native record.
-        (documents / 'fe35-cli-status.log').unlink(missing_ok=True)
-    server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    server.bind(("127.0.0.1", 0))
-    server.listen(1)
-    # Simulator process launch can take over 12s on a loaded runner. Keep
-    # accept alive beyond the bounded 30s launch without relaxing the 6s
-    # protocol I/O deadline after the client connects.
-    server.settimeout(45)
     broker = listener = None
     if process:
         listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -889,9 +881,9 @@ def run_scan_case(args, case, owner=False, process=False):
         send_event(conn, 0x60, bytes([2]))
         check(conn.recv(1) == b"", "cleanup commands sent exactly once, client closed")
 
-    def serve():
+    def serve(connection):
         try:
-            with server.accept()[0] as conn:
+            with connection as conn:
                 conn.settimeout(6)
                 if process:
                     process_events = (broker.directory / 'events').read_text(encoding='ascii')
@@ -951,16 +943,26 @@ def run_scan_case(args, case, owner=False, process=False):
             errors.append(repr(exc))
 
     label = ("owner-process-" if process else "owner-" if owner else "scan-") + case
+    destination = ROOT / "artifacts/scan-owner/simulator-cases" / label
+    destination.mkdir(parents=True, exist_ok=True)
+    peer = OriginalCasePeer(serve, lambda _: None)
     thread = None
+    launch_metadata = dict(outcome='not-attempted', returncode=None, process_exited=False)
     try:
-        thread = threading.Thread(target=serve, daemon=True)
-        thread.start()
-        launch = subprocess.run(["xcrun", "simctl", "launch", args.udid, args.bundle_id,
-            "tcp:" + str(server.getsockname()[1]), "Documents/" + guard.name,
-            ("owner_" if owner else "") + ("process_" if process else "") + case],
-            capture_output=True, text=True, timeout=30)
-        destination = ROOT / "artifacts/scan-owner/simulator-cases" / label
-        destination.mkdir(parents=True, exist_ok=True)
+        thread = peer.worker
+        peer.start()
+        launch_metadata['outcome'] = 'unknown'
+        try:
+            launch = subprocess.run(["xcrun", "simctl", "launch", args.udid, args.bundle_id,
+                peer.endpoint, "Documents/" + guard.name,
+                ("owner_" if owner else "") + ("process_" if process else "") + case],
+                capture_output=True, text=True, timeout=30)
+        except subprocess.TimeoutExpired as exc:
+            launch_metadata.update(safe_launch_metadata(exc.stdout, exc.stderr, args.bundle_id),
+                                   outcome='timeout', timeout_seconds=30)
+            raise
+        launch_metadata.update(safe_launch_metadata(launch.stdout, launch.stderr, args.bundle_id),
+                               outcome='returned', returncode=launch.returncode)
         (destination / 'launch-status.txt').write_text(
             'returncode=' + str(launch.returncode) + '\nstdout=' + launch.stdout +
             '\nstderr=' + launch.stderr, encoding='utf-8')
@@ -972,10 +974,10 @@ def run_scan_case(args, case, owner=False, process=False):
         preserve_case_evidence(documents, guard, label)
         check(result_file.exists(), "scan fixture bounded completion; evidence=" + label)
         thread.join(8)
-        server.close()
+        check(peer.stop(time.monotonic() + 8), "scan peer sockets closed")
         status = (documents / "fe35-cli-status.log").read_text(encoding="ascii", errors="replace")
         preserve_case_evidence(documents, guard, ("owner-process-" if process else "owner-" if owner else "scan-") + case)
-        check(not thread.is_alive() and not errors, "scan socket assertions " + repr(errors) + status)
+        check(not thread.is_alive() and not errors and not peer.failed, "scan socket assertions " + repr(errors) + status)
         trace = (guard / "scan-events").read_text(encoding="ascii")
         check(result_file.read_text(encoding="ascii").strip() == "0",
               "real common sink assertions " + status + "; named fixture trace: " + trace)
@@ -1030,8 +1032,16 @@ def run_scan_case(args, case, owner=False, process=False):
     finally:
         # Never let an early assertion discard the only Simulator trace. Broker
         # exit is cleanup evidence, not proof of owner/guard recovery success.
-        preserve_case_evidence(documents, guard, label)
-        server.close()
+        # Cleanup must execute even if preserving diagnostics fails. Socket
+        # closure proves neither app exit nor independent owner recovery.
+        try:
+            preserve_case_evidence(documents, guard, label)
+        finally:
+            sockets_closed = peer.stop(time.monotonic() + 8)
+            launch_metadata.update(thread_stopped=not peer.worker.is_alive(),
+                                   sockets_closed=sockets_closed, peer=peer.facts())
+            (destination / 'launch-evidence.json').write_text(
+                json.dumps(launch_metadata, sort_keys=True) + '\n', encoding='ascii')
         destination = ROOT / "artifacts/scan-owner/simulator-cases" / label
         destination.mkdir(parents=True, exist_ok=True)
         if boundary is not None:

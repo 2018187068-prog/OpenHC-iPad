@@ -2,6 +2,26 @@ plugins {
     kotlin("multiplatform")
 }
 
+// Resolution only: no task dependencies, cinterop, compiler or test execution.
+// The owner build may retry this task solely for Maven Central HTTP 429.
+tasks.register("resolveOwnerAppleDependencies") {
+    group = "build setup"
+    description = "Resolve current owner Apple target dependencies without building"
+    doLast {
+        val ownerConfigurations = configurations.filter {
+            it.isCanBeResolved &&
+                (it.name.startsWith("iosArm64") || it.name.startsWith("iosSimulatorArm64"))
+        }.sortedBy { it.name }
+        check(ownerConfigurations.map { it.name }.containsAll(
+            listOf("iosArm64CInterop", "iosSimulatorArm64CInterop")
+        )) { "Owner Apple cinterop dependency configurations missing" }
+        ownerConfigurations.forEach { configuration ->
+            logger.lifecycle("Resolving owner dependencies: ${configuration.name}")
+            configuration.resolve()
+        }
+    }
+}
+
 kotlin {
     jvm()
     iosArm64()

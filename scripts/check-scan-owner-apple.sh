@@ -29,6 +29,7 @@ for name in (
     'theos/session-owner-probe.c', 'theos/scan-supervisor/ScanHelperClient.h',
     'theos/scan-supervisor/ScanHelperClient.m',
     'scripts/check-scan-owner-apple.sh', 'scripts/prepare-scan-owner-crypto.py', 'scripts/build-dmsdp-adapter.sh',
+    'scripts/resolve-owner-dependencies.py', 'scripts/test-owner-dependency-resolution.py',
     'scripts/test-scan-owner.py', 'scripts/scan-owner-tests.c',
     'scripts/test-receiver-candidate.py', 'scripts/receiver-candidate-view-tests.c',
     'scripts/test-receiver-convergence.py', 'scripts/receiver-convergence-tests.c',
@@ -102,6 +103,10 @@ python3 scripts/prepare-scan-owner-crypto.py "$1" 2>&1 | tee artifacts/logs/owne
 bash scripts/build-dmsdp-adapter.sh 2>&1 | tee artifacts/logs/owner-dmsdp-adapter.log
 # Gradle tracks current inputs. NEVER copy an old framework from the ZIP.
 # Full JVM validation belongs to focused-host; do not duplicate it on macOS.
+python3 scripts/test-owner-dependency-resolution.py 2>&1 | tee artifacts/logs/owner-dependency-fixtures.log
+# Only this resolution-only stage can retry an identified Maven Central 429.
+# Every attempt and status is retained; compile/test below executes exactly once.
+python3 scripts/resolve-owner-dependencies.py artifacts/logs/owner-dependencies
 gradle :bridge:linkReleaseFrameworkIosArm64 \
   :bridge:linkReleaseFrameworkIosSimulatorArm64 :bridge:iosSimulatorArm64Test \
   --no-daemon --stacktrace 2>&1 | tee artifacts/logs/owner-current-frameworks.log

@@ -103,6 +103,59 @@ static int fixture_guard_decision(const char *path, bool cleanup, bool delegated
 - (void)requestRestore:(uint64_t)g result:(void (^)(BOOL))r { (void)g; self.restores++; r(YES); }
 - (void)delegateOnce:(uint64_t)g { (void)g; self.delegated++; }
 @end
+/* Inert configuration-only probes. No endpoint, network or lease effect is
+ * permitted during assembly, even when all config consistency checks pass. */
+@interface OHCConfigNetwork : NSObject <OHCNearbyNetwork>
+@property(nonatomic) unsigned calls;
+@end
+@implementation OHCConfigNetwork
+- (OHCBWifiNetworkConfig *)poll { self.calls++;return nil; }
+- (int)openListener { self.calls++;return -1; }
+- (NSString *)acceptedPeerIPv4 { self.calls++;return @""; }
+- (BOOL)close { self.calls++;return YES; }
+@end
+@interface OHCConfigConsumer : NSObject <OHCScanOwnerVideoConsumer>
+@property(nonatomic) unsigned calls;
+@end
+@implementation OHCConfigConsumer
+- (BOOL)acceptUnit:(OHCBAccessUnit *)unit { (void)unit;self.calls++;return NO; }
+- (BOOL)bindOwnerGeneration:(uint64_t)g deadline:(int64_t)d profileCommitment:(NSData *)p {
+    (void)g;(void)d;(void)p;self.calls++;return NO;
+}
+- (void)revokeOwnerGeneration:(uint64_t)g { (void)g;self.calls++; }
+- (void)setOwnerResultHandler:(OHCScanOwnerVideoResult)handler { (void)handler;self.calls++; }
+@end
+static BOOL fixture_foreground_config(OHCBScanReceiverConfig *receiver) {
+    OHCBAuthServiceIdentity *service=[[OHCBAuthServiceIdentity alloc] initWithPackageName:@"org.example.auth" serviceType:@"EXAMPLE"];
+    OHCBFe36AuthConfig *auth=[[OHCBFe36AuthConfig alloc] initWithService:service selfAuthId:@"SYNTHETIC_CAR"
+        envelopeVersion:@"X_0@00000000000000" deviceInfo:@{}];
+    OHCBFe36AuthConfig *other=[[OHCBFe36AuthConfig alloc] initWithService:service selfAuthId:@"OTHER_CAR"
+        envelopeVersion:@"X_0@00000000000000" deviceInfo:@{}];
+    OHCBInMemoryTrustStore *trust=[[OHCBInMemoryTrustStore alloc] initWithInitial:[[OHCBTrustStoreSnapshot alloc] initWithIdentities:@[] peers:@[]]];
+    OHCBHiSightConfig *profile=[[OHCBHiSightConfig alloc] initWithScreenWidth:32 screenHeight:32 videoWidth:32 videoHeight:32
+        fps:30 dpi:160 gop:nil bitrate:nil touchInput:NO keyInput:NO mediaKeyInput:NO textInput:NO deviceType:4];
+    uint8_t bytes[32]={1};NSData *commitment=[NSData dataWithBytes:bytes length:sizeof(bytes)];
+    for(unsigned scenario=0;scenario<3;scenario++) {
+        fe35_bridge_input input={0};strcpy(input.device_id,"SYNTHETIC_CAR");
+        if(scenario==1)memset(input.device_id,'A',sizeof(input.device_id)); /* no terminator */
+        if(scenario==2){input.device_id[0]=(char)0xff;input.device_id[1]=0;} /* invalid UTF-8 */
+        OHCFixtureLease *lease=[OHCFixtureLease new];OHCConfigNetwork *network=[OHCConfigNetwork new];
+        OHCConfigConsumer *consumer=[OHCConfigConsumer new];
+        OHCScanOwnerRuntime *runtime=[[OHCScanOwnerRuntime alloc] initWithConfig:receiver bridgeInput:&input lease:lease];
+        if(!runtime)return NO;
+        memset(&input,0,sizeof(input)); /* runtime must retain the original copy */
+        if([runtime configureForegroundVideoAuthentication:other trust:trust network:network profile:profile
+            profileCommitment:commitment consumer:consumer])return NO;
+        BOOL configured=[runtime configureForegroundVideoAuthentication:auth trust:trust network:network profile:profile
+            profileCommitment:commitment consumer:consumer];
+        if(configured!=(scenario==0))return NO;
+        if([runtime configureForegroundVideoAuthentication:auth trust:trust network:network profile:profile
+            profileCommitment:commitment consumer:consumer])return NO; /* one-time or still invalid */
+        if(network.calls || consumer.calls || lease.armed || lease.taken || lease.beats ||
+           lease.stopped || lease.restores || lease.delegated)return NO;
+    }
+    return YES;
+}
 int openhc_scan_owner_fixture(const char *run_dir, const char *scenario) {
     NSString *caseName=[NSString stringWithUTF8String:scenario];
     BOOL processLease=[caseName hasPrefix:@"process_"];
@@ -136,6 +189,11 @@ int openhc_scan_owner_fixture(const char *run_dir, const char *scenario) {
     if(!foreground){close(fds[0]);fclose(trace);return 91;}
     OHCBHostIdentity *host=[[OHCBHostIdentity alloc] initWithModelId:@"A1B2C3" subModelId:@"D4" brand:@"Synthetic" deviceName:@"Synthetic"];
     OHCBScanReceiverConfig *config=[[OHCBScanReceiverConfig alloc] initWithHost:host bluetoothAddress:@"A0:B1:C2:D3:E4:F5" supportsUsb:NO lifetimeMillis:2000];
+    if(!fixture_foreground_config(config)) {
+        fprintf(trace,"OWNER_ASSERT_FAIL=foreground_config_identity\n");
+        foreground=nil;close(fds[0]);fclose(trace);return 91;
+    }
+    fprintf(trace,"OWNER_FOREGROUND_CONFIG_IDENTITY_OK=1;CONFIG_ONLY_NO_EFFECTS=1\n");fflush(trace);
     fe35_bridge_input input={0};
     strcpy(input.device_id,"CD1C73F369C5FE0B80808D3D0335EAF7D99B2AB9FE15403DC621C166FBADCB6F");
     input.root_key_size=input.const_a_size=input.const_b_size=16;

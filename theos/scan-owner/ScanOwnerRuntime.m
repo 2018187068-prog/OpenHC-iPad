@@ -191,6 +191,8 @@ static bool testAdmission(const ohc_owner_peer *p) { return p->policy_epoch == 0
     consumer:(id<OHCScanOwnerVideoConsumer>)consumer {
     if(!config || !trust || !network || !profile || !consumer || profileCommitment.length!=32 ||
        profile.touchInput || profile.keyInput || profile.mediaKeyInput || profile.textInput ||
+       !memchr(_input.device_id,0,sizeof(_input.device_id)) ||
+       ![config.selfAuthId isEqualToString:[NSString stringWithUTF8String:_input.device_id]] ||
        ![consumer respondsToSelector:@selector(bindOwnerGeneration:deadline:profileCommitment:)] ||
        ![consumer respondsToSelector:@selector(revokeOwnerGeneration:)] ||
        ![consumer respondsToSelector:@selector(setOwnerResultHandler:)]) return NO;

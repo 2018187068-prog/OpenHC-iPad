@@ -65,7 +65,9 @@ typedef void (^OHCScanOwnerVideoResult)(uint64_t generation, uint64_t sequence,
 /* Source-grounded foreground route. The consumer must already own a connected
  * private descriptor pair and opaque profile commitment from the trusted
  * platform adapter. Passing a caller-created object does not authorize Start;
- * production admission remains deny-by-default. */
+ * selfAuthId must match the original bounded bridge device_id, as for the
+ * same-process sink route. This consistency check is not issuer authority.
+ * Production admission remains deny-by-default. */
 - (BOOL)configureForegroundVideoAuthentication:(OHCBFe36AuthConfig *)config
     trust:(id<OHCBTrustStore>)trust network:(id<OHCNearbyNetwork>)network
     profile:(OHCBHiSightConfig *)profile

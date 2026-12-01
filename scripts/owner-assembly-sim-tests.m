@@ -7,7 +7,9 @@
 #include "../theos/scan-owner/ScanPrivateDescriptors.h"
 #include <errno.h>
 #include <fcntl.h>
+#include <sys/event.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <string.h>
 #include <stdio.h>
@@ -43,10 +45,36 @@ ohc_native_child ohc_native_fixed_original_state(ohc_native_authority *a) {(void
 - (NSString *)acceptedPeerIPv4 {self.calls++;return @"";}
 - (BOOL)close {self.calls++;return YES;}
 @end
-static BOOL closed(int fd) {return fcntl(fd,F_GETFD)<0 && errno==EBADF;}
-/* Called only after failure. Capture fixed role facts without numbers or bytes.
- * Peer EOF can distinguish a closed original endpoint from a now-reused slot.
- * The control queue is bounded to 8192 bytes; consume at most that much here. */
+/* Observe the original fd registration, not the object currently occupying
+ * its number. A Darwin kqueue removes fd knotes on close. A change without
+ * EV_ADD can never register a replacement that reused the slot. Keep the
+ * registration disabled: EOF, shutdown and incoming data are NOT closure. */
+static int track(int queue,int fd,unsigned short flags) {
+    struct kevent change;
+    EV_SET(&change,(uintptr_t)fd,EVFILT_READ,flags,0,0,NULL);
+    return kevent(queue,&change,1,NULL,0,NULL)==0?0:errno;
+}
+static BOOL originalClosed(int queue,int fd) {return track(queue,fd,EV_DISABLE)==ENOENT;}
+static const char *slotKind(int fd) {
+    struct stat facts;
+    if(fstat(fd,&facts)<0)return errno==EBADF?"vacant":"unknown";
+    if(S_ISSOCK(facts.st_mode))return "socket";
+    if(S_ISCHR(facts.st_mode))return "character";
+    if(S_ISFIFO(facts.st_mode))return "fifo";
+    if(S_ISREG(facts.st_mode))return "regular";
+    return "other-open";
+}
+/* F_DUPFD never closes an existing occupant. Use higher test slots to make
+ * intentional reuse independent of unrelated low-numbered runtime opens. */
+static BOOL makeTrackedPair(int queue,int pair[2]) {
+    if(socketpair(AF_UNIX,SOCK_STREAM,0,pair))return NO;
+    int high=fcntl(pair[0],F_DUPFD,128);close(pair[0]);pair[0]=high;
+    if(high>=0 && !track(queue,high,EV_ADD|EV_DISABLE))return YES;
+    if(high>=0)close(high);
+    close(pair[1]);return NO;
+}
+/* Called only for failure diagnostics. EOF describes the peer's read side,
+ * not descriptor closure. Consume at most the control queue's 8192 bytes. */
 static const char *peerState(int fd) {
     char bytes[1024];
     for(unsigned i=0;i<=8;i++) {
@@ -64,8 +92,23 @@ static BOOL drainUntil(BOOL (^condition)(void)) {
     } while(ohc_lease_now()<deadline);
     return condition();
 }
-static BOOL checkPipeLastRelease(BOOL onPump) {
-    int pair[2];VERIFY(!socketpair(AF_UNIX,SOCK_STREAM,0,pair));int owned=pair[0];
+static BOOL checkSocketSlotIdentity(void) {
+    int queue=kqueue(),pair[2];VERIFY(queue>=0);VERIFY(makeTrackedPair(queue,pair));
+    int fd=pair[0];
+    VERIFY(!shutdown(fd,SHUT_RDWR));
+    char byte;VERIFY(recv(pair[1],&byte,1,MSG_DONTWAIT)==0);
+    VERIFY(!track(queue,fd,EV_DISABLE)); /* EOF with original still open */
+    int replacement[2];VERIFY(!socketpair(AF_UNIX,SOCK_STREAM,0,replacement));
+    VERIFY(!close(fd));
+    VERIFY(originalClosed(queue,fd));
+    int reused=fcntl(replacement[0],F_DUPFD,fd);VERIFY(reused==fd);
+    VERIFY(!strcmp(slotKind(fd),"socket") && originalClosed(queue,fd));
+    close(reused);close(replacement[0]);close(replacement[1]);close(pair[1]);close(queue);return YES;
+}
+static BOOL checkPipeLastRelease(unsigned mode) {
+    BOOL onPump=mode==1,explicitClose=mode==2;
+    int queue=kqueue(),pair[2],canary[2];VERIFY(queue>=0);VERIFY(makeTrackedPair(queue,pair));int owned=pair[0];
+    VERIFY(!socketpair(AF_UNIX,SOCK_STREAM,0,canary));
     ohc_video_binding binding={0};memset(binding.instance,1,16);memset(binding.peer,2,32);memset(binding.profile,3,32);
     binding.generation=77;binding.deadline=ohc_lease_now()+10000;
     NSObject *lock=[NSObject new];
@@ -91,18 +134,25 @@ static BOOL checkPipeLastRelease(BOOL onPump) {
     if(onPump) {char partial='O';VERIFY(send(pair[1],&partial,1,0)==1);}
     else {
         @synchronized(lock) {releasedLive=revoked==0 && terminals==0;}
-        pipe=nil; /* direct final release, without close */
+        if(explicitClose)[pipe close];
+        else pipe=nil; /* direct final release, without close */
     }
     VERIFY(drainUntil(^BOOL{
-        @synchronized(lock) {return weakPipe==nil && closed(owned) && releasedLive &&
+        @synchronized(lock) {return (weakPipe!=nil)==explicitClose && originalClosed(queue,owned) && releasedLive &&
             revoked==1 && terminals==1 && sameGeneration;}
     }));
-    int anchor=open("/dev/null",O_RDONLY);VERIFY(anchor>=0);
-    int reused=anchor==owned?anchor:fcntl(anchor,F_DUPFD,owned);VERIFY(reused==owned);
+    int reused=fcntl(canary[0],F_DUPFD,owned);VERIFY(reused==owned);
+    /* Drop the extra copy: a stale close or IO against the recycled number
+     * must be visible on this unrelated socket. */
+    close(canary[0]);
+    const char sent='X';VERIFY(send(canary[1],&sent,1,0)==1);
+    if(explicitClose){[pipe close];[pipe close];pipe=nil;}
     [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.03]];
-    VERIFY(fcntl(reused,F_GETFD)>=0);
+    VERIFY(weakPipe==nil && fcntl(reused,F_GETFD)>=0 && originalClosed(queue,owned));
+    char actual=0;VERIFY(recv(reused,&actual,1,MSG_DONTWAIT)==1 && actual==sent);
+    VERIFY(recv(canary[1],&actual,1,MSG_DONTWAIT)<0 && (errno==EAGAIN || errno==EWOULDBLOCK));
     @synchronized(lock) {VERIFY(revoked==1 && terminals==1 && sameGeneration);}
-    if(reused!=anchor)close(reused);close(anchor);close(pair[1]);return YES;
+    close(reused);close(canary[1]);close(pair[1]);close(queue);return YES;
 }
 BOOL OHCCheckOwnerAssembly(void) {
     checks=providerCalls=0;
@@ -122,9 +172,10 @@ BOOL OHCCheckOwnerAssembly(void) {
         b->launch.generation=41;b->launch.connection=11;b->launch.policy_epoch=13;b->launch.deadline=ohc_lease_now()+10000;
         memcpy(b->video.instance,b->launch.instance,16);memset(b->video.peer,4,32);memset(b->video.profile,5,32);
         b->video.generation=41;b->video.deadline=b->launch.deadline;
-        int control[2],media[2],lease[2];
-        VERIFY(!socketpair(AF_UNIX,SOCK_STREAM,0,control));VERIFY(!socketpair(AF_UNIX,SOCK_STREAM,0,media));
-        VERIFY(!socketpair(AF_UNIX,SOCK_STREAM,0,lease));
+        int queue=kqueue(),control[2],media[2],lease[2];VERIFY(queue>=0);
+        VERIFY(makeTrackedPair(queue,control));VERIFY(makeTrackedPair(queue,media));
+        VERIFY(makeTrackedPair(queue,lease));
+        int anchor=open("/dev/null",O_RDONLY);VERIFY(anchor>=0);
         fixture.control=control[0];fixture.media=media[0];fixture.lease=lease[0];
         fe35_bridge_input input={0};strcpy(input.device_id,"SYNTHETIC_CAR");
         input.root_key_size=input.const_a_size=input.const_b_size=16;
@@ -179,21 +230,25 @@ BOOL OHCCheckOwnerAssembly(void) {
         }
         }
         int c=control[0],m=media[0],l=lease[0];
-        BOOL released=drainUntil(^BOOL{return closed(c) && closed(m) && closed(l);});
+        BOOL released=drainUntil(^BOOL{return originalClosed(queue,c) && originalClosed(queue,m) && originalClosed(queue,l);});
         if(!released)fprintf(stderr,
-            "OWNER_ASSEMBLY_RELEASE mode=%u runtime_alive=%d control_closed=%d media_closed=%d lease_closed=%d "
-            "control_peer=%s media_peer=%s lease_peer=%s\n",mode,releasedRuntime!=nil,closed(c),closed(m),closed(l),
-            peerState(control[1]),peerState(media[1]),peerState(lease[1]));
+            "OWNER_ASSEMBLY_RELEASE mode=%u runtime_alive=%d control_original_closed=%d media_original_closed=%d lease_original_closed=%d "
+            "control_slot=%s media_slot=%s lease_slot=%s control_peer=%s media_peer=%s lease_peer=%s\n",
+            mode,releasedRuntime!=nil,originalClosed(queue,c),originalClosed(queue,m),originalClosed(queue,l),
+            slotKind(c),slotKind(m),slotKind(l),peerState(control[1]),peerState(media[1]),peerState(lease[1]));
         VERIFY(released);
-        int reused[3];
-        for(unsigned i=0;i<3;i++) {reused[i]=open("/dev/null",O_RDONLY);VERIFY(reused[i]>=0);}
-        VERIFY(reused[0]==m || reused[1]==m || reused[2]==m);
+        int reused[]={fcntl(anchor,F_DUPFD,c),fcntl(anchor,F_DUPFD,m),fcntl(anchor,F_DUPFD,l)};
+        if(reused[0]!=c || reused[1]!=m || reused[2]!=l)fprintf(stderr,
+            "OWNER_ASSEMBLY_REUSE mode=%u control_exact=%d media_exact=%d lease_exact=%d\n",
+            mode,reused[0]==c,reused[1]==m,reused[2]==l);
+        VERIFY(reused[0]==c && reused[1]==m && reused[2]==l);close(anchor);
         [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.03]];
         for(unsigned i=0;i<3;i++) {VERIFY(fcntl(reused[i],F_GETFD)>=0);close(reused[i]);}
         if(!good) {char byte=0;VERIFY(recv(lease[1],&byte,1,MSG_DONTWAIT)==0);}
         VERIFY(network.calls==0); /* no provider/native/network effects before takeover */
-        close(control[1]);close(media[1]);close(lease[1]);snapshot=nil;
+        close(control[1]);close(media[1]);close(lease[1]);close(queue);snapshot=nil;
     }}
-    VERIFY(checkPipeLastRelease(NO));VERIFY(checkPipeLastRelease(YES));
+    VERIFY(checkSocketSlotIdentity());
+    VERIFY(checkPipeLastRelease(0));VERIFY(checkPipeLastRelease(1));VERIFY(checkPipeLastRelease(2));
     printf("OWNER_ORIGINAL_ASSEMBLY_SIMULATOR_CHECKS=%u;INERT_ISSUER_AND_TAKEOVER_ONLY",checks);puts("");return YES;
 }

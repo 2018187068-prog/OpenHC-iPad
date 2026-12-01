@@ -168,7 +168,7 @@ BOOL OHCCheckOwnerAssembly(void) {
     OHCBInMemoryTrustStore *trust=[[OHCBInMemoryTrustStore alloc] initWithInitial:[[OHCBTrustStoreSnapshot alloc] initWithIdentities:@[] peers:@[]]];
     OHCBHiSightConfig *profile=[[OHCBHiSightConfig alloc] initWithScreenWidth:32 screenHeight:32 videoWidth:32 videoHeight:32
         fps:30 dpi:160 gop:nil bitrate:nil touchInput:NO keyInput:NO mediaKeyInput:NO textInput:NO deviceType:4];
-    for(unsigned mode=0;mode<19;mode++) {@autoreleasepool {
+    for(unsigned mode=0;mode<22;mode++) {@autoreleasepool {
         fixture=(struct ohc_native_authority){0};rejectRole=NO;roleChecks=failRoleAt=0;
         changeBindingOnAcquire=mode==18;
         ohc_native_binding *b=&fixture.binding;
@@ -195,16 +195,28 @@ BOOL OHCCheckOwnerAssembly(void) {
         if(mode==15)input.root_key_size=input.const_a_size=input.const_b_size=4;
         if(mode==16)input.const_a_size--;
         if(mode==17)input.const_b_size++;
+        /* The last three modes leave the full binding and profile intact. */
+        NSMutableData *evidence=[NSMutableData dataWithLength:sizeof(b->video.profile)];
+        memset(evidence.mutableBytes,5,evidence.length); /* Synthetic selected-profile commitment. */
+        if(mode==20)[evidence setLength:evidence.length-1];
+        if(mode==21)((uint8_t *)evidence.mutableBytes)[31]^=1;
         id absent=nil;
         snapshot=[[OHCScanOwnerConfiguration alloc] initWithBinding:configBinding receiver:receiver input:input
             authentication:auth trust:mode==8?absent:trust network:mode==9?absent:network
-            profile:mode==10?absent:profile runDirectory:@"/inert-never-opened"];
+            profile:mode==10?absent:profile profileCommitment:mode==19?nil:evidence
+            runDirectory:@"/inert-never-opened"];
+        if(mode==0) { /* Mutating the provider's buffer must not change the matched snapshot. */
+            ((uint8_t *)evidence.mutableBytes)[31]^=1;
+            VERIFY(snapshot.profileCommitment.length==sizeof(b->video.profile) &&
+                !memcmp(snapshot.profileCommitment.bytes,b->video.profile,sizeof(b->video.profile)));
+        }
         if(mode==1)snapshot=nil;
         if(mode==11) {b->launch.deadline=ohc_lease_now();b->video.deadline=b->launch.deadline;}
         BOOL good=mode==0 || mode==13 || mode==14;
         ohc_native_binding requested=*b;
         unsigned beforeAcquire=providerCalls;
         VERIFY(ohc_owner_configuration_preflight(&fixture,&requested,ohc_lease_now())==(good || mode==7 || mode==12));
+        if(mode>=19)VERIFY(providerCalls==beforeAcquire+1 && roleChecks==0 && network.calls==0);
         if(changeBindingOnAcquire) {
             VERIFY(providerCalls==beforeAcquire+1 && !ohc_native_bindings_equal(&requested,b));
             *b=requested; /* Recreate the original request for independent owner assembly. */
@@ -214,6 +226,7 @@ BOOL OHCCheckOwnerAssembly(void) {
         OHCScanOwnerRuntime *runtime=ohc_owner_assemble(&fixture,control[0],media[0],lease[0]);
         releasedRuntime=runtime;
         VERIFY((runtime!=nil)==good);
+        if(mode>=19)VERIFY(providerCalls==beforeAcquire+2 && roleChecks==1);
         if(changeBindingOnAcquire)VERIFY(providerCalls==beforeAcquire+2 && roleChecks==1 &&
             !ohc_native_bindings_equal(&requested,b));
         if(good) {

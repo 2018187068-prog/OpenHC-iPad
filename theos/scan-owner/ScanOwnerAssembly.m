@@ -37,9 +37,8 @@ OHCScanOwnerRuntime *ohc_owner_assemble(ohc_native_authority *a,int control,int 
                 if(terminal && generation==binding.launch.generation)[weak stopOriginal];
             }];
         if(!pipe) {runtime=nil;goto done;}
-        NSData *commitment=[NSData dataWithBytes:binding.video.profile length:32];
         if(![runtime configureForegroundVideoAuthentication:config.authentication trust:config.trust
-                network:config.network profile:config.profile profileCommitment:commitment
+                network:config.network profile:config.profile profileCommitment:config.profileCommitment
                 consumer:(id<OHCScanOwnerVideoConsumer>)pipe]) {runtime=nil;goto done;}
         int controlSource=control;control=-1;
         BOOL started=[runtime startOriginalAuthority:a binding:binding control:controlSource

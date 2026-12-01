@@ -7,10 +7,12 @@
 - (instancetype)initWithBinding:(ohc_native_binding)binding receiver:(OHCBScanReceiverConfig *)receiver
     input:(fe35_bridge_input)input authentication:(OHCBFe36AuthConfig *)authentication
     trust:(id<OHCBTrustStore>)trust network:(id<OHCNearbyNetwork>)network
-    profile:(OHCBHiSightConfig *)profile runDirectory:(NSString *)directory {
+    profile:(OHCBHiSightConfig *)profile profileCommitment:(NSData *)commitment
+    runDirectory:(NSString *)directory {
     if((self=[super init])) {
         _binding=binding;_receiver=receiver;_input=input;_authentication=authentication;
-        _trust=trust;_network=network;_profile=profile;_runDirectory=[directory copy];
+        _trust=trust;_network=network;_profile=profile;_profileCommitment=[commitment copy];
+        _runDirectory=[directory copy];
     }return self;
 }
 - (void)dealloc {
@@ -31,8 +33,11 @@ OHCScanOwnerConfiguration *ohc_owner_configuration_checked(ohc_native_authority 
         config=ohc_owner_configuration_acquire(a,binding);
         if(config) {
             ohc_native_binding supplied=config.binding;input=config.input;
+            NSData *commitment=config.profileCommitment;
             valid=ohc_native_bindings_equal(binding,&supplied) && config.receiver &&
                 config.authentication && config.trust && config.network && config.profile &&
+                commitment.length==sizeof(binding->video.profile) &&
+                !memcmp(commitment.bytes,binding->video.profile,sizeof(binding->video.profile)) &&
                 config.runDirectory.length && config.receiver.lifetimeMillis>0 &&
                 config.receiver.lifetimeMillis<=OHC_LEASE_MAX_MS &&
                 binding->launch.deadline-now<=config.receiver.lifetimeMillis &&

@@ -31,10 +31,7 @@ static fe35_bridge_batch retainEvents(NSArray<OHCBFe35ControlBridgeEvent *> *eve
 }
 
 fe35_bridge_handle fe35_bridge_create(const fe35_bridge_input *input) {
-    if (!input || !memchr(input->device_id, 0, sizeof(input->device_id)) ||
-        input->root_key_size == 0 || input->root_key_size > sizeof(input->root_key) ||
-        input->const_a_size == 0 || input->const_a_size > sizeof(input->const_a) ||
-        input->const_b_size == 0 || input->const_b_size > sizeof(input->const_b)) return NULL;
+    if (!fe35_bridge_input_shape_valid(input)) return NULL;
     @autoreleasepool {
         OHCBKotlinByteArray *root = nil;
         OHCBKotlinByteArray *a = nil;
@@ -257,9 +254,7 @@ static fe35_bridge_batch wifiTcpStep(void *p,int fd,const uint8_t *bytes,size_t 
     return accepted;
 }
 - (BOOL)enableLiveControl:(const fe35_bridge_input *)input receiverConfig:(OHCBScanReceiverConfig *)config {
-    if(!input || !config || _tcpControl || _generation || !memchr(input->device_id,0,sizeof(input->device_id)) ||
-        !input->root_key_size || input->root_key_size>64 || !input->const_a_size || input->const_a_size>64 ||
-        !input->const_b_size || input->const_b_size>64) return NO;
+    if(!fe35_bridge_input_shape_valid(input) || !config || _tcpControl || _generation) return NO;
     OHCBKotlinByteArray *root=kotlinBytes(input->root_key,input->root_key_size);
     OHCBKotlinByteArray *a=kotlinBytes(input->const_a,input->const_a_size),*b=kotlinBytes(input->const_b,input->const_b_size);
     @try {

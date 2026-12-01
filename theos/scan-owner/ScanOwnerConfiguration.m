@@ -36,10 +36,7 @@ OHCScanOwnerConfiguration *ohc_owner_configuration_checked(ohc_native_authority 
                 config.runDirectory.length && config.receiver.lifetimeMillis>0 &&
                 config.receiver.lifetimeMillis<=OHC_LEASE_MAX_MS &&
                 binding->launch.deadline-now<=config.receiver.lifetimeMillis &&
-                memchr(input.device_id,0,sizeof(input.device_id)) && input.device_id[0] &&
-                input.root_key_size && input.root_key_size<=sizeof(input.root_key) &&
-                input.const_a_size && input.const_a_size<=sizeof(input.const_a) &&
-                input.const_b_size && input.const_b_size<=sizeof(input.const_b) &&
+                fe35_bridge_input_shape_valid(&input) &&
                 [config.authentication.selfAuthId isEqualToString:[NSString stringWithUTF8String:input.device_id]] &&
                 config.profile.videoWidth>0 && config.profile.videoHeight>0 &&
                 !config.profile.touchInput && !config.profile.keyInput &&

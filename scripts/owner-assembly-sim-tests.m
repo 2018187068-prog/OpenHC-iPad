@@ -165,7 +165,7 @@ BOOL OHCCheckOwnerAssembly(void) {
     OHCBInMemoryTrustStore *trust=[[OHCBInMemoryTrustStore alloc] initWithInitial:[[OHCBTrustStoreSnapshot alloc] initWithIdentities:@[] peers:@[]]];
     OHCBHiSightConfig *profile=[[OHCBHiSightConfig alloc] initWithScreenWidth:32 screenHeight:32 videoWidth:32 videoHeight:32
         fps:30 dpi:160 gop:nil bitrate:nil touchInput:NO keyInput:NO mediaKeyInput:NO textInput:NO deviceType:4];
-    for(unsigned mode=0;mode<15;mode++) {@autoreleasepool {
+    for(unsigned mode=0;mode<18;mode++) {@autoreleasepool {
         fixture=(struct ohc_native_authority){0};rejectRole=NO;roleChecks=failRoleAt=0;
         ohc_native_binding *b=&fixture.binding;
         memset(b->launch.instance,1,16);memset(b->launch.caller_token,2,32);memset(b->launch.guard_token,3,32);
@@ -188,13 +188,16 @@ BOOL OHCCheckOwnerAssembly(void) {
         if(mode==6)memset(input.device_id,1,sizeof(input.device_id));
         if(mode==7)rejectRole=YES;
         if(mode==12)failRoleAt=4; /* revoke after pipe/adapter allocation, before ARM */
+        if(mode==15)input.root_key_size=input.const_a_size=input.const_b_size=4;
+        if(mode==16)input.const_a_size--;
+        if(mode==17)input.const_b_size++;
         id absent=nil;
         snapshot=[[OHCScanOwnerConfiguration alloc] initWithBinding:configBinding receiver:receiver input:input
             authentication:auth trust:mode==8?absent:trust network:mode==9?absent:network
             profile:mode==10?absent:profile runDirectory:@"/inert-never-opened"];
         if(mode==1)snapshot=nil;
         if(mode==11) {b->launch.deadline=ohc_lease_now();b->video.deadline=b->launch.deadline;}
-        BOOL good=mode==0 || mode>=13;
+        BOOL good=mode==0 || mode==13 || mode==14;
         VERIFY(ohc_owner_configuration_preflight(&fixture,b,ohc_lease_now())==(good || mode==7 || mode==12));
         __weak OHCScanOwnerRuntime *releasedRuntime=nil;
         @autoreleasepool {

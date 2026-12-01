@@ -30,6 +30,29 @@ static bool frame(ohc_owner *o,ohc_owner_connection *c,ohc_owner_peer *p,const c
     return ohc_owner_feed(o,c,p,s,strlen(s),t);
 }
 #ifdef OPENHC_SCAN_OWNER_TEST
+static void startup_input_shape(void) {
+    const int before=checks;
+    fe35_bridge_input input={.device_id="SYNTHETIC",.root_key_size=16,.const_a_size=16,.const_b_size=16};
+    CHECK(fe35_bridge_input_shape_valid(&input));
+    CHECK(!fe35_bridge_input_shape_valid(NULL));
+    fe35_bridge_input malformed=input;
+    malformed.device_id[0]=0;
+    CHECK(!fe35_bridge_input_shape_valid(&malformed));
+    memset(malformed.device_id,'x',sizeof(malformed.device_id));
+    CHECK(!fe35_bridge_input_shape_valid(&malformed));
+    malformed.device_id[sizeof(malformed.device_id)-1]=0;
+    CHECK(fe35_bridge_input_shape_valid(&malformed));
+    /* Cover each possible length triple at the cipher and wire boundaries,
+     * including overflowing size_t inputs. Key contents are never needed. */
+    const size_t lengths[]={0,1,4,5,16,63,64,65,SIZE_MAX};
+    for(size_t i=0;i<sizeof(lengths)/sizeof(*lengths);i++)
+        for(size_t j=0;j<sizeof(lengths)/sizeof(*lengths);j++)
+            for(size_t k=0;k<sizeof(lengths)/sizeof(*lengths);k++) {
+                input.root_key_size=lengths[i];input.const_a_size=lengths[j];input.const_b_size=lengths[k];
+                CHECK(fe35_bridge_input_shape_valid(&input)==(i==j && j==k && i>=3 && i<=6));
+            }
+    printf("SCAN_OWNER_STARTUP_INPUT_SHAPE_CHECKS=%d\n",checks-before);
+}
 static void running(ohc_owner *o,ohc_owner_connection *c,logbook *l,ohc_owner_peer *p) {
     init(o,l); CHECK(ohc_owner_open(c,p)); CHECK(frame(o,c,p,"STA",100));
     CHECK(o->state==OHC_IDLE); CHECK(frame(o,c,p,"RT\n",100));
@@ -257,6 +280,7 @@ int main(void) {
         CHECK(l.n[OHC_RELEASED]==1 && !l.n[OHC_REQUEST_RESTORE]);
     }
     printf("SCAN_OWNER_STOPPING_DEADLINE_CHECKS=%d\n",checks-deadline_checks);
+    startup_input_shape();
 #endif
     return 0;
 }

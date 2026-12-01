@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdbool.h>
+#include <string.h>
 
 #define FE35_BRIDGE_MAX_FRAME 65552
 #define FE35_BRIDGE_MAX_EVENTS 32
@@ -17,6 +18,16 @@ typedef struct {
     size_t const_a_size;
     size_t const_b_size;
 } fe35_bridge_input;
+
+/* Structural only: FE35 and Nearby TCP both construct NearbyFrameCipher,
+ * which requires three equal lengths of at least five bytes. No key bytes
+ * are inspected, and passing this check establishes no provenance. */
+static inline bool fe35_bridge_input_shape_valid(const fe35_bridge_input *input) {
+    return input && input->device_id[0] && memchr(input->device_id,0,sizeof(input->device_id)) &&
+        input->root_key_size>=5 && input->root_key_size<=sizeof(input->root_key) &&
+        input->const_a_size<=sizeof(input->const_a) && input->const_b_size<=sizeof(input->const_b) &&
+        input->root_key_size==input->const_a_size && input->root_key_size==input->const_b_size;
+}
 
 typedef struct {
     char kind[48];

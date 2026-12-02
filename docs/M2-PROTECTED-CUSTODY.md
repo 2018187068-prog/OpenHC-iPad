@@ -121,3 +121,18 @@ wrong-domain or permission errors. The collector must obtain these facts from
 its lookup. The request string and restoration actor's status are insufficient.
 The native fixture tests fresh publication with injected evidence and the same
 binding after a successful result. Deployment uses the unavailable provider.
+
+The inert query bridge issues one fixed request per native sample. The
+transport fills a fresh reply with the resolved domain, label and status.
+Transport failure discards the entire reply. Deployment still uses the
+unavailable provider.
+
+A candidate backend is the trial's bounded `launchctl print` lookup, invoked
+without a shell by the independent observer. A future separately authorized
+read-only check would run under that observer's intended permissions and
+compare the fixed lookup against an independently confirmed registered job,
+a known-missing label in the same system domain, and a wrong-domain or
+permission failure. It would verify that the response can establish resolved
+scope and exact identity, including for absence, and distinguish definitive
+not-found from generic failure. Exit 113 alone is insufficient. If any case
+lacks that evidence, the corresponding result stays UNKNOWN.

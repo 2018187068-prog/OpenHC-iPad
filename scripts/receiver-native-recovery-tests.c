@@ -1,15 +1,35 @@
 #include "../theos/scan-owner/ScanNativeRecoveryCandidate.h"
 #include "../theos/scan-owner/ScanRecoveryProcessInventory.h"
-#include "../theos/scan-owner/ScanRecoveryServiceLookup.h"
+#include "../theos/scan-owner/ScanRecoveryServiceQueryInert.h"
 #include <assert.h>
+#include <errno.h>
 #include <stdio.h>
 #include <string.h>
+typedef struct {
+    ohc_service_query_result transport;
+    ohc_service_lookup reply;
+    bool leave_reply_untouched;
+    unsigned calls;
+} service_query_fixture;
+
+static ohc_service_query_result query_fixture(void *context, const char *request, ohc_service_lookup *reply) {
+    service_query_fixture *fixture = context;
+    assert(!strcmp(request, "system/com.apple.BTServer.le"));
+    assert(reply->scope == OHC_SERVICE_SCOPE_UNKNOWN && reply->status == OHC_SERVICE_LOOKUP_FAILED &&
+           !reply->label && !reply->label_size);
+    fixture->calls++;
+    if (!fixture->leave_reply_untouched) {
+        *reply = fixture->reply;
+    }
+    return fixture->transport;
+}
+
 /* Separate inert link. None of the native fixed effect code is linked here. */
 struct ohc_native_authority {
     ohc_native_binding binding;
     ohc_native_sample sample;
     ohc_process_inventory inventory;
-    ohc_service_lookup btserver_le;
+    service_query_fixture service;
 };
 static struct ohc_native_authority actor;
 static const ohc_process_inventory_row unrelated[]={
@@ -38,7 +58,9 @@ bool ohc_native_authority_sample(ohc_native_authority *a,uint64_t q,ohc_native_s
     assert(a==&actor);*o=a->sample;o->binding=a->binding;o->query=q;
     memcpy(o->guard_incarnation,incarnation,16);
     o->recovery_helpers=ohc_recovery_helpers_observed(&a->inventory);
-    o->apple_btserver_le_job = ohc_recovery_btserver_le_observed(&a->btserver_le);
+    const unsigned prior_queries = a->service.calls;
+    o->apple_btserver_le_job = ohc_recovery_query_btserver_le(query_fixture, &a->service);
+    assert(a->service.calls == prior_queries + 1);
     switch(mode) {
         case 1:return false;case 2:o->query--;break;case 3:o->binding.launch.instance[15]++;break;
         case 4:o->binding.launch.caller_token[7]++;break;case 5:o->binding.launch.guard_token[7]++;break;
@@ -63,7 +85,8 @@ static void reset(void) {
 }
 static void seed(const ohc_native_candidate *s) {
     actor.inventory=(ohc_process_inventory){0};
-    actor.btserver_le = (ohc_service_lookup){0};
+    actor.service.transport = OHC_SERVICE_QUERY_COMPLETE;
+    actor.service.reply = (ohc_service_lookup){0};
     actor.sample=(ohc_native_sample){.fence=OHC_N_FENCE_ARMED,
         .original=s->state<OHC_N_ACTIVE?OHC_N_NOT_STARTED:OHC_N_CHILD_RUNNING,
         .apple_jobs=OHC_N_ABSENT,.apple_processes=OHC_N_ABSENT,
@@ -71,7 +94,7 @@ static void seed(const ohc_native_candidate *s) {
     if(s->state>=OHC_N_WAIT_EXIT)actor.sample.original=OHC_N_CHILD_EXITED;
     if(s->state>=OHC_N_RESTORE_APPLE) {
         actor.sample.apple_jobs=OHC_N_PRESENT;actor.sample.apple_processes=OHC_N_PRESENT;
-        actor.btserver_le = registered_le;
+        actor.service.reply = registered_le;
     }
     if(s->state>=OHC_N_VERIFY_BASELINE)actor.sample.stack_job=OHC_N_PRESENT;
     if(s->state>=OHC_N_VERIFY_OFF) {
@@ -152,10 +175,48 @@ static void service_lookup_cases(void) {
     printf("RECOVERY_BTSERVER_LE_LOOKUP_CASES_OK=%zu;INJECTED_SERVICE_LOOKUPS_ONLY\n",
            sizeof(tests) / sizeof(*tests) + 1);
 }
+static void service_query_cases(void) {
+    const char wrong_label[] = "com.apple.BTServer.LE";
+    const size_t label_size = sizeof(btserver_le_label) - 1;
+    const struct {
+        service_query_fixture fixture;
+        ohc_native_presence expected;
+    } tests[] = {
+        {{OHC_SERVICE_QUERY_COMPLETE, registered_le, false, 0}, OHC_N_PRESENT},
+        {{OHC_SERVICE_QUERY_COMPLETE, {OHC_SERVICE_SCOPE_SYSTEM, OHC_SERVICE_LOOKUP_AUTHORITATIVE_NOT_FOUND,
+          btserver_le_label, label_size}, false, 0}, OHC_N_ABSENT},
+        {{OHC_SERVICE_QUERY_COMPLETE, {OHC_SERVICE_SCOPE_OTHER, OHC_SERVICE_LOOKUP_REGISTERED,
+          btserver_le_label, label_size}, false, 0}, OHC_N_UNKNOWN},
+        {{OHC_SERVICE_QUERY_COMPLETE, {OHC_SERVICE_SCOPE_SYSTEM, OHC_SERVICE_LOOKUP_REGISTERED,
+          wrong_label, sizeof(wrong_label) - 1}, false, 0}, OHC_N_UNKNOWN},
+        {{OHC_SERVICE_QUERY_COMPLETE, {OHC_SERVICE_SCOPE_SYSTEM, OHC_SERVICE_LOOKUP_AUTHORITATIVE_NOT_FOUND,
+          NULL, 0}, false, 0}, OHC_N_UNKNOWN},
+        {{OHC_SERVICE_QUERY_COMPLETE, {OHC_SERVICE_SCOPE_UNKNOWN, OHC_SERVICE_LOOKUP_REGISTERED,
+          btserver_le_label, label_size}, false, 0}, OHC_N_UNKNOWN},
+        {{OHC_SERVICE_QUERY_COMPLETE, {OHC_SERVICE_SCOPE_SYSTEM, OHC_SERVICE_LOOKUP_FAILED,
+          btserver_le_label, label_size}, false, 0}, OHC_N_UNKNOWN},
+        {{OHC_SERVICE_QUERY_COMPLETE, {OHC_SERVICE_SCOPE_SYSTEM, OHC_SERVICE_LOOKUP_AMBIGUOUS,
+          btserver_le_label, label_size}, false, 0}, OHC_N_UNKNOWN},
+        {{OHC_SERVICE_QUERY_FAILED, registered_le, false, 0}, OHC_N_UNKNOWN},
+        {{OHC_SERVICE_QUERY_FAILED, {OHC_SERVICE_SCOPE_SYSTEM, OHC_SERVICE_LOOKUP_AUTHORITATIVE_NOT_FOUND,
+          btserver_le_label, label_size}, false, 0}, OHC_N_UNKNOWN},
+        {{(ohc_service_query_result)EPERM, registered_le, false, 0}, OHC_N_UNKNOWN},
+        {{OHC_SERVICE_QUERY_COMPLETE, registered_le, true, 0}, OHC_N_UNKNOWN},
+    };
+    for (size_t i = 0; i < sizeof(tests) / sizeof(*tests); i++) {
+        service_query_fixture fixture = tests[i].fixture;
+        assert(ohc_recovery_query_btserver_le(query_fixture, &fixture) == tests[i].expected);
+        assert(fixture.calls == 1);
+    }
+    assert(ohc_recovery_query_btserver_le(NULL, NULL) == OHC_N_UNKNOWN);
+    printf("RECOVERY_BTSERVER_LE_QUERY_CASES_OK=%zu;INJECTED_TRANSPORT_ONLY\n",
+           sizeof(tests) / sizeof(*tests) + 1);
+}
 int main(void) {
     unsigned cases=0;
     inventory_cases();
     service_lookup_cases();
+    service_query_cases();
     for(unsigned mutation=1;mutation<=15;mutation++) {
         reset();ohc_native_candidate s={0};start(&s);mode=mutation;seed(&s);
         assert(!ohc_native_tick(&s,30));assert(s.state==OHC_N_UNRESOLVED);
@@ -245,8 +306,13 @@ int main(void) {
      * process and the baseline/OFF evidence cannot fill in the LE job. */
     const ohc_native_state apple_gates[]={OHC_N_RESTORE_APPLE,OHC_N_VERIFY_BASELINE,
         OHC_N_VERIFY_OFF,OHC_N_VERIFY_FINAL,OHC_N_RESTORED};
-    const ohc_service_lookup_status unproven_le[] = {
-        OHC_SERVICE_LOOKUP_AMBIGUOUS, OHC_SERVICE_LOOKUP_AUTHORITATIVE_NOT_FOUND
+    const struct {
+        ohc_service_query_result transport;
+        ohc_service_lookup_status status;
+    } unproven_le[] = {
+        {OHC_SERVICE_QUERY_COMPLETE, OHC_SERVICE_LOOKUP_AMBIGUOUS},
+        {OHC_SERVICE_QUERY_COMPLETE, OHC_SERVICE_LOOKUP_AUTHORITATIVE_NOT_FOUND},
+        {OHC_SERVICE_QUERY_FAILED, OHC_SERVICE_LOOKUP_REGISTERED},
     };
     for(size_t i=0;i<sizeof(apple_gates)/sizeof(*apple_gates);i++) {
         for(size_t j=0;j<sizeof(unproven_le)/sizeof(*unproven_le);j++) {
@@ -260,14 +326,18 @@ int main(void) {
                 assert(ohc_native_recovery_observation(&s, 42, 1101, &prior));
                 assert(prior.actor_live && prior.apple_jobs_restored && prior.guard_finalized);
                 uint64_t previous = s.query;
-                actor.btserver_le.status = unproven_le[j];
+                const unsigned prior_calls = actor.service.calls;
+                actor.service.transport = unproven_le[j].transport;
+                actor.service.reply.status = unproven_le[j].status;
                 result = (ohc_launch_observation){0};
                 unsigned char untouched[sizeof(result)];
                 memcpy(untouched, &result, sizeof(result));
                 assert(!ohc_native_recovery_observation(&s, 43, 1102, &result));
-                assert(s.query == previous + 1 && !memcmp(untouched, &result, sizeof(result)));
+                assert(s.query == previous + 1 && actor.service.calls == prior_calls + 1);
+                assert(!memcmp(untouched, &result, sizeof(result)));
             } else {
-                actor.btserver_le.status = unproven_le[j];
+                actor.service.transport = unproven_le[j].transport;
+                actor.service.reply.status = unproven_le[j].status;
                 assert(!ohc_native_tick(&s, 1101));
             }
             assert(s.state == OHC_N_UNRESOLVED && !memcmp(saved, effects, sizeof(saved)));

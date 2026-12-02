@@ -1,0 +1,94 @@
+#import "../theos/scan-owner/ScanOwnerConfiguration.h"
+#include "../theos/scan-owner/ScanOwnerConfigurationGate.h"
+#include "../theos/scan-owner/ScanConfigRecordFD.h"
+#include "../theos/scan-owner/ScanConfigRoleTransferInert.h"
+#include "../theos/scan-owner/ScanPrivateDescriptors.h"
+#include "receiver-recovery-test-support.h"
+#include <errno.h>
+#include <limits.h>
+#include <poll.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+#define CHECK(v) do { if (!(v)) { fprintf(stderr,"config recipient line=%d\n",__LINE__); abort(); } } while (0)
+
+/* Deliberately not linked Kotlin objects. The exact generated header types the
+ * selectors called by the real gate; these objects only supply synthetic values. */
+@interface ConfigFields : NSObject <OHCNearbyNetwork>
+@end
+@implementation ConfigFields
+- (int64_t)lifetimeMillis { return 10000; }
+- (NSString *)selfAuthId { return @"x"; }
+- (int32_t)videoWidth { return 1; }
+- (int32_t)videoHeight { return 1; }
+- (BOOL)touchInput { return NO; }
+- (BOOL)keyInput { return NO; }
+- (BOOL)mediaKeyInput { return NO; }
+- (BOOL)textInput { return NO; }
+- (OHCBWifiNetworkConfig *)poll { abort(); }
+- (int)openListener { abort(); }
+- (NSString *)acceptedPeerIPv4 { abort(); }
+- (BOOL)close { abort(); }
+@end
+
+static struct ohc_native_authority issuer;
+static ohc_config_role_receiver recipient;
+static bool refuse;
+static unsigned snapshots;
+static int64_t config_time(void *ctx) { return *(const int64_t *)ctx; }
+
+OHCScanOwnerConfiguration *ohc_owner_configuration_acquire(ohc_native_authority *authority,
+        const ohc_native_binding *requested) {
+    CHECK(authority==&issuer && snapshots==0);
+    int64_t now=103; /* Fixed test clock; the original deadline is never renewed. */
+    int fd=ohc_config_role_receive(&recipient,getppid(),requested,now);
+    CHECK(fd>=0);
+    ohc_config_record record;
+    CHECK(ohc_config_record_read_owned(fd,recipient.original.launch.deadline,config_time,&now,&record));
+    CHECK(fcntl(fd,F_GETFD)==-1 && errno==EBADF);
+    /* Independently supplied; refusal changes only the opaque commitment. */
+    uint8_t commitment[32];memset(commitment,refuse?6:5,sizeof(commitment));
+    OHCScanOwnerConfiguration *config;
+    @try {
+        ConfigFields *fields=[ConfigFields new];
+        config=ohc_owner_configuration_from_bridge_record(recipient.original,(id)fields,record.bytes,
+            record.size,(id)fields,(id)fields,fields,(id)fields,
+            [NSData dataWithBytes:commitment length:sizeof(commitment)],@"/inert/config-custody");
+    } @finally { fe35_bridge_input_wipe(&record,sizeof(record)); }
+    CHECK(config!=nil);snapshots++;
+    return config;
+}
+
+static void get_byte(int fd,int expected) {
+    struct pollfd ready={.fd=fd,.events=POLLIN};char byte=0;
+    CHECK(poll(&ready,1,2000)==1);
+    CHECK(recv(fd,&byte,1,MSG_DONTWAIT)==(expected<0?0:1));
+    CHECK(expected<0 || byte==expected);
+}
+static void put_byte(char byte) { CHECK(send(5,&byte,1,MSG_DONTWAIT)==1); }
+
+int main(int argc,char **argv) {
+    alarm(5);
+    CHECK(argc==3 && (!strcmp(argv[1],"accept") || !strcmp(argv[1],"refuse")));
+    char *end;long keeper=strtol(argv[2],&end,10);
+    CHECK(keeper>0 && keeper<=INT_MAX && *end=='\0' && getppid()==(pid_t)keeper);
+    CHECK(ohc_private_connected_stream(3) && ohc_private_connected_stream(5));
+    /* The fixture's fixed authority is pinned before reading any SCM payload.
+     * Spawn ancestry and an exclusive endpoint are not kernel exec identity. */
+    issuer.binding=test_record().binding;
+    recipient=(ohc_config_role_receiver){.endpoint=4,.expected_custodian=(pid_t)keeper,.original=issuer.binding};
+    refuse=!strcmp(argv[1],"refuse");
+    get_byte(5,'G');
+    CHECK(ohc_owner_configuration_preflight(&issuer,&recipient.original,103)==!refuse);
+    CHECK(snapshots==1 && recipient.consumed && close(4)==0);
+    if(refuse) put_byte('D');
+    else {
+        get_byte(3,'P');
+        char probe;
+        CHECK(recv(3,&probe,1,MSG_PEEK|MSG_DONTWAIT)==-1 && (errno==EAGAIN || errno==EWOULDBLOCK));
+        put_byte('R');
+        get_byte(3,-1);put_byte('E');get_byte(5,'Q');
+    }
+    CHECK(close(3)==0 && close(5)==0);
+    return 0;
+}

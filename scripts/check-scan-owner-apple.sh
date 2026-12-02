@@ -37,6 +37,7 @@ for name in (
     'scripts/receiver-native-fixed-tests.c', 'scripts/test-receiver-native-transaction.py',
     'scripts/receiver-recovery-test-support.h', 'scripts/receiver-recovery-record-tests.c',
     'scripts/receiver-recovery-posix-tests.c',
+    'scripts/receiver-config-custody-darwin-tests.m',
     'scripts/receiver-native-transaction-darwin-tests.c',
     'scripts/test-launch-preflight.py', 'scripts/check-launch-preflight.py',
     'scripts/test-owner-original.py','scripts/owner-original-tests.c',
@@ -117,6 +118,8 @@ export OPENHC_BRIDGE_FRAMEWORK_DIR="$PWD/bridge/build/bin/iosArm64/releaseFramew
 # Preserve the actual current Kotlin/Native interface for initializer compatibility
 # review; never substitute declarations or restore a historical framework header.
 cp "$OPENHC_BRIDGE_FRAMEWORK_DIR/OpenHCBridge.framework/Headers/OpenHCBridge.h" artifacts/scan-owner/OpenHCBridge-current.h
+python3 scripts/test-receiver-native-transaction.py --checked-config-custody artifacts/scan-owner/OpenHCBridge-current.h \
+  2>&1 | tee artifacts/logs/owner-config-custody-host.log
 python3 - <<'PY' 2>&1 | tee artifacts/logs/owner-nearby-config-export.log
 from pathlib import Path
 import re

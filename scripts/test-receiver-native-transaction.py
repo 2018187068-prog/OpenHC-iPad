@@ -13,6 +13,36 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 OWNER = 'theos/scan-owner/'
 COMMON = ['-std=c11', '-Wall', '-Wextra', '-Werror', '-pedantic']
+CORE = [OWNER + 'ScanRecoveryRecord.c', OWNER + 'ScanNativeRecoveryCandidate.c']
+POSIX = ['scripts/receiver-recovery-posix-tests.c'] + CORE + [
+    OWNER + 'ScanRecoveryJournal.c', OWNER + 'ScanPrivateDescriptors.c']
+
+
+def checked_config_custody(header):
+    if sys.platform != 'darwin':
+        raise SystemExit('Checked config custody requires the macOS host Foundation SDK/runtime')
+    if not header.is_file():
+        raise SystemExit('Checked config custody requires the current generated OpenHCBridge header')
+    cc = ['xcrun', '--sdk', 'macosx', 'clang']
+    with tempfile.TemporaryDirectory(prefix='ohc-checked-config-custody-') as tmp:
+        scratch = Path(tmp)
+        include = scratch / 'OpenHCBridge'
+        include.mkdir()
+        shutil.copyfile(header, include / 'OpenHCBridge.h')
+        custodian = scratch / 'custodian'
+        recipient = scratch / 'recipient'
+        subprocess.run(cc + COMMON + POSIX + ['-o', str(custodian)],
+                       cwd=ROOT, check=True, timeout=120)
+        # The generated header types the gate's selectors. The test supplies
+        # synthetic objects; there is no load/link of an iOS Bridge binary.
+        subprocess.run(cc + ['-fobjc-arc', '-Wall', '-Wextra', '-Werror',
+                             '-isystem', tmp, '-framework', 'Foundation',
+                             'scripts/receiver-config-custody-darwin-tests.m',
+                             OWNER + 'ScanOwnerConfiguration.m',
+                             OWNER + 'ScanPrivateDescriptors.c'] + CORE + ['-o', str(recipient)],
+                       cwd=ROOT, check=True, timeout=120)
+        subprocess.run([str(custodian), 'checked-config-custody', str(recipient)],
+                       cwd=ROOT, check=True, timeout=20)
 
 def main():
     cc = ['zig', 'cc'] if shutil.which('zig') else ['cc']
@@ -22,11 +52,10 @@ def main():
             subprocess.run(cc + COMMON + sources + ['-o', str(target)],
                            cwd=ROOT, check=True, timeout=120)
             subprocess.run([str(target)], cwd=ROOT, check=True, timeout=25)
-        core = [OWNER + 'ScanRecoveryRecord.c', OWNER + 'ScanNativeRecoveryCandidate.c']
+        core = CORE
         executable('records', ['scripts/receiver-recovery-record-tests.c'] + core)
         if os.name != 'nt':
-            executable('posix', ['scripts/receiver-recovery-posix-tests.c'] + core +
-                       [OWNER + 'ScanRecoveryJournal.c', OWNER + 'ScanPrivateDescriptors.c'])
+            executable('posix', POSIX)
         else:
             print('RECOVERY_POSIX_RUNTIME_NOT_RUN=Windows;NO_PLATFORM_ACCEPTANCE')
         if sys.platform == 'darwin':
@@ -51,4 +80,9 @@ def main():
     print('NATIVE_TRANSACTION_FOCUSED_OK;NO_TARGET_OR_PHONE_ACCEPTANCE')
 
 if __name__ == '__main__':
-    main()
+    if len(sys.argv) == 3 and sys.argv[1] == '--checked-config-custody':
+        checked_config_custody(Path(sys.argv[2]).resolve())
+    elif len(sys.argv) == 1:
+        main()
+    else:
+        raise SystemExit('usage: test-receiver-native-transaction.py [--checked-config-custody CURRENT_BRIDGE_HEADER]')

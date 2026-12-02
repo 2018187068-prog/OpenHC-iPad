@@ -133,7 +133,13 @@ class EvidenceTests(unittest.TestCase):
     def test_inbound_timeout_persists_partial_launch_and_unproven_exit(self):
         data = self.inbound_failure(timeout=True, states=('present',))
         self.assertEqual(data['failure'], 'launch-timeout')
-        self.assertEqual(data['launch']['pid'], 12345)
+        self.assertEqual(data['launch']['outcome'], 'unknown')
+        self.assertEqual(data['launch']['launch_output'], 'partial')
+        self.assertEqual(data['launch']['timeout_seconds'], 30)
+        self.assertIsNone(data['launch']['pid'])
+        self.assertEqual(data['process_state'], 'unproven')
+        self.assertFalse(data['isolation']['process_exited'] or data['isolation']['safe'])
+        self.assertEqual(data['test_observations'], [])
         self.assertEqual(data['outcome'], 'failed')
 
     def test_inbound_missing_result_preserves_failed_evidence(self):
@@ -227,7 +233,9 @@ class EvidenceTests(unittest.TestCase):
                 launches.append(argv)
                 peers.append(socket.create_connection(('127.0.0.1', int(argv[-2].split(':')[1])), timeout=2))
                 self.assertTrue(accepted.wait(2))
-                raise subprocess.TimeoutExpired('redacted', 30)
+                # Syntactically PID-shaped partial stdout must not become a
+                # launch or exit certificate after simctl itself timed out.
+                raise subprocess.TimeoutExpired('redacted', 30, output=b'synthetic: 12345')
             try:
                 with patch.object(sim, 'ROOT', root), patch.object(sim, 'drive_peer', side_effect=blocked_peer), \
                      patch.object(sim, 'prepare_handshake_request', return_value=b'fixture'), \
@@ -254,6 +262,11 @@ class EvidenceTests(unittest.TestCase):
                     self.assertTrue(data['thread_stopped'])
                     self.assertFalse(data['isolation']['safe'])
                     self.assertEqual(data['process_state'], 'unproven')
+                    self.assertEqual(data['launch']['outcome'], 'unknown')
+                    self.assertEqual(data['launch']['launch_output'], 'partial')
+                    self.assertEqual(data['launch']['timeout_seconds'], 30)
+                    self.assertIsNone(data['launch']['pid'])
+                    self.assertFalse(data['isolation']['process_exited'] or data['isolation']['safe'])
                     self.assertEqual(data['phases_truncated'], phase_flood)
                     self.assertLessEqual(len(data['phases']), 128)
                 self.assertEqual(peers[0].recv(1), b'')

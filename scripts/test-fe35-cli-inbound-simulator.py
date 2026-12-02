@@ -798,7 +798,11 @@ def run_case(args, case):
                 endpoint, guard_rel,
             ], capture_output=True, text=True, timeout=30)
         except subprocess.TimeoutExpired as error:
-            evidence['launch'] = safe_launch_metadata(error.stdout, error.stderr, args.bundle_id)
+            # A partial stream is not a completed simctl launch receipt. Keep
+            # app/process state unknown; never inspect a PID from timed-out output.
+            evidence['launch'] = dict(
+                safe_launch_metadata(error.stdout, error.stderr, args.bundle_id, accept_pid=False),
+                outcome='unknown', launch_output='partial', timeout_seconds=30)
             evidence['failure'] = 'launch-timeout'
             phase('launch-timeout')
             raise

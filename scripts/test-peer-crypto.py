@@ -312,7 +312,7 @@ class WiringTests(unittest.TestCase):
                     self.assertFalse((root / 'Documents').exists())
                     if fail:raise aes.PeerCryptoError('peer-crypto-invalid-input')
                     return wire.prepare_handshake_request(timing, crypto=crypto)
-                def run(_args, h, case, isolation, request, timing, resources):
+                def run(_args, h, case, isolation, request, timing, resources, evidence_sources):
                     order.append('resources')
                     self.assertEqual(h.decode_frame(request)[0:2], (2, 1))
                     isolation.update(safe=True,process_exited=True,thread_stopped=True)
@@ -324,9 +324,9 @@ class WiringTests(unittest.TestCase):
                      patch.object(threading, 'Thread') as threads, \
                      patch.object(subprocess, 'run') as launch:
                     if fail:
-                        with self.assertRaises(aes.PeerCryptoError):cid._run_case(args,harness,'success',{})
+                        with self.assertRaises(aes.PeerCryptoError):cid._run_case(args,harness,'success',{},{})
                         setup.assert_not_called()
-                    else:cid._run_case(args,harness,'success',{})
+                    else:cid._run_case(args,harness,'success',{},{})
                     sockets.assert_not_called();threads.assert_not_called();launch.assert_not_called()
                 self.assertEqual(order, ['prepare'] if fail else ['prepare','resources'])
                 self.assertTrue(adapters[0].closed)
@@ -350,7 +350,7 @@ class WiringTests(unittest.TestCase):
             harness=SimpleNamespace(ROOT=Path(folder),HandshakeTiming=wire.HandshakeTiming,
                 prepare_handshake_request=wire.prepare_handshake_request)
             with patch.object(cid,'PeerCrypto',side_effect=factory),patch.object(socket,'socket',Listener):
-                with self.assertRaises(OSError):cid._run_case(SimpleNamespace(data_dir=folder),harness,'success',{})
+                with self.assertRaises(OSError):cid._run_case(SimpleNamespace(data_dir=folder),harness,'success',{},{})
             self.assertTrue(created and all(s.closed for s in created))
             self.assertTrue(adapters[0].closed)
             text=(Path(folder)/'artifacts/scan-owner/simulator-cases/fe36-cid-success/peer-crypto.json').read_text()

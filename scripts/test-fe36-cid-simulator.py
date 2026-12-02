@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import shutil
 import socket
+import stat
 import struct
 import subprocess
 import threading
@@ -748,7 +749,7 @@ class AuthProxyObservations:
                            len(self.records)) + ' overflow=' + str(int(self.overflow)) + ' clock_domain=host-monotonic-unmapped\n'
 
 
-def _run_case(args, h, case, isolation):
+def _run_case(args, h, case, isolation, evidence_sources):
     crypto = PeerCrypto()
     wire = ResidentWire(h, crypto)
     timing = h.HandshakeTiming()
@@ -760,7 +761,7 @@ def _run_case(args, h, case, isolation):
         prepared = True
         resources_begin_ns = time.monotonic_ns()
         with ExitStack() as resources:
-            _run_prepared_case(args, wire, case, isolation, request, timing, resources)
+            _run_prepared_case(args, wire, case, isolation, request, timing, resources, evidence_sources)
     finally:
         crypto.close()
         destination = h.ROOT / 'artifacts/scan-owner/simulator-cases' / ('fe36-cid-' + case)
@@ -770,7 +771,7 @@ def _run_case(args, h, case, isolation):
             handshake_events=timing.events, crypto=crypto.snapshot()), sort_keys=True) + '\n', encoding='ascii')
 
 
-def _run_prepared_case(args, h, case, isolation, request, timing, resources):
+def _run_prepared_case(args, h, case, isolation, request, timing, resources, evidence_sources):
     documents = Path(args.data_dir) / 'Documents'
     guard = documents / ('auth-cid-' + case)
     if guard.exists():
@@ -1068,8 +1069,13 @@ def _run_prepared_case(args, h, case, isolation, request, timing, resources):
                 for name in ('proxy-phases.log', 'proxy-timing.log', 'auth-proxy-meta.log'):
                     if (guard / name).is_file():
                         shutil.copyfile(guard / name, destination / name)
+                        if name == 'proxy-phases.log' and isolation['safe']:
+                            evidence_sources['host'] = destination / name
     if not isolation.get('safe'):
         raise UnsafeCaseFailure(isolation.get('failure_label', 'process-or-daemon-still-live'))
+    # Reached only after safe teardown and the current attempt's evidence copy.
+    # The native file was reset above; the host path is only set on a fresh copy.
+    evidence_sources['native'] = documents / 'fe35-cli-status.log'
     h.check(not diagnostic_overflow[0], 'diagnostic capacity retained')
     h.check(not thread.is_alive() and not errors, 'CID daemon completed: ' + repr(errors))
     h.check(result.exists() and result.read_text().strip() == '0', 'CID production-code assertions ' + case)
@@ -1104,13 +1110,119 @@ def _run_prepared_case(args, h, case, isolation, request, timing, resources):
     print('FE36_CID_TRANSPORT_AUTH_CASE_OK=' + case)
 
 
+# Secondary evidence only. Both sources are bounded fixture logs; nothing from
+# them is copied verbatim into the outcome or used to certify isolation.
+OUTCOME_EVIDENCE_MAX_BYTES = 128 * 1024
+OPEN_READ_ROW = re.compile(
+    r'BTSTACK_FE35_OPEN_READ start_ms=([0-9]{1,19}) deadline_ms=([0-9]{1,19}) '
+    r'end_ms=([0-9]{1,19}) attempts=([0-9]{1,2}) received=(0|-1|-2) '
+    r'subread=([1-3]) bytes=([0-9]{1,4}) wanted=([0-9]{1,4}) reason=([0-8]) '
+    r'type=([0-9]{1,5}) event=([0-9]{1,3}) opened=([01])')
+
+
+def decode_outcome_evidence(data):
+    if len(data) <= OUTCOME_EVIDENCE_MAX_BYTES and data.endswith(b'\n'):
+        try:
+            return data.decode('ascii').replace('\r\n', '\n')[:-1].split('\n')
+        except UnicodeError:
+            pass
+    return []
+
+
+def outcome_evidence_lines(path):
+    nonblock = getattr(os, 'O_NONBLOCK', 0)
+    nofollow = getattr(os, 'O_NOFOLLOW', 0)
+    if path is None or not nonblock or not nofollow:
+        return []  # No portable blocking or symlink-following fallback.
+    try:
+        # Skip known nonregular objects before opening. Recheck the actual
+        # descriptor: the pathname may change between lstat and open.
+        if not stat.S_ISREG(os.lstat(path).st_mode):
+            return []
+        fd = os.open(path, os.O_RDONLY | nonblock | nofollow | getattr(os, 'O_NOCTTY', 0))
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= OUTCOME_EVIDENCE_MAX_BYTES:
+                return []
+            data = os.read(fd, OUTCOME_EVIDENCE_MAX_BYTES + 1)
+            if len(data) != info.st_size:
+                return []  # Short or changing log; do not classify a prefix.
+        finally:
+            os.close(fd)
+    except (OSError, ValueError):
+        return []
+    return decode_outcome_evidence(data)
+
+
+def classify_native_open_read(lines):
+    rows = [line for line in lines if line.lstrip().startswith('BTSTACK_FE35_OPEN_READ')]
+    match = OPEN_READ_ROW.fullmatch(rows[0]) if len(rows) == 1 else None
+    if match is None:
+        return 'unknown'
+    start, deadline, end, attempts, received, subread, size, wanted, reason, kind, event, opened = (
+        map(int, match.groups()))
+    if not (0 < start <= end < 2**63 and start < deadline < 2**63 and 1 <= attempts <= 64):
+        return 'unknown'
+    # Match only the two observed shapes: validated open (stage 3/event 0x80),
+    # or empty transport header with FE36_D_TIMEOUT (stage 1/reason 1).
+    if (received, subread, size, wanted, reason, kind, event, opened) == (0, 3, 15, 15, 0, 4, 128, 1):
+        return 'opened'
+    if ((received, subread, size, wanted, reason, kind, event, opened) == (-1, 1, 0, 6, 1, 0, 0, 0)
+            and end >= deadline):
+        return 'empty-header-timeout'
+    return 'unknown'
+
+
+def classify_host_bridge_start(lines):
+    advance = 'fragmented_phone_first_and_encrypted_request'
+    markers = ('bridge_start', advance, 'daemon-finished')
+    # Reject a suspect row even if an exact row for that marker also exists.
+    marker_prefixes = tuple(marker.replace('-', '_') for marker in markers)
+    if any(line.lstrip().lower().replace('-', '_').startswith(marker_prefixes)
+           and line not in markers for line in lines):
+        return 'unknown'
+    if (lines.count('bridge_start') != 1 or lines.count('daemon-finished') != 1
+            or any(line.lstrip().startswith('diagnostic-capacity-exceeded') for line in lines)):
+        return 'unknown'
+    # The launcher may return while the separate daemon is recording its phases.
+    # Ignore that unrelated host marker, not the order of the daemon's tokens.
+    if (lines.count('native-launch-returned') > 1
+            or any(line != line.strip() for line in lines)):
+        return 'unknown'
+    lines = [line for line in lines if line != 'native-launch-returned']
+    start = lines.index('bridge_start')
+    finished = lines.index('daemon-finished')
+    if finished != len(lines) - 1:
+        return 'unknown'
+    exceptions = [i for i, line in enumerate(lines) if line.lstrip().startswith('exception')]
+    if exceptions == [start + 1] and finished == start + 2 and advance not in lines:
+        return {
+            'exception-AssertionError-assertion-bridge-start-transport': 'transport-assertion',
+            'exception-AssertionError-assertion-bridge-start-frame': 'frame-assertion',
+        }.get(lines[exceptions[0]], 'unknown')
+    if not exceptions and lines.count(advance) == 1 and start < lines.index(advance) < finished:
+        return 'assertions-cleared'
+    return 'unknown'
+
+
+def summarize_outcome_evidence(sources):
+    # No timestamps, IDs, payloads or cross-clock comparison.
+    return {
+        'native_open_read': {'clock_domain': 'native-monotonic-unmapped',
+                             'class': classify_native_open_read(outcome_evidence_lines(sources.get('native')))},
+        'host_bridge_start': {'clock_domain': 'host-monotonic-unmapped',
+                              'class': classify_host_bridge_start(outcome_evidence_lines(sources.get('host')))},
+    }
+
+
 def run_case(args, h, case):
     isolation = {'safe': False, 'process_exited': False, 'thread_stopped': False}
     outcome = 'unsafe'
     label = 'case-interrupted'
     exception = 'none'
+    evidence_sources = {}
     try:
-        _run_case(args, h, case, isolation)
+        _run_case(args, h, case, isolation, evidence_sources)
         outcome, label = 'passed', 'none'
         return True
     except Exception as error:
@@ -1128,7 +1240,8 @@ def run_case(args, h, case):
         destination.mkdir(parents=True, exist_ok=True)
         (destination / 'case-outcome.json').write_text(json.dumps({
             'case': case, 'outcome': outcome, 'label': label,
-            'exception': exception, 'isolation': isolation}, sort_keys=True) + '\n', encoding='ascii')
+            'exception': exception, 'isolation': isolation,
+            'outcome_evidence': summarize_outcome_evidence(evidence_sources)}, sort_keys=True) + '\n', encoding='ascii')
         h.preserve_case_evidence(Path(args.data_dir) / 'Documents',
                                  Path(args.data_dir) / 'Documents' / ('auth-cid-' + case),
                                  'fe36-cid-' + case)

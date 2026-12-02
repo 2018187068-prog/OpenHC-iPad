@@ -5,6 +5,8 @@ import errno
 import importlib.util
 import io
 import json
+import os
+import stat
 from pathlib import Path
 import subprocess
 import tempfile
@@ -20,6 +22,7 @@ def load(name, path):
     return module
 cid = load('matrix_cid', 'test-fe36-cid-simulator.py')
 wire = load('matrix_wire', 'test-fe35-cli-inbound-simulator.py')
+SAFE_EVIDENCE_OPEN = bool(getattr(os, 'O_NONBLOCK', 0) and getattr(os, 'O_NOFOLLOW', 0))
 
 class MatrixTests(unittest.TestCase):
     def matrix(self, runner, fails=True):
@@ -127,6 +130,9 @@ class MatrixTests(unittest.TestCase):
                 guard=folder/'Documents/auth-cid-wrong_pin'
                 (guard/'scan-events').write_text('SYNTHETIC_LIFECYCLE_ONLY\n')
                 if result:(folder/'Documents/fe35-cli-result').write_text('0')
+                (folder/'Documents/fe35-cli-status.log').write_text(
+                    'BTSTACK_FE35_OPEN_READ start_ms=10 deadline_ms=160 end_ms=12 attempts=1 '
+                    'received=0 subread=3 bytes=15 wanted=15 reason=0 type=4 event=128 opened=1\n')
                 return SimpleNamespace(returncode=launch_code,stdout='synthetic: 12345\n',stderr='')
             def preserve(d,g,label):
                 wire.preserve_case_evidence(d,g,label)
@@ -151,6 +157,9 @@ class MatrixTests(unittest.TestCase):
         certificate,error,data=self.lifecycle()
         self.assertIs(certificate,True);self.assertIsNone(error)
         self.assertEqual(data['isolation'],{'safe':True,'thread_stopped':True,'process_exited':True})
+        self.assertEqual(data['outcome_evidence']['native_open_read']['class'],
+                         'opened' if SAFE_EVIDENCE_OPEN else 'unknown')
+        self.assertEqual(data['outcome_evidence']['host_bridge_start']['class'], 'unknown')
 
     def test_live_process_or_stuck_daemon_cannot_continue(self):
         for kwargs in ({'alive':True},{'exited':False}):
@@ -159,6 +168,7 @@ class MatrixTests(unittest.TestCase):
             self.assertIsInstance(error,cid.UnsafeCaseFailure)
             self.assertFalse(data['isolation']['safe'])
             self.assertEqual(data['outcome'],'unsafe')
+            self.assertTrue(all(row['class'] == 'unknown' for row in data['outcome_evidence'].values()))
 
     def test_process_observer_failure_still_closes_sockets_and_stops_daemon(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -201,6 +211,143 @@ class MatrixTests(unittest.TestCase):
         self.assertIsInstance(error,cid.UnsafeCaseFailure)
         self.assertEqual(data['label'],'simulator-launch-nonzero')
         self.assertFalse(data['isolation']['safe'])
+
+    def test_outcome_evidence_is_additive_after_teardown(self):
+        opened = ('BTSTACK_FE35_OPEN_READ start_ms=10 deadline_ms=160 end_ms=12 attempts=1 '
+                  'received=0 subread=3 bytes=15 wanted=15 reason=0 type=4 event=128 opened=1')
+        timeout = ('BTSTACK_FE35_OPEN_READ start_ms=10 deadline_ms=160 end_ms=161 attempts=1 '
+                   'received=-1 subread=1 bytes=0 wanted=6 reason=1 type=0 event=0 opened=0')
+        advanced = 'bridge_start\nfragmented_phone_first_and_encrypted_request\ndaemon-finished\n'
+        asserted = 'bridge_start\nexception-AssertionError-assertion-bridge-start-transport\ndaemon-finished\n'
+        for native, host, error, label, native_class, host_class in (
+                (opened + '\n', advanced, None, 'none', 'opened', 'assertions-cleared'),
+                (timeout + '\n', asserted, AssertionError('CID daemon completed: PRIVATE'),
+                 'daemon-failure', 'empty-header-timeout', 'transport-assertion'),
+                (timeout + '\n' + opened + '\n', asserted + asserted,
+                 AssertionError('CID daemon completed: PRIVATE'), 'daemon-failure', 'unknown', 'unknown'),
+                (None, None, AssertionError('CID production-code assertions success'),
+                 'fixture-result', 'unknown', 'unknown')):
+            with self.subTest(native_class=native_class, host_class=host_class), tempfile.TemporaryDirectory() as d:
+                root = Path(d)
+                args = SimpleNamespace(data_dir=d)
+                harness = SimpleNamespace(ROOT=root, preserve_case_evidence=lambda *_: None)
+                rows = {root / name: (value or '').encode('ascii')
+                        for name, value in (('native', native), ('host', host))}
+                def settled(_args, _h, _case, isolation, sources):
+                    sources.update(native=root / 'native', host=root / 'host')
+                    isolation.update(safe=True, process_exited=True, thread_stopped=True)
+                    if error is not None:
+                        raise error
+                with patch.object(cid, '_run_case', settled), patch.object(
+                        cid, 'outcome_evidence_lines', lambda path: cid.decode_outcome_evidence(rows[path])):
+                    if error is None:
+                        self.assertIs(cid.run_case(args, harness, 'success'), True)
+                    else:
+                        with self.assertRaises(cid.IsolatedCaseFailure) as cm:
+                            cid.run_case(args, harness, 'success')
+                        self.assertEqual(cm.exception.label, label)
+                outcome = root / 'artifacts/scan-owner/simulator-cases/fe36-cid-success/case-outcome.json'
+                data = json.loads(outcome.read_text())
+                self.assertEqual(data.pop('outcome_evidence'), {
+                    'native_open_read': {'clock_domain': 'native-monotonic-unmapped', 'class': native_class},
+                    'host_bridge_start': {'clock_domain': 'host-monotonic-unmapped', 'class': host_class}})
+                self.assertEqual(data, {'case': 'success', 'label': label,
+                    'outcome': 'passed' if error is None else 'failed',
+                    'exception': 'none' if error is None else 'AssertionError',
+                    'isolation': {'safe': True, 'process_exited': True, 'thread_stopped': True}})
+                self.assertNotIn('PRIVATE', outcome.read_text())
+
+    def test_outcome_evidence_refuses_malformed_unbounded_or_ambiguous_logs(self):
+        native = ('BTSTACK_FE35_OPEN_READ start_ms=10 deadline_ms=160 end_ms=161 attempts=1 '
+                  'received=-1 subread=1 bytes=0 wanted=6 reason=1 type=0 event=0 opened=0')
+        for lines in ([native + ' PRIVATE'], [native, native],
+                      [native.replace('attempts=1', 'attempts=0')],
+                      [native.replace('opened=0', 'opened=1')],
+                      [native.replace('end_ms=161', 'end_ms=159')],
+                      [native.replace('deadline_ms=160', 'deadline_ms=9')],
+                      [native.replace('deadline_ms=160', 'deadline_ms=10')]):
+            self.assertEqual(cid.classify_native_open_read(lines), 'unknown')
+        frame = ['bridge_start', 'exception-AssertionError-assertion-bridge-start-frame', 'daemon-finished']
+        self.assertEqual(cid.classify_host_bridge_start(frame), 'frame-assertion')
+        for lines in (frame[:-1], [frame[0], frame[1] + '-PRIVATE', frame[2]],
+                      [frame[0], frame[1], frame[1], frame[2]],
+                      frame + ['diagnostic-capacity-exceeded'], frame + ['extra-phase'],
+                      ['fragmented_phone_first_and_encrypted_request'] + frame):
+            self.assertEqual(cid.classify_host_bridge_start(lines), 'unknown')
+        advance = 'fragmented_phone_first_and_encrypted_request'
+        for bogus in ('bridge_start=other', 'bridge-start', advance + ':conflict', 'daemon-finished-extra',
+                      'daemon_finished'):
+            self.assertEqual(cid.classify_host_bridge_start(
+                ['bridge_start', advance, bogus, 'daemon-finished']), 'unknown')
+        for data in (native.encode(), b'bad\xff\n', b' ' * cid.OUTCOME_EVIDENCE_MAX_BYTES + b'\n'):
+            self.assertEqual(cid.decode_outcome_evidence(data), [])
+
+    @unittest.skipUnless(SAFE_EVIDENCE_OPEN, 'requires OS nonblocking/no-follow flags')
+    def test_outcome_evidence_filesystem_object_rejection(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            regular = root / 'regular'
+            regular.write_bytes(b'daemon-finished\n')
+            self.assertEqual(cid.outcome_evidence_lines(regular), ['daemon-finished'])
+            rejected = [root]
+            if hasattr(os, 'symlink'):
+                link = root / 'link'
+                link.symlink_to(regular)
+                rejected.append(link)
+            if hasattr(os, 'mkfifo'):
+                fifo = root / 'fifo'
+                os.mkfifo(fifo)
+                rejected.append(fifo)
+            with patch.object(cid.os, 'open', side_effect=AssertionError('unexpected open')):
+                for path in rejected:
+                    with self.subTest(path=path.name):
+                        self.assertEqual(cid.outcome_evidence_lines(path), [])
+
+    def test_outcome_evidence_checks_descriptor_after_open_and_has_no_unsafe_fallback(self):
+        path = Path('synthetic-evidence')
+        regular = SimpleNamespace(st_mode=stat.S_IFREG, st_size=4)
+        replaced = SimpleNamespace(st_mode=stat.S_IFIFO, st_size=4)
+        with patch.multiple(cid.os, O_NONBLOCK=8, O_NOFOLLOW=16, create=True), \
+             patch.object(cid.os, 'lstat', return_value=regular), \
+             patch.object(cid.os, 'open', return_value=40) as opened, \
+             patch.object(cid.os, 'fstat', return_value=replaced), \
+             patch.object(cid.os, 'read') as read, patch.object(cid.os, 'close') as close:
+            self.assertEqual(cid.outcome_evidence_lines(path), [])
+            opened.assert_called_once_with(path, cid.os.O_RDONLY | 8 | 16 | getattr(cid.os, 'O_NOCTTY', 0))
+            read.assert_not_called()
+            close.assert_called_once_with(40)
+        with patch.object(cid.os, 'O_NOFOLLOW', 0, create=True), patch.object(cid.os, 'open') as opened:
+            self.assertEqual(cid.outcome_evidence_lines(path), [])
+            opened.assert_not_called()
+
+    def test_outcome_evidence_read_failure_preserves_original_disposition(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            args = SimpleNamespace(data_dir=d)
+            harness = SimpleNamespace(ROOT=root, preserve_case_evidence=lambda *_: None)
+            regular = SimpleNamespace(st_mode=stat.S_IFREG, st_size=10)
+            def settled(_args, _h, _case, isolation, sources):
+                isolation.update(safe=True, process_exited=True, thread_stopped=True)
+                sources['host'] = root / 'unreadable'
+                raise AssertionError('CID daemon completed: PRIVATE')
+            with patch.object(cid, '_run_case', settled), \
+                 patch.multiple(cid.os, O_NONBLOCK=8, O_NOFOLLOW=16, create=True), \
+                 patch.object(cid.os, 'lstat', return_value=regular), \
+                 patch.object(cid.os, 'open', return_value=40), \
+                 patch.object(cid.os, 'fstat', return_value=regular), \
+                 patch.object(cid.os, 'read', side_effect=OSError(errno.EIO, 'PRIVATE')) as read, \
+                 patch.object(cid.os, 'close') as close:
+                with self.assertRaises(cid.IsolatedCaseFailure) as cm:
+                    cid.run_case(args, harness, 'success')
+                self.assertEqual(cm.exception.label, 'daemon-failure')
+                read.assert_called_once_with(40, cid.OUTCOME_EVIDENCE_MAX_BYTES + 1)
+                close.assert_called_once_with(40)
+            result = root / 'artifacts/scan-owner/simulator-cases/fe36-cid-success/case-outcome.json'
+            data = json.loads(result.read_text())
+            self.assertEqual((data['outcome'], data['label']), ('failed', 'daemon-failure'))
+            self.assertEqual(data['isolation'], dict(safe=True, process_exited=True, thread_stopped=True))
+            self.assertTrue(all(row['class'] == 'unknown' for row in data['outcome_evidence'].values()))
+            self.assertNotIn('PRIVATE', result.read_text())
 
     def test_every_reachable_literal_assertion_has_fixed_token(self):
         selected={

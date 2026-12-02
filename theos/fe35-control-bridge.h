@@ -8,6 +8,13 @@
 
 #define FE35_BRIDGE_MAX_FRAME 65552
 #define FE35_BRIDGE_MAX_EVENTS 32
+#define FE35_BRIDGE_INPUT_MAX 327
+
+/* Volatile stores prevent optimization from eliding key-buffer cleanup. */
+static inline void fe35_bridge_input_wipe(void *bytes,size_t size) {
+    volatile uint8_t *p=(volatile uint8_t *)bytes;
+    while(size) {*p++=0;--size;}
+}
 
 /* guard_ready appends at most this suffix, including its terminating NUL. */
 #define FE35_GUARD_MARKER_PATH_SIZE 512
@@ -23,6 +30,35 @@ typedef struct {
     size_t const_a_size;
     size_t const_b_size;
 } fe35_bridge_input;
+
+/* Decode the existing bounded v1 bridge record without granting authority.
+ * Legacy CLI accepts 1..64-byte key fields here; stricter cipher shape remains
+ * enforced by fe35_bridge_input_shape_valid at the consumer gate. */
+static inline bool fe35_bridge_input_decode(const uint8_t *record,size_t size,fe35_bridge_input *output) {
+    size_t at=0;
+    if(output)memset(output,0,sizeof(*output));
+    if(!record || !output || size<2 || size>FE35_BRIDGE_INPUT_MAX || record[at++]!=1)return false;
+    size_t id_size=record[at++];
+    if(!id_size || id_size>sizeof(output->device_id)-1 || id_size>size-at)goto invalid;
+    if(memchr(record+at,0,id_size))goto invalid;
+    at+=id_size;
+    size_t lengths[3],starts[3];
+    for(size_t i=0;i<3;i++) {
+        if(at>=size)goto invalid;
+        size_t part_size=record[at++];
+        if(!part_size || part_size>64 || part_size>size-at)goto invalid;
+        starts[i]=at;lengths[i]=part_size;at+=part_size;
+    }
+    if(at!=size)goto invalid;
+    memcpy(output->device_id,record+2,id_size);output->device_id[id_size]=0;
+    memcpy(output->root_key,record+starts[0],lengths[0]);output->root_key_size=lengths[0];
+    memcpy(output->const_a,record+starts[1],lengths[1]);output->const_a_size=lengths[1];
+    memcpy(output->const_b,record+starts[2],lengths[2]);output->const_b_size=lengths[2];
+    return true;
+invalid:
+    memset(output,0,sizeof(*output));
+    return false;
+}
 
 /* Structural only: FE35 and Nearby TCP both construct NearbyFrameCipher,
  * which requires three equal lengths of at least five bytes. No key bytes

@@ -127,23 +127,28 @@ static int require_input_eof(int fd, int64_t deadline) {
 }
 
 static int read_bridge_input(fe35_bridge_input *input) {
-    uint8_t header[2], length;
-    uint8_t *parts[] = {NULL, input->root_key, input->const_a, input->const_b};
-    size_t *sizes[] = {NULL, &input->root_key_size, &input->const_a_size, &input->const_b_size};
-    memset(input, 0, sizeof(*input));
-    int64_t deadline = now_ms() + 3000;
-    if (read_bounded(STDIN_FILENO, header, sizeof(header), deadline)) return -1;
-    if (header[0] != 1 || header[1] == 0 || header[1] > sizeof(input->device_id) - 1) return -1;
-    if (read_bounded(STDIN_FILENO, (uint8_t *)input->device_id, header[1], deadline)) return -1;
-    if (memchr(input->device_id, 0, header[1])) return -1;
-    input->device_id[header[1]] = 0;
-    for (unsigned i = 1; i <= 3; ++i) {
-        if (read_bounded(STDIN_FILENO, &length, 1, deadline) ||
-            length == 0 || length > 64 ||
-            read_bounded(STDIN_FILENO, parts[i], length, deadline)) return -1;
-        *sizes[i] = length;
+    uint8_t record[FE35_BRIDGE_INPUT_MAX]={0};
+    size_t used=2;
+    memset(input,0,sizeof(*input));
+    int64_t started=now_ms();
+    if(started<0)goto invalid;
+    int64_t deadline=started+3000;
+    if(read_bounded(STDIN_FILENO,record,2,deadline) || record[0]!=1 ||
+       !record[1] || record[1]>128)goto invalid;
+    used+=record[1];
+    if(read_bounded(STDIN_FILENO,record+2,record[1],deadline))goto invalid;
+    if(memchr(record+2,0,record[1]))goto invalid;
+    for(unsigned i=0;i<3;i++) {
+        if(used>=sizeof(record) || read_bounded(STDIN_FILENO,record+used,1,deadline))goto invalid;
+        uint8_t length=record[used++];
+        if(!length || length>64 || length>sizeof(record)-used)goto invalid;
+        if(read_bounded(STDIN_FILENO,record+used,length,deadline))goto invalid;
+        used+=length;
     }
-    return require_input_eof(STDIN_FILENO, deadline);
+    if(require_input_eof(STDIN_FILENO,deadline) || !fe35_bridge_input_decode(record,used,input))goto invalid;
+    fe35_bridge_input_wipe(record,sizeof(record));return 0;
+invalid:
+    fe35_bridge_input_wipe(record,sizeof(record));memset(input,0,sizeof(*input));return -1;
 }
 
 static int64_t now_ms(void) {

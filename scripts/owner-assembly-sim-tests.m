@@ -48,6 +48,18 @@ ohc_native_child ohc_native_fixed_original_state(ohc_native_authority *a) {(void
 - (NSString *)acceptedPeerIPv4 {self.calls++;return @"";}
 - (BOOL)close {self.calls++;return YES;}
 @end
+static NSMutableData *syntheticBridgeRecord(const fe35_bridge_input *input) {
+    if(!input)return nil;
+    NSMutableData *record=[NSMutableData data];uint8_t header[]={1,(uint8_t)strlen(input->device_id)};
+    [record appendBytes:header length:sizeof(header)];[record appendBytes:input->device_id length:header[1]];
+    const uint8_t *parts[]={input->root_key,input->const_a,input->const_b};
+    size_t sizes[]={input->root_key_size,input->const_a_size,input->const_b_size};
+    for(unsigned i=0;i<3;i++) {
+        if(!sizes[i] || sizes[i]>64)return nil;
+        uint8_t size=(uint8_t)sizes[i];[record appendBytes:&size length:1];[record appendBytes:parts[i] length:size];
+    }
+    return record.length<=FE35_BRIDGE_INPUT_MAX?record:nil;
+}
 /* Deterministically exercise the conversion-failure branch without relying on
  * Foundation's treatment of malformed Unicode. The input string is absolute. */
 @interface OHCUnrepresentableDirectory : NSString
@@ -178,7 +190,7 @@ BOOL OHCCheckOwnerAssembly(void) {
     OHCBInMemoryTrustStore *trust=[[OHCBInMemoryTrustStore alloc] initWithInitial:[[OHCBTrustStoreSnapshot alloc] initWithIdentities:@[] peers:@[]]];
     OHCBHiSightConfig *profile=[[OHCBHiSightConfig alloc] initWithScreenWidth:32 screenHeight:32 videoWidth:32 videoHeight:32
         fps:30 dpi:160 gop:nil bitrate:nil touchInput:NO keyInput:NO mediaKeyInput:NO textInput:NO deviceType:4];
-    for(unsigned mode=0;mode<28;mode++) {@autoreleasepool {
+    for(unsigned mode=0;mode<32;mode++) {@autoreleasepool {
         fixture=(struct ohc_native_authority){0};rejectRole=NO;roleChecks=failRoleAt=0;
         changeBindingOnAcquire=mode==18;
         ohc_native_binding *b=&fixture.binding;
@@ -231,10 +243,23 @@ BOOL OHCCheckOwnerAssembly(void) {
         }
         if(mode==27)directory=[OHCUnrepresentableDirectory new];
         id absent=nil;
-        snapshot=[[OHCScanOwnerConfiguration alloc] initWithBinding:configBinding receiver:receiver input:input
+        if(mode==0) {
+            NSMutableData *record=syntheticBridgeRecord(&input);VERIFY(record!=nil);
+            snapshot=ohc_owner_configuration_from_bridge_record(configBinding,receiver,record.bytes,record.length,
+                auth,trust,network,profile,evidence,directory);
+            memset(record.mutableBytes,0,record.length);
+        } else if(mode>=28) {
+            NSMutableData *record=syntheticBridgeRecord(&input);VERIFY(record!=nil);
+            if(mode==28)[record setLength:record.length-1];
+            if(mode==29){uint8_t trailing=0;[record appendBytes:&trailing length:1];}
+            if(mode==30)((uint8_t *)record.mutableBytes)[0]=2;
+            if(mode==31)((uint8_t *)record.mutableBytes)[record.length-17]=0; /* zero-length final key */
+            snapshot=ohc_owner_configuration_from_bridge_record(configBinding,receiver,record.bytes,record.length,
+                auth,trust,network,profile,evidence,directory);
+            memset(record.mutableBytes,0,record.length);
+        } else snapshot=[[OHCScanOwnerConfiguration alloc] initWithBinding:configBinding receiver:receiver input:input
             authentication:auth trust:mode==8?absent:trust network:mode==9?absent:network
-            profile:mode==10?absent:profile profileCommitment:mode==19?nil:evidence
-            runDirectory:directory];
+            profile:mode==10?absent:profile profileCommitment:mode==19?nil:evidence runDirectory:directory];
         if(mode==0) { /* Mutating the provider's buffer must not change the matched snapshot. */
             ((uint8_t *)evidence.mutableBytes)[31]^=1;
             VERIFY(snapshot.profileCommitment.length==sizeof(b->video.profile) &&

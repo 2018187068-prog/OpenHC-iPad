@@ -20,6 +20,22 @@
     for(size_t i=0;i<sizeof(_input);i++)bytes[i]=0;
 }
 @end
+OHCScanOwnerConfiguration *ohc_owner_configuration_from_bridge_record(ohc_native_binding binding,
+        OHCBScanReceiverConfig *receiver,const uint8_t *record,size_t recordSize,
+        OHCBFe36AuthConfig *authentication,id<OHCBTrustStore> trust,id<OHCNearbyNetwork> network,
+        OHCBHiSightConfig *profile,NSData *profileCommitment,NSString *runDirectory) {
+    fe35_bridge_input input={0};OHCScanOwnerConfiguration *config=nil;
+    if(recordSize<=FE35_BRIDGE_INPUT_MAX && fe35_bridge_input_decode(record,recordSize,&input) &&
+       receiver && authentication && trust && network && profile && profileCommitment && runDirectory) {
+        @try {config=[[OHCScanOwnerConfiguration alloc] initWithBinding:binding receiver:receiver input:input
+            authentication:authentication trust:trust network:network profile:profile
+            profileCommitment:profileCommitment runDirectory:runDirectory];}
+        @catch(__unused NSException *exception) {config=nil;}
+    }
+    volatile unsigned char *bytes=(volatile unsigned char *)&input;
+    for(size_t i=0;i<sizeof(input);i++)bytes[i]=0;
+    return config;
+}
 /* Structural only; this neither examines a directory nor binds it to a recovery FD. */
 static BOOL run_directory_representable(NSString *directory) {
     NSUInteger length=directory.length;

@@ -23,6 +23,15 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic,copy,readonly,nullable) NSData *profileCommitment;
 @property(nonatomic,copy,readonly) NSString *runDirectory;
 @end
+/* Reusable bounded v1 record-to-snapshot adapter. The authorized provider must
+ * independently supply every non-record field and issuance binding. This
+ * parser/constructor does not mint or prove authority; caller owns and clears
+ * record storage. Returns nil with no partial snapshot on malformed input. */
+OHCScanOwnerConfiguration * _Nullable ohc_owner_configuration_from_bridge_record(
+    ohc_native_binding binding,OHCBScanReceiverConfig * _Nullable receiver,const uint8_t *record,size_t recordSize,
+    OHCBFe36AuthConfig * _Nullable authentication,id<OHCBTrustStore> _Nullable trust,
+    id<OHCNearbyNetwork> _Nullable network,OHCBHiSightConfig * _Nullable profile,
+    NSData * _Nullable profileCommitment,NSString * _Nullable runDirectory);
 OHCScanOwnerConfiguration * _Nullable ohc_owner_configuration_acquire(ohc_native_authority *,const ohc_native_binding *);
 OHCScanOwnerConfiguration * _Nullable ohc_owner_configuration_checked(ohc_native_authority *,const ohc_native_binding *,int64_t now);
 /* Consumes all three descriptors on every result; returns a configured AND

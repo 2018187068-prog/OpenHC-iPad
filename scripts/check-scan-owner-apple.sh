@@ -59,6 +59,7 @@ for name in (
     'scripts/test-fe36-case-matrix.py',
     'scripts/peer_crypto.py', 'scripts/test-peer-crypto.py', 'docs/FE36-RESIDENT-PEER-CRYPTO.md',
     'scripts/test-fe35-cleanup-certainty.py', 'scripts/fe35-cleanup-certainty-test.c',
+    'scripts/test-fe35-bridge-input-decoder.py', 'scripts/fe35-bridge-input-decoder-tests.c',
     'scripts/test-fe35-incoming-boundary.py', 'scripts/fe35-incoming-boundary-test.c',
     'scripts/test-fe35-handshake-preparation.py', 'docs/FE35-HANDSHAKE-PREPARATION.md',
     'docs/FE35-LAUNCH-ISOLATION.md',
@@ -94,6 +95,7 @@ PY
 }
 source_manifest > artifacts/scan-owner/source-inputs.sha256
 python3 scripts/test-owner-simulator-gate-order.py 2>&1 | tee artifacts/logs/owner-simulator-gate-order.log
+python3 scripts/test-fe35-bridge-input-decoder.py 2>&1 | tee artifacts/logs/owner-fe35-v1-decoder.log
 # Run the new bounded native gates before framework/SDK/UI/package work.
 # Neither runner can invoke target fixed effects or issue deployment authority.
 python3 scripts/test-receiver-native-recovery.py 2>&1 | tee artifacts/logs/owner-native-recovery.log

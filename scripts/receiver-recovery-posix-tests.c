@@ -280,10 +280,12 @@ static void checked_config_recipient(const char *executable,ohc_private_descript
         close(channel[i]);channel[i]=moved;
     }
     private_sync(completion);private_sync(record);
+    int writer_flags=fcntl(record[1],F_GETFD);
+    CHECK(writer_flags>=0 && (writer_flags&FD_CLOEXEC));
     uint8_t v1[]={1,1,'x',5,1,2,3,4,5,5,6,7,8,9,10,5,11,12,13,14,15};
     CHECK(send(record[1],v1,sizeof(v1),MSG_DONTWAIT)==(ssize_t)sizeof(v1));
     fe35_bridge_input_wipe(v1,sizeof(v1));
-    CHECK(shutdown(record[1],SHUT_WR)==0);close(record[1]);
+    CHECK(shutdown(record[1],SHUT_WR)==0);
     posix_spawn_file_actions_t actions;
     CHECK(posix_spawn_file_actions_init(&actions)==0);
     CHECK(posix_spawn_file_actions_adddup2(&actions,control,3)==0);
@@ -313,6 +315,9 @@ static void checked_config_recipient(const char *executable,ohc_private_descript
         put_byte(completion[0],'Q');
     }
     get_byte(completion[0],-1);wait_success(child);
+    /* Retain the half-closed writer through owned recipient reap. */
+    CHECK(fcntl(record[1],F_GETFD)==writer_flags);
+    CHECK(close(record[1])==0);
     if(refuse) {
         /* Refusal exits first, without implicit revocation by the custodian. */
         int unused=ohc_private_descriptors_take(p,issuer,OHC_P_OWNER_MEDIA,104);
@@ -395,22 +400,48 @@ static int64_t config_clock(void *context) {
     return (*now)++;
 }
 
+static int64_t config_clock_regress_at_eof(void *context) {
+    int64_t step = config_clock(context);
+    return step == 3 ? 1 : step;
+}
+
 static void config_record_fd(void) {
-    enum { valid, open_writer, expired_after_eof, oversize };
+    enum { valid, open_writer, expired_after_eof, oversize, empty_eof,
+           expired_before_recv, clock_before_recv, clock_at_eof, closed_slot };
+    const ohc_config_read_stage stages[] = {
+        OHC_CONFIG_READ_COMPLETE_EOF, OHC_CONFIG_READ_RECV_ERROR,
+        OHC_CONFIG_READ_DEADLINE_AT_EOF, OHC_CONFIG_READ_OVERSIZE,
+        OHC_CONFIG_READ_EMPTY_EOF, OHC_CONFIG_READ_DEADLINE_BEFORE_RECV,
+        OHC_CONFIG_READ_CLOCK_BEFORE_RECV, OHC_CONFIG_READ_CLOCK_AT_EOF,
+        OHC_CONFIG_READ_RECV_ERROR
+    };
     const uint8_t v1[] = {1, 1, 'x', 1, 2, 1, 3, 1, 4};
-    for (unsigned scenario = valid; scenario <= oversize; scenario++) {
+    for (unsigned scenario = valid; scenario <= closed_slot; scenario++) {
         int pair[2];
         CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0);
         uint8_t bytes[FE35_BRIDGE_INPUT_MAX + 1] = {0};
         memcpy(bytes, v1, sizeof(v1));
-        const size_t size = scenario == oversize ? sizeof(bytes) : sizeof(v1);
-        CHECK(send(pair[1], bytes, size, MSG_DONTWAIT) == (ssize_t)size);
+        const size_t size = scenario == oversize ? sizeof(bytes) :
+                            scenario == empty_eof || scenario == closed_slot ? 0 : sizeof(v1);
+        if (size) CHECK(send(pair[1], bytes, size, MSG_DONTWAIT) == (ssize_t)size);
         if (scenario != open_writer) CHECK(shutdown(pair[1], SHUT_WR) == 0);
+        /* Inject EBADF on an isolated vacant slot with no intervening opens. */
+        if (scenario == closed_slot) CHECK(close(pair[0]) == 0);
         ohc_config_record record;
         memset(&record, 0xa5, sizeof(record));
-        int64_t now = 1;
-        const int64_t deadline = scenario == expired_after_eof ? 3 : 10;
-        CHECK(ohc_config_record_read_owned(pair[0], deadline, config_clock, &now, &record) == (scenario == valid));
+        int64_t now = scenario == clock_before_recv ? -1 : 1;
+        const int64_t deadline = scenario == expired_after_eof ? 3 : scenario == expired_before_recv ? 1 : 10;
+        ohc_config_read_evidence evidence;
+        CHECK(ohc_config_record_read_owned_evidence(pair[0], deadline,
+            scenario == clock_at_eof ? config_clock_regress_at_eof : config_clock,
+            &now, &record, &evidence) == (scenario == valid));
+        CHECK(evidence.stage == stages[scenario]);
+        const size_t stored = scenario == oversize ? FE35_BRIDGE_INPUT_MAX :
+            scenario == expired_before_recv || scenario == clock_before_recv ? 0 : size;
+        CHECK(evidence.bytes_stored == stored);
+        if (scenario == open_writer) CHECK(evidence.recv_errno == EAGAIN || evidence.recv_errno == EWOULDBLOCK);
+        else CHECK(evidence.recv_errno == (scenario == closed_slot ? EBADF : 0));
+        CHECK(evidence.close_errno == (scenario == closed_slot ? EBADF : 0));
         CHECK(fcntl(pair[0], F_GETFD) == -1 && errno == EBADF);
         if (scenario == valid) {
             fe35_bridge_input input;
@@ -424,8 +455,9 @@ static void config_record_fd(void) {
         for (size_t i = 0; i < sizeof(record); i++) wiped &= cleared[i] == 0;
         CHECK(wiped);
         CHECK(close(pair[1]) == 0);
+        if (scenario == oversize) puts("RECOVERY_CONFIG_RECORD_FD_CASES_OK=4");
     }
-    puts("RECOVERY_CONFIG_RECORD_FD_CASES_OK=4");
+    puts("RECOVERY_CONFIG_RECORD_READ_EVIDENCE_CASES_OK=9");
 }
 
 static void config_role_transfer(void) {

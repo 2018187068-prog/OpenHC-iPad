@@ -44,7 +44,12 @@ OHCScanOwnerConfiguration *ohc_owner_configuration_acquire(ohc_native_authority 
     int fd=ohc_config_role_receive(&recipient,getppid(),requested,now);
     CHECK(fd>=0);
     ohc_config_record record;
-    CHECK(ohc_config_record_read_owned(fd,recipient.original.launch.deadline,config_time,&now,&record));
+    ohc_config_read_evidence evidence;
+    const bool read_ok=ohc_config_record_read_owned_evidence(fd,recipient.original.launch.deadline,
+        config_time,&now,&record,&evidence);
+    fprintf(stderr,"CONFIG_CUSTODY_READ stage=%u bytes_stored=%zu recv_errno=%d close_errno=%d\n",
+        (unsigned)evidence.stage,evidence.bytes_stored,evidence.recv_errno,evidence.close_errno);
+    CHECK(read_ok);
     CHECK(fcntl(fd,F_GETFD)==-1 && errno==EBADF);
     /* Independently supplied; refusal changes only the opaque commitment. */
     uint8_t commitment[32];memset(commitment,refuse?6:5,sizeof(commitment));

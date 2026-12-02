@@ -1,5 +1,6 @@
 """Drive the real FE35 CLI/Kotlin Native bridge with a local synthetic BTstack peer."""
 import argparse
+from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
 import importlib.util
@@ -163,6 +164,89 @@ def safe_launch_metadata(stdout, stderr, bundle_id, *, accept_pid=True):
                 stdout_shape='pid' if reported_pid else 'other' if stdout else 'empty',
                 stdout_size=size(stdout), stderr_size=size(stderr),
                 stderr_label=next((label for label in labels if label in text(stderr)), 'unclassified' if stderr else 'empty'))
+
+
+FE35_TEST_BUNDLE = 'com.gcbond.openhc.fe35-cli-smoke'
+# One recognized system record, not a completed launch or a unique attempt.
+HOST_LOG_MESSAGE = ('Executing launch request for app(lication)?<' + FE35_TEST_BUNDLE.replace('.', '[.]') +
+                    '([(][0-9A-Fa-f-]{36}[)])?> [(]FBApplicationProcess[)]')
+HOST_LOG_BYTES = 64 * 1024
+HOST_LOG_SECONDS = 3
+
+
+def read_bounded_host_log(argv):
+    """Read only into bounded memory; no shell, raw files, or stderr output."""
+    child = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                             stderr=subprocess.DEVNULL, bufsize=0)
+    try:
+        # Budget for reading/waiting after synchronous Popen, not a wall-clock
+        # limit on spawn. Cleanup gets one separate, best-effort wait below.
+        deadline = time.monotonic() + HOST_LOG_SECONDS
+        raw = bytearray()
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not select.select([child.stdout], [], [], remaining)[0]:
+                return 'unavailable', b''
+            chunk = os.read(child.stdout.fileno(), min(4096, HOST_LOG_BYTES + 1 - len(raw)))
+            if not chunk:
+                remaining = deadline - time.monotonic()
+                if remaining > 0 and child.wait(timeout=remaining) == 0:
+                    return 'complete', raw
+                return 'unavailable', b''
+            if len(raw) + len(chunk) > HOST_LOG_BYTES:
+                return 'truncated', b''
+            raw.extend(chunk)
+    finally:
+        child.stdout.close()
+        if child.poll() is None:
+            child.kill()  # Only the direct, read-only host log helper.
+            child.wait(timeout=0.25)  # A timeout propagates as unavailable; reap is not guaranteed.
+
+
+def host_launch_diagnostic(start, end):
+    unavailable = dict(status='unavailable', events=[], attempt='unknown')
+    if sys.platform != 'darwin' or not timedelta(0) < end - start <= timedelta(seconds=60):
+        return unavailable
+    # CLI arguments have second precision; recheck each record against the
+    # original, unrounded window below. Never broaden the predicate on failure.
+    fmt = '%Y-%m-%d %H:%M:%S%z'
+    predicate = ('process == "runningboardd" AND subsystem == "com.apple.runningboard" AND '
+                 f'eventMessage MATCHES "{HOST_LOG_MESSAGE}"')
+    try:
+        status, raw = read_bounded_host_log([
+            '/usr/bin/log', 'show', '--style', 'ndjson', '--no-pager', '--info', '--timezone', 'UTC',
+            '--start', start.strftime(fmt), '--end', (end + timedelta(seconds=1)).strftime(fmt),
+            '--predicate', predicate,
+        ])
+        if status != 'complete':
+            return dict(unavailable, status='truncated' if status == 'truncated' else 'unavailable')
+        lines = raw.splitlines()
+        if not lines:
+            return unavailable
+        trailer = json.loads(lines[-1])
+        if not isinstance(trailer, dict) or 'finished' not in trailer:
+            return unavailable
+        seen = False
+        for line in lines[:-1]:
+            row = json.loads(line)
+            if not isinstance(row, dict) or 'finished' in row:
+                return unavailable
+            message = row.get('eventMessage')
+            if (row.get('subsystem') != 'com.apple.runningboard' or
+                    not str(row.get('processImagePath', '')).endswith('/runningboardd') or
+                    not isinstance(message, str) or
+                    not re.fullmatch(HOST_LOG_MESSAGE, message)):
+                continue
+            stamp = datetime.fromisoformat(row['timestamp'])
+            if stamp.tzinfo is None:
+                return unavailable
+            seen |= start <= stamp <= end
+        # A system record for this bundle in the window is not a receipt for
+        # this invocation, a child identity, or proof of launch/exit/isolation.
+        return dict(status='observed' if seen else 'empty', attempt='unknown',
+                    events=['runningboard-launch-request-record'] if seen else [])
+    except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError, RecursionError):
+        return unavailable
 
 
 def fixture_process_state(pid):
@@ -695,6 +779,11 @@ def run_case(args, case):
     started_assertions = ASSERTIONS
     data_dir = Path(args.data_dir)
     documents = data_dir / "Documents"
+    destination = ROOT / 'artifacts/scan-owner/simulator-cases' / ('fe35-' + case)
+    diagnostic_path = destination / 'host-launch-diagnostic.json'
+    # A reused directory must not lend an old observation to this attempt.
+    # If unlink fails, stop before preparation or any new evidence/control.
+    diagnostic_path.unlink(missing_ok=True)
     timing = HandshakeTiming()
     prepared_request = None
     try:
@@ -703,7 +792,6 @@ def run_case(args, case):
     except BaseException:
         # No guard/listener/thread/process exists yet. One fixed certificate;
         # neither stale result nor native cleanup is attributed to this attempt.
-        destination = ROOT / 'artifacts/scan-owner/simulator-cases' / ('fe35-' + case)
         destination.mkdir(parents=True, exist_ok=True)
         (destination / 'handshake-timing.json').write_text(json.dumps(dict(
             version=1, preparation_ok=False, listener_created=False, launch_attempted=False,
@@ -764,6 +852,7 @@ def run_case(args, case):
                     launch=dict(pid=None), failure='unclassified', process_state='unproven')
     join_deadline = None
     launch_attempted = False
+    launch_window = None
     last_process_state = None
     def observe_process():
         nonlocal last_process_state
@@ -782,7 +871,6 @@ def run_case(args, case):
 
     def persist(name='launch-evidence.json'):
         preserve_case_evidence(documents, guard, 'fe35-' + case)
-        destination = ROOT / 'artifacts/scan-owner/simulator-cases' / ('fe35-' + case)
         with phase_lock:
             recorded_phases = list(phases)
         snapshot = dict(evidence, phases=recorded_phases, phases_truncated=phases_truncated[0], peer=peer.facts(), result_present=result_file.exists(),
@@ -793,11 +881,14 @@ def run_case(args, case):
         phase('launch-start')
         try:
             launch_attempted = True
+            launch_start = datetime.now(timezone.utc) if args.bundle_id == FE35_TEST_BUNDLE else None
             launch = subprocess.run([
                 "xcrun", "simctl", "launch", args.udid, args.bundle_id,
                 endpoint, guard_rel,
             ], capture_output=True, text=True, timeout=30)
         except subprocess.TimeoutExpired as error:
+            if launch_start is not None:
+                launch_window = (launch_start, datetime.now(timezone.utc))
             # A partial stream is not a completed simctl launch receipt. Keep
             # app/process state unknown; never inspect a PID from timed-out output.
             evidence['launch'] = dict(
@@ -869,7 +960,6 @@ def run_case(args, case):
             if not evidence['isolation']['safe'] and evidence['failure'] == 'unclassified':
                 evidence['failure'] = 'isolation-unproven'
             persist()
-            destination = ROOT / 'artifacts/scan-owner/simulator-cases' / ('fe35-' + case)
             status = cli_log.read_text(encoding='ascii', errors='replace') if cli_log.exists() else ''
             native = IncomingBoundary().finish(status, not worker.is_alive())
             (destination / 'handshake-timing.json').write_text(json.dumps(dict(
@@ -878,6 +968,13 @@ def run_case(args, case):
                     native_records=native['native_records'], native_ms=native['native_ms'],
                     cleanup_records=native['cleanup_records'], cleanup_facts=native['cleanup_facts'])),
                 sort_keys=True) + '\n', encoding='ascii')
+            if launch_window is not None:
+                # Optional sidecar after cleanup and original evidence writes.
+                try:
+                    diagnostic_path.write_text(json.dumps(
+                        host_launch_diagnostic(*launch_window), sort_keys=True) + '\n', encoding='ascii')
+                except Exception:
+                    pass  # Never replace the original launch exception.
     check(evidence['isolation']['safe'], 'original FE35 case isolation proven')
     check(not phases_truncated[0], 'original FE35 phase evidence complete')
     evidence.update(outcome='passed', failure='none')

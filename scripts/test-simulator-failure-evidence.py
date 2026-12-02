@@ -1,6 +1,7 @@
 """Injected process-state regressions plus real host loopback; no Apple pass claim."""
 import importlib.util
 import contextlib
+from datetime import datetime, timedelta, timezone
 import errno
 import io
 import json
@@ -14,7 +15,7 @@ import time
 from types import SimpleNamespace
 import unittest
 import threading
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 spec = importlib.util.spec_from_file_location('sim', Path(__file__).with_name('test-fe35-cli-inbound-simulator.py'))
 sim = importlib.util.module_from_spec(spec)
@@ -43,22 +44,26 @@ class Thread:
 
 class EvidenceTests(unittest.TestCase):
     def inbound_failure(self, timeout=False, result=False, status=1, states=('exited',),
-                        stdout='synthetic: 12345', alive=False, expect_success=False, through_main=False):
+                        stdout='synthetic: 12345', alive=False, expect_success=False, through_main=False,
+                        bundle='synthetic', diagnostic_error=False, helper_wait_timeout=None):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             documents = root / 'Documents'
             documents.mkdir()
             (documents / 'fe35-cli-status.log').write_text('previous-case-must-not-be-attributed')
             (documents / 'fe35-cli-result').write_text('0')
-            args = SimpleNamespace(data_dir=str(root), udid='synthetic', bundle_id='synthetic')
+            args = SimpleNamespace(data_dir=str(root), udid='synthetic', bundle_id=bundle)
             launches = []
+            fixed_start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+            fixed_end = fixed_start + timedelta(seconds=30)
+            launch_error = subprocess.TimeoutExpired('secret-command', 30,
+                output=f'{bundle}: 12345'.encode(), stderr=b'secret PIN key credentials')
             def launch(*_, **__):
                 launches.append(True)
                 if result:
                     (documents / 'fe35-cli-result').write_text(str(status))
                 if timeout:
-                    raise subprocess.TimeoutExpired('secret-command', 30,
-                        output=b'synthetic: 12345', stderr=b'secret PIN key credentials')
+                    raise launch_error
                 return subprocess.CompletedProcess([], 0, stdout, 'secret PIN key credentials')
             # Deterministic injected process states and monotonic clock; no
             # model of Apple launch behavior is claimed by this regression.
@@ -91,7 +96,36 @@ class EvidenceTests(unittest.TestCase):
                     self.worker.join(max(0, deadline - clock[0]))
                     return True
                 def facts(self): return dict(injected=True)
+            case = 'success' if through_main else 'incoming_timeout'
+            evidence = root / ('artifacts/scan-owner/simulator-cases/fe35-' + case)
+            evidence.mkdir(parents=True)
+            sidecar = evidence / 'host-launch-diagnostic.json'
+            sidecar.write_text('{"status":"observed","events":["runningboard-launch-request-record"],"attempt":"unknown"}')
+            consulted = []
+            actual_diagnose = sim.host_launch_diagnostic
+            def diagnose(start, end):
+                consulted.append((start, end, bool(closed), (evidence / 'handshake-timing.json').is_file()))
+                if diagnostic_error:
+                    raise RuntimeError('unpublishable diagnostic error')
+                if helper_wait_timeout is not None:
+                    child = Mock()
+                    child.poll.return_value = None
+                    child.wait.side_effect = [subprocess.TimeoutExpired('helper', sim.HOST_LOG_SECONDS), 0] \
+                        if helper_wait_timeout == 'exit' else subprocess.TimeoutExpired('helper', 0.25)
+                    ready = [child.stdout] if helper_wait_timeout == 'exit' else []
+                    with patch.object(sim.sys, 'platform', 'darwin'), \
+                         patch.object(sim.subprocess, 'Popen', return_value=child), \
+                         patch.object(sim.select, 'select', return_value=(ready, [], [])), \
+                         patch.object(sim.os, 'read', return_value=b''):
+                        diagnostic = actual_diagnose(start, end)
+                    child.kill.assert_called_once()
+                    self.assertEqual([call.kwargs['timeout'] for call in child.wait.call_args_list],
+                                     [sim.HOST_LOG_SECONDS, 0.25] if ready else [0.25])
+                    return diagnostic
+                return dict(status='observed', events=['runningboard-launch-request-record'], attempt='unknown')
             with patch.object(sim, 'ROOT', root), \
+                 patch.object(sim, 'datetime') as host_clock, \
+                 patch.object(sim, 'host_launch_diagnostic', side_effect=diagnose), \
                  patch.object(sim, 'prepare_handshake_request', return_value=b'fixture'), \
                  patch.object(sim, 'OriginalCasePeer', InjectedPeer), \
                  patch.object(sim.threading, 'Thread', PeerThread), patch.object(sim.subprocess, 'run', side_effect=launch), \
@@ -100,22 +134,30 @@ class EvidenceTests(unittest.TestCase):
                  patch.object(sim.socket, 'socket', return_value=OwnedSocket()), \
                  patch.object(sim.argparse.ArgumentParser, 'parse_args', return_value=args), \
                  patch.object(sim, 'run_scan_case') as later:
+                host_clock.now.side_effect = [fixed_start, fixed_end]
                 output = io.StringIO()
                 with contextlib.redirect_stdout(output):
                     if expect_success:
                         sim.run_case(args, 'incoming_timeout')
                     else:
-                        with self.assertRaises(subprocess.TimeoutExpired if timeout else AssertionError):
+                        with self.assertRaises(subprocess.TimeoutExpired if timeout else AssertionError) as caught:
                             if through_main:
                                 sim.main()
                             else:
                                 sim.run_case(args, 'incoming_timeout')
+                        if timeout:
+                            self.assertIs(caught.exception, launch_error)
                         self.assertNotIn('CASE_OK', output.getvalue())
                         self.assertNotIn('FE35_KN_INBOUND_ASSERTIONS', output.getvalue())
                     later.assert_not_called()
             self.assertEqual(len(launches), 1)
-            case = 'success' if through_main else 'incoming_timeout'
-            evidence = root / ('artifacts/scan-owner/simulator-cases/fe35-' + case)
+            expected_query = timeout and bundle == sim.FE35_TEST_BUNDLE
+            self.assertEqual(consulted, [(fixed_start, fixed_end, True, True)] if expected_query else [])
+            self.assertEqual(sidecar.is_file(), expected_query and not diagnostic_error)
+            if sidecar.is_file():
+                expected = dict(status='unavailable', events=[], attempt='unknown') if helper_wait_timeout else dict(
+                    status='observed', events=['runningboard-launch-request-record'], attempt='unknown')
+                self.assertEqual(json.loads(sidecar.read_text(encoding='ascii')), expected)
             raw = (evidence / 'launch-evidence.json').read_text()
             data = json.loads(raw)
             self.assertTrue(data['stale_files_removed']['status'])
@@ -141,6 +183,135 @@ class EvidenceTests(unittest.TestCase):
         self.assertFalse(data['isolation']['process_exited'] or data['isolation']['safe'])
         self.assertEqual(data['test_observations'], [])
         self.assertEqual(data['outcome'], 'failed')
+
+    def test_host_log_is_optional_and_runs_only_after_timeout_cleanup(self):
+        self.inbound_failure(bundle=sim.FE35_TEST_BUNDLE)
+        for error in (False, True):
+            with self.subTest(diagnostic_error=error):
+                data = self.inbound_failure(timeout=True, bundle=sim.FE35_TEST_BUNDLE,
+                                            diagnostic_error=error, through_main=True)
+                self.assertEqual(data['failure'], 'launch-timeout')
+                self.assertEqual(data['process_state'], 'unproven')
+                self.assertFalse(data['isolation']['safe'])
+
+    def test_stale_host_diagnostic_is_removed_before_preparation_or_stops_attempt(self):
+        for unlink_fails in (False, True):
+            with self.subTest(unlink_fails=unlink_fails), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                folder = root / 'artifacts/scan-owner/simulator-cases/fe35-success'
+                folder.mkdir(parents=True)
+                sidecar = folder / 'host-launch-diagnostic.json'
+                sidecar.write_text('{"status":"observed"}')
+                timing = folder / 'handshake-timing.json'
+                timing.write_text('previous timing')
+                args = SimpleNamespace(data_dir=str(root), bundle_id=sim.FE35_TEST_BUNDLE)
+                def fail_preparation(_):
+                    self.assertFalse(sidecar.exists())
+                    raise RuntimeError('preparation failed')
+                unlink = patch.object(Path, 'unlink', side_effect=PermissionError('unlink failed')) \
+                    if unlink_fails else contextlib.nullcontext()
+                with unlink, patch.object(sim, 'ROOT', root), \
+                     patch.object(sim, 'prepare_handshake_request', side_effect=fail_preparation) as prepare, \
+                     patch.object(sim, 'OriginalCasePeer') as peer, \
+                     patch.object(sim.subprocess, 'run') as launch, \
+                     patch.object(sim, 'host_launch_diagnostic') as diagnostic:
+                    with self.assertRaises(PermissionError if unlink_fails else RuntimeError):
+                        sim.run_case(args, 'success')
+                peer.assert_not_called()
+                launch.assert_not_called()
+                diagnostic.assert_not_called()
+                if unlink_fails:
+                    prepare.assert_not_called()
+                    self.assertEqual(timing.read_text(), 'previous timing')
+                    self.assertTrue(sidecar.is_file())
+                else:
+                    prepare.assert_called_once()
+                    self.assertFalse(sidecar.exists())
+                    self.assertFalse(json.loads(timing.read_text())['launch_attempted'])
+
+    def test_host_helper_exit_and_reap_timeouts_leave_original_launch_failure(self):
+        for wait in ('exit', 'reap'):
+            with self.subTest(wait=wait):
+                data = self.inbound_failure(timeout=True, bundle=sim.FE35_TEST_BUNDLE,
+                                            through_main=True, helper_wait_timeout=wait)
+                self.assertEqual(data['failure'], 'launch-timeout')
+                self.assertEqual(data['process_state'], 'unproven')
+                self.assertFalse(data['isolation']['safe'])
+
+    def test_host_log_allowlists_event_source_bundle_shape_and_exact_window(self):
+        start = datetime(2026, 1, 1, 12, 0, 0, 125000, tzinfo=timezone.utc)
+        end = start + timedelta(seconds=30)
+        uuid = '12345678-1234-1234-1234-123456789abc'
+        message = f'Executing launch request for app<{sim.FE35_TEST_BUNDLE}({uuid})> (FBApplicationProcess)'
+        row = dict(eventMessage=message, timestamp=(start + timedelta(seconds=1)).isoformat(),
+                   subsystem='com.apple.runningboard', processImagePath='/private/path/runningboardd',
+                   processID=12345, privateField='synthetic-secret')
+        ignored = [dict(row, eventMessage=message.replace(sim.FE35_TEST_BUNDLE, sim.FE35_TEST_BUNDLE + '.other')),
+                   dict(row, processImagePath='/private/path/OtherApp'),
+                   dict(row, subsystem='com.apple.other'),
+                   dict(row, eventMessage=message + ' arbitrary message'),
+                   dict(row, timestamp=(start - timedelta(microseconds=1)).isoformat()),
+                   dict(row, timestamp=(end + timedelta(microseconds=1)).isoformat())]
+        def blob(*rows):
+            return ('\n'.join(json.dumps(value) for value in (*rows, {'finished': 1})) + '\n').encode()
+        with patch.object(sim.sys, 'platform', 'darwin'), \
+             patch.object(sim, 'read_bounded_host_log') as read:
+            for status, raw, expected in (
+                    ('complete', blob(*ignored, row), 'observed'),
+                    ('complete', blob(dict(row, eventMessage=message.replace('app<', 'application<'))), 'observed'),
+                    ('complete', blob(*ignored), 'empty'),
+                    ('complete', blob(), 'empty'),
+                    ('complete', blob(dict(row, timestamp='invalid')), 'unavailable'),
+                    ('complete', json.dumps(row).encode(), 'unavailable'),
+                    ('unavailable', b'', 'unavailable'),
+                    ('truncated', blob(row), 'truncated')):
+                with self.subTest(expected=expected, length=len(raw)):
+                    read.reset_mock()
+                    read.return_value = status, raw
+                    self.assertEqual(sim.host_launch_diagnostic(start, end), dict(
+                        status=expected, attempt='unknown',
+                        events=['runningboard-launch-request-record'] if expected == 'observed' else []))
+                    self.assertEqual(read.call_count, 1)
+                    argv = read.call_args.args[0]
+                    self.assertEqual(argv[:2], ['/usr/bin/log', 'show'])
+                    self.assertEqual(argv[argv.index('--start') + 1], '2026-01-01 12:00:00+0000')
+                    self.assertEqual(argv[argv.index('--end') + 1], '2026-01-01 12:00:31+0000')
+                    self.assertIn(sim.HOST_LOG_MESSAGE, argv[-1])
+                    self.assertNotIn(uuid, ' '.join(argv))
+            read.reset_mock()
+            self.assertEqual(sim.host_launch_diagnostic(end, start)['status'], 'unavailable')
+            read.assert_not_called()
+
+    def test_host_log_reader_bounds_output_and_time_and_only_kills_helper(self):
+        class Child:
+            stdout = io.BytesIO()
+            def poll(self): return None if not waits else 0
+            def kill(self): killed.append(True)
+            def wait(self, timeout):
+                waits.append(timeout)
+                return rc
+        for ready, chunks, rc, expected, kill in (
+                (True, [b'abcd', b''], 0, ('complete', b'abcd'), False),
+                (True, [b'abcd', b''], 1, ('unavailable', b''), False),
+                (True, [b'abcd', b'e'], 0, ('truncated', b''), True),
+                (False, [], 0, ('unavailable', b''), True)):
+            with self.subTest(expected=expected):
+                waits, killed = [], []
+                child = Child()
+                child.stdout = io.BytesIO()
+                child.stdout.fileno = lambda: 17
+                with patch.object(sim, 'HOST_LOG_BYTES', 4), \
+                     patch.object(sim.time, 'monotonic', return_value=10), \
+                     patch.object(sim.subprocess, 'Popen', return_value=child) as spawn, \
+                     patch.object(sim.select, 'select', return_value=([child.stdout] if ready else [], [], [])) as select, \
+                     patch.object(sim.os, 'read', side_effect=chunks) as read:
+                    self.assertEqual(sim.read_bounded_host_log(['/usr/bin/log', 'show']), expected)
+                self.assertTrue(child.stdout.closed)
+                self.assertEqual(bool(killed), kill)
+                self.assertEqual(waits, [0.25 if kill else sim.HOST_LOG_SECONDS])
+                self.assertEqual([call.args[1] for call in read.call_args_list], [5, 1] if ready else [])
+                self.assertTrue(all(call.args[-1] == sim.HOST_LOG_SECONDS for call in select.call_args_list))
+                self.assertEqual(spawn.call_args.kwargs['stderr'], subprocess.DEVNULL)
 
     def test_inbound_missing_result_preserves_failed_evidence(self):
         self.assertEqual(self.inbound_failure()['failure'], 'assertion')

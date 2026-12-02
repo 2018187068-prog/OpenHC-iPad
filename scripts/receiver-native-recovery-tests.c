@@ -44,13 +44,14 @@ static const ohc_service_lookup registered_le = {
 };
 static const uint8_t incarnation[16]={7};
 static unsigned effects[OHC_N_EFFECT_COUNT],mode;static int failedEffect=-1;
+static bool fixedStateOverride;static ohc_native_child fixedState;static unsigned fixedStateReads;
 ohc_native_authority *ohc_native_authority_acquire(void) {return NULL;}
 bool ohc_native_authority_binding(ohc_native_authority *a,ohc_native_binding *b) {
     assert(a==&actor);*b=a->binding;return true;
 }
 bool ohc_native_authority_effect(ohc_native_authority *a,ohc_native_effect e) {(void)a;(void)e;return false;}
 bool ohc_native_authority_owner_descriptors(ohc_native_authority *a,int64_t n,int *c,int *m) {(void)a;(void)n;(void)c;(void)m;return false;}
-ohc_native_child ohc_native_fixed_original_state(ohc_native_authority *a) {assert(a==&actor);return actor.sample.original;}
+ohc_native_child ohc_native_fixed_original_state(ohc_native_authority *a) {assert(a==&actor);fixedStateReads++;return fixedStateOverride?fixedState:actor.sample.original;}
 bool ohc_native_fixed_apply(ohc_native_authority *a,ohc_native_effect e) {
     assert(a==&actor && e>=0 && e<OHC_N_EFFECT_COUNT);effects[e]++;return (int)e!=failedEffect;
 }
@@ -77,7 +78,7 @@ bool ohc_native_authority_sample(ohc_native_authority *a,uint64_t q,ohc_native_s
     }return true;
 }
 static void reset(void) {
-    memset(&actor,0,sizeof(actor));memset(effects,0,sizeof(effects));mode=0;failedEffect=-1;
+    memset(&actor,0,sizeof(actor));memset(effects,0,sizeof(effects));mode=0;failedEffect=-1;fixedStateOverride=false;fixedState=OHC_N_CHILD_UNKNOWN;fixedStateReads=0;
     actor.binding.launch=(ohc_launch_binding){.generation=7,.connection=19,.policy_epoch=2,.deadline=1000};
     actor.binding.launch.instance[0]=1;actor.binding.launch.caller_token[7]=3;actor.binding.launch.guard_token[7]=4;
     actor.binding.video=(ohc_video_binding){.generation=7,.deadline=1000};
@@ -251,6 +252,26 @@ int main(void) {
         !memcmp(result.guard_incarnation,incarnation,16) && result.original_execution_exited &&
         result.apple_jobs_restored && result.baseline_registered &&
         result.btstack_off_observed && result.guard_finalized);cases++;
+    /* Sample says RUNNING, then our own direct-child wait query reaps it.
+     * Preserve WAIT_EXIT with no recovery effect; stable EXITED reads on the
+     * next tick advance exactly once and never revisit the old child. */
+    reset();s=(ohc_native_candidate){0};start(&s);assert(ohc_native_stop(&s,7));seed(&s);
+    actor.sample.original=OHC_N_CHILD_RUNNING;fixedStateOverride=true;fixedState=OHC_N_CHILD_EXITED;
+    unsigned unloadBefore=effects[OHC_N_UNLOAD_STACK];unsigned readsBefore=fixedStateReads;
+    assert(!ohc_native_tick(&s,1100));
+    assert(s.state==OHC_N_WAIT_EXIT && effects[OHC_N_UNLOAD_STACK]==unloadBefore &&
+        fixedStateReads==readsBefore+1);
+    fixedState=OHC_N_CHILD_EXITED;seed(&s);
+    readsBefore=fixedStateReads;assert(ohc_native_tick(&s,1101));
+    assert(s.state==OHC_N_RESTORE_STACK_ABSENT && effects[OHC_N_UNLOAD_STACK]==unloadBefore+1 &&
+        fixedStateReads==readsBefore+1);
+    seed(&s);readsBefore=fixedStateReads;assert(ohc_native_tick(&s,1102));
+    assert(s.state==OHC_N_RESTORE_APPLE && fixedStateReads==readsBefore+1);cases++;
+    /* Reverse or unknown disagreement remains fail-closed. */
+    reset();s=(ohc_native_candidate){0};start(&s);assert(ohc_native_stop(&s,7));seed(&s);
+    actor.sample.original=OHC_N_CHILD_EXITED;fixedStateOverride=true;fixedState=OHC_N_CHILD_RUNNING;
+    unloadBefore=effects[OHC_N_UNLOAD_STACK];assert(!ohc_native_tick(&s,1100));
+    assert(s.state==OHC_N_UNRESOLVED && effects[OHC_N_UNLOAD_STACK]==unloadBefore);cases++;
     reset();s=(ohc_native_candidate){0};start(&s);seed(&s);assert(!ohc_native_tick(&s,1000));
     assert(s.state==OHC_N_WAIT_EXIT && effects[OHC_N_REVOKE]==1);
     seed(&s);actor.sample.original=OHC_N_CHILD_UNKNOWN;assert(!ohc_native_tick(&s,1001));

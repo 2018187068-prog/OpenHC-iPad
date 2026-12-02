@@ -69,8 +69,16 @@ bool ohc_native_tick(ohc_native_candidate *s,int64_t now) {
        !ohc_native_stop(s,s->binding.launch.generation))return false;
     ohc_native_sample o={0};uint64_t q=++s->query;
     if(!ohc_native_authority_sample(s->authority,q,&o) ||
-       !ohc_native_sample_matches(&o,&s->binding,s->guard_incarnation,q) ||
-       o.original!=ohc_native_fixed_original_state(s->authority))return fail(s);
+       !ohc_native_sample_matches(&o,&s->binding,s->guard_incarnation,q))return fail(s);
+    ohc_native_child original=ohc_native_fixed_original_state(s->authority);
+    if(o.original!=original) {
+        /* The native query can reap our direct child after the sample read.
+         * Keep the durable WAIT_EXIT fence and require a fresh, consistent
+         * sample next tick. No other state disagreement is recoverable. */
+        if(s->state==OHC_N_WAIT_EXIT && o.original==OHC_N_CHILD_RUNNING &&
+           original==OHC_N_CHILD_EXITED)return false;
+        return fail(s);
+    }
     if(s->state==OHC_N_VERIFY_FINAL) {
         if(o.fence!=OHC_N_FENCE_FINALIZED || o.original!=OHC_N_CHILD_EXITED ||
            !apple_restored(&o) || !baseline_off(&o))return fail(s);

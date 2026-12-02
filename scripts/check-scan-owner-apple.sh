@@ -34,7 +34,9 @@ for name in (
     'scripts/test-receiver-candidate.py', 'scripts/receiver-candidate-view-tests.c',
     'scripts/test-receiver-convergence.py', 'scripts/receiver-convergence-tests.c',
     'scripts/test-receiver-native-recovery.py', 'scripts/receiver-native-recovery-tests.c',
+    'scripts/test-recovery-process-collector.py', 'scripts/recovery-process-collector-tests.c',
     'scripts/receiver-native-fixed-tests.c', 'scripts/test-receiver-native-transaction.py',
+    'theos/scan-owner/ScanRecoveryProcessCollector.h',
     'scripts/receiver-recovery-test-support.h', 'scripts/receiver-recovery-record-tests.c',
     'scripts/receiver-recovery-posix-tests.c',
     'scripts/receiver-config-custody-darwin-tests.m',
@@ -102,6 +104,7 @@ python3 scripts/test-fe35-bridge-input-decoder.py 2>&1 | tee artifacts/logs/owne
 # Run the new bounded native gates before framework/SDK/UI/package work.
 # Neither runner can invoke target fixed effects or issue deployment authority.
 python3 scripts/test-receiver-native-recovery.py 2>&1 | tee artifacts/logs/owner-native-recovery.log
+python3 scripts/test-recovery-process-collector.py 2>&1 | tee artifacts/logs/owner-process-collector.log
 python3 scripts/test-receiver-native-transaction.py 2>&1 | tee artifacts/logs/owner-native-transaction.log
 python3 scripts/test-darwin-peer-code-probe.py 2>&1 | tee artifacts/logs/owner-darwin-peer-code-probe.log
 python3 scripts/test-launch-preflight.py 2>&1 | tee artifacts/logs/owner-launch-preflight.log

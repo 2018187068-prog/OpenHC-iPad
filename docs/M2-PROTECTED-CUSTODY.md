@@ -101,6 +101,37 @@ the relevant process domain and exact untruncated names. PID is a duplicate-row
 check here, not executable identity or authority. No collector, provider link,
 target permission, or live observation is supplied by this adapter.
 
+The separate `ScanRecoveryProcessCollector.h` is a host fixture collector, not
+a production integration. Its injected seam sorts and validates bounded PID
+and name results, rejects duplicate and unreadable entries, and always emits
+PARTIAL. Process races and PID reuse cannot be ruled out by this observer and
+never establish absence. The Darwin fixture filters the owned-child listing
+to its exact blocked synthetic PID before calling `proc_name`; it does not
+read names for other children. The kernel API can return an empty result for
+both no children and an unavailable listing, so empty remains UNKNOWN. The
+fixture separately waits for its exact child. It never scans the real host
+process table, and child scope cannot prove system-domain absence. These
+`libproc` interfaces are XNU interfaces, not an established iPadOS production
+contract. The process-name field does not prove executable basename, whether
+the kernel name was truncated, or signing identity. Offline injected cases
+and existing inventory tests model complete, partial, failed and truncated
+states without real process identities.
+
+### Deployment assumptions remain distinct
+
+The deployment goal is a self-owned jailbroken iPad with trusted administrator
+installation. That narrows the intended adversary model: this work does not
+claim defense against an administrator or root who can replace installed code.
+It does not remove the functional requirements that the original owner and
+guard binding remain pinned, private role descriptors are issued once to the
+intended execution, the original deadline is not renewed, and failure keeps
+Bluetooth recovery fenced until independently supported. Exact executable
+attribution and descriptor custody are current implementation constraints;
+this host collector neither satisfies nor changes them. No tradeoff to those
+contracts is proposed here. In particular, a child-only host observation
+cannot establish iPad process coverage, target executable identity, Apple job
+state, or that restoring Bluetooth is safe.
+
 ### BTServer.le registration adapter
 
 The trial and recovery scripts query `system/com.apple.BTServer.le` alongside

@@ -50,6 +50,8 @@ def main():
             return str(p)
         p=build('recovery',['scripts/receiver-native-recovery-tests.c',OWNER+'ScanNativeRecoveryCandidate.c'])
         subprocess.run([p],check=True,timeout=10)
+        p=build('config-snapshot',['scripts/receiver-config-snapshot-tests.c',OWNER+'ScanNativeRecoveryCandidate.c'])
+        subprocess.run([p],check=True,timeout=10)
         backend=[OWNER+'ScanNativeFixedCandidate.c',OWNER+'ScanNativeAuthorityUnavailable.c']
         if os.name!='nt':
             backend += [OWNER+'ScanRecoveryRecord.c', OWNER+'ScanRecoveryJournal.c',

@@ -5,10 +5,12 @@
 #include "../theos/scan-owner/ScanPrivateDescriptors.h"
 #include "../theos/scan-owner/ScanConfigRecordFD.h"
 #include "../theos/scan-owner/ScanConfigRoleTransferInert.h"
+#include "../theos/scan-owner/ScanConfigSnapshotInert.h"
 #include <assert.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <signal.h>
 #include <spawn.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -612,19 +614,153 @@ static void config_truncated_control(void) {
     puts("RECOVERY_CONFIG_ROLE_SYNTHETIC_CTRUNC_CASES_OK=2");
 }
 
+/* A fit-for-test independent custodian holds the snapshot in its own process.
+ * Its direct guard/owner execs inherit only the private role and control
+ * endpoints from this fixture, not the pinned record or its source fd. */
+static const uint8_t snapshot_a[]={1,1,'x',5,1,2,3,4,5,5,6,7,8,9,10,5,11,12,13,14,15};
+
+static void snapshot_bytes_out(int fd,const uint8_t *bytes,size_t size) {
+    CHECK(send(fd,bytes,size,0)==(ssize_t)size);
+}
+static void snapshot_bytes_in(int fd,uint8_t bytes[sizeof(snapshot_a)]) {
+    CHECK(recv(fd,bytes,sizeof(snapshot_a),MSG_WAITALL)==(ssize_t)sizeof(snapshot_a));
+}
+static int snapshot_send_role(int channel,const ohc_native_binding *binding,
+                              const uint8_t *bytes,size_t size) {
+    int stream[2];private_sync(stream);
+    CHECK(shutdown(stream[0],SHUT_WR)==0); /* Recipient may only read. */
+    snapshot_bytes_out(stream[1],bytes,size);
+    CHECK(shutdown(stream[1],SHUT_WR)==0);
+    unsigned char role[OHC_CONFIG_ROLE_FRAME_SIZE];
+    ohc_config_role_frame(role,binding->launch.generation,(uint64_t)binding->launch.deadline);
+    CHECK(ohc_config_role_send(channel,role,sizeof(role),&stream[0],1));
+    CHECK(close(stream[0])==0);
+    /* Keep the peer open through the recipient's write probe so a closed
+     * peer cannot make a duplex descriptor pass the direction check. */
+    return stream[1];
+}
+static int64_t snapshot_clock(void *now) { return *(const int64_t *)now; }
+static void snapshot_read_role(ohc_config_role_receiver *role,int64_t now,ohc_config_record *record) {
+    int fd=ohc_config_role_receive(role,getppid(),&role->original,now);
+    CHECK(fd>=0 && (fcntl(fd,F_GETFD)&FD_CLOEXEC));
+    struct sigaction ignore={.sa_handler=SIG_IGN},saved;
+    CHECK(sigemptyset(&ignore.sa_mask)==0 && sigaction(SIGPIPE,&ignore,&saved)==0);
+    CHECK(send(fd,"!",1,MSG_DONTWAIT)==-1 && errno==EPIPE);
+    CHECK(sigaction(SIGPIPE,&saved,NULL)==0);
+    CHECK(ohc_config_record_read_owned(fd,role->original.launch.deadline,snapshot_clock,&now,record));
+    CHECK(fcntl(fd,F_GETFD)==-1 && errno==EBADF);
+    CHECK(record->size==sizeof(snapshot_a) && !memcmp(record->bytes,snapshot_a,record->size));
+    fe35_bridge_input input;
+    CHECK(fe35_bridge_input_decode(record->bytes,record->size,&input) &&
+          fe35_bridge_input_shape_valid(&input) && !strcmp(input.device_id,"x"));
+    fe35_bridge_input_wipe(&input,sizeof(input));
+}
+static int snapshot_role_child(bool guard,bool swap,const char *keeper) {
+    CHECK(ohc_private_connected_stream(5));
+    /* Spawn argument pins the expected synthetic parent, not a wire credential. */
+    char expected[32];CHECK(snprintf(expected,sizeof(expected),"%ld",(long)getppid())>0);
+    CHECK(!strcmp(expected,keeper));
+    const ohc_native_binding binding=test_binding();
+    ohc_config_role_receiver role={.endpoint=4,.expected_custodian=getppid(),.original=binding};
+    ohc_config_record received;
+    if(guard) {
+        get_byte(5,'G');
+        snapshot_read_role(&role,binding.launch.deadline-2,&received);
+        /* Report the bytes actually inspected, not an approval flag or digest. */
+        snapshot_bytes_out(5,received.bytes,received.size);
+        fe35_bridge_input_wipe(&received,sizeof(received));
+    } else {
+        uint8_t offered[sizeof(snapshot_a)];memcpy(offered,snapshot_a,sizeof(offered));
+        if(swap)offered[4]^=1; /* Another valid record, same device ID and length. */
+        fe35_bridge_input input;
+        CHECK(fe35_bridge_input_decode(offered,sizeof(offered),&input) &&
+              fe35_bridge_input_shape_valid(&input) && !strcmp(input.device_id,"x"));
+        fe35_bridge_input_wipe(&input,sizeof(input));
+        snapshot_bytes_out(5,offered,sizeof(offered));
+        /* The downstream marker can only follow reading/decoding the distinct
+         * grant FD. The candidate buffer is erased before any grant is consumed. */
+        fe35_bridge_input_wipe(offered,sizeof(offered));
+        get_byte(5,swap?'D':'R');
+        if(!swap) {
+            snapshot_read_role(&role,binding.launch.deadline-1,&received);
+            fe35_bridge_input_wipe(&received,sizeof(received));
+            put_byte(5,'U');
+        }
+        snapshot_bytes_out(5,snapshot_a,sizeof(snapshot_a)); /* retry with A */
+        get_byte(5,'D');
+        /* No additional descriptor was published for a refusal or retry. */
+        char byte;
+        CHECK(recv(4,&byte,1,MSG_DONTWAIT)==-1 && (errno==EAGAIN || errno==EWOULDBLOCK));
+    }
+    CHECK(close(4)==0 && close(5)==0);
+    return 0;
+}
+static pid_t snapshot_spawn(const char *self,const char *mode,int *channel,int *sync) {
+    int role[2],control[2],moving[2];
+    CHECK(socketpair(AF_UNIX,SOCK_DGRAM,0,role)==0);
+    for(unsigned i=0;i<2;i++) {
+        moving[i]=fcntl(role[i],F_DUPFD_CLOEXEC,8);CHECK(moving[i]>=8);
+        CHECK(close(role[i])==0);
+    }
+    private_sync(control);
+    posix_spawn_file_actions_t actions;
+    CHECK(posix_spawn_file_actions_init(&actions)==0);
+    CHECK(posix_spawn_file_actions_adddup2(&actions,moving[1],4)==0);
+    CHECK(posix_spawn_file_actions_adddup2(&actions,control[1],5)==0);
+    char keeper[32];CHECK(snprintf(keeper,sizeof(keeper),"%ld",(long)getpid())>0);
+    char *const args[]={(char *)self,(char *)mode,keeper,NULL};char *const env[]={NULL};
+    pid_t child=-1;CHECK(posix_spawn(&child,self,&actions,NULL,args,env)==0 && child>0);
+    CHECK(posix_spawn_file_actions_destroy(&actions)==0);
+    CHECK(close(moving[1])==0 && close(control[1])==0);
+    *channel=moving[0];*sync=control[0];return child;
+}
+static void snapshot_process_custody(const char *self) {
+    for(unsigned swap=0;swap<2;swap++) {
+        const ohc_native_binding binding=test_binding();const int64_t end=binding.launch.deadline;
+        ohc_inert_config_snapshot custody={0};
+        CHECK(ohc_inert_config_pin(&custody,&binding,end-3,snapshot_a,sizeof(snapshot_a)));
+        int channel,sync;pid_t child=snapshot_spawn(self,"snapshot-guard",&channel,&sync);
+        int writer=snapshot_send_role(channel,&binding,custody.record,custody.size);put_byte(sync,'G');
+        uint8_t observed[sizeof(snapshot_a)];snapshot_bytes_in(sync,observed);
+        CHECK(close(writer)==0);
+        CHECK(ohc_inert_config_guard(&custody,&binding,end-2,observed,sizeof(observed)));
+        fe35_bridge_input_wipe(observed,sizeof(observed));
+        get_byte(sync,-1);wait_success(child);CHECK(close(sync)==0 && close(channel)==0);
+
+        child=snapshot_spawn(self,swap?"snapshot-owner-swap":"snapshot-owner-same",&channel,&sync);
+        snapshot_bytes_in(sync,observed);
+        uint8_t grant[FE35_BRIDGE_INPUT_MAX];
+        size_t size=ohc_inert_config_take_record(&custody,&binding,end-1,observed,sizeof(observed),grant);
+        CHECK(size==(swap?0:sizeof(snapshot_a)));
+        writer=size?snapshot_send_role(channel,&binding,grant,size):-1;
+        fe35_bridge_input_wipe(grant,sizeof(grant));put_byte(sync,swap?'D':'R');
+        if(!swap) {get_byte(sync,'U');CHECK(close(writer)==0);}
+        snapshot_bytes_in(sync,observed);CHECK(!memcmp(observed,snapshot_a,sizeof(observed)));
+        CHECK(ohc_inert_config_take_record(&custody,&binding,end-1,observed,sizeof(observed),grant)==0);
+        fe35_bridge_input_wipe(observed,sizeof(observed));put_byte(sync,'D');
+        get_byte(sync,-1);wait_success(child);CHECK(close(sync)==0 && close(channel)==0);
+    }
+    puts("RECOVERY_CONFIG_SNAPSHOT_PROCESS_CASES_OK=2;EXEC_GUARD_OWNER;SCM_RIGHTS;NO_ARM_OR_RUNTIME");
+}
+
 int main(int argc,char **argv) {
     alarm(15);
     if(argc==3 && !strcmp(argv[1],"checked-config-custody")) {
         independent_custodian(argv[0],false,argv[2],false);
         independent_custodian(argv[0],false,argv[2],true);
         puts("RECOVERY_CONFIG_CUSTODY_CHECKED_PREFLIGHT_CASES_OK=2;HOST_ONLY;SYNTHETIC_ISSUER;NO_ARM");
+        snapshot_process_custody(argv[0]);
         return 0;
     }
+    if(argc==3 && !strcmp(argv[1],"snapshot-guard"))return snapshot_role_child(true,false,argv[2]);
+    if(argc==3 && !strcmp(argv[1],"snapshot-owner-same"))return snapshot_role_child(false,false,argv[2]);
+    if(argc==3 && !strcmp(argv[1],"snapshot-owner-swap"))return snapshot_role_child(false,true,argv[2]);
     if(argc==2 && !strcmp(argv[1],"custody-owner"))return custody_recipient(true);
     if(argc==2 && !strcmp(argv[1],"custody-foreground"))return custody_recipient(false);
     CHECK(argc==1);durable_restart();crash_window();finalized_status();unsafe_storage();private_pairs();private_owner_pair();
     config_record_fd();
     config_role_transfer();
+    snapshot_process_custody(argv[0]);
     config_unexpected_control();
     config_truncated_control();
     independent_custodian(argv[0],false,NULL,false);independent_custodian(argv[0],true,NULL,false);

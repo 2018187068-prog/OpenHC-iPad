@@ -34,6 +34,7 @@ for name in (
     'scripts/test-receiver-candidate.py', 'scripts/receiver-candidate-view-tests.c',
     'scripts/test-receiver-convergence.py', 'scripts/receiver-convergence-tests.c',
     'scripts/test-receiver-native-recovery.py', 'scripts/receiver-native-recovery-tests.c',
+    'scripts/receiver-config-snapshot-tests.c',
     'scripts/test-recovery-process-collector.py', 'scripts/recovery-process-collector-tests.c',
     'scripts/receiver-native-fixed-tests.c', 'scripts/test-receiver-native-transaction.py',
     'theos/scan-owner/ScanRecoveryProcessCollector.h',

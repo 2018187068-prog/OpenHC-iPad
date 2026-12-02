@@ -280,7 +280,9 @@ static void checked_config_recipient(const char *executable,ohc_private_descript
         close(channel[i]);channel[i]=moved;
     }
     private_sync(completion);private_sync(record);
+    int source_flags=fcntl(record[0],F_GETFD);
     int writer_flags=fcntl(record[1],F_GETFD);
+    CHECK(source_flags>=0 && (source_flags&FD_CLOEXEC));
     CHECK(writer_flags>=0 && (writer_flags&FD_CLOEXEC));
     uint8_t v1[]={1,1,'x',5,1,2,3,4,5,5,6,7,8,9,10,5,11,12,13,14,15};
     CHECK(send(record[1],v1,sizeof(v1),MSG_DONTWAIT)==(ssize_t)sizeof(v1));
@@ -301,7 +303,7 @@ static void checked_config_recipient(const char *executable,ohc_private_descript
     unsigned char frame[OHC_CONFIG_ROLE_FRAME_SIZE];
     ohc_config_role_frame(frame,issuer->binding.launch.generation,(uint64_t)issuer->binding.launch.deadline);
     CHECK(ohc_config_role_send(channel[0],frame,sizeof(frame),&record[0],1));
-    close(record[0]);close(channel[0]);
+    close(channel[0]);
     if(!refuse)put_byte(peer,'P');
     put_byte(completion[0],'G');
     get_byte(completion[0],refuse?'D':'R');
@@ -315,8 +317,10 @@ static void checked_config_recipient(const char *executable,ohc_private_descript
         put_byte(completion[0],'Q');
     }
     get_byte(completion[0],-1);wait_success(child);
-    /* Retain the half-closed writer through owned recipient reap. */
+    /* SCM borrows the source. Keep both originals through owned recipient reap. */
+    CHECK(fcntl(record[0],F_GETFD)==source_flags);
     CHECK(fcntl(record[1],F_GETFD)==writer_flags);
+    CHECK(close(record[0])==0);
     CHECK(close(record[1])==0);
     if(refuse) {
         /* Refusal exits first, without implicit revocation by the custodian. */

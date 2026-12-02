@@ -100,3 +100,24 @@ gates. Only a separately validated collector can attest successful coverage of
 the relevant process domain and exact untruncated names. PID is a duplicate-row
 check here, not executable identity or authority. No collector, provider link,
 target permission, or live observation is supplied by this adapter.
+
+### BTServer.le registration adapter
+
+The trial and recovery scripts query `system/com.apple.BTServer.le` alongside
+separate process checks. The recovery script's `registered()` reduces its
+lookup to command success. The trial script treats exit 113 as absence.
+The adapter requires independently established scope and status semantics.
+`ScanRecoveryServiceLookup.h` consumes a typed
+result for one sample. Exact registration maps to PRESENT. A definitive
+not-found in that same domain maps to ABSENT. Missing or mismatched identity,
+ambiguous results and generic failures map to UNKNOWN. Registration and
+process liveness remain separate observations.
+
+An independent collector must establish the resolved system bootstrap domain,
+the exact queried label and definitive status for each sample. A future
+read-only validation should check whether the intended collector can reach
+that domain and distinguish exact registration, same-domain not-found, and
+wrong-domain or permission errors. The collector must obtain these facts from
+its lookup. The request string and restoration actor's status are insufficient.
+The native fixture tests fresh publication with injected evidence and the same
+binding after a successful result. Deployment uses the unavailable provider.

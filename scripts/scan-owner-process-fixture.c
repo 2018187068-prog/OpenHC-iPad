@@ -226,7 +226,7 @@ int main(int argc,char **argv) {
      * a Simulator/loopback connection authenticated deployment provenance. */
     int input=relay_input(mode);
     printf("RELAY_BOOTSTRAP_OK mode=%s\n",mode); fflush(stdout);
-    (void)spawn_guard(guardExe,dir,&channel,which);
+    pid_t guard=spawn_guard(guardExe,dir,&channel,which);
 #ifdef __APPLE__
     int one=1; CHECK(!setsockopt(input,SOL_SOCKET,SO_NOSIGPIPE,&one,sizeof(one)));
     CHECK(!setsockopt(channel,SOL_SOCKET,SO_NOSIGPIPE,&one,sizeof(one)));
@@ -249,6 +249,16 @@ int main(int argc,char **argv) {
         if(!ok||frame.op!=OHC_L_OK) { break; }
     }
     close(input); close(channel);
+    /* Evidence about this directly owned child only. Never wait for a live
+     * guard here: it may be waiting for the original broker parent to exit. */
+    int status=0;
+    pid_t observed=waitpid(guard,&status,WNOHANG);
+    if(observed==guard && WIFEXITED(status))
+        fprintf(stderr,"RELAY_GUARD_EXIT state=exited code=%d\n",WEXITSTATUS(status));
+    else if(observed==guard && WIFSIGNALED(status))
+        fprintf(stderr,"RELAY_GUARD_EXIT state=signaled signal=%d\n",WTERMSIG(status));
+    else
+        fprintf(stderr,"RELAY_GUARD_EXIT state=%s\n",observed==0?"not-observed":"unproven");
     /* Parent exits: guard independently observes the kernel relationship change
      * and performs only its injected inert recovery. No force-kill/release. */
     return 0;

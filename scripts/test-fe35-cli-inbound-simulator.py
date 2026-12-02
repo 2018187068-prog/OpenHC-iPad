@@ -145,18 +145,24 @@ def validate_owner_guard_trace(status, trace, cleanup, process=False):
     return expected
 
 
-def safe_launch_metadata(stdout, stderr, bundle_id):
+def safe_launch_metadata(stdout, stderr, bundle_id, *, accept_pid=True):
     """Persist shape/known labels only, never arbitrary subprocess output."""
     def text(value):
         return value.decode('utf-8', 'replace') if isinstance(value, bytes) else value or ''
-    stdout, stderr = text(stdout), text(stderr)
-    match = re.fullmatch(re.escape(bundle_id) + r': ([1-9][0-9]*)\s*', stdout)
-    pid = int(match[1]) if match and int(match[1]) > 1 else None
+    def size(value):
+        return len(value) if isinstance(value, bytes) else len((value or '').encode('utf-8'))
+    # A native pid_t fits in a signed 32-bit integer. Do not parse arbitrary
+    # subprocess output as a PID or publish diagnostic stream contents.
+    match = re.fullmatch(re.escape(bundle_id) + r': ([1-9][0-9]{0,9})\s*', text(stdout))
+    reported_pid = int(match[1]) if match else None
+    if reported_pid is not None and not 1 < reported_pid <= 0x7fffffff:
+        reported_pid = None
     labels = ('Failed to launch', 'Unable to boot', 'Unable to lookup',
               'Application is already running', 'Request denied')
-    return dict(pid=pid, stdout_shape='pid' if pid else 'other' if stdout else 'empty',
-                stdout_size=len(stdout.encode('utf-8')), stderr_size=len(stderr.encode('utf-8')),
-                stderr_label=next((label for label in labels if label in stderr), 'unclassified' if stderr else 'empty'))
+    return dict(pid=reported_pid if accept_pid else None,
+                stdout_shape='pid' if reported_pid else 'other' if stdout else 'empty',
+                stdout_size=size(stdout), stderr_size=size(stderr),
+                stderr_label=next((label for label in labels if label in text(stderr)), 'unclassified' if stderr else 'empty'))
 
 
 def fixture_process_state(pid):
@@ -1007,8 +1013,9 @@ def run_scan_case(args, case, owner=False, process=False):
             return None
 
     def observe_scan_process():
+        pid = launch_metadata.get('pid')
         try:
-            state = fixture_process_state(launch_metadata.get('pid'))
+            state = fixture_process_state(pid) if pid is not None else 'unproven'
         except Exception:
             state = 'observation-failed'
         launch_metadata.update(process_state=state, process_exited=state == 'exited')
@@ -1024,14 +1031,16 @@ def run_scan_case(args, case, owner=False, process=False):
                 ("owner_" if owner else "") + ("process_" if process else "") + case],
                 capture_output=True, text=True, timeout=30)
         except subprocess.TimeoutExpired as exc:
-            launch_metadata.update(safe_launch_metadata(exc.stdout, exc.stderr, args.bundle_id),
-                                   outcome='timeout', timeout_seconds=30)
+            # Partial streams can look like a complete launch response. They
+            # are diagnostic only: no PID, observation or Simulator control.
+            launch_metadata.update(safe_launch_metadata(exc.stdout, exc.stderr, args.bundle_id, accept_pid=False),
+                                   outcome='timeout', launch_output='partial', timeout_seconds=30)
             raise
-        launch_metadata.update(safe_launch_metadata(launch.stdout, launch.stderr, args.bundle_id),
-                               outcome='returned', returncode=launch.returncode)
+        launch_metadata.update(safe_launch_metadata(launch.stdout, launch.stderr, args.bundle_id,
+                                                   accept_pid=launch.returncode == 0),
+                               outcome='returned', launch_output='complete', returncode=launch.returncode)
         final_step('launch-status-write', lambda: (destination / 'launch-status.txt').write_text(
-            'returncode=' + str(launch.returncode) + '\nstdout=' + launch.stdout +
-            '\nstderr=' + launch.stderr, encoding='utf-8'))
+            json.dumps(launch_metadata, sort_keys=True) + '\n', encoding='ascii'))
         check(launch.returncode == 0, "scan fixture launched")
         for _ in range(60):
             if result_file.exists():

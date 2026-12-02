@@ -482,14 +482,16 @@ class EvidenceTests(unittest.TestCase):
     def test_cid_launch_failure(self): self.cid_failure(False)
     def test_cid_launch_exception(self): self.cid_failure(True)
 
-    def scan_launch_timeout(self, owner=False, connected=False, write_failure=False, progress=None):
+    def scan_launch_timeout(self, owner=False, connected=False, write_failure=False, progress=None,
+                            partial=True, process=False):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             documents = root / 'Documents'
             documents.mkdir()
             (documents / 'fe35-cli-status.log').write_text('stale-previous-case')
             (documents / 'fe35-cli-result').write_text('0')
-            guard = documents / (('owner-guard-' if owner else 'scan-guard-') + 'rfcomm_failure')
+            label = 'owner-process-disconnect' if process else ('owner-' if owner else 'scan-') + 'rfcomm_failure'
+            guard = documents / (label if process else ('owner-guard-' if owner else 'scan-guard-') + 'rfcomm_failure')
             guard.mkdir()
             (guard / 'fixture-launch-progress').write_bytes(b'ED')
             args = SimpleNamespace(data_dir=str(root), udid='synthetic', bundle_id='synthetic')
@@ -518,7 +520,21 @@ class EvidenceTests(unittest.TestCase):
                     self.addCleanup(conn.close)
                     self.assertTrue(peer_connected.wait(2))
                 raise subprocess.TimeoutExpired('secret-command', 30,
-                    output=b'synthetic: 12345', stderr=b'secret PIN key credentials')
+                    output=b'synthetic: 12345' if partial else None,
+                    stderr=b'Request denied secret\xff' if partial else None)
+            class Broker:
+                def __init__(self, _, path, listener):
+                    self.directory = path
+                    path.mkdir(parents=True)
+                    self.log = open(path / 'broker.log', 'w')
+                    self.process = SimpleNamespace(poll=lambda: 0)
+                def close(self): self.log.close()
+            actual_scan = sim.run_scan_case
+            def scan(args, case, owner=False, process=False):
+                if process and case == 'disconnect':
+                    actual_scan(args, case, owner=owner, process=process)
+                elif process and case == 'cleanup_failure':
+                    self.fail('matrix continued after unsafe process launch')
             actual_preserve = sim.preserve_case_evidence
             def preserve(*args):
                 if write_failure:
@@ -527,17 +543,24 @@ class EvidenceTests(unittest.TestCase):
             with patch.object(sim, 'ROOT', root), \
                  patch.object(sim, 'OriginalCasePeer', side_effect=make_peer), \
                  patch.object(sim.subprocess, 'run', side_effect=launch), \
-                 patch.object(sim, 'preserve_case_evidence', side_effect=preserve):
+                 patch.object(sim, 'preserve_case_evidence', side_effect=preserve), \
+                 patch.object(sim, 'fixture_process_state', return_value='exited') as observe, \
+                 patch.object(sim._process, 'Broker', Broker):
                 output = io.StringIO()
                 with contextlib.redirect_stdout(output):
                     with self.assertRaises(subprocess.TimeoutExpired):
-                        sim.run_scan_case(args, 'rfcomm_failure', owner=owner)
+                        if process:
+                            with patch.object(sim, 'run_case'), patch.object(sim, 'run_scan_case', side_effect=scan), \
+                                 patch.object(sim.argparse.ArgumentParser, 'parse_args', return_value=args):
+                                sim.main()
+                        else:
+                            sim.run_scan_case(args, 'rfcomm_failure', owner=owner)
+                observe.assert_not_called()
                 self.assertNotIn('CASE_OK', output.getvalue())
             self.assertEqual(len(calls), 1)  # no control/retry after ambiguous launch
             self.assertEqual(len(peers), 1)
             self.assertFalse(peers[0].worker.is_alive())
             self.assertTrue(all(s.fileno() == -1 for s in peers[0].resources.values()))
-            label = ('owner-' if owner else 'scan-') + 'rfcomm_failure'
             destination = root / 'artifacts/scan-owner/simulator-cases' / label
             raw = (destination / 'launch-evidence.json').read_text()
             evidence = json.loads(raw)
@@ -548,8 +571,14 @@ class EvidenceTests(unittest.TestCase):
             if write_failure:
                 self.assertEqual(evidence['secondary_errors'], ['case-evidence-copy'])
             self.assertEqual(evidence['timeout_seconds'], 30)
-            self.assertEqual(evidence['pid'], 12345)
+            self.assertEqual(evidence['launch_output'], 'partial')
+            self.assertEqual(evidence['stdout_shape'], 'pid' if partial else 'empty')
+            self.assertEqual(evidence['stdout_size'], len(b'synthetic: 12345') if partial else 0)
+            self.assertEqual(evidence['stderr_size'], len(b'Request denied secret\xff') if partial else 0)
+            self.assertEqual(evidence['stderr_label'], 'Request denied' if partial else 'empty')
+            self.assertIsNone(evidence['pid'])
             self.assertIsNone(evidence['returncode'])
+            self.assertEqual(evidence['process_state'], 'unproven')
             self.assertFalse(evidence['process_exited'] or evidence['safe'])
             self.assertTrue(evidence['thread_stopped'] and evidence['sockets_closed'])
             self.assertEqual(evidence['peer']['connected'], connected)
@@ -562,6 +591,12 @@ class EvidenceTests(unittest.TestCase):
     def test_owner_timeout_cancels_real_idle_peer(self): self.scan_launch_timeout(owner=True)
     def test_owner_timeout_closes_real_connected_peer(self): self.scan_launch_timeout(owner=True, connected=True)
     def test_owner_timeout_evidence_failure_still_closes_peer(self): self.scan_launch_timeout(owner=True, write_failure=True)
+
+    def test_process_disconnect_timeout_aborts_main_without_pid_or_output(self):
+        self.scan_launch_timeout(process=True, partial=False, progress=b'ED')
+
+    def test_process_disconnect_partial_pid_does_not_authorize_observation(self):
+        self.scan_launch_timeout(process=True, progress=b'ED')
 
     def test_scan_timeout_preserves_fixture_progress_without_claiming_exit(self):
         for marker in (b'E', b'ED', b'EDsecret'):
@@ -695,12 +730,15 @@ class EvidenceTests(unittest.TestCase):
 
             with patch.object(sim, 'ROOT', root), \
                  patch.object(sim.subprocess, 'run', side_effect=launch) as simctl, \
-                 patch.object(sim, 'fixture_process_state', return_value='observation-failed'):
+                 patch.object(sim, 'fixture_process_state', return_value='observation-failed') as observe:
                 with self.assertRaisesRegex(AssertionError, 'exact scan fixture process exit proven'):
                     sim.run_scan_case(args, 'success', owner=True)
             simctl.assert_called_once()
+            self.assertTrue(observe.call_args_list)
+            self.assertTrue(all(call.args == (12345,) for call in observe.call_args_list))
             evidence = root / 'artifacts/scan-owner/simulator-cases/owner-success'
             isolation = json.loads((evidence / 'launch-evidence.json').read_text())
+            self.assertEqual((isolation['launch_output'], isolation['pid'], isolation['returncode']), ('complete', 12345, 0))
             self.assertEqual(isolation['process_state'], 'observation-failed')
             self.assertFalse(isolation['process_exited'] or isolation['safe'])
 

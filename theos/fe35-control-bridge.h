@@ -9,6 +9,11 @@
 #define FE35_BRIDGE_MAX_FRAME 65552
 #define FE35_BRIDGE_MAX_EVENTS 32
 
+/* guard_ready appends at most this suffix, including its terminating NUL. */
+#define FE35_GUARD_MARKER_PATH_SIZE 512
+#define FE35_GUARD_DEADLINE_SUFFIX "/deadline"
+#define FE35_GUARD_RUN_DIRECTORY_MAX (FE35_GUARD_MARKER_PATH_SIZE - sizeof(FE35_GUARD_DEADLINE_SUFFIX))
+
 typedef struct {
     char device_id[129];
     uint8_t root_key[64];

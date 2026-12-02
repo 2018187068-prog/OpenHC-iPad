@@ -20,6 +20,15 @@
     for(size_t i=0;i<sizeof(_input);i++)bytes[i]=0;
 }
 @end
+/* Structural only; this neither examines a directory nor binds it to a recovery FD. */
+static BOOL run_directory_representable(NSString *directory) {
+    NSUInteger length=directory.length;
+    if(!length)return NO;
+    for(NSUInteger i=0;i<length;i++)if([directory characterAtIndex:i]==0)return NO;
+    const char *path=directory.fileSystemRepresentation;
+    return path && path[0]=='/' &&
+        strnlen(path,FE35_GUARD_RUN_DIRECTORY_MAX+1)<=FE35_GUARD_RUN_DIRECTORY_MAX;
+}
 OHCScanOwnerConfiguration *ohc_owner_configuration_checked(ohc_native_authority *a,
         const ohc_native_binding *binding,int64_t now) {
     if(!a || !binding || now<0 || binding->launch.generation>INT64_MAX ||
@@ -38,7 +47,7 @@ OHCScanOwnerConfiguration *ohc_owner_configuration_checked(ohc_native_authority 
                 config.authentication && config.trust && config.network && config.profile &&
                 commitment.length==sizeof(binding->video.profile) &&
                 !memcmp(commitment.bytes,binding->video.profile,sizeof(binding->video.profile)) &&
-                config.runDirectory.length && config.receiver.lifetimeMillis>0 &&
+                run_directory_representable(config.runDirectory) && config.receiver.lifetimeMillis>0 &&
                 config.receiver.lifetimeMillis<=OHC_LEASE_MAX_MS &&
                 binding->launch.deadline-now<=config.receiver.lifetimeMillis &&
                 fe35_bridge_input_shape_valid(&input) &&

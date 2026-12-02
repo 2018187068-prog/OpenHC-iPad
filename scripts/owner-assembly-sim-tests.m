@@ -48,6 +48,16 @@ ohc_native_child ohc_native_fixed_original_state(ohc_native_authority *a) {(void
 - (NSString *)acceptedPeerIPv4 {self.calls++;return @"";}
 - (BOOL)close {self.calls++;return YES;}
 @end
+/* Deterministically exercise the conversion-failure branch without relying on
+ * Foundation's treatment of malformed Unicode. The input string is absolute. */
+@interface OHCUnrepresentableDirectory : NSString
+@end
+@implementation OHCUnrepresentableDirectory
+- (NSUInteger)length {return 6;}
+- (unichar)characterAtIndex:(NSUInteger)index {return [@"/inert" characterAtIndex:index];}
+- (id)copyWithZone:(NSZone *)zone {(void)zone;return self;}
+- (const char *)fileSystemRepresentation {return NULL;}
+@end
 /* Observe the original fd registration, not the object currently occupying
  * its number. A Darwin kqueue removes fd knotes on close. A change without
  * EV_ADD can never register a replacement that reused the slot. Keep the
@@ -168,7 +178,7 @@ BOOL OHCCheckOwnerAssembly(void) {
     OHCBInMemoryTrustStore *trust=[[OHCBInMemoryTrustStore alloc] initWithInitial:[[OHCBTrustStoreSnapshot alloc] initWithIdentities:@[] peers:@[]]];
     OHCBHiSightConfig *profile=[[OHCBHiSightConfig alloc] initWithScreenWidth:32 screenHeight:32 videoWidth:32 videoHeight:32
         fps:30 dpi:160 gop:nil bitrate:nil touchInput:NO keyInput:NO mediaKeyInput:NO textInput:NO deviceType:4];
-    for(unsigned mode=0;mode<22;mode++) {@autoreleasepool {
+    for(unsigned mode=0;mode<28;mode++) {@autoreleasepool {
         fixture=(struct ohc_native_authority){0};rejectRole=NO;roleChecks=failRoleAt=0;
         changeBindingOnAcquire=mode==18;
         ohc_native_binding *b=&fixture.binding;
@@ -195,16 +205,36 @@ BOOL OHCCheckOwnerAssembly(void) {
         if(mode==15)input.root_key_size=input.const_a_size=input.const_b_size=4;
         if(mode==16)input.const_a_size--;
         if(mode==17)input.const_b_size++;
-        /* The last three modes leave the full binding and profile intact. */
+        /* The commitment and path cases leave the full binding and profile intact. */
         NSMutableData *evidence=[NSMutableData dataWithLength:sizeof(b->video.profile)];
         memset(evidence.mutableBytes,5,evidence.length); /* Synthetic selected-profile commitment. */
         if(mode==20)[evidence setLength:evidence.length-1];
         if(mode==21)((uint8_t *)evidence.mutableBytes)[31]^=1;
+        NSString *directory=@"/inert-never-opened";
+        if(mode==22 || mode==23) {
+            NSUInteger bytes=mode==22?502:503;
+            directory=[@"/" stringByPaddingToLength:bytes withString:@"inert/" startingAtIndex:0];
+            const char *path=directory.fileSystemRepresentation;
+            VERIFY(path && strlen(path)==bytes);
+        }
+        if(mode==24) {
+            directory=[[@"/" stringByPaddingToLength:251 withString:@"\u754C/" startingAtIndex:0]
+                stringByAppendingString:@"aa"];
+            const char *path=directory.fileSystemRepresentation;
+            VERIFY(directory.length==253 && path && strlen(path)==503);
+        }
+        if(mode==25)directory=@"relative/inert";
+        if(mode==26) {
+            const unichar characters[]={'/','x',0,'y'};
+            directory=[NSString stringWithCharacters:characters length:4];
+            VERIFY(directory.length==4 && [directory characterAtIndex:2]==0);
+        }
+        if(mode==27)directory=[OHCUnrepresentableDirectory new];
         id absent=nil;
         snapshot=[[OHCScanOwnerConfiguration alloc] initWithBinding:configBinding receiver:receiver input:input
             authentication:auth trust:mode==8?absent:trust network:mode==9?absent:network
             profile:mode==10?absent:profile profileCommitment:mode==19?nil:evidence
-            runDirectory:@"/inert-never-opened"];
+            runDirectory:directory];
         if(mode==0) { /* Mutating the provider's buffer must not change the matched snapshot. */
             ((uint8_t *)evidence.mutableBytes)[31]^=1;
             VERIFY(snapshot.profileCommitment.length==sizeof(b->video.profile) &&
@@ -212,7 +242,7 @@ BOOL OHCCheckOwnerAssembly(void) {
         }
         if(mode==1)snapshot=nil;
         if(mode==11) {b->launch.deadline=ohc_lease_now();b->video.deadline=b->launch.deadline;}
-        BOOL good=mode==0 || mode==13 || mode==14;
+        BOOL good=mode==0 || mode==13 || mode==14 || mode==22;
         ohc_native_binding requested=*b;
         unsigned beforeAcquire=providerCalls;
         VERIFY(ohc_owner_configuration_preflight(&fixture,&requested,ohc_lease_now())==(good || mode==7 || mode==12));
@@ -226,7 +256,7 @@ BOOL OHCCheckOwnerAssembly(void) {
         OHCScanOwnerRuntime *runtime=ohc_owner_assemble(&fixture,control[0],media[0],lease[0]);
         releasedRuntime=runtime;
         VERIFY((runtime!=nil)==good);
-        if(mode>=19)VERIFY(providerCalls==beforeAcquire+2 && roleChecks==1);
+        if(mode>=19 && !good)VERIFY(providerCalls==beforeAcquire+2 && roleChecks==1);
         if(changeBindingOnAcquire)VERIFY(providerCalls==beforeAcquire+2 && roleChecks==1 &&
             !ohc_native_bindings_equal(&requested,b));
         if(good) {

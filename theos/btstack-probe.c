@@ -275,7 +275,7 @@ static int transport_local_address(const char *path, const char *run_dir) {
 }
 
 static int guard_ready(const char *run_dir) {
-    char path[512], value[64];
+    char path[FE35_GUARD_MARKER_PATH_SIZE], value[64];
     if (!run_dir || snprintf(path, sizeof(path), "%s/ready", run_dir) >= (int)sizeof(path)) return -1;
     FILE *file = fopen(path, "r");
     if (!file) return -1;
@@ -284,7 +284,7 @@ static int guard_ready(const char *run_dir) {
     if (!ok) return -1;
     if (snprintf(path, sizeof(path), "%s/result", run_dir) >= (int)sizeof(path)) return -1;
     if (access(path, F_OK) == 0) return -1;
-    if (snprintf(path, sizeof(path), "%s/deadline", run_dir) >= (int)sizeof(path)) return -1;
+    if (snprintf(path, sizeof(path), "%s" FE35_GUARD_DEADLINE_SUFFIX, run_dir) >= (int)sizeof(path)) return -1;
     file = fopen(path, "r");
     if (!file) return -1;
     long long deadline = 0;

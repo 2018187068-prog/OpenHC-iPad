@@ -4,6 +4,7 @@
 #include "receiver-recovery-test-support.h"
 #include "../theos/scan-owner/ScanPrivateDescriptors.h"
 #include "../theos/scan-owner/ScanConfigRecordFD.h"
+#include "../theos/scan-owner/ScanConfigRoleTransferInert.h"
 #include <assert.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -369,12 +370,163 @@ static void config_record_fd(void) {
     puts("RECOVERY_CONFIG_RECORD_FD_CASES_OK=4");
 }
 
+static void config_role_transfer(void) {
+    enum { accepted, no_rights, two_rights, max_rights, short_frame, duplicate_frame,
+           malformed_frame, wrong_role, wrong_peer, wrong_binding, stale, wrong_deadline, expired, no_packet };
+    const uint8_t v1[] = {1, 1, 'x', 1, 2, 1, 3, 1, 4};
+    for (unsigned scenario = accepted; scenario <= no_packet; scenario++) {
+        int channel[2], source[2], sync[2];
+        CHECK(socketpair(AF_UNIX, SOCK_DGRAM, 0, channel) == 0);
+        CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, source) == 0);
+        private_sync(sync);
+        const ohc_native_binding original = test_record().binding;
+        const pid_t custodian = getpid();
+        ohc_config_role_receiver receiver = {.endpoint = channel[1],
+            .expected_custodian = custodian + (scenario == wrong_peer), .original = original};
+        CHECK(send(source[1], v1, sizeof(v1), MSG_DONTWAIT) == sizeof(v1));
+        CHECK(shutdown(source[1], SHUT_WR) == 0);
+        const pid_t child = fork();
+        CHECK(child >= 0);
+        if (!child) {
+            close(channel[0]);
+            close(source[0]);
+            close(source[1]);
+            close(sync[0]);
+            get_byte(sync[1], 'Q');
+            ohc_native_binding requested = original;
+            if (scenario == wrong_binding) requested.video.profile[0] ^= 1;
+            const int64_t now = original.launch.deadline - (scenario != expired ? 10 : 0);
+            int vacant[OHC_CONFIG_ROLE_MAX_SENT_RIGHTS];
+            for (unsigned i = 0; i < OHC_CONFIG_ROLE_MAX_SENT_RIGHTS; i++) {
+                vacant[i] = dup(sync[1]);
+                CHECK(vacant[i] >= 0);
+            }
+            for (unsigned i = 0; i < OHC_CONFIG_ROLE_MAX_SENT_RIGHTS; i++) CHECK(close(vacant[i]) == 0);
+            const int free_slot = vacant[0];
+            int received = ohc_config_role_receive(&receiver, getppid(), &requested, now);
+            CHECK(receiver.consumed);
+            if (scenario == accepted) {
+                CHECK(received == free_slot && (fcntl(received, F_GETFD) & FD_CLOEXEC));
+                ohc_config_record incoming;
+                int64_t clock = now;
+                CHECK(ohc_config_record_read_owned(received, original.launch.deadline, config_clock, &clock, &incoming));
+                CHECK(incoming.size == sizeof(v1) && !memcmp(incoming.bytes, v1, sizeof(v1)));
+                fe35_bridge_input decoded;
+                CHECK(fe35_bridge_input_decode(incoming.bytes, incoming.size, &decoded));
+                fe35_bridge_input_wipe(&decoded, sizeof(decoded));
+                fe35_bridge_input_wipe(&incoming, sizeof(incoming));
+                /* Keep the old slot occupied as the duplicate datagram is rejected. */
+                const int reused = dup(sync[1]);
+                CHECK(reused == received);
+                CHECK(ohc_config_role_receive(&receiver, getppid(), &requested, now) == -1);
+                CHECK(fcntl(reused, F_GETFD) >= 0 && close(reused) == 0);
+            } else {
+                CHECK(received == -1);
+            }
+            const int probe = dup(sync[1]);
+            CHECK(probe == free_slot && close(probe) == 0);
+            for (unsigned i = 0; i < OHC_CONFIG_ROLE_MAX_SENT_RIGHTS; i++) {
+                CHECK(fcntl(vacant[i], F_GETFD) == -1 && errno == EBADF);
+            }
+            close(channel[1]);
+            close(sync[1]);
+            _exit(0);
+        }
+        close(channel[1]);
+        close(sync[1]);
+        unsigned char frame[2 * OHC_CONFIG_ROLE_FRAME_SIZE];
+        ohc_config_role_frame(frame, original.launch.generation - (scenario == stale),
+                              (uint64_t)original.launch.deadline + (scenario == wrong_deadline));
+        memcpy(frame + OHC_CONFIG_ROLE_FRAME_SIZE, frame, OHC_CONFIG_ROLE_FRAME_SIZE);
+        if (scenario == wrong_role) frame[1] ^= 3;
+        if (scenario == malformed_frame) frame[2] = 1;
+        int copies[OHC_CONFIG_ROLE_MAX_SENT_RIGHTS + 1];
+        for (size_t i = 0; i < sizeof(copies) / sizeof(copies[0]); i++) copies[i] = source[0];
+        if (scenario == no_packet) {
+            CHECK(!ohc_config_role_send(channel[0], frame, OHC_CONFIG_ROLE_FRAME_SIZE,
+                                        copies, OHC_CONFIG_ROLE_MAX_SENT_RIGHTS + 1));
+        }
+        const size_t count = scenario == no_rights ? 0 : scenario == two_rights ? 2 :
+                             scenario == max_rights ? OHC_CONFIG_ROLE_MAX_SENT_RIGHTS : 1;
+        const size_t size = scenario == short_frame ? OHC_CONFIG_ROLE_FRAME_SIZE - 1 :
+                            scenario == duplicate_frame ? sizeof(frame) : OHC_CONFIG_ROLE_FRAME_SIZE;
+        if (scenario != no_packet) CHECK(ohc_config_role_send(channel[0], frame, size, copies, count));
+        if (scenario == accepted) CHECK(ohc_config_role_send(channel[0], frame, size, copies, count));
+        put_byte(sync[0], 'Q');
+        wait_success(child);
+        CHECK(fcntl(source[0], F_GETFD) >= 0 && fcntl(source[1], F_GETFD) >= 0);
+        close(source[0]);
+        close(source[1]);
+        close(channel[0]);
+        close(sync[0]);
+    }
+    puts("RECOVERY_CONFIG_ROLE_SCM_CASES_OK=14");
+}
+
+/* The kernel can reject unsupported control types before delivery. Exercise
+ * the receiver's rejection branch with a synthetic, aligned control buffer. */
+static void config_unexpected_control(void) {
+    int pair[2];
+    CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0);
+    union { struct cmsghdr alignment; unsigned char bytes[2 * CMSG_SPACE(sizeof(int))]; } control = {0};
+    struct msghdr message = {.msg_control = control.bytes, .msg_controllen = sizeof(control.bytes)};
+    struct cmsghdr *entry = CMSG_FIRSTHDR(&message);
+    entry->cmsg_level = SOL_SOCKET;
+    entry->cmsg_type = SCM_RIGHTS;
+    entry->cmsg_len = CMSG_LEN(sizeof(int));
+    memcpy(CMSG_DATA(entry), &pair[0], sizeof(int));
+    entry = CMSG_NXTHDR(&message, entry);
+    CHECK(entry != NULL);
+    entry->cmsg_level = SOL_SOCKET;
+    entry->cmsg_type = 0;
+    entry->cmsg_len = CMSG_LEN(sizeof(int));
+    memcpy(CMSG_DATA(entry), &pair[1], sizeof(int));
+    CHECK(ohc_config_role_collect(&message, true) == -1);
+    CHECK(fcntl(pair[0], F_GETFD) == -1 && errno == EBADF);
+    CHECK(close(pair[1]) == 0);
+    puts("RECOVERY_CONFIG_ROLE_UNKNOWN_CONTROL_OK=1");
+}
+
+/* Model a returned control prefix using owned duplicates. No kernel receive
+ * here can install rights beyond the supplied bytes. */
+static void config_truncated_control(void) {
+    int pair[2];
+    CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0);
+    for (size_t visible = 1; visible <= 2; visible++) {
+        int rights[2];
+        for (size_t i = 0; i < visible; i++) {
+            rights[i] = dup(pair[0]);
+            CHECK(rights[i] >= 0);
+        }
+        ohc_config_role_control control = {0};
+        struct msghdr message = {.msg_control = control.bytes,
+            .msg_controllen = CMSG_LEN(visible * sizeof(int)), .msg_flags = MSG_CTRUNC};
+        struct cmsghdr *entry = CMSG_FIRSTHDR(&message);
+        CHECK(entry != NULL);
+        entry->cmsg_level = SOL_SOCKET;
+        entry->cmsg_type = SCM_RIGHTS;
+        /* First a complete-looking header with CTRUNC, then a clipped payload. */
+        entry->cmsg_len = CMSG_LEN((visible == 1 ? visible : visible + 1) * sizeof(int));
+        memcpy(CMSG_DATA(entry), rights, visible * sizeof(int));
+        CHECK(ohc_config_role_collect(&message, true) == -1);
+        for (size_t i = 0; i < visible; i++) {
+            CHECK(fcntl(rights[i], F_GETFD) == -1 && errno == EBADF);
+        }
+        CHECK(fcntl(pair[0], F_GETFD) >= 0 && fcntl(pair[1], F_GETFD) >= 0);
+    }
+    CHECK(close(pair[0]) == 0 && close(pair[1]) == 0);
+    puts("RECOVERY_CONFIG_ROLE_SYNTHETIC_CTRUNC_CASES_OK=2");
+}
+
 int main(int argc,char **argv) {
     alarm(15);
     if(argc==2 && !strcmp(argv[1],"custody-owner"))return custody_recipient(true);
     if(argc==2 && !strcmp(argv[1],"custody-foreground"))return custody_recipient(false);
     CHECK(argc==1);durable_restart();crash_window();finalized_status();unsafe_storage();private_pairs();private_owner_pair();
     config_record_fd();
+    config_role_transfer();
+    config_unexpected_control();
+    config_truncated_control();
     independent_custodian(argv[0],false);independent_custodian(argv[0],true);
     puts("RECOVERY_INERT_CUSTODY_CASES_OK=2;REAL_REQUEST_EXIT_ROLE_EXEC_REVOKE;SYNTHETIC_ISSUER");
     printf("RECOVERY_POSIX_ASSERTIONS=%u;REAL_FSYNC_FLOCK_FORK_SOCKETPAIR;NO_SERVICE_EFFECTS\n",checked);return 0;

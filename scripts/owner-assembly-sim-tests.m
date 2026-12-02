@@ -6,6 +6,7 @@
 #include "../theos/scan-owner/ScanOwnerConfigurationGate.h"
 #include "../theos/scan-owner/ScanPrivateDescriptors.h"
 #include "../theos/scan-owner/ScanConfigRecordFD.h"
+#include "../theos/scan-owner/ScanConfigRoleTransferInert.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <sys/event.h>
@@ -210,8 +211,8 @@ static int64_t configNow(void *context) {
 static BOOL checkConfigFD(OHCBScanReceiverConfig *receiver, OHCBFe36AuthConfig *auth,
         id<OHCBTrustStore> trust, OHCBHiSightConfig *profile) {
     enum { valid, wrongRole, wrongCaller, wrongBinding, expired, expiresBeforeTake, expiresReading,
-           partialOpen, recordOpen, truncated, trailing, badCommitment };
-    for (unsigned scenario = valid; scenario <= badCommitment; scenario++) @autoreleasepool {
+           partialOpen, recordOpen, truncated, trailing, badCommitment, badRoleFrame };
+    for (unsigned scenario = valid; scenario <= badRoleFrame; scenario++) @autoreleasepool {
         fixture = (struct ohc_native_authority){0};
         fixture.control = fixture.media = fixture.lease = -1;
         ohc_native_binding *binding = &fixture.binding;
@@ -244,12 +245,41 @@ static BOOL checkConfigFD(OHCBScanReceiverConfig *receiver, OHCBFe36AuthConfig *
         OHCAssemblyNetwork *network = [OHCAssemblyNetwork new];
         NSData *commitment = [NSData dataWithBytes:binding->video.profile
                                            length:sizeof(binding->video.profile) - (scenario == badCommitment)];
+        /* Exercise the same ancillary transport inside the Simulator app.
+         * The POSIX fixture separately exercises transfer across fork. */
+        const BOOL sendRights = scenario == valid || scenario == badCommitment || scenario == badRoleFrame;
+        int channel[2] = {-1, -1};
+        if (sendRights) VERIFY(socketpair(AF_UNIX, SOCK_DGRAM, 0, channel) == 0);
+        const int sender = channel[0];
+        __block ohc_config_role_receiver recipient = {.endpoint = channel[1],
+            .expected_custodian = getpid(), .original = grant.original};
+        __block BOOL transferError = NO;
         configFDProvider = ^OHCScanOwnerConfiguration *(const ohc_native_binding *requested) {
             ohc_native_binding presented = *requested;
             if (scenario == wrongCaller) presented.launch.caller_token[0] ^= 1;
             if (scenario == wrongBinding) presented.video.peer[0] ^= 1;
             int fd = takeConfig(&grant, scenario == wrongRole ? assemblyOtherRole : assemblyConfigRead,
                                 &presented, scenario == expiresBeforeTake ? grant.original.launch.deadline : now);
+            if (sendRights) {
+                if (fd >= 0) {
+                    unsigned char frame[OHC_CONFIG_ROLE_FRAME_SIZE];
+                    ohc_config_role_frame(frame, grant.original.launch.generation,
+                                          (uint64_t)grant.original.launch.deadline);
+                    if (scenario == badRoleFrame) frame[1] ^= 3;
+                    const BOOL sent = ohc_config_role_send(sender, frame, sizeof(frame), &fd, 1);
+                    const BOOL replayQueued = scenario != valid ||
+                        ohc_config_role_send(sender, frame, sizeof(frame), &fd, 1);
+                    const BOOL sourceOwned = fcntl(fd, F_GETFD) >= 0;
+                    const int closed = close(fd);
+                    if (!sent || !replayQueued || !sourceOwned || closed != 0) {
+                        transferError = YES;
+                        return nil;
+                    }
+                }
+                const BOOL expectDelivery = fd >= 0 && scenario != badRoleFrame;
+                fd = ohc_config_role_receive(&recipient, getpid(), &presented, now);
+                if ((fd >= 0) != expectDelivery) transferError = YES;
+            }
             assemblyConfigClock clock = {now, grant.original.launch.deadline, scenario == expiresReading};
             ohc_config_record incoming;
             if (!ohc_config_record_read_owned(fd, grant.original.launch.deadline, configNow, &clock, &incoming)) return nil;
@@ -262,7 +292,8 @@ static BOOL checkConfigFD(OHCBScanReceiverConfig *receiver, OHCBFe36AuthConfig *
         };
         const unsigned beforeProvider = providerCalls, beforeRole = roleChecks;
         const BOOL accepted = ohc_owner_configuration_preflight(&fixture, binding, now);
-        VERIFY(accepted == (scenario == valid));
+        VERIFY(!transferError && accepted == (scenario == valid));
+        if (sendRights) VERIFY(recipient.consumed);
         VERIFY(providerCalls == beforeProvider + (scenario != expired));
         const BOOL untransferred = scenario == wrongRole || scenario == wrongCaller ||
                                   scenario == wrongBinding || scenario == expired || scenario == expiresBeforeTake;
@@ -283,8 +314,13 @@ static BOOL checkConfigFD(OHCBScanReceiverConfig *receiver, OHCBFe36AuthConfig *
         VERIFY(roleChecks == beforeRole && network.calls == 0);
         close(pipe[1]);
         close(queue);
+        if (sendRights) {
+            close(channel[0]);
+            close(channel[1]);
+        }
     }
-    puts("OWNER_CONFIG_FD_ASSEMBLY_CASES_OK=12");
+    puts("OWNER_CONFIG_ROLE_SCM_PREFLIGHT_OK=3");
+    puts("OWNER_CONFIG_FD_ASSEMBLY_CASES_OK=13");
     return YES;
 }
 

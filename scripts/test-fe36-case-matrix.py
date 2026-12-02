@@ -129,14 +129,15 @@ class MatrixTests(unittest.TestCase):
             def launch(*_,**__):
                 guard=folder/'Documents/auth-cid-wrong_pin'
                 (guard/'scan-events').write_text('SYNTHETIC_LIFECYCLE_ONLY\n')
-                if result:(folder/'Documents/fe35-cli-result').write_text('0')
-                (folder/'Documents/fe35-cli-status.log').write_text(
+                if result:(guard/'fe35-cli-result').write_text('0')
+                (guard/'fe35-cli-status.log').write_text(
                     'BTSTACK_FE35_OPEN_READ start_ms=10 deadline_ms=160 end_ms=12 attempts=1 '
                     'received=0 subread=3 bytes=15 wanted=15 reason=0 type=4 event=128 opened=1\n')
                 return SimpleNamespace(returncode=launch_code,stdout='synthetic: 12345\n',stderr='')
-            def preserve(d,g,label):
-                wire.preserve_case_evidence(d,g,label)
+            def preserve(g,label):
+                wire.preserve_case_evidence(g,label)
             harness=SimpleNamespace(ROOT=folder,check=wire.check,preserve_case_evidence=preserve,
+                LaunchAttemptEvidence=wire.LaunchAttemptEvidence,
                 HandshakeTiming=wire.HandshakeTiming, prepare_handshake_request=wire.prepare_handshake_request)
             args=SimpleNamespace(data_dir=str(folder),udid='synthetic',bundle_id='synthetic')
             with patch.object(wire,'ROOT',folder),patch.object(cid.socket,'socket',Socket), \
@@ -188,6 +189,7 @@ class MatrixTests(unittest.TestCase):
                 def is_alive(self):return False
             def launch(*_,**__):return SimpleNamespace(returncode=0,stdout='synthetic: 12345\n',stderr='')
             harness=SimpleNamespace(ROOT=folder,check=wire.check,preserve_case_evidence=lambda *_:None,
+                LaunchAttemptEvidence=wire.LaunchAttemptEvidence,
                 HandshakeTiming=wire.HandshakeTiming, prepare_handshake_request=wire.prepare_handshake_request)
             args=SimpleNamespace(data_dir=str(folder),udid='synthetic',bundle_id='synthetic')
             def observer(_):raise cid.UnsafeCaseFailure('host-process-observation-failed')

@@ -304,7 +304,7 @@ class WiringTests(unittest.TestCase):
         for fail in (False, True):
             with tempfile.TemporaryDirectory() as folder:
                 root = Path(folder);order = [];adapters = []
-                args = SimpleNamespace(data_dir=folder)
+                args = SimpleNamespace(data_dir=folder, bundle_id='synthetic')
                 def factory():
                     adapter = aes.PeerCrypto();adapters.append(adapter);return adapter
                 def prepare(timing, crypto=None):
@@ -312,11 +312,12 @@ class WiringTests(unittest.TestCase):
                     self.assertFalse((root / 'Documents').exists())
                     if fail:raise aes.PeerCryptoError('peer-crypto-invalid-input')
                     return wire.prepare_handshake_request(timing, crypto=crypto)
-                def run(_args, h, case, isolation, request, timing, resources, evidence_sources):
+                def run(_args, h, case, isolation, request, timing, resources, evidence_sources, guard):
                     order.append('resources')
                     self.assertEqual(h.decode_frame(request)[0:2], (2, 1))
                     isolation.update(safe=True,process_exited=True,thread_stopped=True)
                 harness = SimpleNamespace(ROOT=root,HandshakeTiming=wire.HandshakeTiming,
+                    LaunchAttemptEvidence=wire.LaunchAttemptEvidence,
                     prepare_handshake_request=prepare,decode_frame=wire.decode_frame)
                 with patch.object(cid, 'PeerCrypto', side_effect=factory), \
                      patch.object(cid, '_run_prepared_case', side_effect=run) as setup, \
@@ -348,9 +349,10 @@ class WiringTests(unittest.TestCase):
             def factory():
                 peer=aes.PeerCrypto();adapters.append(peer);return peer
             harness=SimpleNamespace(ROOT=Path(folder),HandshakeTiming=wire.HandshakeTiming,
+                LaunchAttemptEvidence=wire.LaunchAttemptEvidence,
                 prepare_handshake_request=wire.prepare_handshake_request)
             with patch.object(cid,'PeerCrypto',side_effect=factory),patch.object(socket,'socket',Listener):
-                with self.assertRaises(OSError):cid._run_case(SimpleNamespace(data_dir=folder),harness,'success',{},{})
+                with self.assertRaises(OSError):cid._run_case(SimpleNamespace(data_dir=folder, bundle_id='synthetic'),harness,'success',{},{})
             self.assertTrue(created and all(s.closed for s in created))
             self.assertTrue(adapters[0].closed)
             text=(Path(folder)/'artifacts/scan-owner/simulator-cases/fe36-cid-success/peer-crypto.json').read_text()
@@ -467,7 +469,7 @@ class WiringTests(unittest.TestCase):
                     conn.shutdown(socket.SHUT_WR)
                     self.assertEqual(conn.recv(1),b'')
                 (root/'Documents/auth-cid-extra_connection/scan-events').write_text('HOST_SUBSTITUTE_NOT_NATIVE\n')
-                (root/'Documents/fe35-cli-result').write_text('0')
+                (root/'Documents/auth-cid-extra_connection/fe35-cli-result').write_text('0')
                 return SimpleNamespace(returncode=0,stdout='synthetic: 12345\n',stderr='')
             with patch.object(wire,'ROOT',root),patch.object(subprocess,'run',side_effect=launch) as process, \
                  patch.object(cid,'simulator_process_exited',return_value=True), \

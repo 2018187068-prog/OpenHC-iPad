@@ -58,10 +58,10 @@ class EvidenceTests(unittest.TestCase):
             fixed_end = fixed_start + timedelta(seconds=30)
             launch_error = subprocess.TimeoutExpired('secret-command', 30,
                 output=f'{bundle}: 12345'.encode(), stderr=b'secret PIN key credentials')
-            def launch(*_, **__):
+            def launch(command, **__):
                 launches.append(True)
                 if result:
-                    (documents / 'fe35-cli-result').write_text(str(status))
+                    (root / command[6] / 'fe35-cli-result').write_text(str(status))
                 if timeout:
                     raise launch_error
                 return subprocess.CompletedProcess([], 0, stdout, 'secret PIN key credentials')
@@ -160,7 +160,7 @@ class EvidenceTests(unittest.TestCase):
                 self.assertEqual(json.loads(sidecar.read_text(encoding='ascii')), expected)
             raw = (evidence / 'launch-evidence.json').read_text()
             data = json.loads(raw)
-            self.assertTrue(data['stale_files_removed']['status'])
+            self.assertEqual(data['native_evidence_scope'], 'fresh-case-directory')
             self.assertFalse(data['status_present'])
             self.assertFalse((evidence / 'fe35-cli-status.log').exists())
             self.assertEqual(data['thread_stopped'], not alive)
@@ -417,11 +417,14 @@ class EvidenceTests(unittest.TestCase):
                      patch.object(sim, 'run_scan_case') as later:
                     output = io.StringIO()
                     with contextlib.redirect_stdout(output):
-                        with self.assertRaises(OSError if write_failure else subprocess.TimeoutExpired):
+                        with self.assertRaises(subprocess.TimeoutExpired) as raised:
                             if run_main:
                                 sim.main()
                             else:
                                 sim.run_case(args, 'incoming_timeout')
+                    if write_failure:
+                        self.assertEqual(raised.exception.__notes__, [
+                            'FE35 secondary failure during teardown or evidence write'])
                     later.assert_not_called()
                     self.assertNotIn('CASE_OK', output.getvalue())
                     self.assertNotIn('FE35_KN_INBOUND_ASSERTIONS', output.getvalue())
@@ -666,8 +669,50 @@ class EvidenceTests(unittest.TestCase):
     def test_cid_launch_failure(self): self.cid_failure(False)
     def test_cid_launch_exception(self): self.cid_failure(True)
 
+    def test_cid_timeout_preserves_original_error_when_diagnostic_fails(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            args = SimpleNamespace(data_dir=str(root), udid='synthetic', bundle_id=sim.FE35_TEST_BUNDLE)
+            destination = root / 'artifacts/scan-owner/simulator-cases/fe36-cid-wrong_pin'
+            destination.mkdir(parents=True)
+            for name in (*sim.CASE_NATIVE_FILES, 'host-launch-diagnostic.json'):
+                (destination / name).write_text('previous-attempt')
+            start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+            end = start + timedelta(seconds=30)
+            timeout = subprocess.TimeoutExpired('synthetic', 30, output=f'{args.bundle_id}: 12345'.encode())
+            sockets = []
+            class TrackedSocket(Socket):
+                closed = False
+                def __init__(self, *_): sockets.append(self)
+                def close(self): self.closed = True
+            cleanup_at_diagnosis = []
+            def diagnose(*window):
+                cleanup_at_diagnosis.append(bool(sockets) and all(sock.closed for sock in sockets))
+                raise RuntimeError('diagnostic failure')
+            with patch.object(sim, 'ROOT', root), patch.object(sim, 'datetime') as clock, \
+                 patch.object(cid.socket, 'socket', TrackedSocket), patch.object(cid.threading, 'Thread', Thread), \
+                 patch.object(sim, 'host_launch_diagnostic', side_effect=diagnose) as diagnostic, \
+                 patch.object(cid, 'simulator_process_exited') as observe, \
+                 patch.object(cid.subprocess, 'run', side_effect=timeout) as launch:
+                clock.now.side_effect = (start, end)
+                with self.assertRaises(cid.UnsafeCaseFailure) as raised:
+                    cid.run_case(args, sim, 'wrong_pin')
+                observe.assert_not_called()
+                launch.assert_called_once()
+                diagnostic.assert_called_once_with(start, end)
+            self.assertEqual(cleanup_at_diagnosis, [True])
+            self.assertEqual(raised.exception.label, 'simulator-launch-timeout')
+            self.assertIs(raised.exception.__cause__.__cause__, timeout)
+            report = json.loads((destination / 'launch-result.json').read_text())
+            self.assertTrue(report['timedOut'])
+            self.assertEqual(report['stdoutShape'], 'exact-bundle-pid')
+            self.assertFalse(report['pidCertified'])
+            self.assertFalse(any((destination / name).exists() for name in
+                                 (*sim.CASE_NATIVE_FILES, 'host-launch-diagnostic.json')))
+
     def scan_launch_timeout(self, owner=False, connected=False, write_failure=False, progress=None,
-                            partial=True, process=False):
+                            partial=True, process=False, diagnostic_error=False, current_result=False,
+                            exchange_state=False):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             documents = root / 'Documents'
@@ -675,10 +720,14 @@ class EvidenceTests(unittest.TestCase):
             (documents / 'fe35-cli-status.log').write_text('stale-previous-case')
             (documents / 'fe35-cli-result').write_text('0')
             label = 'owner-process-disconnect' if process else ('owner-' if owner else 'scan-') + 'rfcomm_failure'
-            guard = documents / (label if process else ('owner-guard-' if owner else 'scan-guard-') + 'rfcomm_failure')
-            guard.mkdir()
-            (guard / 'fixture-launch-progress').write_bytes(b'ED')
-            args = SimpleNamespace(data_dir=str(root), udid='synthetic', bundle_id='synthetic')
+            destination = root / 'artifacts/scan-owner/simulator-cases' / label
+            destination.mkdir(parents=True)
+            for name in (*sim.CASE_NATIVE_FILES, 'host-launch-diagnostic.json', 'launch-status.txt'):
+                (destination / name).write_text('stale-artifact')
+            args = SimpleNamespace(data_dir=str(root), udid='synthetic', bundle_id=sim.FE35_TEST_BUNDLE)
+            launch_error = subprocess.TimeoutExpired('secret-command', 30,
+                output=f'{args.bundle_id}: 12345'.encode() if partial else None,
+                stderr=b'Request denied secret\xff' if partial else None)
             peers, calls = [], []
             peer_connected = threading.Event()
             actual_peer = sim.OriginalCasePeer
@@ -698,14 +747,19 @@ class EvidenceTests(unittest.TestCase):
                 self.assertFalse(marker.exists())
                 if progress is not None:
                     marker.write_bytes(progress)
+                if current_result:
+                    (marker.parent / 'fe35-cli-result').write_text('93\n')
                 if connected:
                     port = int(command[5].split(':')[1])
                     conn = socket.create_connection(('127.0.0.1', port), timeout=2)
                     self.addCleanup(conn.close)
                     self.assertTrue(peer_connected.wait(2))
-                raise subprocess.TimeoutExpired('secret-command', 30,
-                    output=b'synthetic: 12345' if partial else None,
-                    stderr=b'Request denied secret\xff' if partial else None)
+                    if exchange_state:
+                        sim.send_packet(conn, 1, 0, b'\x01\xf4\x00')
+                        self.assertEqual(sim.read_packet(conn), (4, 0, b'\x60\x01\x02'))
+                        sim.send_packet(conn, 1, 0, b'\x42\xf4\x03\x10\x00\x02')
+                        self.assertEqual(sim.read_packet(conn), (4, 0, b'\x85\x02\x04\x10'))
+                raise launch_error
             class Broker:
                 def __init__(self, _, path, listener):
                     self.directory = path
@@ -724,15 +778,28 @@ class EvidenceTests(unittest.TestCase):
                 if write_failure:
                     raise OSError('injected evidence failure')
                 return actual_preserve(*args)
+            start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+            end = start + timedelta(seconds=30)
+            fixed_diagnostic = dict(status='observed', events=['runningboard-launch-request-record'], attempt='unknown')
+            cleanup_at_diagnosis = []
+            def diagnose(*window):
+                cleanup_at_diagnosis.append((peers[0].worker.is_alive(),
+                    (destination / 'launch-evidence.json').is_file()))
+                if diagnostic_error:
+                    raise RuntimeError('diagnostic failure')
+                return fixed_diagnostic
             with patch.object(sim, 'ROOT', root), \
+                 patch.object(sim, 'datetime') as clock, \
+                 patch.object(sim, 'host_launch_diagnostic', side_effect=diagnose) as diagnostic, \
                  patch.object(sim, 'OriginalCasePeer', side_effect=make_peer), \
                  patch.object(sim.subprocess, 'run', side_effect=launch), \
                  patch.object(sim, 'preserve_case_evidence', side_effect=preserve), \
                  patch.object(sim, 'fixture_process_state', return_value='exited') as observe, \
                  patch.object(sim._process, 'Broker', Broker):
+                clock.now.side_effect = (start, end)
                 output = io.StringIO()
                 with contextlib.redirect_stdout(output):
-                    with self.assertRaises(subprocess.TimeoutExpired):
+                    with self.assertRaises(subprocess.TimeoutExpired) as raised:
                         if process:
                             with patch.object(sim, 'run_case'), patch.object(sim, 'run_scan_case', side_effect=scan), \
                                  patch.object(sim.argparse.ArgumentParser, 'parse_args', return_value=args):
@@ -740,7 +807,10 @@ class EvidenceTests(unittest.TestCase):
                         else:
                             sim.run_scan_case(args, 'rfcomm_failure', owner=owner)
                 observe.assert_not_called()
-                self.assertNotIn('CASE_OK', output.getvalue())
+                diagnostic.assert_called_once_with(start, end)
+                self.assertIs(raised.exception, launch_error)
+            self.assertEqual(cleanup_at_diagnosis, [(False, True)])
+            self.assertNotIn('CASE_OK', output.getvalue())
             self.assertEqual(len(calls), 1)  # no control/retry after ambiguous launch
             self.assertEqual(len(peers), 1)
             self.assertFalse(peers[0].worker.is_alive())
@@ -757,7 +827,7 @@ class EvidenceTests(unittest.TestCase):
             self.assertEqual(evidence['timeout_seconds'], 30)
             self.assertEqual(evidence['launch_output'], 'partial')
             self.assertEqual(evidence['stdout_shape'], 'pid' if partial else 'empty')
-            self.assertEqual(evidence['stdout_size'], len(b'synthetic: 12345') if partial else 0)
+            self.assertEqual(evidence['stdout_size'], len(f'{args.bundle_id}: 12345') if partial else 0)
             self.assertEqual(evidence['stderr_size'], len(b'Request denied secret\xff') if partial else 0)
             self.assertEqual(evidence['stderr_label'], 'Request denied' if partial else 'empty')
             self.assertIsNone(evidence['pid'])
@@ -766,15 +836,82 @@ class EvidenceTests(unittest.TestCase):
             self.assertFalse(evidence['process_exited'] or evidence['safe'])
             self.assertTrue(evidence['thread_stopped'] and evidence['sockets_closed'])
             self.assertEqual(evidence['peer']['connected'], connected)
+            self.assertEqual(evidence['before_peer_stop']['fixture_result_observed'], current_result)
+            self.assertEqual(evidence['before_peer_stop']['fixture_progress'], evidence['fixture_progress'])
+            self.assertEqual(evidence['before_peer_stop']['peer_progress'],
+                             'rfcomm-request-read' if exchange_state else 'not-observed')
             self.assertNotIn('secret', raw)
             self.assertFalse((destination / 'fe35-cli-status.log').exists())
-            self.assertFalse((destination / 'fe35-cli-result').exists())
+            self.assertFalse((destination / 'scan-events').exists())
+            if current_result:
+                self.assertEqual((destination / 'fe35-cli-result').read_text(), '93\n')
+            else:
+                self.assertFalse((destination / 'fe35-cli-result').exists())
             self.assertFalse((destination / 'launch-status.txt').exists())
+            sidecar = destination / 'host-launch-diagnostic.json'
+            if diagnostic_error:
+                self.assertFalse(sidecar.exists())
+            else:
+                self.assertEqual(json.loads(sidecar.read_text()), fixed_diagnostic)
 
     def test_scan_timeout_cancels_real_idle_peer(self): self.scan_launch_timeout()
     def test_owner_timeout_cancels_real_idle_peer(self): self.scan_launch_timeout(owner=True)
     def test_owner_timeout_closes_real_connected_peer(self): self.scan_launch_timeout(owner=True, connected=True)
+    def test_scan_timeout_records_state_and_rfcomm_progress(self):
+        self.scan_launch_timeout(connected=True, exchange_state=True)
     def test_owner_timeout_evidence_failure_still_closes_peer(self): self.scan_launch_timeout(owner=True, write_failure=True)
+
+    def test_scan_timeout_diagnostic_failure_keeps_current_result_and_original_exception(self):
+        self.scan_launch_timeout(progress=b'ED', diagnostic_error=True, current_result=True)
+
+    def test_guard_conflicts_preserve_previous_attempt_and_stop_before_control(self):
+        cases = (
+            ('fe35-success', 'fe35-guard-success', lambda args: sim.run_case(args, 'success')),
+            ('owner-process-disconnect', 'owner-process-disconnect',
+             lambda args: sim.run_scan_case(args, 'disconnect', owner=True, process=True)),
+            ('fe36-cid-wrong_pin', 'auth-cid-wrong_pin', lambda args: cid.run_case(args, sim, 'wrong_pin')),
+        )
+        names = (*sim.CASE_NATIVE_FILES, 'host-launch-diagnostic.json', 'launch-evidence.json',
+                 'launch-evidence-before-close.json', 'launch-status.txt', 'launch-result.json',
+                 'handshake-timing.json', 'case-outcome.json', 'peer-crypto.json')
+        for label, guard_name, run in cases:
+            for race in (False, True):
+                with self.subTest(label=label, race=race), tempfile.TemporaryDirectory() as directory:
+                    root = Path(directory)
+                    guard = root / 'Documents' / guard_name
+                    destination = root / 'artifacts/scan-owner/simulator-cases' / label
+                    destination.mkdir(parents=True)
+                    previous = {name: ('previous-' + name).encode('ascii') for name in names}
+                    for name, contents in previous.items():
+                        (destination / name).write_bytes(contents)
+                    mkdir = Path.mkdir
+
+                    def seed_guard():
+                        mkdir(guard, parents=True)
+                        (guard / 'scan-events').write_bytes(b'previous-guard-trace')
+
+                    def contend(path, *args, **kwargs):
+                        if race and path == guard:
+                            seed_guard()
+                        return mkdir(path, *args, **kwargs)
+
+                    if not race:
+                        seed_guard()
+                    args = SimpleNamespace(data_dir=str(root), bundle_id=sim.FE35_TEST_BUNDLE)
+                    with patch.object(Path, 'mkdir', contend), patch.object(sim, 'ROOT', root), \
+                         patch.object(sim, 'OriginalCasePeer') as peer, patch.object(sim.socket, 'socket') as listener, \
+                         patch.object(sim.subprocess, 'run') as launch:
+                        if label.startswith('fe36'):
+                            with self.assertRaisesRegex(cid.UnsafeCaseFailure, 'preexisting-case-directory'):
+                                run(args)
+                        else:
+                            with self.assertRaises(FileExistsError):
+                                run(args)
+                    peer.assert_not_called()
+                    listener.assert_not_called()
+                    launch.assert_not_called()
+                    self.assertEqual({p.name: p.read_bytes() for p in destination.iterdir()}, previous)
+                    self.assertEqual((guard / 'scan-events').read_bytes(), b'previous-guard-trace')
 
     def test_process_disconnect_timeout_aborts_main_without_pid_or_output(self):
         self.scan_launch_timeout(process=True, partial=False, progress=b'ED')
@@ -809,7 +946,7 @@ class EvidenceTests(unittest.TestCase):
             def launch(*_, **__):
                 guard = documents / label.replace('scan-', 'scan-guard-')
                 (guard / 'scan-events').write_text('OWNER_ASSERT_FAIL=synthetic-timeout\n')
-                (documents / 'fe35-cli-status.log').write_text('synthetic lease phase\n')
+                (guard / 'fe35-cli-status.log').write_text('synthetic lease phase\n')
                 return subprocess.CompletedProcess([], 1 if launch_failure else 0, 'synthetic pid', '')
 
             class InjectedPeer:
@@ -844,8 +981,9 @@ class EvidenceTests(unittest.TestCase):
                 diagnostic = 'OWNER_ASSEMBLY_ASSERT_FAIL line=167 check=14'
 
                 def launch(*_, **__):
-                    (documents / 'fe35-cli-status.log').write_text(diagnostic + '\n')
-                    (documents / 'fe35-cli-result').write_text('91\n')
+                    guard = documents / 'owner-guard-success'
+                    (guard / 'fe35-cli-status.log').write_text(diagnostic + '\n')
+                    (guard / 'fe35-cli-result').write_text('91\n')
                     return subprocess.CompletedProcess([], 0, 'synthetic: 12345', '')
 
                 with patch.object(sim, 'ROOT', root), \
@@ -870,12 +1008,12 @@ class EvidenceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             documents = root / 'Documents'
-            status_file = documents / 'fe35-cli-status.log'
+            status_file = documents / 'owner-guard-success/fe35-cli-status.log'
             args = SimpleNamespace(data_dir=str(root), udid='synthetic', bundle_id='synthetic')
 
             def launch(*_, **__):
                 status_file.write_text('OWNER_ASSEMBLY_ASSERT_FAIL line=167 check=14\n')
-                (documents / 'fe35-cli-result').write_text('91\n')
+                status_file.with_name('fe35-cli-result').write_text('91\n')
                 return subprocess.CompletedProcess([], 0, 'synthetic: 12345', '')
 
             actual_read = Path.read_text
@@ -909,7 +1047,7 @@ class EvidenceTests(unittest.TestCase):
             args = SimpleNamespace(data_dir=str(root), udid='synthetic', bundle_id='synthetic')
 
             def launch(*_, **__):
-                (documents / 'fe35-cli-result').write_text('0\n')
+                (documents / 'owner-guard-success/fe35-cli-result').write_text('0\n')
                 return subprocess.CompletedProcess([], 0, 'synthetic: 12345', '')
 
             with patch.object(sim, 'ROOT', root), \

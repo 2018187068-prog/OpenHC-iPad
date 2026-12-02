@@ -55,28 +55,26 @@ static int setup_bridge_input(void) {
 int main(int argc, char *argv[]) {
     @autoreleasepool {
         int result;
-        if (argc == 2 && strcmp(argv[1], "--fe35-bridge-smoke") == 0) {
+        NSString *evidenceDirectory = [NSHomeDirectory() stringByAppendingPathComponent:@"Documents"];
+        BOOL standalone = argc == 2 && strcmp(argv[1], "--fe35-bridge-smoke") == 0;
+        if (standalone) {
             result = openhc_cli_main(argc, (const char **)argv);
         } else if (argc == 3 || argc == 4) {
             NSString *home = NSHomeDirectory();
-            int progress = -1;
-            if (argc == 4 && strncmp(argv[3], "auth_", 5)) {
-                NSString *guard = [NSString stringWithUTF8String:argv[2]];
-                if (guard) {
-                    NSString *path = [[home stringByAppendingPathComponent:guard]
-                        stringByAppendingPathComponent:@"fixture-launch-progress"];
-                    progress = open(path.fileSystemRepresentation,
-                                    O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
-                    if (progress >= 0) (void)write_all(progress, (const uint8_t *)"E", 1);
-                }
-            }
+            NSString *guard = [NSString stringWithUTF8String:argv[2]];
+            if (!guard) return 91;
+            // Inbound cases never write the standalone smoke's shared result.
+            evidenceDirectory = [home stringByAppendingPathComponent:guard];
+            NSString *progressPath = [evidenceDirectory stringByAppendingPathComponent:@"fixture-launch-progress"];
+            int progress = open(progressPath.fileSystemRepresentation,
+                                O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+            if (progress >= 0) (void)write_all(progress, (const uint8_t *)"E", 1);
             if (chdir(home.fileSystemRepresentation) != 0 ||
                 setenv("OPENHC_FE35_TEST_SOCKET", argv[1], 1) != 0 || setup_bridge_input()) {
                 if (progress >= 0) close(progress);
                 return 91;
             }
-            NSString *logPath = [home stringByAppendingPathComponent:
-                @"Documents/fe35-cli-status.log"];
+            NSString *logPath = [evidenceDirectory stringByAppendingPathComponent:@"fe35-cli-status.log"];
             int logFD = open(logPath.fileSystemRepresentation, O_WRONLY | O_CREAT | O_TRUNC, 0600);
             if (logFD < 0 || dup2(logFD, STDOUT_FILENO) < 0 || dup2(logFD, STDERR_FILENO) < 0) {
                 if (logFD >= 0) close(logFD);
@@ -96,11 +94,9 @@ int main(int argc, char *argv[]) {
         } else {
             return 92;
         }
-        NSString *path = [NSHomeDirectory() stringByAppendingPathComponent:
-            @"Documents/fe35-cli-result"];
+        NSString *path = [evidenceDirectory stringByAppendingPathComponent:@"fe35-cli-result"];
         NSError *error = nil;
-        NSString *directory = [path stringByDeletingLastPathComponent];
-        if (![[NSFileManager defaultManager] createDirectoryAtPath:directory
+        if (standalone && ![[NSFileManager defaultManager] createDirectoryAtPath:evidenceDirectory
                 withIntermediateDirectories:YES attributes:nil error:&error]) return 90;
         error = nil;
         if (![[NSString stringWithFormat:@"%d\n", result] writeToFile:path

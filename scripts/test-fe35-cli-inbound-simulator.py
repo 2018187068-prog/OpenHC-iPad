@@ -44,11 +44,14 @@ ASSERTIONS = 0
 ASSERTION_LOCK = threading.Lock()
 
 
-def preserve_case_evidence(documents, guard, label):
+CASE_NATIVE_FILES = ('scan-events', 'fe35-cli-status.log', 'fe35-cli-result')
+
+
+def preserve_case_evidence(guard, label):
     destination = ROOT / "artifacts/scan-owner/simulator-cases" / label
     destination.mkdir(parents=True, exist_ok=True)
-    for source in (guard / "scan-events", documents / "fe35-cli-status.log",
-                   documents / "fe35-cli-result"):
+    for name in CASE_NATIVE_FILES:
+        source = guard / name
         if source.is_file():
             shutil.copyfile(source, destination / source.name)
 
@@ -247,6 +250,33 @@ def host_launch_diagnostic(start, end):
                     events=['runningboard-launch-request-record'] if seen else [])
     except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError, RecursionError):
         return unavailable
+
+
+class LaunchAttemptEvidence:
+    def __init__(self, destination, bundle_id, *other_files):
+        self.sidecar = destination / 'host-launch-diagnostic.json'
+        self.enabled = bundle_id == FE35_TEST_BUNDLE
+        self.start = self.window = None
+        # Do not combine evidence from two attempts in a reused artifact folder.
+        for name in (self.sidecar.name, *CASE_NATIVE_FILES, *other_files):
+            (destination / name).unlink(missing_ok=True)
+
+    def before_launch(self):
+        if self.enabled:
+            self.start = datetime.now(timezone.utc)
+
+    def timed_out(self):
+        if self.start is not None:
+            self.window = (self.start, datetime.now(timezone.utc))
+
+    def diagnose_after_cleanup(self):
+        if self.window is None:
+            return
+        try:
+            self.sidecar.write_text(json.dumps(host_launch_diagnostic(*self.window),
+                sort_keys=True) + '\n', encoding='ascii')
+        except Exception:
+            pass  # Optional evidence cannot replace the original launch failure.
 
 
 def fixture_process_state(pid):
@@ -780,33 +810,32 @@ def run_case(args, case):
     data_dir = Path(args.data_dir)
     documents = data_dir / "Documents"
     destination = ROOT / 'artifacts/scan-owner/simulator-cases' / ('fe35-' + case)
-    diagnostic_path = destination / 'host-launch-diagnostic.json'
-    # A reused directory must not lend an old observation to this attempt.
-    # If unlink fails, stop before preparation or any new evidence/control.
-    diagnostic_path.unlink(missing_ok=True)
+    guard = documents / ("fe35-guard-" + case)
+    guard.mkdir(parents=True)  # Claim the directory before replacing prior evidence.
     timing = HandshakeTiming()
     prepared_request = None
+    try:
+        attempt = LaunchAttemptEvidence(destination, args.bundle_id, 'launch-evidence.json',
+                                        'launch-evidence-before-close.json', 'handshake-timing.json')
+    except Exception:
+        guard.rmdir()
+        raise
     try:
         if case != 'incoming_timeout':
             prepared_request = prepare_handshake_request(timing)
     except BaseException:
-        # No guard/listener/thread/process exists yet. One fixed certificate;
-        # neither stale result nor native cleanup is attributed to this attempt.
+        # No listener/thread/process exists yet. Release the empty guard.
+        guard.rmdir()
         destination.mkdir(parents=True, exist_ok=True)
         (destination / 'handshake-timing.json').write_text(json.dumps(dict(
             version=1, preparation_ok=False, listener_created=False, launch_attempted=False,
             events=timing.events), sort_keys=True) + '\n', encoding='ascii')
         raise
-    guard = documents / ("fe35-guard-" + case)
-    guard.mkdir(parents=True, exist_ok=True)
     (guard / "ready").write_text("READY\n", encoding="ascii")
     (guard / "deadline").write_text(str(int(time.time()) + 120) + "\n", encoding="ascii")
     (guard / "heartbeat").write_text("POWER_DRIVER_OWNS_THIS\n", encoding="ascii")
-    result_file = documents / "fe35-cli-result"
-    cli_log = documents / 'fe35-cli-status.log'
-    stale = dict(result=result_file.exists(), status=cli_log.exists())
-    result_file.unlink(missing_ok=True)
-    cli_log.unlink(missing_ok=True)
+    result_file = guard / "fe35-cli-result"
+    cli_log = guard / 'fe35-cli-status.log'
     errors = []
     phases = []
     phases_truncated = [False]
@@ -848,11 +877,11 @@ def run_case(args, case):
     worker = peer.worker
     endpoint = peer.endpoint
     guard_rel = "Documents/" + guard.name
-    evidence = dict(case=case, outcome='failed', stale_files_removed=stale,
+    evidence = dict(case=case, outcome='failed', native_evidence_scope='fresh-case-directory',
                     launch=dict(pid=None), failure='unclassified', process_state='unproven')
     join_deadline = None
     launch_attempted = False
-    launch_window = None
+    launch_timeout = None
     last_process_state = None
     def observe_process():
         nonlocal last_process_state
@@ -870,7 +899,7 @@ def run_case(args, case):
         return state
 
     def persist(name='launch-evidence.json'):
-        preserve_case_evidence(documents, guard, 'fe35-' + case)
+        preserve_case_evidence(guard, 'fe35-' + case)
         with phase_lock:
             recorded_phases = list(phases)
         snapshot = dict(evidence, phases=recorded_phases, phases_truncated=phases_truncated[0], peer=peer.facts(), result_present=result_file.exists(),
@@ -881,14 +910,14 @@ def run_case(args, case):
         phase('launch-start')
         try:
             launch_attempted = True
-            launch_start = datetime.now(timezone.utc) if args.bundle_id == FE35_TEST_BUNDLE else None
+            attempt.before_launch()
             launch = subprocess.run([
                 "xcrun", "simctl", "launch", args.udid, args.bundle_id,
                 endpoint, guard_rel,
             ], capture_output=True, text=True, timeout=30)
         except subprocess.TimeoutExpired as error:
-            if launch_start is not None:
-                launch_window = (launch_start, datetime.now(timezone.utc))
+            launch_timeout = error
+            attempt.timed_out()
             # A partial stream is not a completed simctl launch receipt. Keep
             # app/process state unknown; never inspect a PID from timed-out output.
             evidence['launch'] = dict(
@@ -942,13 +971,16 @@ def run_case(args, case):
             evidence['failure'] = 'assertion' if isinstance(error, AssertionError) else 'other'
         raise
     finally:
-        # Persist before teardown, even when simctl never returned a PID. No
-        # retry/terminate or next case follows any exception. Unknown app state
-        # remains unproven; socket closure is never an exit certificate.
-        try:
-            observe_process()
-            persist('launch-evidence-before-close.json')
-        finally:
+        def finish_attempt():
+            # Preserve the pre-teardown snapshot even without a launch PID.
+            try:
+                observe_process()
+                persist('launch-evidence-before-close.json')
+            finally:
+                finish_teardown()
+
+        def finish_teardown():
+            nonlocal join_deadline
             if join_deadline is None:
                 join_deadline = time.monotonic() + 8
             sockets_closed = peer.stop(join_deadline)
@@ -968,13 +1000,14 @@ def run_case(args, case):
                     native_records=native['native_records'], native_ms=native['native_ms'],
                     cleanup_records=native['cleanup_records'], cleanup_facts=native['cleanup_facts'])),
                 sort_keys=True) + '\n', encoding='ascii')
-            if launch_window is not None:
-                # Optional sidecar after cleanup and original evidence writes.
-                try:
-                    diagnostic_path.write_text(json.dumps(
-                        host_launch_diagnostic(*launch_window), sort_keys=True) + '\n', encoding='ascii')
-                except Exception:
-                    pass  # Never replace the original launch exception.
+        try:
+            finish_attempt()
+        except Exception:
+            if launch_timeout is None:
+                raise
+            launch_timeout.add_note('FE35 secondary failure during teardown or evidence write')
+        finally:
+            attempt.diagnose_after_cleanup()
     check(evidence['isolation']['safe'], 'original FE35 case isolation proven')
     check(not phases_truncated[0], 'original FE35 phase evidence complete')
     evidence.update(outcome='passed', failure='none')
@@ -987,19 +1020,32 @@ def run_case(args, case):
 def run_scan_case(args, case, owner=False, process=False):
     """Real transport/common; owner cases also inject test-only OS/lease effects."""
     documents = Path(args.data_dir) / "Documents"
+    label = ("owner-process-" if process else "owner-" if owner else "scan-") + case
+    destination = ROOT / "artifacts/scan-owner/simulator-cases" / label
     guard = documents / (("owner-process-" if process else "owner-guard-" if owner else "scan-guard-") + case)
-    guard.mkdir(parents=True, exist_ok=True)
+    guard.mkdir(parents=True)  # Claim the directory before replacing prior evidence.
+    attempt = LaunchAttemptEvidence(destination, args.bundle_id, 'launch-evidence.json',
+                                    'launch-status.txt', 'incoming-boundary.json',
+                                    'peer-status.txt', 'broker-exit.txt')
     (guard / "ready").write_text("READY\n", encoding="ascii")
     (guard / "deadline").write_text(str(int(time.time()) + 120) + "\n", encoding="ascii")
     (guard / "heartbeat").write_text("POWER_DRIVER_OWNS_THIS\n", encoding="ascii")
-    result_file = documents / "fe35-cli-result"
-    result_file.unlink(missing_ok=True)
-    # A failed launch must never inherit another case's native status.
-    (documents / 'fe35-cli-status.log').unlink(missing_ok=True)
+    result_file = guard / "fe35-cli-result"
+    status_file = guard / "fe35-cli-status.log"
     launch_progress = guard / 'fixture-launch-progress'
-    launch_progress.unlink(missing_ok=True)
     errors = []
     boundary = IncomingBoundary() if owner and case == 'success' and not process else None
+    peer_progress = 'not-observed'
+    peer_progress_lock = threading.Lock()
+
+    def record_peer_progress(value):
+        nonlocal peer_progress
+        with peer_progress_lock:
+            peer_progress = value
+
+    def observed_peer_progress():
+        with peer_progress_lock:
+            return peer_progress
     broker = listener = None
     if process:
         listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -1048,13 +1094,16 @@ def run_scan_case(args, case, owner=False, process=False):
                                observe_boundary=boundary.stage if boundary else None)
                     return
                 read_command(conn, 1, b"")
+                record_peer_progress('state-request-read')
                 send_event(conn, 0x60, bytes([2]))
+                record_peer_progress('state-reply-sent')
                 if case in ("stop_rfcomm_wait", "deadline_wait"):
                     # Synchronize on the actual registration request so simulator
                     # launch latency cannot turn this into cancellation during the
                     # preceding state query. No ack means no registration ownership:
                     # cancellation must not publish SDP or unregister the channel.
                     read_command(conn, 0x42, bytes([16, 0, 2]))
+                    record_peer_progress('rfcomm-request-read')
                     if case == "stop_rfcomm_wait":
                         (guard / "stop").write_text("STOP\n", encoding="ascii")
                     check(conn.recv(1) == b"", "cancelled pending registration closes socket cleanly")
@@ -1062,6 +1111,7 @@ def run_scan_case(args, case, owner=False, process=False):
                           "pending registration cancellation revokes before socket close")
                     return
                 read_command(conn, 0x42, bytes([16, 0, 2]))
+                record_peer_progress('rfcomm-request-read')
                 if case == "rfcomm_failure":
                     send_event(conn, 0x85, bytes([4, 16]))
                     check(conn.recv(1) == b"", "failed RFCOMM owns no resources")
@@ -1095,12 +1145,11 @@ def run_scan_case(args, case, owner=False, process=False):
         except Exception as exc:
             errors.append(repr(exc))
 
-    label = ("owner-process-" if process else "owner-" if owner else "scan-") + case
-    destination = ROOT / "artifacts/scan-owner/simulator-cases" / label
     destination.mkdir(parents=True, exist_ok=True)
     peer = OriginalCasePeer(serve, lambda _: None)
     thread = None
-    launch_metadata = dict(outcome='not-attempted', returncode=None, process_exited=False)
+    launch_metadata = dict(outcome='not-attempted', returncode=None, process_exited=False,
+                           native_evidence_scope='fresh-case-directory')
     join_deadline = None
     primary = None
     secondary = []
@@ -1127,15 +1176,24 @@ def run_scan_case(args, case, owner=False, process=False):
         peer.start()
         launch_metadata['outcome'] = 'unknown'
         try:
+            attempt.before_launch()
             launch = subprocess.run(["xcrun", "simctl", "launch", args.udid, args.bundle_id,
                 peer.endpoint, "Documents/" + guard.name,
                 ("owner_" if owner else "") + ("process_" if process else "") + case],
                 capture_output=True, text=True, timeout=30)
         except subprocess.TimeoutExpired as exc:
+            attempt.timed_out()
             # Partial streams can look like a complete launch response. They
             # are diagnostic only: no PID, observation or Simulator control.
             launch_metadata.update(safe_launch_metadata(exc.stdout, exc.stderr, args.bundle_id, accept_pid=False),
                                    outcome='timeout', launch_output='partial', timeout_seconds=30)
+            # Positive observations here precede host cancellation. An absent
+            # file is only a snapshot, not evidence the app did not enter/return.
+            launch_metadata['before_peer_stop'] = dict(
+                fixture_progress=fixture_launch_progress(launch_progress),
+                fixture_result_observed=final_step('timeout-result-observation', result_file.is_file),
+                peer_connected=(final_step('timeout-peer-facts', peer.facts) or {}).get('connected'),
+                peer_progress=observed_peer_progress())
             raise
         launch_metadata.update(safe_launch_metadata(launch.stdout, launch.stderr, args.bundle_id,
                                                    accept_pid=launch.returncode == 0),
@@ -1150,7 +1208,6 @@ def run_scan_case(args, case, owner=False, process=False):
         check(result_file.exists(), "scan fixture bounded completion; evidence=" + label)
         join_deadline = time.monotonic() + 8
         result = result_file.read_text(encoding="ascii").strip()
-        status_file = documents / "fe35-cli-status.log"
         trace_file = guard / "scan-events"
         if result != "0":
             # The assembly prelude may fail before the normal owner creates
@@ -1236,12 +1293,13 @@ def run_scan_case(args, case, owner=False, process=False):
         peer_facts = final_step('peer-facts', peer.facts)
         launch_metadata.update(thread_stopped=thread_stopped, sockets_closed=sockets_closed,
                                safe=process_exited and thread_stopped and sockets_closed,
-                               peer=peer_facts, fixture_progress=fixture_launch_progress(launch_progress))
+                               peer=peer_facts, fixture_progress=fixture_launch_progress(launch_progress),
+                               peer_progress=observed_peer_progress())
 
-        final_step('case-evidence-copy', lambda: preserve_case_evidence(documents, guard, label))
+        final_step('case-evidence-copy', lambda: preserve_case_evidence(guard, label))
         if boundary is not None:
             def write_boundary():
-                log = documents / 'fe35-cli-status.log'
+                log = status_file
                 status = log.read_text(encoding='ascii', errors='replace') if log.is_file() else ''
                 (destination / 'incoming-boundary.json').write_text(
                     json.dumps(boundary.finish(status, thread_stopped), sort_keys=True) + '\n', encoding='ascii')
@@ -1259,6 +1317,7 @@ def run_scan_case(args, case, owner=False, process=False):
             launch_metadata['secondary_errors'] = [step for step, _ in secondary]
         final_step('launch-evidence-write', lambda: (destination / 'launch-evidence.json').write_text(
             json.dumps(launch_metadata, sort_keys=True) + '\n', encoding='ascii'))
+        attempt.diagnose_after_cleanup()
         if secondary:
             if primary is None:
                 raise secondary[0][1]

@@ -171,7 +171,7 @@ def _record_launch_result(returncode,stdout,stderr,bundle_id,destination,timed_o
             'pidCertified':False,'pidCertification':'not-attempted'}
     destination.mkdir(parents=True,exist_ok=True)
     (destination/'launch-result.json').write_text(json.dumps(record,sort_keys=True)+'\n',encoding='ascii')
-    if timed_out:raise UnsafeCaseFailure('simulator-launch-timeout')
+    if timed_out:return None
     if returncode!=0:raise UnsafeCaseFailure('simulator-launch-nonzero')
     try:pid=simulator_pid(SimpleNamespace(stdout=out_text),bundle_id)
     except UnsafeCaseFailure:
@@ -380,7 +380,7 @@ def wifi_negotiate(conn, h, guard, case, phase):
     if case == 'wifi_pending':
         # Safe typed state marker is flushed by the actual C loop only after the common
         # pending-request event. No arbitrary delay or new protocol/owner deadline.
-        status = guard.parent / 'fe35-cli-status.log'
+        status = guard / 'fe35-cli-status.log'
         bound = time.monotonic() + 2
         while time.monotonic() < bound:
             if status.exists() and 'BTSTACK_WIFI_NETWORK_PENDING' in status.read_text():
@@ -749,11 +749,21 @@ class AuthProxyObservations:
                            len(self.records)) + ' overflow=' + str(int(self.overflow)) + ' clock_domain=host-monotonic-unmapped\n'
 
 
+class PreexistingCaseDirectory(UnsafeCaseFailure):
+    def __init__(self):
+        super().__init__('preexisting-case-directory')
+
+
 def _run_case(args, h, case, isolation, evidence_sources):
+    destination = h.ROOT / 'artifacts/scan-owner/simulator-cases' / ('fe36-cid-' + case)
+    guard = Path(args.data_dir) / 'Documents' / ('auth-cid-' + case)
+    if guard.exists():
+        raise PreexistingCaseDirectory()
     crypto = PeerCrypto()
     wire = ResidentWire(h, crypto)
     timing = h.HandshakeTiming()
     prepared, resources_begin_ns = False, None
+    primary = None
     try:
         # Only the fixed synthetic request is computed here. No guard, listener,
         # thread, native launch, negotiated input, or live decode exists yet.
@@ -761,28 +771,37 @@ def _run_case(args, h, case, isolation, evidence_sources):
         prepared = True
         resources_begin_ns = time.monotonic_ns()
         with ExitStack() as resources:
-            _run_prepared_case(args, wire, case, isolation, request, timing, resources, evidence_sources)
+            _run_prepared_case(args, wire, case, isolation, request, timing, resources, evidence_sources, guard)
+    except BaseException as error:
+        primary = error
+        raise
     finally:
-        crypto.close()
-        destination = h.ROOT / 'artifacts/scan-owner/simulator-cases' / ('fe36-cid-' + case)
-        destination.mkdir(parents=True, exist_ok=True)
-        (destination / 'peer-crypto.json').write_text(json.dumps(dict(
-            preparation_ok=prepared, resources_begin_ns=resources_begin_ns,
-            handshake_events=timing.events, crypto=crypto.snapshot()), sort_keys=True) + '\n', encoding='ascii')
+        try:
+            crypto.close()
+            if not isinstance(primary, PreexistingCaseDirectory):
+                destination.mkdir(parents=True, exist_ok=True)
+                (destination / 'peer-crypto.json').write_text(json.dumps(dict(
+                    preparation_ok=prepared, resources_begin_ns=resources_begin_ns,
+                    handshake_events=timing.events, crypto=crypto.snapshot()), sort_keys=True) + '\n', encoding='ascii')
+        except Exception:
+            if primary is None:
+                raise
+            primary.add_note('CID secondary failure during crypto cleanup or evidence write')
 
 
-def _run_prepared_case(args, h, case, isolation, request, timing, resources, evidence_sources):
-    documents = Path(args.data_dir) / 'Documents'
-    guard = documents / ('auth-cid-' + case)
-    if guard.exists():
-        raise UnsafeCaseFailure('preexisting-case-directory')
-    guard.mkdir(parents=True)
+def _run_prepared_case(args, h, case, isolation, request, timing, resources, evidence_sources, guard):
+    try:
+        guard.mkdir(parents=True)
+    except FileExistsError as error:
+        raise PreexistingCaseDirectory() from error
+    destination = h.ROOT / 'artifacts/scan-owner/simulator-cases' / ('fe36-cid-' + case)
+    attempt = h.LaunchAttemptEvidence(destination, args.bundle_id, 'launch-result.json',
+        'case-outcome.json', 'peer-crypto.json', 'proxy-phases.log', 'proxy-timing.log', 'auth-proxy-meta.log')
+    resources.callback(attempt.diagnose_after_cleanup)
     (guard / 'ready').write_text('READY\n', encoding='ascii')
     (guard / 'deadline').write_text(str(int(time.time()) + 120), encoding='ascii')
     (guard / 'heartbeat').write_text('POWER_DRIVER_OWNS_THIS\n', encoding='ascii')
-    result = documents / 'fe35-cli-result'
-    result.unlink(missing_ok=True)
-    (documents / 'fe35-cli-status.log').unlink(missing_ok=True)
+    result = guard / 'fe35-cli-result'
     daemon = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     resources.callback(daemon.close)
     daemon.bind(('127.0.0.1', 0))
@@ -1012,16 +1031,23 @@ def _run_prepared_case(args, h, case, isolation, request, timing, resources, evi
     thread = threading.Thread(target=serve, daemon=True)
     thread.start()
     pid = None
+    timeout_failure = None
     try:
         phase('native-launch-before')
         try:
+            attempt.before_launch()
             launch = subprocess.run(['xcrun', 'simctl', 'launch', args.udid, args.bundle_id,
                                  'tcp:' + str(daemon.getsockname()[1]), 'Documents/' + guard.name,
                                  'auth_' + case], capture_output=True, text=True, timeout=SIMCTL_LAUNCH_TIMEOUT_SECONDS)
         except subprocess.TimeoutExpired as error:
+            attempt.timed_out()
+            timeout_failure = UnsafeCaseFailure('simulator-launch-timeout')
             destination=h.ROOT/'artifacts/scan-owner/simulator-cases'/('fe36-cid-'+case)
-            _record_launch_result(None,error.stdout,error.stderr,args.bundle_id,destination,timed_out=True)
-            raise UnsafeCaseFailure('simulator-launch-timeout')
+            try:
+                _record_launch_result(None,error.stdout,error.stderr,args.bundle_id,destination,timed_out=True)
+            except OSError:
+                pass  # A failed evidence write does not change launch certainty.
+            raise timeout_failure from error
         phase('native-launch-returned')
         destination=h.ROOT/'artifacts/scan-owner/simulator-cases'/('fe36-cid-'+case)
         pid = _record_launch_result(launch.returncode,launch.stdout,launch.stderr,args.bundle_id,destination)
@@ -1030,7 +1056,7 @@ def _run_prepared_case(args, h, case, isolation, request, timing, resources, evi
                 break
             time.sleep(PROCESS_EXIT_WAIT_INTERVAL_SECONDS)
     finally:
-        try:
+        def teardown():
             join_deadline = time.monotonic() + DAEMON_JOIN_GRACE_SECONDS
             try:
                 process_already_exited = pid is not None and simulator_process_exited(pid)
@@ -1059,23 +1085,32 @@ def _run_prepared_case(args, h, case, isolation, request, timing, resources, evi
                 isolation['process_observation_failed'] = True
                 isolation['failure_label'] = 'host-process-observation-failed'
             isolation['safe'] = isolation['thread_stopped'] and isolation['process_exited']
-        finally:
+
+        def copy_evidence():
             try:
                 flush_proxy_evidence(guard, list(diagnostics), list(timings))
                 (guard / 'auth-proxy-meta.log').write_text(auth_observations.render(), encoding='ascii')
             finally:
-                h.preserve_case_evidence(documents, guard, 'fe36-cid-' + case)
+                h.preserve_case_evidence(guard, 'fe36-cid-' + case)
                 destination = h.ROOT / 'artifacts/scan-owner/simulator-cases' / ('fe36-cid-' + case)
                 for name in ('proxy-phases.log', 'proxy-timing.log', 'auth-proxy-meta.log'):
                     if (guard / name).is_file():
                         shutil.copyfile(guard / name, destination / name)
                         if name == 'proxy-phases.log' and isolation['safe']:
                             evidence_sources['host'] = destination / name
+        try:
+            try:
+                teardown()
+            finally:
+                copy_evidence()
+        except Exception:
+            if timeout_failure is None:
+                raise
+            timeout_failure.add_note('CID secondary failure during teardown or evidence copy')
     if not isolation.get('safe'):
         raise UnsafeCaseFailure(isolation.get('failure_label', 'process-or-daemon-still-live'))
     # Reached only after safe teardown and the current attempt's evidence copy.
-    # The native file was reset above; the host path is only set on a fresh copy.
-    evidence_sources['native'] = documents / 'fe35-cli-status.log'
+    evidence_sources['native'] = destination / 'fe35-cli-status.log'
     h.check(not diagnostic_overflow[0], 'diagnostic capacity retained')
     h.check(not thread.is_alive() and not errors, 'CID daemon completed: ' + repr(errors))
     h.check(result.exists() and result.read_text().strip() == '0', 'CID production-code assertions ' + case)
@@ -1089,7 +1124,7 @@ def _run_prepared_case(args, h, case, isolation, request, timing, resources, evi
         'final_cleanup_barrier_failure': (0, 1, 0, 0, 1, 1, 1, 1, 1, 10),
     }
     if case in expected_cleanup_facts:
-        status = guard.parent / 'fe35-cli-status.log'
+        status = guard / 'fe35-cli-status.log'
         h.check(status.is_file(), 'auth disconnect native status retained')
         facts = re.findall(r'^BTSTACK_FE35_INBOUND_CLEANUP_FACTS=(\d+),(\d+),(\d+),(\d+),(\d+),(\d+),(\d+),(\d+),(\d+),(\d+)$',
                            status.read_text(errors='replace'), re.MULTILINE)
@@ -1221,11 +1256,14 @@ def run_case(args, h, case):
     label = 'case-interrupted'
     exception = 'none'
     evidence_sources = {}
+    failure = None
+    guard_conflict = False
     try:
         _run_case(args, h, case, isolation, evidence_sources)
         outcome, label = 'passed', 'none'
         return True
     except Exception as error:
+        guard_conflict = isinstance(error, PreexistingCaseDirectory)
         exception = safe_exception_name(error)
         if isinstance(error, UnsafeCaseFailure):
             label = error.label
@@ -1233,18 +1271,23 @@ def run_case(args, h, case):
             label = safe_label(str(error)) if isinstance(error, AssertionError) else 'case-exception'
         if isolation['safe'] and isinstance(error, AssertionError) and not isinstance(error, UnsafeCaseFailure):
             outcome = 'failed'
-            raise IsolatedCaseFailure(label, exception) from error
-        raise UnsafeCaseFailure(label) from error
+            failure = IsolatedCaseFailure(label, exception)
+        else:
+            failure = UnsafeCaseFailure(label)
+        raise failure from error
     finally:
         destination = h.ROOT / 'artifacts/scan-owner/simulator-cases' / ('fe36-cid-' + case)
-        destination.mkdir(parents=True, exist_ok=True)
-        (destination / 'case-outcome.json').write_text(json.dumps({
-            'case': case, 'outcome': outcome, 'label': label,
-            'exception': exception, 'isolation': isolation,
-            'outcome_evidence': summarize_outcome_evidence(evidence_sources)}, sort_keys=True) + '\n', encoding='ascii')
-        h.preserve_case_evidence(Path(args.data_dir) / 'Documents',
-                                 Path(args.data_dir) / 'Documents' / ('auth-cid-' + case),
-                                 'fe36-cid-' + case)
+        try:
+            if not guard_conflict:
+                destination.mkdir(parents=True, exist_ok=True)
+                (destination / 'case-outcome.json').write_text(json.dumps({
+                    'case': case, 'outcome': outcome, 'label': label,
+                    'exception': exception, 'isolation': isolation,
+                    'outcome_evidence': summarize_outcome_evidence(evidence_sources)}, sort_keys=True) + '\n', encoding='ascii')
+        except Exception:
+            if failure is None or outcome == 'failed':
+                raise  # Missing outcome evidence must not allow the matrix to continue.
+            failure.add_note('CID secondary failure during outcome evidence write')
 
 
 def run_all(args, harness, runner=None):

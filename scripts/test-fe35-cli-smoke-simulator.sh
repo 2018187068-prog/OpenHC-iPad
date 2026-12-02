@@ -80,23 +80,8 @@ fi
 cleanup() {
   status=$?
   trap - EXIT
-  if [[ -n "$data_dir" && -d "$data_dir/Documents" ]]; then
-    if ! python3 - "$data_dir/Documents" "$repo_root/artifacts/scan-owner/simulator-last-case" <<'PY'
-from pathlib import Path
-import shutil, sys
-source, destination = map(Path, sys.argv[1:])
-destination.mkdir(parents=True, exist_ok=True)
-for name in ('fe35-cli-status.log', 'fe35-cli-result'):
-    p = source / name
-    if p.is_file(): shutil.copyfile(p, destination / name)
-for pattern in ('scan-guard-*/scan-events', 'owner-guard-*/scan-events', 'auth-cid-*/scan-events'):
-    for p in source.glob(pattern):
-        shutil.copyfile(p, destination / (p.parent.name + '-events.log'))
-PY
-    then
-      if [[ "$status" == 0 ]]; then status=1; fi
-    fi
-  fi
+  # Inbound cases save their own evidence. A glob of old container guards
+  # or the standalone smoke's result cannot identify the failed attempt.
   if [[ "$booted_by_test" == 1 && "$status" == 0 ]]; then
     xcrun simctl shutdown "$udid" || true
   elif [[ "$booted_by_test" == 1 ]]; then
@@ -109,8 +94,10 @@ PY
 trap cleanup EXIT
 xcrun simctl bootstatus "$udid" -b
 xcrun simctl install "$udid" "$app"
-xcrun simctl launch "$udid" "$bundle_id" --fe35-bridge-smoke
 data_dir="$(xcrun simctl get_app_container "$udid" "$bundle_id" data)"
+test -n "$data_dir" && test -d "$data_dir" || exit 1
+rm -f -- "$data_dir/Documents/fe35-cli-result"
+xcrun simctl launch "$udid" "$bundle_id" --fe35-bridge-smoke
 for _ in $(seq 1 40); do
   if [[ -f "$data_dir/Documents/fe35-cli-result" ]]; then break; fi
   sleep 0.5

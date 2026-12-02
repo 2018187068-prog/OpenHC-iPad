@@ -145,15 +145,16 @@ def loopback_negative(case, code, cleanup_failure=False):
             checked(not errors, 'loopback peer error: ' + repr(errors))
             checked(all(not thread.is_alive() for thread in workers), 'loopback bounded completion')
             (guard / 'scan-events').write_text('SYNTHETIC_PROXY_ONLY\n')
-            (root / 'Documents/fe35-cli-result').write_text('0')
+            (guard / 'fe35-cli-result').write_text('0')
             return SimpleNamespace(returncode=0, stdout='synthetic: 12345\n', stderr='')
         harness = SimpleNamespace(ROOT=root, check=checked, exact=base.exact, read_packet=base.read_packet,
+            LaunchAttemptEvidence=base.LaunchAttemptEvidence,
             send_packet=base.send_packet, send_event=base.send_event, read_command=base.read_command,
             HandshakeTiming=base.HandshakeTiming, prepare_handshake_request=base.prepare_handshake_request,
             # This negative-auth-only substitute has no early inbound reads.
             drive_peer=lambda conn, case, phase, auth_flow, observe_packet=None, observe_early=None,
                 prepared_request=None, timing=None, crypto=None, observe_auth=None, observe_open=None: auth_flow(conn))
-        def preserve(documents, guard, label):
+        def preserve(guard, label):
             (root / 'artifacts/scan-owner/simulator-cases' / label).mkdir(parents=True, exist_ok=True)
         harness.preserve_case_evidence = preserve
         with patch.object(module.subprocess, 'run', side_effect=launch), \

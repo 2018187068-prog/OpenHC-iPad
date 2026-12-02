@@ -1,10 +1,16 @@
 #include "../theos/scan-owner/ScanNativeRecoveryCandidate.h"
+#include "../theos/scan-owner/ScanRecoveryProcessInventory.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
 /* Separate inert link. None of the native fixed effect code is linked here. */
-struct ohc_native_authority {ohc_native_binding binding;ohc_native_sample sample;};
+struct ohc_native_authority {ohc_native_binding binding;ohc_native_sample sample;ohc_process_inventory inventory;};
 static struct ohc_native_authority actor;
+static const ohc_process_inventory_row unrelated[]={
+    {10,"CarDisplaySim-old",sizeof("CarDisplaySim-old")-1},
+    {11,"my-carplay_bt",sizeof("my-carplay_bt")-1}};
+static const ohc_process_inventory_row helper_a[]={{10,"CarDisplaySim",sizeof("CarDisplaySim")-1}};
+static const ohc_process_inventory_row helper_b[]={{10,"carplay_bt",sizeof("carplay_bt")-1}};
 static const uint8_t incarnation[16]={7};
 static unsigned effects[OHC_N_EFFECT_COUNT],mode;static int failedEffect=-1;
 ohc_native_authority *ohc_native_authority_acquire(void) {return NULL;}
@@ -20,6 +26,7 @@ bool ohc_native_fixed_apply(ohc_native_authority *a,ohc_native_effect e) {
 bool ohc_native_authority_sample(ohc_native_authority *a,uint64_t q,ohc_native_sample *o) {
     assert(a==&actor);*o=a->sample;o->binding=a->binding;o->query=q;
     memcpy(o->guard_incarnation,incarnation,16);
+    o->recovery_helpers=ohc_recovery_helpers_observed(&a->inventory);
     switch(mode) {
         case 1:return false;case 2:o->query--;break;case 3:o->binding.launch.instance[15]++;break;
         case 4:o->binding.launch.caller_token[7]++;break;case 5:o->binding.launch.guard_token[7]++;break;
@@ -43,6 +50,7 @@ static void reset(void) {
     actor.binding.video.instance[0]=1;actor.binding.video.peer[0]=2;actor.binding.video.profile[0]=3;
 }
 static void seed(const ohc_native_candidate *s) {
+    actor.inventory=(ohc_process_inventory){0};
     actor.sample=(ohc_native_sample){.fence=OHC_N_FENCE_ARMED,
         .original=s->state<OHC_N_ACTIVE?OHC_N_NOT_STARTED:OHC_N_CHILD_RUNNING,
         .apple_jobs=OHC_N_ABSENT,.apple_processes=OHC_N_ABSENT,
@@ -54,7 +62,8 @@ static void seed(const ohc_native_candidate *s) {
     }
     if(s->state>=OHC_N_VERIFY_BASELINE)actor.sample.stack_job=OHC_N_PRESENT;
     if(s->state>=OHC_N_VERIFY_OFF) {
-        actor.sample.off=OHC_N_OFF_OBSERVED;actor.sample.recovery_helpers=OHC_N_ABSENT;
+        actor.sample.off=OHC_N_OFF_OBSERVED;
+        actor.inventory=(ohc_process_inventory){OHC_PROCESS_INVENTORY_COMPLETE,unrelated,2};
     }
     if(s->state>=OHC_N_VERIFY_FINAL)actor.sample.fence=OHC_N_FENCE_FINALIZED;
 }
@@ -67,8 +76,33 @@ static void recover(ohc_native_candidate *s) {
     assert(ohc_native_stop(s,7));
     while(s->state!=OHC_N_RESTORED) {seed(s);assert(ohc_native_tick(s,1100));}
 }
+static void inventory_cases(void) {
+    const ohc_process_inventory_row malformed[]={{10,"CarDisplaySim\0suffix",sizeof("CarDisplaySim\0suffix")-1}};
+    const ohc_process_inventory_row duplicate[]={ {10,"CarDisplaySim",sizeof("CarDisplaySim")-1},unrelated[0] };
+    const ohc_process_inventory_row ambiguous[]={{10,"/bin/carplay_bt",sizeof("/bin/carplay_bt")-1}};
+    const ohc_process_inventory_row oversize[]={{10,"x",OHC_RECOVERY_PROCESS_NAME_LIMIT+1}};
+    const struct {ohc_process_inventory inventory;ohc_native_presence expected;} tests[]={
+        {{OHC_PROCESS_INVENTORY_COMPLETE,helper_a,1},OHC_N_PRESENT},
+        {{OHC_PROCESS_INVENTORY_PARTIAL,helper_b,1},OHC_N_PRESENT},
+        {{OHC_PROCESS_INVENTORY_COMPLETE,unrelated,2},OHC_N_ABSENT},
+        {{OHC_PROCESS_INVENTORY_PARTIAL,NULL,0},OHC_N_UNKNOWN},
+        {{OHC_PROCESS_INVENTORY_PARTIAL,unrelated,2},OHC_N_UNKNOWN},
+        {{OHC_PROCESS_INVENTORY_FAILED,helper_a,1},OHC_N_UNKNOWN},
+        {{OHC_PROCESS_INVENTORY_TRUNCATED,helper_b,1},OHC_N_UNKNOWN},
+        {{OHC_PROCESS_INVENTORY_COMPLETE,malformed,1},OHC_N_UNKNOWN},
+        {{OHC_PROCESS_INVENTORY_COMPLETE,duplicate,2},OHC_N_UNKNOWN},
+        {{OHC_PROCESS_INVENTORY_COMPLETE,ambiguous,1},OHC_N_UNKNOWN},
+        {{OHC_PROCESS_INVENTORY_COMPLETE,NULL,0},OHC_N_UNKNOWN},
+        {{OHC_PROCESS_INVENTORY_COMPLETE,unrelated,OHC_RECOVERY_PROCESS_LIMIT+1},OHC_N_UNKNOWN},
+        {{OHC_PROCESS_INVENTORY_COMPLETE,oversize,1},OHC_N_UNKNOWN},
+    };
+    for(size_t i=0;i<sizeof(tests)/sizeof(*tests);i++)
+        assert(ohc_recovery_helpers_observed(&tests[i].inventory)==tests[i].expected);
+    printf("RECOVERY_HELPER_INVENTORY_CASES_OK=%zu;INJECTED_INVENTORIES_ONLY\n",sizeof(tests)/sizeof(*tests));
+}
 int main(void) {
     unsigned cases=0;
+    inventory_cases();
     for(unsigned mutation=1;mutation<=15;mutation++) {
         reset();ohc_native_candidate s={0};start(&s);mode=mutation;seed(&s);
         assert(!ohc_native_tick(&s,30));assert(s.state==OHC_N_UNRESOLVED);
@@ -174,17 +208,24 @@ int main(void) {
         }
     }
     const ohc_native_state helper_gates[]={OHC_N_VERIFY_OFF,OHC_N_VERIFY_FINAL,OHC_N_RESTORED};
-    const ohc_native_presence unsafe_helpers[]={OHC_N_UNKNOWN,OHC_N_PRESENT};
+    const ohc_process_inventory unsafe_helpers[]={
+        {OHC_PROCESS_INVENTORY_PARTIAL,NULL,0},
+        {OHC_PROCESS_INVENTORY_COMPLETE,helper_a,1}};
     for(size_t i=0;i<sizeof(helper_gates)/sizeof(*helper_gates);i++) {
         for(size_t j=0;j<sizeof(unsafe_helpers)/sizeof(*unsafe_helpers);j++) {
             reset();s=(ohc_native_candidate){0};start(&s);assert(ohc_native_stop(&s,7));
             while(s.state!=helper_gates[i]) {seed(&s);assert(ohc_native_tick(&s,1100));}
-            seed(&s);actor.sample.recovery_helpers=unsafe_helpers[j];
+            seed(&s);actor.inventory=unsafe_helpers[j];
             unsigned saved[OHC_N_EFFECT_COUNT];memcpy(saved,effects,sizeof(saved));
             result=(ohc_launch_observation){0};
             if(s.state==OHC_N_RESTORED) {
+                /* Previous complete-absent samples allowed finalization. The
+                 * next correctly bound query must classify its own inventory. */
+                uint64_t previous=s.query;
+                assert(saved[OHC_N_FINALIZE]==1);
                 assert(!ohc_native_recovery_observation(&s,42,1101,&result));
-                assert(!result.actor_live && !result.original_execution_exited && !result.guard_finalized);
+                assert(s.query==previous+1 && !result.actor_live &&
+                    !result.original_execution_exited && !result.guard_finalized);
             } else assert(!ohc_native_tick(&s,1101));
             assert(s.state==OHC_N_UNRESOLVED && !memcmp(saved,effects,sizeof(saved)));cases++;
         }

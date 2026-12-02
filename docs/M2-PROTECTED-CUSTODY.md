@@ -75,3 +75,28 @@ baseline registration, OFF and durable finalization. Unknown observations
 must not publish restoration. The incarnation/fresh-query and structural
 config checks are already covered in the audited software; this slice changes
 none of those providers.
+
+### Recovery helper inventory adapter
+
+`scripts/btstack-power-trial.py` uses `service()` for fixed `launchctl print`
+registration queries. Its `processes()` collects bounded `ps` text, decodes
+with replacement and filters rows before `named()` compares the final field's
+basename. The post-restore `Trial.restore()` checks both helper names there.
+`scripts/btstack-power-recovery.sh` uses a separate bounded `ps` invocation in
+`process_absent()` for BTdaemon and bluetoothd, and `registered()` checks fixed
+jobs. Its `RESTORED` marker is not an inventory of the two helpers. Neither
+interface supplies explicit unfiltered coverage and untruncated executable-name
+semantics to native recovery. Exit zero, job registration, and child reap are
+not sufficient evidence for helper absence. Do not mark these outputs COMPLETE.
+
+`ScanRecoveryProcessInventory.h` converts borrowed, bounded, typed process
+rows into `recovery_helpers` for exactly one observation. It requires exact
+basenames and ordered unique positive PIDs, rejects ambiguous or unsupported
+names rather than normalizing them, and does not treat an empty inventory as
+complete. A validated partial inventory can show presence, never absence;
+failed or truncated inventories cannot show either. The inert fixture supplies
+synthetic rows and exercises the existing OFF, finalized and fresh-publication
+gates. Only a separately validated collector can attest successful coverage of
+the relevant process domain and exact untruncated names. PID is a duplicate-row
+check here, not executable identity or authority. No collector, provider link,
+target permission, or live observation is supplied by this adapter.

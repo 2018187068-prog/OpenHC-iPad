@@ -38,6 +38,8 @@ for name in (
     'scripts/receiver-recovery-test-support.h', 'scripts/receiver-recovery-record-tests.c',
     'scripts/receiver-recovery-posix-tests.c',
     'scripts/receiver-config-custody-darwin-tests.m',
+    'scripts/darwin-peer-code-probe.c', 'scripts/test-darwin-peer-code-probe.py',
+    'docs/DARWIN-PEER-CODE-PROBE.md',
     'scripts/receiver-native-transaction-darwin-tests.c',
     'scripts/test-launch-preflight.py', 'scripts/check-launch-preflight.py',
     'scripts/test-owner-original.py','scripts/owner-original-tests.c',
@@ -101,6 +103,7 @@ python3 scripts/test-fe35-bridge-input-decoder.py 2>&1 | tee artifacts/logs/owne
 # Neither runner can invoke target fixed effects or issue deployment authority.
 python3 scripts/test-receiver-native-recovery.py 2>&1 | tee artifacts/logs/owner-native-recovery.log
 python3 scripts/test-receiver-native-transaction.py 2>&1 | tee artifacts/logs/owner-native-transaction.log
+python3 scripts/test-darwin-peer-code-probe.py 2>&1 | tee artifacts/logs/owner-darwin-peer-code-probe.log
 python3 scripts/test-launch-preflight.py 2>&1 | tee artifacts/logs/owner-launch-preflight.log
 python3 scripts/test-owner-original.py 2>&1 | tee artifacts/logs/owner-original-core.log
 python3 scripts/prepare-scan-owner-crypto.py "$1" 2>&1 | tee artifacts/logs/owner-crypto-source.log

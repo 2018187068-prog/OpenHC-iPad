@@ -5,6 +5,7 @@
 #import "../theos/scan-owner/OHCForegroundVideoPipe.h"
 #include "../theos/scan-owner/ScanOwnerConfigurationGate.h"
 #include "../theos/scan-owner/ScanPrivateDescriptors.h"
+#include "../theos/scan-owner/ScanConfigRecordFD.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <sys/event.h>
@@ -16,6 +17,7 @@
 struct ohc_native_authority {ohc_native_binding binding;int control,media,lease;};
 static struct ohc_native_authority fixture;
 static OHCScanOwnerConfiguration *snapshot;
+static OHCScanOwnerConfiguration *(^configFDProvider)(const ohc_native_binding *);
 static unsigned checks,providerCalls,roleChecks,failRoleAt;static BOOL rejectRole,changeBindingOnAcquire;
 #define VERIFY(x) do {if(!(x)) {fprintf(stderr,"OWNER_ASSEMBLY_ASSERT_FAIL line=%u check=%u",__LINE__,checks);fputc(10,stderr);return NO;}checks++;} while(0)
 ohc_native_authority *ohc_native_authority_acquire(void) {return NULL;}
@@ -31,10 +33,10 @@ bool ohc_native_authority_owner_validate(ohc_native_authority *a,const ohc_nativ
         .kernel_verified=true,.endpoint_verified=true};memcpy(p->token,b->launch.caller_token,32);return true;
 }
 OHCScanOwnerConfiguration *ohc_owner_configuration_acquire(ohc_native_authority *a,const ohc_native_binding *b) {
-    (void)b;providerCalls++;
+    providerCalls++;
     if(a!=&fixture)return nil;
     if(changeBindingOnAcquire)a->binding.video.profile[31]^=1;
-    return snapshot;
+    return configFDProvider ? configFDProvider(b) : snapshot;
 }
 bool ohc_native_authority_sample(ohc_native_authority *a,uint64_t q,ohc_native_sample *s) {(void)a;(void)q;(void)s;return false;}
 bool ohc_native_fixed_apply(ohc_native_authority *a,ohc_native_effect e) {(void)a;(void)e;return false;}
@@ -179,6 +181,113 @@ static BOOL checkPipeLastRelease(unsigned mode) {
     @synchronized(lock) {VERIFY(revoked==1 && terminals==1 && sameGeneration);}
     close(reused);close(canary[1]);close(pair[1]);close(queue);return YES;
 }
+/* Test-local issuer. Its caller token and full binding come from the original
+ * fixture transaction. The requested role is distinct from all owner roles. */
+typedef enum { assemblyConfigRead = 1, assemblyOtherRole } assemblyConfigRole;
+typedef struct {
+    int fd;
+    assemblyConfigRole role;
+    ohc_native_binding original;
+} assemblyConfigGrant;
+
+static int takeConfig(assemblyConfigGrant *grant, assemblyConfigRole role,
+                      const ohc_native_binding *requested, int64_t now) {
+    if (grant->fd < 0 || role != grant->role || now < 0 || now >= grant->original.launch.deadline ||
+        !ohc_native_bindings_equal(requested, &grant->original)) return -1;
+    const int fd = grant->fd;
+    grant->fd = -1;
+    return fd;
+}
+
+typedef struct { int64_t now, deadline; BOOL expiresAfterFirstSample; } assemblyConfigClock;
+static int64_t configNow(void *context) {
+    assemblyConfigClock *clock = context;
+    const int64_t now = clock->now;
+    if (clock->expiresAfterFirstSample) clock->now = clock->deadline;
+    return now;
+}
+
+static BOOL checkConfigFD(OHCBScanReceiverConfig *receiver, OHCBFe36AuthConfig *auth,
+        id<OHCBTrustStore> trust, OHCBHiSightConfig *profile) {
+    enum { valid, wrongRole, wrongCaller, wrongBinding, expired, expiresBeforeTake, expiresReading,
+           partialOpen, recordOpen, truncated, trailing, badCommitment };
+    for (unsigned scenario = valid; scenario <= badCommitment; scenario++) @autoreleasepool {
+        fixture = (struct ohc_native_authority){0};
+        fixture.control = fixture.media = fixture.lease = -1;
+        ohc_native_binding *binding = &fixture.binding;
+        memset(binding->launch.instance, 1, 16);
+        memset(binding->launch.caller_token, 2, 32);
+        memset(binding->launch.guard_token, 3, 32);
+        binding->launch.generation = binding->video.generation = 41;
+        binding->launch.connection = 11;
+        binding->launch.policy_epoch = 13;
+        binding->launch.deadline = binding->video.deadline = 1000;
+        memcpy(binding->video.instance, binding->launch.instance, 16);
+        memset(binding->video.peer, 4, 32);
+        memset(binding->video.profile, 5, 32);
+        __block assemblyConfigGrant grant = {.fd = -1, .role = assemblyConfigRead, .original = *binding};
+        const int64_t now = scenario == expired ? binding->launch.deadline : 999;
+        int queue = kqueue(), pipe[2];
+        VERIFY(queue >= 0 && makeTrackedPair(queue, pipe));
+        grant.fd = pipe[0];
+        fe35_bridge_input input = {0};
+        strcpy(input.device_id, "SYNTHETIC_CAR");
+        input.root_key_size = input.const_a_size = input.const_b_size = 16;
+        NSMutableData *record = syntheticBridgeRecord(&input);
+        VERIFY(record != nil);
+        if (scenario == partialOpen || scenario == truncated) [record setLength:record.length - 1];
+        if (scenario == trailing) { const uint8_t byte = 0; [record appendBytes:&byte length:1]; }
+        const ssize_t sent = send(pipe[1], record.bytes, record.length, MSG_DONTWAIT);
+        fe35_bridge_input_wipe(record.mutableBytes, record.length);
+        VERIFY(sent == (ssize_t)record.length);
+        if (scenario != partialOpen && scenario != recordOpen) VERIFY(shutdown(pipe[1], SHUT_WR) == 0);
+        OHCAssemblyNetwork *network = [OHCAssemblyNetwork new];
+        NSData *commitment = [NSData dataWithBytes:binding->video.profile
+                                           length:sizeof(binding->video.profile) - (scenario == badCommitment)];
+        configFDProvider = ^OHCScanOwnerConfiguration *(const ohc_native_binding *requested) {
+            ohc_native_binding presented = *requested;
+            if (scenario == wrongCaller) presented.launch.caller_token[0] ^= 1;
+            if (scenario == wrongBinding) presented.video.peer[0] ^= 1;
+            int fd = takeConfig(&grant, scenario == wrongRole ? assemblyOtherRole : assemblyConfigRead,
+                                &presented, scenario == expiresBeforeTake ? grant.original.launch.deadline : now);
+            assemblyConfigClock clock = {now, grant.original.launch.deadline, scenario == expiresReading};
+            ohc_config_record incoming;
+            if (!ohc_config_record_read_owned(fd, grant.original.launch.deadline, configNow, &clock, &incoming)) return nil;
+            @try {
+                return ohc_owner_configuration_from_bridge_record(grant.original, receiver, incoming.bytes,
+                    incoming.size, auth, trust, network, profile, commitment, @"/inert/config");
+            } @finally {
+                fe35_bridge_input_wipe(&incoming, sizeof(incoming));
+            }
+        };
+        const unsigned beforeProvider = providerCalls, beforeRole = roleChecks;
+        const BOOL accepted = ohc_owner_configuration_preflight(&fixture, binding, now);
+        VERIFY(accepted == (scenario == valid));
+        VERIFY(providerCalls == beforeProvider + (scenario != expired));
+        const BOOL untransferred = scenario == wrongRole || scenario == wrongCaller ||
+                                  scenario == wrongBinding || scenario == expired || scenario == expiresBeforeTake;
+        VERIFY((grant.fd == pipe[0]) == untransferred);
+        VERIFY(originalClosed(queue, pipe[0]) == !untransferred);
+        if (untransferred) {
+            close(grant.fd);
+            grant.fd = -1;
+        }
+        if (scenario == valid) {
+            const int canary = fcntl(pipe[1], F_DUPFD, pipe[0]);
+            VERIFY(canary == pipe[0] && originalClosed(queue, pipe[0]));
+            VERIFY(!ohc_owner_configuration_preflight(&fixture, binding, now));
+            VERIFY(fcntl(canary, F_GETFD) >= 0 && originalClosed(queue, pipe[0]));
+            close(canary);
+        }
+        configFDProvider = nil;
+        VERIFY(roleChecks == beforeRole && network.calls == 0);
+        close(pipe[1]);
+        close(queue);
+    }
+    puts("OWNER_CONFIG_FD_ASSEMBLY_CASES_OK=12");
+    return YES;
+}
+
 BOOL OHCCheckOwnerAssembly(void) {
     checks=providerCalls=0;
     OHCBHostIdentity *host=[[OHCBHostIdentity alloc] initWithModelId:@"A1B2C3" subModelId:@"D4" brand:@"Synthetic" deviceName:@"Synthetic"];
@@ -190,6 +299,7 @@ BOOL OHCCheckOwnerAssembly(void) {
     OHCBInMemoryTrustStore *trust=[[OHCBInMemoryTrustStore alloc] initWithInitial:[[OHCBTrustStoreSnapshot alloc] initWithIdentities:@[] peers:@[]]];
     OHCBHiSightConfig *profile=[[OHCBHiSightConfig alloc] initWithScreenWidth:32 screenHeight:32 videoWidth:32 videoHeight:32
         fps:30 dpi:160 gop:nil bitrate:nil touchInput:NO keyInput:NO mediaKeyInput:NO textInput:NO deviceType:4];
+    VERIFY(checkConfigFD(receiver, auth, trust, profile));
     for(unsigned mode=0;mode<32;mode++) {@autoreleasepool {
         fixture=(struct ohc_native_authority){0};rejectRole=NO;roleChecks=failRoleAt=0;
         changeBindingOnAcquire=mode==18;

@@ -3,6 +3,7 @@
 #endif
 #include "receiver-recovery-test-support.h"
 #include "../theos/scan-owner/ScanPrivateDescriptors.h"
+#include "../theos/scan-owner/ScanConfigRecordFD.h"
 #include <assert.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -330,11 +331,50 @@ static void independent_custodian(const char *self,bool partial) {
     close(request[0]);wait_success(launcher);put_byte(sync[0],'X');
     get_byte(sync[0],partial?'F':'V');close(sync[0]);wait_success(keeper);
 }
+static int64_t config_clock(void *context) {
+    int64_t *now = context;
+    return (*now)++;
+}
+
+static void config_record_fd(void) {
+    enum { valid, open_writer, expired_after_eof, oversize };
+    const uint8_t v1[] = {1, 1, 'x', 1, 2, 1, 3, 1, 4};
+    for (unsigned scenario = valid; scenario <= oversize; scenario++) {
+        int pair[2];
+        CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0);
+        uint8_t bytes[FE35_BRIDGE_INPUT_MAX + 1] = {0};
+        memcpy(bytes, v1, sizeof(v1));
+        const size_t size = scenario == oversize ? sizeof(bytes) : sizeof(v1);
+        CHECK(send(pair[1], bytes, size, MSG_DONTWAIT) == (ssize_t)size);
+        if (scenario != open_writer) CHECK(shutdown(pair[1], SHUT_WR) == 0);
+        ohc_config_record record;
+        memset(&record, 0xa5, sizeof(record));
+        int64_t now = 1;
+        const int64_t deadline = scenario == expired_after_eof ? 3 : 10;
+        CHECK(ohc_config_record_read_owned(pair[0], deadline, config_clock, &now, &record) == (scenario == valid));
+        CHECK(fcntl(pair[0], F_GETFD) == -1 && errno == EBADF);
+        if (scenario == valid) {
+            fe35_bridge_input input;
+            CHECK(record.size == size && !memcmp(record.bytes, v1, size));
+            CHECK(fe35_bridge_input_decode(record.bytes, record.size, &input));
+            fe35_bridge_input_wipe(&input, sizeof(input));
+            fe35_bridge_input_wipe(&record, sizeof(record));
+        }
+        const uint8_t *cleared = (const uint8_t *)&record;
+        bool wiped = true;
+        for (size_t i = 0; i < sizeof(record); i++) wiped &= cleared[i] == 0;
+        CHECK(wiped);
+        CHECK(close(pair[1]) == 0);
+    }
+    puts("RECOVERY_CONFIG_RECORD_FD_CASES_OK=4");
+}
+
 int main(int argc,char **argv) {
     alarm(15);
     if(argc==2 && !strcmp(argv[1],"custody-owner"))return custody_recipient(true);
     if(argc==2 && !strcmp(argv[1],"custody-foreground"))return custody_recipient(false);
     CHECK(argc==1);durable_restart();crash_window();finalized_status();unsafe_storage();private_pairs();private_owner_pair();
+    config_record_fd();
     independent_custodian(argv[0],false);independent_custodian(argv[0],true);
     puts("RECOVERY_INERT_CUSTODY_CASES_OK=2;REAL_REQUEST_EXIT_ROLE_EXEC_REVOKE;SYNTHETIC_ISSUER");
     printf("RECOVERY_POSIX_ASSERTIONS=%u;REAL_FSYNC_FLOCK_FORK_SOCKETPAIR;NO_SERVICE_EFFECTS\n",checked);return 0;

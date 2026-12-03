@@ -1,4 +1,5 @@
 #import <Foundation/Foundation.h>
+#import <UIKit/UIKit.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdint.h>
@@ -52,7 +53,7 @@ static int setup_bridge_input(void) {
     return 0;
 }
 
-int main(int argc, char *argv[]) {
+static int run_fixture(int argc, char *argv[]) {
     @autoreleasepool {
         int result;
         NSString *evidenceDirectory = [NSHomeDirectory() stringByAppendingPathComponent:@"Documents"];
@@ -102,5 +103,35 @@ int main(int argc, char *argv[]) {
         if (![[NSString stringWithFormat:@"%d\n", result] writeToFile:path
                 atomically:YES encoding:NSUTF8StringEncoding error:&error]) return 90;
         return result;
+    }
+}
+
+/* Only the case that exercises real UIControl delivery needs a UIKit
+ * application. All other CLI fixtures retain their existing entry path. */
+static int ui_argc;
+static char **ui_argv;
+@interface OHCOwnerSmokeDelegate : UIResponder <UIApplicationDelegate>
+@end
+@implementation OHCOwnerSmokeDelegate
+- (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)options {
+    (void)application; (void)options;
+    /* As in ScanDemo, the fixture spins a bounded main run loop. It must
+     * start on a run-loop selector, not inside a main dispatch-queue block. */
+    [self performSelector:@selector(runOwnerSmoke) withObject:nil afterDelay:0.0];
+    return YES;
+}
+- (void)runOwnerSmoke {
+    exit(run_fixture(ui_argc, ui_argv));
+}
+@end
+
+int main(int argc, char *argv[]) {
+    @autoreleasepool {
+        if (argc == 4 && !strcmp(argv[3], "owner_process_ready_stop")) {
+            ui_argc = argc;
+            ui_argv = argv;
+            return UIApplicationMain(argc, argv, nil, NSStringFromClass(OHCOwnerSmokeDelegate.class));
+        }
+        return run_fixture(argc, argv);
     }
 }

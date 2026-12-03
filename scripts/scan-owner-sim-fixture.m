@@ -19,6 +19,7 @@ int openhc_fe36_auth_fixture(OHCBScanReceiverEvent *handoff);
 BOOL OHCCheckOwnerAssembly(void);
 @interface OHCReceiverController (OwnerSmokeLink)
 - (BOOL)primeOwnerSmokeClient:(OHCScanOwnerForeground *)client;
+- (NSUInteger)ownerSmokeStartEntries;
 @end
 /* Static labels only: never include QR, PIN, keys or identity in diagnostics. */
 #define OWNER_CHECK(condition, label) do { \
@@ -248,8 +249,17 @@ int openhc_scan_owner_fixture(const char *run_dir, const char *scenario) {
     dispatch_semaphore_t done=dispatch_semaphore_create(0);
     __block _Atomic int invalid=0;
     OHCReceiverController *controller=nil;
+    __attribute__((objc_precise_lifetime)) UIWindow *ownerWindow=nil;
     if(processLease && [caseName isEqualToString:@"ready_stop"]) {
-        controller=[OHCReceiverController new];[controller loadViewIfNeeded];
+        OWNER_CHECK(UIApplication.sharedApplication.delegate!=nil,"receiver_uikit_application_entry");
+        controller=[OHCReceiverController new];
+        ownerWindow=[[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
+        ownerWindow.rootViewController=controller;[ownerWindow makeKeyAndVisible];
+        [controller loadViewIfNeeded];
+        OWNER_CHECK([[controller.startButton actionsForTarget:controller forControlEvent:UIControlEventTouchUpInside]
+                        containsObject:NSStringFromSelector(@selector(startReceiver))],"receiver_start_action_registered");
+        OWNER_CHECK([[controller.stopButton actionsForTarget:controller forControlEvent:UIControlEventTouchUpInside]
+                        containsObject:NSStringFromSelector(@selector(stopReceiver))],"receiver_stop_action_registered");
         OWNER_CHECK(!controller.startButton.enabled && !controller.stopButton.enabled &&
             [OHCScanOwnerForeground productionClient]==nil,"receiver_production_still_blocked");
         OWNER_CHECK([controller primeOwnerSmokeClient:foreground],"receiver_fixture_initial_endpoint");
@@ -363,7 +373,8 @@ int openhc_scan_owner_fixture(const char *run_dir, const char *scenario) {
      * path, identity or guard truth is sent by the foreground side. */
     if(controller) {
         [controller.startButton sendActionsForControlEvents:UIControlEventTouchUpInside];
-        OWNER_CHECK(!controller.startButton.enabled && controller.stopButton.enabled,"receiver_start_action");
+        OWNER_CHECK(controller.ownerSmokeStartEntries==1,"receiver_start_callback_dispatched_once");
+        OWNER_CHECK(!controller.startButton.enabled && controller.stopButton.enabled,"receiver_start_callback_accepted");
     } else [foreground start];
     if([caseName isEqualToString:@"stop_rfcomm_wait"] || [caseName isEqualToString:@"stop_sdp_wait"]){
         /* The host marker follows the actual registration command. Do not race

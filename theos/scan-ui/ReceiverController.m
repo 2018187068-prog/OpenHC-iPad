@@ -24,6 +24,7 @@
     ohc_owner_start_fence _ownerFence;
 #ifdef OPENHC_RECEIVER_OWNER_SIM_FIXTURE
     OHCScanOwnerForeground *_fixtureClient;
+    NSUInteger _fixtureStartEntries;
 #endif
 }
 - (void)clearPairing {
@@ -77,9 +78,13 @@
     self.startButton.enabled=YES;
     return YES;
 }
+- (NSUInteger)ownerSmokeStartEntries {return _fixtureStartEntries;}
 #endif
 - (void)startReceiver {
     NSAssert(NSThread.isMainThread,@"receiver on main");
+#ifdef OPENHC_RECEIVER_OWNER_SIM_FIXTURE
+    ++_fixtureStartEntries; /* Observe entry before any Start rejection. */
+#endif
     if(!_foreground || _accepting || !ohc_owner_start_allowed(&_ownerFence))return;
     [self clearPairing];NSUInteger attempt=++_attempt;
     /* The sole production route. No synthetic fallback, PONG or local PIN. A

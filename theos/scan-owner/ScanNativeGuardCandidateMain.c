@@ -26,8 +26,10 @@ int main(int argc,char **argv) {
     if(sigaction(SIGCHLD,&childDisposition,NULL))return 79;
     ohc_native_candidate s={0};ohc_native_binding binding;int directory=-1,lease=-1;uint8_t incarnation[16]={0};
     ohc_recovery_journal journal={.directory=-1,.lock=-1,.file=-1};
+    int64_t preflightAt,checkedAt;
     if(a && ohc_native_authority_binding(a,&binding) &&
-       ohc_owner_configuration_preflight(a,&binding,now()) &&
+       ohc_owner_configuration_preflight(a,&binding,(preflightAt=now())) &&
+       (checkedAt=now())>=preflightAt && checkedAt<binding.launch.deadline &&
        ohc_native_authority_recovery(a,&directory,incarnation) && ohc_guard_incarnation_valid(incarnation) &&
        (lease=ohc_native_authority_lease_descriptor(a,false,now()))>5 &&
        ohc_private_connected_stream(lease)) {

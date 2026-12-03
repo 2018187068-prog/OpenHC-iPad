@@ -45,8 +45,18 @@ static BOOL run_directory_representable(NSString *directory) {
     return path && path[0]=='/' &&
         strnlen(path,FE35_GUARD_RUN_DIRECTORY_MAX+1)<=FE35_GUARD_RUN_DIRECTORY_MAX;
 }
-OHCScanOwnerConfiguration *ohc_owner_configuration_checked(ohc_native_authority *a,
-        const ohc_native_binding *binding,int64_t now) {
+static BOOL same_bridge_input(const fe35_bridge_input *input,const fe35_bridge_input *checked) {
+    if(!fe35_bridge_input_shape_valid(checked) || strcmp(input->device_id,checked->device_id) ||
+       input->root_key_size!=checked->root_key_size)return NO;
+    unsigned different=0;
+    for(size_t i=0;i<input->root_key_size;i++)
+        different|=(input->root_key[i]^checked->root_key[i]) |
+            (input->const_a[i]^checked->const_a[i]) | (input->const_b[i]^checked->const_b[i]);
+    return !different;
+}
+static OHCScanOwnerConfiguration *configuration_checked(ohc_native_authority *a,
+        const ohc_native_binding *binding,int64_t now,bool owner,fe35_bridge_input *checked) {
+    fe35_bridge_input_wipe(checked,sizeof(*checked));
     if(!a || !binding || now<0 || binding->launch.generation>INT64_MAX ||
        binding->launch.deadline<=now || binding->launch.deadline-now>OHC_LEASE_MAX_MS)return nil;
     ohc_native_binding fresh;
@@ -76,10 +86,26 @@ OHCScanOwnerConfiguration *ohc_owner_configuration_checked(ohc_native_authority 
             if(valid)valid=ohc_native_authority_binding(a,&fresh) && ohc_native_bindings_equal(binding,&fresh);
         }
     } @catch(__unused NSException *exception) {valid=NO;}
+    @try {
+        if(valid || owner) {
+            bool held=ohc_owner_configuration_custody(a,binding,owner,valid?&input:NULL,checked);
+            valid=valid && held && same_bridge_input(&input,checked) &&
+                ohc_native_authority_binding(a,&fresh) && ohc_native_bindings_equal(binding,&fresh);
+        }
+    } @catch(__unused NSException *exception) {valid=NO;}
     volatile unsigned char *bytes=(volatile unsigned char *)&input;
     for(size_t i=0;i<sizeof(input);i++)bytes[i]=0;
+    if(!valid)fe35_bridge_input_wipe(checked,sizeof(*checked));
     return valid?config:nil;
 }
+OHCScanOwnerConfiguration *ohc_owner_configuration_take(ohc_native_authority *a,
+        const ohc_native_binding *b,int64_t now,fe35_bridge_input *checked) {
+    return configuration_checked(a,b,now,true,checked);
+}
 bool ohc_owner_configuration_preflight(ohc_native_authority *a,const ohc_native_binding *b,int64_t now) {
-    @autoreleasepool {return ohc_owner_configuration_checked(a,b,now)!=nil;}
+    @autoreleasepool {
+        fe35_bridge_input checked;
+        bool ready=configuration_checked(a,b,now,false,&checked)!=nil;
+        fe35_bridge_input_wipe(&checked,sizeof(checked));return ready;
+    }
 }

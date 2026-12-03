@@ -6,6 +6,7 @@
 #include "../theos/scan-owner/ScanOwnerConfigurationGate.h"
 #include "../theos/scan-owner/ScanPrivateDescriptors.h"
 #include "../theos/scan-owner/ScanConfigRecordFD.h"
+#include "../theos/scan-owner/ScanConfigSnapshotInert.h"
 #include "../theos/scan-owner/ScanConfigRoleTransferInert.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -19,6 +20,10 @@ struct ohc_native_authority {ohc_native_binding binding;int control,media,lease;
 static struct ohc_native_authority fixture;
 static OHCScanOwnerConfiguration *snapshot;
 static OHCScanOwnerConfiguration *(^configFDProvider)(const ohc_native_binding *);
+static ohc_inert_config_snapshot custody;
+static int64_t custodyClock;
+static BOOL expireCustodyOnAcquire;
+static unsigned custodyTakes,custodyTransfers;
 static unsigned checks,providerCalls,roleChecks,failRoleAt;static BOOL rejectRole,changeBindingOnAcquire;
 #define VERIFY(x) do {if(!(x)) {fprintf(stderr,"OWNER_ASSEMBLY_ASSERT_FAIL line=%u check=%u",__LINE__,checks);fputc(10,stderr);return NO;}checks++;} while(0)
 ohc_native_authority *ohc_native_authority_acquire(void) {return NULL;}
@@ -36,6 +41,10 @@ bool ohc_native_authority_owner_validate(ohc_native_authority *a,const ohc_nativ
 OHCScanOwnerConfiguration *ohc_owner_configuration_acquire(ohc_native_authority *a,const ohc_native_binding *b) {
     providerCalls++;
     if(a!=&fixture)return nil;
+    if(expireCustodyOnAcquire) {
+        expireCustodyOnAcquire=NO;
+        custodyClock=custody.binding.launch.deadline;
+    }
     if(changeBindingOnAcquire)a->binding.video.profile[31]^=1;
     return configFDProvider ? configFDProvider(b) : snapshot;
 }
@@ -62,6 +71,53 @@ static NSMutableData *syntheticBridgeRecord(const fe35_bridge_input *input) {
         uint8_t size=(uint8_t)sizes[i];[record appendBytes:&size length:1];[record appendBytes:parts[i] length:size];
     }
     return record.length<=FE35_BRIDGE_INPUT_MAX?record:nil;
+}
+static int64_t configRoleNow(void *context) {(void)context;return custodyClock?custodyClock:ohc_lease_now();}
+static bool pinConfiguration(const ohc_native_binding *binding,int64_t now,const fe35_bridge_input *input) {
+    custody=(ohc_inert_config_snapshot){0};
+    NSMutableData *record=syntheticBridgeRecord(input);
+    bool ok=ohc_inert_config_pin(&custody,binding,now,record.bytes,record.length);
+    fe35_bridge_input_wipe(record.mutableBytes,record.length);
+    return ok;
+}
+/* Fixture-only issuer. The grant is read from the held record, not the offer. */
+bool ohc_owner_configuration_custody(ohc_native_authority *a,const ohc_native_binding *b,
+        bool owner,const fe35_bridge_input *offer,fe35_bridge_input *checked) {
+    if(a!=&fixture)return false;
+    NSMutableData *record=syntheticBridgeRecord(offer);
+    bool ok=false;
+    if(!owner) {
+        ok=ohc_inert_config_guard(&custody,b,configRoleNow(NULL),record.bytes,record.length) &&
+            fe35_bridge_input_decode(custody.record,custody.size,checked);
+    } else {
+        uint8_t held[FE35_BRIDGE_INPUT_MAX];
+        size_t size=ohc_inert_config_take_record(&custody,b,configRoleNow(NULL),record.bytes,record.length,held);
+        if(size) {
+            custodyTakes++;
+            int channel[2]={-1,-1},stream[2]={-1,-1};
+            if(socketpair(AF_UNIX,SOCK_DGRAM,0,channel)==0 && socketpair(AF_UNIX,SOCK_STREAM,0,stream)==0 &&
+               shutdown(stream[0],SHUT_WR)==0 && send(stream[1],held,size,MSG_DONTWAIT)==(ssize_t)size &&
+               shutdown(stream[1],SHUT_WR)==0) {
+                unsigned char frame[OHC_CONFIG_ROLE_FRAME_SIZE];
+                ohc_config_role_frame(frame,b->launch.generation,(uint64_t)b->launch.deadline);
+                ohc_config_role_receiver role={.endpoint=channel[1],.expected_custodian=getpid(),.original=*b};
+                int64_t now=configRoleNow(NULL);
+                if(now>=0 && now<b->launch.deadline && ohc_config_role_send(channel[0],frame,sizeof(frame),stream,1)) {
+                    custodyTransfers++;
+                    int fd=ohc_config_role_receive(&role,getpid(),b,configRoleNow(NULL));
+                    ohc_config_record incoming;
+                    if(ohc_config_record_read_owned(fd,b->launch.deadline,configRoleNow,NULL,&incoming)) {
+                        ok=fe35_bridge_input_decode(incoming.bytes,incoming.size,checked);
+                        fe35_bridge_input_wipe(&incoming,sizeof(incoming));
+                    }
+                }
+            }
+            for(unsigned i=0;i<2;i++) {if(channel[i]>=0)close(channel[i]);if(stream[i]>=0)close(stream[i]);}
+        }
+        fe35_bridge_input_wipe(held,sizeof(held));
+    }
+    fe35_bridge_input_wipe(record.mutableBytes,record.length);
+    return ok;
 }
 /* Deterministically exercise the conversion-failure branch without relying on
  * Foundation's treatment of malformed Unicode. The input string is absolute. */
@@ -234,6 +290,7 @@ static BOOL checkConfigFD(OHCBScanReceiverConfig *receiver, OHCBFe36AuthConfig *
         fe35_bridge_input input = {0};
         strcpy(input.device_id, "SYNTHETIC_CAR");
         input.root_key_size = input.const_a_size = input.const_b_size = 16;
+        if(scenario == valid) VERIFY(pinConfiguration(binding,now,&input));
         NSMutableData *record = syntheticBridgeRecord(&input);
         VERIFY(record != nil);
         if (scenario == partialOpen || scenario == truncated) [record setLength:record.length - 1];
@@ -291,6 +348,7 @@ static BOOL checkConfigFD(OHCBScanReceiverConfig *receiver, OHCBFe36AuthConfig *
             }
         };
         const unsigned beforeProvider = providerCalls, beforeRole = roleChecks;
+        custodyClock=now;
         const BOOL accepted = ohc_owner_configuration_preflight(&fixture, binding, now);
         VERIFY(!transferError && accepted == (scenario == valid));
         if (sendRights) VERIFY(recipient.consumed);
@@ -310,6 +368,8 @@ static BOOL checkConfigFD(OHCBScanReceiverConfig *receiver, OHCBFe36AuthConfig *
             VERIFY(fcntl(canary, F_GETFD) >= 0 && originalClosed(queue, pipe[0]));
             close(canary);
         }
+        ohc_inert_config_discard(&custody);
+        custodyClock=0;
         configFDProvider = nil;
         VERIFY(roleChecks == beforeRole && network.calls == 0);
         close(pipe[1]);
@@ -336,7 +396,7 @@ BOOL OHCCheckOwnerAssembly(void) {
     OHCBHiSightConfig *profile=[[OHCBHiSightConfig alloc] initWithScreenWidth:32 screenHeight:32 videoWidth:32 videoHeight:32
         fps:30 dpi:160 gop:nil bitrate:nil touchInput:NO keyInput:NO mediaKeyInput:NO textInput:NO deviceType:4];
     VERIFY(checkConfigFD(receiver, auth, trust, profile));
-    for(unsigned mode=0;mode<32;mode++) {@autoreleasepool {
+    for(unsigned mode=0;mode<36;mode++) {@autoreleasepool {
         fixture=(struct ohc_native_authority){0};rejectRole=NO;roleChecks=failRoleAt=0;
         changeBindingOnAcquire=mode==18;
         ohc_native_binding *b=&fixture.binding;
@@ -394,7 +454,7 @@ BOOL OHCCheckOwnerAssembly(void) {
             snapshot=ohc_owner_configuration_from_bridge_record(configBinding,receiver,record.bytes,record.length,
                 auth,trust,network,profile,evidence,directory);
             memset(record.mutableBytes,0,record.length);
-        } else if(mode>=28) {
+        } else if(mode>=28 && mode<=31) {
             NSMutableData *record=syntheticBridgeRecord(&input);VERIFY(record!=nil);
             if(mode==28)[record setLength:record.length-1];
             if(mode==29){uint8_t trailing=0;[record appendBytes:&trailing length:1];}
@@ -413,10 +473,31 @@ BOOL OHCCheckOwnerAssembly(void) {
         }
         if(mode==1)snapshot=nil;
         if(mode==11) {b->launch.deadline=ohc_lease_now();b->video.deadline=b->launch.deadline;}
-        BOOL good=mode==0 || mode==13 || mode==14 || mode==22;
+        BOOL good=mode==0 || mode==13 || mode==14 || mode==22 || mode==32;
+        BOOL expiresInGuard=mode==34,expiresInOwner=mode==35;
+        BOOL guardAccepts=good || mode==7 || mode==12 || mode==33 || expiresInOwner;
         ohc_native_binding requested=*b;
+        if(guardAccepts || expiresInGuard) {
+            fe35_bridge_input pinned={0};strcpy(pinned.device_id,"SYNTHETIC_CAR");
+            pinned.root_key_size=pinned.const_a_size=pinned.const_b_size=16;
+            VERIFY(pinConfiguration(&requested,ohc_lease_now(),&pinned));
+        }
         unsigned beforeAcquire=providerCalls;
-        VERIFY(ohc_owner_configuration_preflight(&fixture,&requested,ohc_lease_now())==(good || mode==7 || mode==12));
+        unsigned beforeTake=custodyTakes,beforeTransfer=custodyTransfers;
+        expireCustodyOnAcquire=expiresInGuard;
+        VERIFY(ohc_owner_configuration_preflight(&fixture,&requested,ohc_lease_now())==guardAccepts);
+        if(expiresInGuard)VERIFY(!expireCustodyOnAcquire && custodyClock==requested.launch.deadline &&
+            custody.phase==OHC_CONFIG_CLOSED && custody.size==0 && custodyTransfers==beforeTransfer);
+        if(expiresInOwner) {
+            VERIFY(custody.phase==OHC_CONFIG_CHECKED);
+            expireCustodyOnAcquire=YES;
+        }
+        OHCScanOwnerConfiguration *originalOffer=mode>=32?snapshot:nil;
+        if(mode==33) {
+            input.root_key[0]^=1;
+            snapshot=[[OHCScanOwnerConfiguration alloc] initWithBinding:configBinding receiver:receiver input:input
+                authentication:auth trust:trust network:network profile:profile profileCommitment:evidence runDirectory:directory];
+        }
         if(mode>=19)VERIFY(providerCalls==beforeAcquire+1 && roleChecks==0 && network.calls==0);
         if(changeBindingOnAcquire) {
             VERIFY(providerCalls==beforeAcquire+1 && !ohc_native_bindings_equal(&requested,b));
@@ -427,6 +508,9 @@ BOOL OHCCheckOwnerAssembly(void) {
         OHCScanOwnerRuntime *runtime=ohc_owner_assemble(&fixture,control[0],media[0],lease[0]);
         releasedRuntime=runtime;
         VERIFY((runtime!=nil)==good);
+        if(expiresInOwner)VERIFY(!expireCustodyOnAcquire && custodyClock==requested.launch.deadline &&
+            custody.phase==OHC_CONFIG_CLOSED && custody.size==0);
+        if(mode>=32)VERIFY(custodyTakes==beforeTake+(mode==32) && custodyTransfers==beforeTransfer+(mode==32));
         if(mode>=19 && !good)VERIFY(providerCalls==beforeAcquire+2 && roleChecks==1);
         if(changeBindingOnAcquire)VERIFY(providerCalls==beforeAcquire+2 && roleChecks==1 &&
             !ohc_native_bindings_equal(&requested,b));
@@ -474,10 +558,27 @@ BOOL OHCCheckOwnerAssembly(void) {
         [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.03]];
         for(unsigned i=0;i<3;i++) {VERIFY(fcntl(reused[i],F_GETFD)>=0);close(reused[i]);}
         if(!good) {char byte=0;VERIFY(recv(lease[1],&byte,1,MSG_DONTWAIT)==0);}
+        if(mode>=32) {
+            VERIFY(custody.phase==OHC_CONFIG_CLOSED && ohc_native_bindings_equal(&requested,b));
+            snapshot=originalOffer;
+            /* A fresh fixture channel does not grant another use of this binding. */
+            int retryControl[2],retryMedia[2],retryLease[2];
+            VERIFY(makeTrackedPair(queue,retryControl) && makeTrackedPair(queue,retryMedia) && makeTrackedPair(queue,retryLease));
+            fixture.control=retryControl[0];fixture.media=retryMedia[0];fixture.lease=retryLease[0];
+            unsigned beforeRetry=roleChecks;
+            VERIFY(!ohc_owner_assemble(&fixture,retryControl[0],retryMedia[0],retryLease[0]));
+            VERIFY(roleChecks==beforeRetry+1 && originalClosed(queue,retryControl[0]) &&
+                originalClosed(queue,retryMedia[0]) && originalClosed(queue,retryLease[0]));
+            char retry=0;VERIFY(recv(retryLease[1],&retry,1,MSG_DONTWAIT)==0);
+            close(retryControl[1]);close(retryMedia[1]);close(retryLease[1]);
+        }
+        ohc_inert_config_discard(&custody);
+        custodyClock=0;expireCustodyOnAcquire=NO;
         VERIFY(network.calls==0); /* no provider/native/network effects before takeover */
         close(control[1]);close(media[1]);close(lease[1]);close(queue);snapshot=nil;changeBindingOnAcquire=NO;
     }}
     VERIFY(checkSocketSlotIdentity());
     VERIFY(checkPipeLastRelease(0));VERIFY(checkPipeLastRelease(1));VERIFY(checkPipeLastRelease(2));
+    puts("OWNER_SAME_LAUNCH_CONFIGURATION_CASES_OK=2;ACTUAL_PREFLIGHT_AND_ASSEMBLY;INERT_ISSUER");
     printf("OWNER_ORIGINAL_ASSEMBLY_SIMULATOR_CHECKS=%u;INERT_ISSUER_AND_TAKEOVER_ONLY",checks);puts("");return YES;
 }

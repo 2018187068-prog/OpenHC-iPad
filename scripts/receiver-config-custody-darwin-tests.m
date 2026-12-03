@@ -1,6 +1,7 @@
 #import "../theos/scan-owner/ScanOwnerConfiguration.h"
 #include "../theos/scan-owner/ScanOwnerConfigurationGate.h"
 #include "../theos/scan-owner/ScanConfigRecordFD.h"
+#include "../theos/scan-owner/ScanConfigSnapshotInert.h"
 #include "../theos/scan-owner/ScanConfigRoleTransferInert.h"
 #include "../theos/scan-owner/ScanPrivateDescriptors.h"
 #include "receiver-recovery-test-support.h"
@@ -33,9 +34,23 @@
 
 static struct ohc_native_authority issuer;
 static ohc_config_role_receiver recipient;
+static ohc_inert_config_snapshot custody;
 static bool refuse;
 static unsigned snapshots;
+static int64_t custodyClock=103;
 static int64_t config_time(void *ctx) { return *(const int64_t *)ctx; }
+
+bool ohc_owner_configuration_custody(ohc_native_authority *authority,const ohc_native_binding *binding,
+        bool owner,const fe35_bridge_input *offer,fe35_bridge_input *checked) {
+    if(authority!=&issuer || owner || !offer)return false;
+    uint8_t record[]={1,1,'x',5,0,0,0,0,0,5,0,0,0,0,0,5,0,0,0,0,0};
+    if(strcmp(offer->device_id,"x") || offer->root_key_size!=5)return false;
+    memcpy(record+4,offer->root_key,5);memcpy(record+10,offer->const_a,5);memcpy(record+16,offer->const_b,5);
+    bool ready=ohc_inert_config_guard(&custody,binding,config_time(&custodyClock),record,sizeof(record)) &&
+        fe35_bridge_input_decode(custody.record,custody.size,checked);
+    fe35_bridge_input_wipe(record,sizeof(record));
+    return ready;
+}
 
 OHCScanOwnerConfiguration *ohc_owner_configuration_acquire(ohc_native_authority *authority,
         const ohc_native_binding *requested) {
@@ -81,11 +96,14 @@ int main(int argc,char **argv) {
     /* The fixture's fixed authority is pinned before reading any SCM payload.
      * Spawn ancestry and an exclusive endpoint are not kernel exec identity. */
     issuer.binding=test_record().binding;
+    const uint8_t pinned[]={1,1,'x',5,1,2,3,4,5,5,6,7,8,9,10,5,11,12,13,14,15};
+    CHECK(ohc_inert_config_pin(&custody,&issuer.binding,103,pinned,sizeof(pinned)));
     recipient=(ohc_config_role_receiver){.endpoint=4,.expected_custodian=(pid_t)keeper,.original=issuer.binding};
     refuse=!strcmp(argv[1],"refuse");
     get_byte(5,'G');
     CHECK(ohc_owner_configuration_preflight(&issuer,&recipient.original,103)==!refuse);
     CHECK(snapshots==1 && recipient.consumed && close(4)==0);
+    ohc_inert_config_discard(&custody);
     if(refuse) put_byte('D');
     else {
         get_byte(3,'P');

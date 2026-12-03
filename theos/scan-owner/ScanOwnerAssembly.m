@@ -11,9 +11,8 @@ OHCScanOwnerRuntime *ohc_owner_assemble(ohc_native_authority *a,int control,int 
     @try {
         if(!ohc_native_authority_binding(a,&binding) ||
            !ohc_owner_original_peer(a,&binding,control,media,lease,ohc_lease_now(),&peer))goto done;
-        OHCScanOwnerConfiguration *config=ohc_owner_configuration_checked(a,&binding,ohc_lease_now());
+        OHCScanOwnerConfiguration *config=ohc_owner_configuration_take(a,&binding,ohc_lease_now(),&input);
         if(!config)goto done;
-        input=config.input;
         if(!ohc_owner_original_peer(a,&binding,control,media,lease,ohc_lease_now(),&peer))goto done;
         int leaseSource=lease;lease=-1;
         adapter=[[OHCScanProcessLeaseAdapter alloc] initOriginalDescriptor:leaseSource authority:a

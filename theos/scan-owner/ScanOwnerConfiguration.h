@@ -33,7 +33,18 @@ OHCScanOwnerConfiguration * _Nullable ohc_owner_configuration_from_bridge_record
     id<OHCNearbyNetwork> _Nullable network,OHCBHiSightConfig * _Nullable profile,
     NSData * _Nullable profileCommitment,NSString * _Nullable runDirectory);
 OHCScanOwnerConfiguration * _Nullable ohc_owner_configuration_acquire(ohc_native_authority *,const ohc_native_binding *);
-OHCScanOwnerConfiguration * _Nullable ohc_owner_configuration_checked(ohc_native_authority *,const ohc_native_binding *,int64_t now);
+/* Separately linked issuer custody. The issuer authenticates the original
+ * role and binding independently of the offer. It must sample its own fresh
+ * monotonic clock before a successful state transition and before releasing
+ * held bytes, against the original deadline. Gate entry time is not authority.
+ * Guard verifies the offer against the pin; Owner consumes the Guard-checked
+ * record even on mismatch (a NULL offer requests refusal). Output is decoded
+ * from the held record, never echoed from the offer. Other configuration
+ * objects still require independent issuer provenance. */
+bool ohc_owner_configuration_custody(ohc_native_authority *,const ohc_native_binding *,
+    bool owner,const fe35_bridge_input * _Nullable offered,fe35_bridge_input *checked);
+OHCScanOwnerConfiguration * _Nullable ohc_owner_configuration_take(ohc_native_authority *,
+    const ohc_native_binding *,int64_t now,fe35_bridge_input *checked);
 /* Consumes all three descriptors on every result; returns a configured AND
  * started original runtime. No lease/network/native effects on missing config.
  * The original independent guard already owns takeover and durable recovery. */

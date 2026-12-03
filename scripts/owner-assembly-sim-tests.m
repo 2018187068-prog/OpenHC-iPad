@@ -11,6 +11,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <sys/event.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -150,12 +151,49 @@ static const char *slotKind(int fd) {
 }
 /* F_DUPFD never closes an existing occupant. Use higher test slots to make
  * intentional reuse independent of unrelated low-numbered runtime opens. */
-static BOOL makeTrackedPair(int queue,int pair[2]) {
+static BOOL makeTrackedPairAt(int queue,int pair[2],int floor) {
     if(socketpair(AF_UNIX,SOCK_STREAM,0,pair))return NO;
-    int high=fcntl(pair[0],F_DUPFD,128);close(pair[0]);pair[0]=high;
+    int high=fcntl(pair[0],F_DUPFD,floor);close(pair[0]);pair[0]=high;
     if(high>=0 && !track(queue,high,EV_ADD|EV_DISABLE))return YES;
     if(high>=0)close(high);
     close(pair[1]);return NO;
+}
+static BOOL makeTrackedPair(int queue,int pair[2]) {return makeTrackedPairAt(queue,pair,128);}
+/* Move the actual assembly's test endpoints away from ordinary opens and
+ * allocations using the old 128 floor. This is not a reservation: reuse
+ * still requires the exact slot and must never overwrite a competing fd. */
+static int assemblySlotFloor(void) {
+    struct rlimit limit;
+    if(getrlimit(RLIMIT_NOFILE,&limit)<0 || limit.rlim_cur<160)return 128;
+    return (int)(limit.rlim_cur<1024?limit.rlim_cur:1024)-16;
+}
+static int installReplacement(int source,int original,unsigned mode,unsigned role) {
+    const char *before=slotKind(original);
+    int reused=fcntl(source,F_DUPFD,original);
+    if(reused<0) {
+        const int error=errno;
+        fprintf(stderr,"OWNER_ASSEMBLY_REUSE mode=%u role=%u expected=%d returned=%d before=%s errno=%d\n",
+            mode,role,original,reused,before,error);
+    } else if(reused!=original) {
+        fprintf(stderr,"OWNER_ASSEMBLY_REUSE mode=%u role=%u expected=%d returned=%d before=%s\n",
+            mode,role,original,reused,before);
+        close(reused);return -1;
+    }
+    return reused;
+}
+static BOOL makeReplacement(int pair[2]) {
+    if(socketpair(AF_UNIX,SOCK_STREAM,0,pair))return NO;
+    const int one=1;
+    if(!setsockopt(pair[0],SOL_SOCKET,SO_NOSIGPIPE,&one,sizeof(one)) &&
+       !setsockopt(pair[1],SOL_SOCKET,SO_NOSIGPIPE,&one,sizeof(one)))return YES;
+    close(pair[0]);close(pair[1]);return NO;
+}
+static BOOL exchangeCanary(int reused,int peer,char challenge) {
+    char actual=0,reply=challenge^0x40;
+    return send(peer,&challenge,1,MSG_DONTWAIT)==1 &&
+        recv(reused,&actual,1,MSG_DONTWAIT)==1 && actual==challenge &&
+        send(reused,&reply,1,MSG_DONTWAIT)==1 &&
+        recv(peer,&actual,1,MSG_DONTWAIT)==1 && actual==reply;
 }
 /* Called only for failure diagnostics. EOF describes the peer's read side,
  * not descriptor closure. Consume at most the control queue's 8192 bytes. */
@@ -177,17 +215,24 @@ static BOOL drainUntil(BOOL (^condition)(void)) {
     return condition();
 }
 static BOOL checkSocketSlotIdentity(void) {
-    int queue=kqueue(),pair[2];VERIFY(queue>=0);VERIFY(makeTrackedPair(queue,pair));
+    int queue=kqueue(),pair[2];VERIFY(queue>=0);VERIFY(makeTrackedPairAt(queue,pair,assemblySlotFloor()));
     int fd=pair[0];
     VERIFY(!shutdown(fd,SHUT_RDWR));
     char byte;VERIFY(recv(pair[1],&byte,1,MSG_DONTWAIT)==0);
     VERIFY(!track(queue,fd,EV_DISABLE)); /* EOF with original still open */
-    int replacement[2];VERIFY(!socketpair(AF_UNIX,SOCK_STREAM,0,replacement));
+    int replacement[2];VERIFY(makeReplacement(replacement));
     VERIFY(!close(fd));
     VERIFY(originalClosed(queue,fd));
-    int reused=fcntl(replacement[0],F_DUPFD,fd);VERIFY(reused==fd);
+    int reused=installReplacement(replacement[0],fd,0,3);VERIFY(reused==fd);
+    VERIFY(!close(replacement[0]));
     VERIFY(!strcmp(slotKind(fd),"socket") && originalClosed(queue,fd));
-    close(reused);close(replacement[0]);close(replacement[1]);close(pair[1]);close(queue);return YES;
+    VERIFY(exchangeCanary(reused,replacement[1],'X'));
+    /* Negative control: simulate a late close on the old slot. No alias to
+     * the new endpoint survives, and the same end-to-end check must fail. */
+    VERIFY(!close(reused));
+    VERIFY(!exchangeCanary(reused,replacement[1],'Y'));
+    VERIFY(recv(replacement[1],&byte,1,MSG_DONTWAIT)==0);
+    close(replacement[1]);close(pair[1]);close(queue);return YES;
 }
 static BOOL checkPipeLastRelease(unsigned mode) {
     BOOL onPump=mode==1,explicitClose=mode==2;
@@ -405,9 +450,11 @@ BOOL OHCCheckOwnerAssembly(void) {
         memcpy(b->video.instance,b->launch.instance,16);memset(b->video.peer,4,32);memset(b->video.profile,5,32);
         b->video.generation=41;b->video.deadline=b->launch.deadline;
         int queue=kqueue(),control[2],media[2],lease[2];VERIFY(queue>=0);
-        VERIFY(makeTrackedPair(queue,control));VERIFY(makeTrackedPair(queue,media));
-        VERIFY(makeTrackedPair(queue,lease));
-        int anchor=open("/dev/null",O_RDONLY);VERIFY(anchor>=0);
+        const int floor=assemblySlotFloor();
+        VERIFY(makeTrackedPairAt(queue,control,floor));VERIFY(makeTrackedPairAt(queue,media,floor));
+        VERIFY(makeTrackedPairAt(queue,lease,floor));
+        int replacement[3][2];
+        for(unsigned i=0;i<3;i++)VERIFY(makeReplacement(replacement[i]));
         fixture.control=control[0];fixture.media=media[0];fixture.lease=lease[0];
         fe35_bridge_input input={0};strcpy(input.device_id,"SYNTHETIC_CAR");
         input.root_key_size=input.const_a_size=input.const_b_size=16;
@@ -550,13 +597,19 @@ BOOL OHCCheckOwnerAssembly(void) {
             mode,releasedRuntime!=nil,originalClosed(queue,c),originalClosed(queue,m),originalClosed(queue,l),
             slotKind(c),slotKind(m),slotKind(l),peerState(control[1]),peerState(media[1]),peerState(lease[1]));
         VERIFY(released);
-        int reused[]={fcntl(anchor,F_DUPFD,c),fcntl(anchor,F_DUPFD,m),fcntl(anchor,F_DUPFD,l)};
-        if(reused[0]!=c || reused[1]!=m || reused[2]!=l)fprintf(stderr,
-            "OWNER_ASSEMBLY_REUSE mode=%u control_exact=%d media_exact=%d lease_exact=%d\n",
-            mode,reused[0]==c,reused[1]==m,reused[2]==l);
-        VERIFY(reused[0]==c && reused[1]==m && reused[2]==l);close(anchor);
+        const int original[]={c,m,l};int reused[3];
+        for(unsigned i=0;i<3;i++) {
+            reused[i]=installReplacement(replacement[i][0],original[i],mode,i);
+            VERIFY(reused[i]==original[i]);
+            VERIFY(!close(replacement[i][0])); /* a stale close cannot hide behind an alias */
+        }
         [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.03]];
-        for(unsigned i=0;i<3;i++) {VERIFY(fcntl(reused[i],F_GETFD)>=0);close(reused[i]);}
+        VERIFY(releasedRuntime==nil);
+        for(unsigned i=0;i<3;i++) {
+            VERIFY(originalClosed(queue,original[i]));
+            VERIFY(exchangeCanary(reused[i],replacement[i][1],(char)('A'+i)));
+            close(reused[i]);close(replacement[i][1]);
+        }
         if(!good) {char byte=0;VERIFY(recv(lease[1],&byte,1,MSG_DONTWAIT)==0);}
         if(mode>=32) {
             VERIFY(custody.phase==OHC_CONFIG_CLOSED && ohc_native_bindings_equal(&requested,b));

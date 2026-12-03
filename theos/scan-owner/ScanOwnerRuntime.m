@@ -9,6 +9,9 @@
 #include <stdio.h>
 #include <unistd.h>
 #include <netinet/in.h>
+#ifdef OPENHC_RECEIVER_OWNER_SIM_FIXTURE
+#include <poll.h>
+#endif
 
 /* Only successful actual display enqueues are observed, never acceptUnit's
  * consumed/dropped return value. No payload or key enters this notification. */
@@ -34,7 +37,12 @@ static int64_t ownerNow(void) {
     struct timespec t; clock_gettime(CLOCK_MONOTONIC,&t);
     return (int64_t)t.tv_sec*1000+t.tv_nsec/1000000;
 }
-typedef struct { void *runtime; uint64_t owner_generation; } OHCScanWorkerContext;
+typedef struct {
+    void *runtime; uint64_t owner_generation;
+#ifdef OPENHC_RECEIVER_OWNER_SIM_FIXTURE
+    int readyStopFD;
+#endif
+} OHCScanWorkerContext;
 @interface OHCScanOwnerRuntime () {
     ohc_owner _owner;
     ohc_owner_connection _connection;
@@ -86,6 +94,9 @@ typedef struct { void *runtime; uint64_t owner_generation; } OHCScanWorkerContex
                          decoded:(uint64_t)decoded enqueued:(uint64_t)enqueued
                         displayed:(uint64_t)displayed terminal:(BOOL)terminal;
 - (void)publishKind:(NSString *)kind generation:(uint64_t)g qr:(NSString *)qr pin:(NSString *)pin;
+#ifdef OPENHC_RECEIVER_OWNER_SIM_FIXTURE
+- (void)testReportReadyStop:(BOOL)signalled;
+#endif
 @end
 static void ownerEffect(void *p, ohc_owner_effect e, uint64_t g, int64_t deadline) {
     (void)deadline;
@@ -96,8 +107,19 @@ static void ownerSink(void *p, void *events) {
 }
 static int ownerNotify(void *p,int64_t g,const char *kind,int channel,int64_t now) {
     OHCScanWorkerContext *worker=p;
-    return [(__bridge OHCScanOwnerRuntime *)worker->runtime notify:kind generation:g
+    OHCScanOwnerRuntime *runtime=(__bridge OHCScanOwnerRuntime *)worker->runtime;
+    int result=[runtime notify:kind generation:g
         ownerGeneration:worker->owner_generation channel:channel now:now];
+#ifdef OPENHC_RECEIVER_OWNER_SIM_FIXTURE
+    if(!result && worker->readyStopFD>=0 && !strcmp(kind,"SDP_READY")) {
+        /* Hold only this test worker between dual-ready and the incoming
+         * timer. The executor/main queues stay live; do not consume Stop. */
+        struct pollfd stop={.fd=worker->readyStopFD,.events=POLLIN};
+        int observed=poll(&stop,1,1000);
+        [runtime testReportReadyStop:observed==1 && stop.revents==POLLIN];
+    }
+#endif
+    return result;
 }
 #ifdef OPENHC_SCAN_OWNER_TEST
 static bool testAdmission(const ohc_owner_peer *p) { return p->policy_epoch == 0x54455354; }
@@ -264,6 +286,13 @@ static bool testAdmission(const ohc_owner_peer *p) { return p->policy_epoch == 0
     });
 }
 - (int)testHandoffCount { __block int n; dispatch_sync(_executor,^{n=self->_handoffCount;}); return n; }
+#ifdef OPENHC_RECEIVER_OWNER_SIM_FIXTURE
+- (void)testReportReadyStop:(BOOL)signalled {
+    dispatch_sync(_executor,^{
+        if(self.testNativeCallback)self.testNativeCallback(signalled ? @"READY_STOP_SIGNAL" : @"READY_STOP_PHASE_FAILED");
+    });
+}
+#endif
 #endif
 - (void)pollConnection {
     int64_t now=ownerNow();
@@ -498,7 +527,11 @@ disconnect:
     /* Strong self capture retains session/binding/sink through final callback and
      * typed return. Worker only touches native; common callbacks sync to executor. */
     dispatch_async(_worker,^{ @autoreleasepool {
-        OHCScanWorkerContext context={(__bridge void *)self,ownerGeneration};
+        OHCScanWorkerContext context={.runtime=(__bridge void *)self,.owner_generation=ownerGeneration
+#ifdef OPENHC_RECEIVER_OWNER_SIM_FIXTURE
+            ,.readyStopFD=self.testWaitForReadyStop?self->_stop[0]:-1
+#endif
+        };
         fe35_scan_transport t={&context,commonGeneration,self->_stop[0],ownerNotify};
         fe36_auth_transport a={0}; if(auth) a=[auth binding];
         fe35_wifi_transport w={0};if(wifi) w=[wifi binding];

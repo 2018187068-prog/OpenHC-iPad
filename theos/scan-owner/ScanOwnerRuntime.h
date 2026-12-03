@@ -99,6 +99,9 @@ typedef void (^OHCScanOwnerVideoResult)(uint64_t generation, uint64_t sequence,
 - (void)acceptTestDescriptor:(int)fd evidence:(ohc_owner_peer)evidence;
 @property(nonatomic, readonly) int testHandoffCount;
 @property(nonatomic, copy) void (^testNativeCallback)(NSString *kind);
+#ifdef OPENHC_RECEIVER_OWNER_SIM_FIXTURE
+@property(nonatomic) BOOL testWaitForReadyStop;
+#endif
 #endif
 @end
 NS_ASSUME_NONNULL_END

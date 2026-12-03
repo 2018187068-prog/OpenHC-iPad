@@ -25,6 +25,7 @@
 #ifdef OPENHC_RECEIVER_OWNER_SIM_FIXTURE
     OHCScanOwnerForeground *_fixtureClient;
     NSUInteger _fixtureStartEntries;
+    void (^_fixturePairingDisplayed)(uint64_t);
 #endif
 }
 - (void)clearPairing {
@@ -79,6 +80,8 @@
     return YES;
 }
 - (NSUInteger)ownerSmokeStartEntries {return _fixtureStartEntries;}
+- (void)setOwnerSmokePairingDisplayed:(void (^)(uint64_t))callback {_fixturePairingDisplayed=[callback copy];}
+- (BOOL)ownerSmokeRestartFenced {return ohc_owner_start_allowed(&_ownerFence)==false;}
 #endif
 - (void)startReceiver {
     NSAssert(NSThread.isMainThread,@"receiver on main");
@@ -116,6 +119,9 @@
             if(!image){[strong stopReceiver];strong.statusLabel.text=@"二维码显示失败；已请求停止";return;}
             strong.qrView.image=image;strong.qrView.hidden=NO;strong.pinLabel.text=pin;strong.pinLabel.hidden=NO;
             strong.statusLabel.text=@"FE35 双就绪；等待同会话扫码";
+#ifdef OPENHC_RECEIVER_OWNER_SIM_FIXTURE
+            if(strong->_fixturePairingDisplayed)strong->_fixturePairingDisplayed(generation);
+#endif
         } else {
             [strong clearPairing];
             if([kind isEqualToString:@"AUTH_HANDOFF"])strong.statusLabel.text=@"同会话认证进行中（不是认证成功）";

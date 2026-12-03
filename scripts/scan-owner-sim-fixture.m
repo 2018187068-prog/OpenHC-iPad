@@ -20,6 +20,8 @@ BOOL OHCCheckOwnerAssembly(void);
 @interface OHCReceiverController (OwnerSmokeLink)
 - (BOOL)primeOwnerSmokeClient:(OHCScanOwnerForeground *)client;
 - (NSUInteger)ownerSmokeStartEntries;
+- (void)setOwnerSmokePairingDisplayed:(void (^)(uint64_t))callback;
+- (BOOL)ownerSmokeRestartFenced;
 @end
 /* Static labels only: never include QR, PIN, keys or identity in diagnostics. */
 #define OWNER_CHECK(condition, label) do { \
@@ -248,6 +250,7 @@ int openhc_scan_owner_fixture(const char *run_dir, const char *scenario) {
     memset(&input,0,sizeof(input));
     dispatch_semaphore_t done=dispatch_semaphore_create(0);
     __block _Atomic int invalid=0;
+    __block unsigned controllerDisplays=0,controllerStops=0,readyStopSignals=0,nativeStops=0;
     OHCReceiverController *controller=nil;
     __attribute__((objc_precise_lifetime)) UIWindow *ownerWindow=nil;
     if(processLease && [caseName isEqualToString:@"ready_stop"]) {
@@ -264,6 +267,23 @@ int openhc_scan_owner_fixture(const char *run_dir, const char *scenario) {
             [OHCScanOwnerForeground productionClient]==nil,"receiver_production_still_blocked");
         OWNER_CHECK([controller primeOwnerSmokeClient:foreground],"receiver_fixture_initial_endpoint");
         if(invalid){close(fds[0]);fclose(trace);return 96;}
+        runtime.testWaitForReadyStop=YES;
+        __weak OHCReceiverController *weakController=controller;
+        [controller setOwnerSmokePairingDisplayed:^(uint64_t generation){
+            OHCReceiverController *c=weakController;
+            controllerDisplays++;
+            BOOL visible=NSThread.isMainThread && generation==1 && controllerDisplays==1 &&
+                c && !c.qrView.hidden && !c.pinLabel.hidden && c.qrView.image &&
+                c.pinLabel.text.length==6 && c.stopButton.enabled;
+            OWNER_CHECK(visible,"receiver_pairing_publication_displayed_once");
+            if(!visible)return;
+            fprintf(trace,"OWNER_RECEIVER_PAIRING_DISPLAYED=1\n");fflush(trace);
+            [c.stopButton sendActionsForControlEvents:UIControlEventTouchUpInside];
+            BOOL stopped=c.qrView.hidden && c.pinLabel.hidden && !c.qrView.image && !c.pinLabel.text.length &&
+                !c.stopButton.enabled && !c.startButton.enabled;
+            OWNER_CHECK(stopped,"receiver_stop_retracts_pairing");
+            if(stopped)controllerStops++;
+        }];
     }
 #ifdef OPENHC_SCAN_OWNER_PROCESS_TEST
     OWNER_CHECK([OHCScanProcessLeaseAdapter productionAdapter]==nil,"production_process_factory_unconditionally_disabled");
@@ -324,6 +344,8 @@ int openhc_scan_owner_fixture(const char *run_dir, const char *scenario) {
     };
     runtime.testNativeCallback=^(NSString *kind){
         if(![kind isEqualToString:@"TICK"])fprintf(trace,"CALLBACK=%s\n",kind.UTF8String);
+        if([kind isEqualToString:@"READY_STOP_SIGNAL"])readyStopSignals++;
+        if([kind isEqualToString:@"STOP"])nativeStops++;
         if([kind isEqualToString:@"CLEANED"]){
             cleaned++;
             OWNER_CHECK(!returned,"cleaned_before_typed_return");
@@ -387,18 +409,8 @@ int openhc_scan_owner_fixture(const char *run_dir, const char *scenario) {
     }
     NSDate *limit=[NSDate dateWithTimeIntervalSinceNow:15];
     long waitResult;
-    BOOL controllerStopped=NO;
-    while((waitResult=dispatch_semaphore_wait(done,DISPATCH_TIME_NOW)) && limit.timeIntervalSinceNow>0) {
-        if(controller && !controllerStopped && !controller.qrView.hidden && !controller.pinLabel.hidden &&
-           controller.qrView.image && controller.pinLabel.text.length==6 && controller.stopButton.enabled) {
-            controllerStopped=YES;
-            [controller.stopButton sendActionsForControlEvents:UIControlEventTouchUpInside];
-            OWNER_CHECK(controller.qrView.hidden && controller.pinLabel.hidden &&
-                !controller.qrView.image && !controller.pinLabel.text.length &&
-                !controller.stopButton.enabled && !controller.startButton.enabled,"receiver_stop_retracts_pairing");
-        }
+    while((waitResult=dispatch_semaphore_wait(done,DISPATCH_TIME_NOW)) && limit.timeIntervalSinceNow>0)
         [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.01]];
-    }
     if(waitResult){
         /* Process exits; do not free borrowed callback state underneath worker. */
         fprintf(trace,"OWNER_ASSERT_FAIL=bounded_completion_process_exit status=95\n");
@@ -421,15 +433,18 @@ int openhc_scan_owner_fixture(const char *run_dir, const char *scenario) {
      * invalidates even if remote CLEAR was not delivered before disconnect. */
     [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.08]];
     if(controller) {
-        OWNER_CHECK(controllerStopped,"receiver_ready_and_stop_action");
-        [controller resumeForeground];
-        NSString *status=[controller.statusLabel.text copy];
-        [controller startReceiver]; /* Even direct invocation must hit the closed fence. */
-        OWNER_CHECK(!controller.startButton.enabled && !controller.stopButton.enabled &&
-            controller.qrView.hidden && !controller.qrView.image && controller.pinLabel.hidden &&
-            !controller.pinLabel.text.length && [controller.statusLabel.text isEqualToString:status],
-            "receiver_restart_fenced_without_independent_observation");
-        if(!controllerStopped)[foreground stop]; /* Failed fixture cleanup only. */
+        [controller setOwnerSmokePairingDisplayed:nil];
+        OWNER_CHECK(controllerDisplays==1 && controllerStops==1,"receiver_ready_and_stop_action");
+        OWNER_CHECK(readyStopSignals==1 && nativeStops==1,"receiver_stop_reaches_worker_before_timeout");
+        if(controllerStops==1) {
+            [controller resumeForeground];
+            NSString *status=[controller.statusLabel.text copy];
+            [controller startReceiver]; /* Explicitly test the post-Stop fence. */
+            OWNER_CHECK([controller ownerSmokeRestartFenced] && !controller.startButton.enabled &&
+                !controller.stopButton.enabled && controller.qrView.hidden && !controller.qrView.image &&
+                controller.pinLabel.hidden && !controller.pinLabel.text.length &&
+                [controller.statusLabel.text isEqualToString:status],"receiver_restart_fenced_without_independent_observation");
+        } else [foreground stop]; /* Failed fixture cleanup only. */
         if(!invalid)fprintf(trace,"OWNER_RECEIVER_CONTROLLER_START_STOP_OK=1;RESTART_FENCED=1\n");
     } else {
         [foreground stop];

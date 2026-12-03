@@ -124,7 +124,13 @@ def preparation_failure():
         text = path.read_text()
         value = json.loads(text)
         assert not value['preparation_ok'] and not value['listener_created'] and not value['launch_attempted']
-        assert not (root / 'Documents').exists()
+        documents = root / 'Documents'
+        guard = documents / 'fe35-guard-success'
+        assert documents.is_dir()
+        assert not guard.exists(), 'failed preparation releases the claimed guard'
+        assert list(documents.iterdir()) == [], 'no launch runner files remain in Documents'
+        assert not (guard / 'fe35-cli-result').exists()
+        assert not (guard / 'fe35-cli-status.log').exists()
         assert not value['events'][0]['ok']
         assert not value['events'][-1]['ok'] and 'KEY!' not in text
         return value

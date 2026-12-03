@@ -10,6 +10,7 @@ import socket
 import struct
 import tempfile
 import threading
+import traceback
 from types import SimpleNamespace
 
 root = Path(__file__).resolve().parent
@@ -57,11 +58,11 @@ for case in cid.WIFI_CASES:
         (guard / "tcp-port").write_text(str(port))
         if case=="wifi_pending":
             # This is the injected state adapter; actual C emits it in Simulator.
-            (guard.parent/"fe35-cli-status.log").write_text("BTSTACK_WIFI_NETWORK_PENDING\n")
+            (guard/"fe35-cli-status.log").write_text("BTSTACK_WIFI_NETWORK_PENDING\n")
             (guard/"tcp-port").unlink()
         def run():
             try: cid.wifi_negotiate(left,h,guard,case,phases.append)
-            except BaseException as error: errors.append(error)
+            except BaseException: errors.append(traceback.format_exc())
             finally: left.close()
         thread=threading.Thread(target=run);thread.start()
         def receive():
@@ -107,7 +108,8 @@ for case in cid.WIFI_CASES:
                         address=accepted_tcp.getpeername()[0]
                         check(address=="127.0.0.1","real injected loopback proxy source")
             thread.join(4)
-            check(not thread.is_alive() and not errors,"bounded driver completes "+case)
+            check(not thread.is_alive() and not errors,
+                  "bounded driver completes "+case+ ("\n"+"\n".join(errors) if errors else ""))
             if case == "wifi_success":
                 check(any(p.startswith("wifi-response-packet-kind-actual-7-expected-7") for p in phases),
                       "response evidence records actual/expected packet type")
@@ -117,6 +119,13 @@ for case in cid.WIFI_CASES:
                 check((guard/"stop").read_text()=="STOP\n","explicit cancellation injection")
             if case=="wifi_pending":
                 check((guard/"network-ready").read_text()=="SYNTHETIC_READY\n","explicit readiness injection")
+        except BaseException as receive_error:
+            thread.join(4)
+            if errors:
+                raise AssertionError(
+                    "bounded driver failed "+case+"; driver traceback:\n"+"\n".join(errors)
+                ) from receive_error
+            raise
         finally:
             right.close();tcp.close();thread.join(4)
 

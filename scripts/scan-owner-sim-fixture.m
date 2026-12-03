@@ -9,6 +9,7 @@
 #endif
 #import <UIKit/UIKit.h>
 #import "../theos/scan-ui/ScanQRCode.h"
+#import "../theos/scan-ui/ReceiverController.h"
 #include <sys/socket.h>
 #include <unistd.h>
 #include <stdio.h>
@@ -16,6 +17,9 @@
 #include <stdatomic.h>
 int openhc_fe36_auth_fixture(OHCBScanReceiverEvent *handoff);
 BOOL OHCCheckOwnerAssembly(void);
+@interface OHCReceiverController (OwnerSmokeLink)
+- (BOOL)primeOwnerSmokeClient:(OHCScanOwnerForeground *)client;
+@end
 /* Static labels only: never include QR, PIN, keys or identity in diagnostics. */
 #define OWNER_CHECK(condition, label) do { \
     if (!(condition)) { \
@@ -243,6 +247,14 @@ int openhc_scan_owner_fixture(const char *run_dir, const char *scenario) {
     memset(&input,0,sizeof(input));
     dispatch_semaphore_t done=dispatch_semaphore_create(0);
     __block _Atomic int invalid=0;
+    OHCReceiverController *controller=nil;
+    if(processLease && [caseName isEqualToString:@"ready_stop"]) {
+        controller=[OHCReceiverController new];[controller loadViewIfNeeded];
+        OWNER_CHECK(!controller.startButton.enabled && !controller.stopButton.enabled &&
+            [OHCScanOwnerForeground productionClient]==nil,"receiver_production_still_blocked");
+        OWNER_CHECK([controller primeOwnerSmokeClient:foreground],"receiver_fixture_initial_endpoint");
+        if(invalid){close(fds[0]);fclose(trace);return 96;}
+    }
 #ifdef OPENHC_SCAN_OWNER_PROCESS_TEST
     OWNER_CHECK([OHCScanProcessLeaseAdapter productionAdapter]==nil,"production_process_factory_unconditionally_disabled");
 #endif
@@ -256,7 +268,7 @@ int openhc_scan_owner_fixture(const char *run_dir, const char *scenario) {
             if([caseName isEqualToString:@"background"])[foreground background];else[foreground stop];
         });
     };
-    foreground.publication=^(NSString *kind,uint64_t g,NSString *qr,NSString *value){
+    if(!controller)foreground.publication=^(NSString *kind,uint64_t g,NSString *qr,NSString *value){
         OWNER_CHECK(NSThread.isMainThread && g<=1,"foreground_main_thread_generation");
         if([kind isEqualToString:@"PAIRING_READY"]){
             foregroundReady++;
@@ -349,7 +361,10 @@ int openhc_scan_owner_fixture(const char *run_dir, const char *scenario) {
     [runtime acceptTestDescriptor:fds[0] evidence:p];
     /* Foreground Start on the actual bounded endpoint. No PID/role,
      * path, identity or guard truth is sent by the foreground side. */
-    [foreground start];
+    if(controller) {
+        [controller.startButton sendActionsForControlEvents:UIControlEventTouchUpInside];
+        OWNER_CHECK(!controller.startButton.enabled && controller.stopButton.enabled,"receiver_start_action");
+    } else [foreground start];
     if([caseName isEqualToString:@"stop_rfcomm_wait"] || [caseName isEqualToString:@"stop_sdp_wait"]){
         /* The host marker follows the actual registration command. Do not race
          * a main-queue Stop against construction of the next native request. */
@@ -361,8 +376,18 @@ int openhc_scan_owner_fixture(const char *run_dir, const char *scenario) {
     }
     NSDate *limit=[NSDate dateWithTimeIntervalSinceNow:15];
     long waitResult;
-    while((waitResult=dispatch_semaphore_wait(done,DISPATCH_TIME_NOW)) && limit.timeIntervalSinceNow>0)
+    BOOL controllerStopped=NO;
+    while((waitResult=dispatch_semaphore_wait(done,DISPATCH_TIME_NOW)) && limit.timeIntervalSinceNow>0) {
+        if(controller && !controllerStopped && !controller.qrView.hidden && !controller.pinLabel.hidden &&
+           controller.qrView.image && controller.pinLabel.text.length==6 && controller.stopButton.enabled) {
+            controllerStopped=YES;
+            [controller.stopButton sendActionsForControlEvents:UIControlEventTouchUpInside];
+            OWNER_CHECK(controller.qrView.hidden && controller.pinLabel.hidden &&
+                !controller.qrView.image && !controller.pinLabel.text.length &&
+                !controller.stopButton.enabled && !controller.startButton.enabled,"receiver_stop_retracts_pairing");
+        }
         [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.01]];
+    }
     if(waitResult){
         /* Process exits; do not free borrowed callback state underneath worker. */
         fprintf(trace,"OWNER_ASSERT_FAIL=bounded_completion_process_exit status=95\n");
@@ -384,11 +409,24 @@ int openhc_scan_owner_fixture(const char *run_dir, const char *scenario) {
     /* Drain bounded owner frames, then local foreground teardown synchronously
      * invalidates even if remote CLEAR was not delivered before disconnect. */
     [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.08]];
-    [foreground stop];
-    OWNER_CHECK(foregroundClear && foregroundReady<=1,"foreground_clear_and_single_ready");
-    OWNER_CHECK(!qrView.image && !pinLabel.text.length,"foreground_no_stale_pairing");
-    if([@[@"ready_stop",@"background",@"disconnect",@"ready_timeout"] containsObject:caseName])
-        OWNER_CHECK(foregroundReady==1,"foreground_expected_ready");
+    if(controller) {
+        OWNER_CHECK(controllerStopped,"receiver_ready_and_stop_action");
+        [controller resumeForeground];
+        NSString *status=[controller.statusLabel.text copy];
+        [controller startReceiver]; /* Even direct invocation must hit the closed fence. */
+        OWNER_CHECK(!controller.startButton.enabled && !controller.stopButton.enabled &&
+            controller.qrView.hidden && !controller.qrView.image && controller.pinLabel.hidden &&
+            !controller.pinLabel.text.length && [controller.statusLabel.text isEqualToString:status],
+            "receiver_restart_fenced_without_independent_observation");
+        if(!controllerStopped)[foreground stop]; /* Failed fixture cleanup only. */
+        if(!invalid)fprintf(trace,"OWNER_RECEIVER_CONTROLLER_START_STOP_OK=1;RESTART_FENCED=1\n");
+    } else {
+        [foreground stop];
+        OWNER_CHECK(foregroundClear && foregroundReady<=1,"foreground_clear_and_single_ready");
+        OWNER_CHECK(!qrView.image && !pinLabel.text.length,"foreground_no_stale_pairing");
+        if([@[@"ready_stop",@"background",@"disconnect",@"ready_timeout"] containsObject:caseName])
+            OWNER_CHECK(foregroundReady==1,"foreground_expected_ready");
+    }
     fprintf(trace,"OWNER_FOREGROUND_CLEAR_OK=1\n");
     fclose(trace);
     return invalid?96:0;

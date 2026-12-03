@@ -1247,6 +1247,9 @@ def run_scan_case(args, case, owner=False, process=False):
         check("hicar://" not in status + trace, "QR never enters diagnostic output")
         if owner:
             check("OWNER_ASSERT_FAIL=" not in trace, "all named owner assertions passed " + trace)
+            if process and case == "ready_stop":
+                check(trace.count("OWNER_RECEIVER_CONTROLLER_START_STOP_OK=1;RESTART_FENCED=1\n") == 1,
+                      "actual receiver buttons and closed restart fence")
             validate_owner_guard_trace(status, trace, expected_cleanup, process=process)
             check(trace.count("OWNER_CORE_CLEAR\n") == 1, "owner revoked once " + trace)
             check(trace.index("OWNER_CORE_CLEAR\n") < trace.index("EVENT=CLEAR_PAIRING\n") <

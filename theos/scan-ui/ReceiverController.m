@@ -3,6 +3,12 @@
 #import "ScanQRCode.h"
 #import "../scan-owner/ScanOwnerForeground.h"
 #include "../scan-owner/ScanReceiverViewState.h"
+#ifdef OPENHC_RECEIVER_OWNER_SIM_FIXTURE
+#import <TargetConditionals.h>
+#if !TARGET_OS_SIMULATOR
+#error Receiver fixture authority is Simulator only
+#endif
+#endif
 
 @interface OHCReceiverController ()
 @property(nonatomic, strong) UILabel *statusLabel;
@@ -16,6 +22,9 @@
     NSUInteger _attempt;
     BOOL _foreground, _accepting;
     ohc_owner_start_fence _ownerFence;
+#ifdef OPENHC_RECEIVER_OWNER_SIM_FIXTURE
+    OHCScanOwnerForeground *_fixtureClient;
+#endif
 }
 - (void)clearPairing {
     self.qrView.image=nil;self.qrView.hidden=YES;
@@ -56,12 +65,29 @@
         (void)unavailable;self.startButton.enabled=NO;
     }];
 }
+#ifdef OPENHC_RECEIVER_OWNER_SIM_FIXTURE
+/* Seed only the first Start in the separately linked Owner smoke app. The
+ * fixture supplies an already connected test endpoint, not recovery evidence. */
+- (BOOL)primeOwnerSmokeClient:(OHCScanOwnerForeground *)client {
+    if(!NSThread.isMainThread || !self.isViewLoaded || !_foreground ||
+       _attempt || _accepting || _fixtureClient || _client || !client ||
+       ohc_owner_start_allowed(&_ownerFence) || self.startButton.enabled)return NO;
+    _fixtureClient=client;
+    ohc_owner_fence_init(&_ownerFence);
+    self.startButton.enabled=YES;
+    return YES;
+}
+#endif
 - (void)startReceiver {
     NSAssert(NSThread.isMainThread,@"receiver on main");
     if(!_foreground || _accepting || !ohc_owner_start_allowed(&_ownerFence))return;
     [self clearPairing];NSUInteger attempt=++_attempt;
     /* The sole production route. No synthetic fallback, PONG or local PIN. A
      * future trusted launcher must implement this factory after target review. */
+#ifdef OPENHC_RECEIVER_OWNER_SIM_FIXTURE
+    if(_fixtureClient) {_client=_fixtureClient;_fixtureClient=nil;}
+    else
+#endif
     _client=[OHCScanOwnerForeground productionClient];
     if(!_client) {
         self.statusLabel.text=[@"Start blocked: " stringByAppendingString:OHCScanOwnerForeground.productionBlockReason];

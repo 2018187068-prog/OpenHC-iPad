@@ -31,6 +31,7 @@ done
 xcrun --sdk iphonesimulator clang -arch arm64 -mios-simulator-version-min=15.0 \
   -fobjc-arc -DOPENHC_CLI_NO_MAIN -DOPENHC_FE35_SIMULATOR_TEST \
   -DOPENHC_TRANSPORT_TEST_TIMEOUTS -DOPENHC_SCAN_OWNER_TEST -DOPENHC_SCAN_OWNER_PROCESS_TEST \
+  -DOPENHC_RECEIVER_OWNER_SIM_FIXTURE \
   -F"$(dirname "$framework")" -framework OpenHCBridge -framework Foundation -framework CoreFoundation \
   -framework UIKit -framework CoreGraphics -framework QuartzCore -framework VideoToolbox -framework CoreMedia -framework CoreVideo -framework AVFoundation \
   "$repo_root/theos/main.m" "$repo_root/theos/fe35-bridge-smoke.m" \
@@ -46,6 +47,7 @@ xcrun --sdk iphonesimulator clang -arch arm64 -mios-simulator-version-min=15.0 \
   "$repo_root/theos/scan-owner/OHCForegroundVideoPipe.m" "$repo_root/theos/scan-owner/ScanVideoChannel.c" \
   "$repo_root/theos/OHCAppleVideoSink.m" "$repo_root/scripts/owner-assembly-sim-tests.m" \
   "$repo_root/theos/scan-owner/ScanOwnerForeground.m" \
+  "$repo_root/theos/scan-ui/ReceiverController.m" \
   "$repo_root/theos/scan-owner/ScanProcessLeaseAdapter.m" \
   "$repo_root/theos/scan-owner/ScanLeaseProtocol.c" \
   "$repo_root/theos/scan-owner/ScanLeaseChannel.c" \

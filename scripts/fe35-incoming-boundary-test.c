@@ -21,9 +21,9 @@ static int fault_mode, cleanup_phase, fault_count;
 static ssize_t incoming_test_send(int fd, const void *data, size_t size, int flags) {
     const uint8_t *p = data;
     int ocf = size >= 9 && p[0] == 1 && p[1] == 0 && p[7] == 0xf4 ? p[6] : -1;
-    if (cleanup_phase && !fault_count &&
-        ((fault_mode == 1 && ocf == 0x31) ||
-         (fault_mode == 2 && ocf == 0x43) || (fault_mode == 3 && ocf == 1))) {
+    if (!fault_count && ((fault_mode == 5 && !cleanup_phase && ocf == 0x44) ||
+        (cleanup_phase && ((fault_mode == 1 && ocf == 0x31) ||
+         (fault_mode == 2 && ocf == 0x43) || (fault_mode == 3 && ocf == 1))))) {
         fault_count++;
         errno = EIO;
         return -1;
@@ -73,7 +73,7 @@ int main(int argc, char **argv) {
     if (WSAStartup(MAKEWORD(2, 2), &wsa)) return 3;
 #endif
     fault_mode = atoi(argv[3]);
-    if (fault_mode < 0 || fault_mode > 4) return 2;
+    if (fault_mode < 0 || fault_mode > 5) return 2;
     fe35_bridge_input input = {.root_key_size=16, .const_a_size=16, .const_b_size=16};
     strcpy(input.device_id, "synthetic-exception");
     fe35_bridge_handle bridge = fe35_bridge_create(&input);

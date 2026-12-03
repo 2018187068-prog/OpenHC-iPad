@@ -22,7 +22,8 @@ typedef struct {
 } fe36_diag_progress;
 /* One last subread and one terminal record, regardless of event count. */
 static _Thread_local struct {
-    bool active;
+    bool active, accept_attempted;
+    int64_t accept_before, accept_returned;
     int64_t start, deadline, end;
     unsigned count, type, event, outcome;
     int received;

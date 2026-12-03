@@ -336,7 +336,7 @@ def send_event(conn, code, params):
     send_packet(conn, 4, 0, bytes([code, len(params)]) + params)
 
 
-def read_command(conn, ocf, params, observe_typed=None):
+def read_command(conn, ocf, params, observe_typed=None, *, observe_complete=None):
     kind, channel, size = struct.unpack("<HHH", exact(conn, 6))
     prefix = b""
     if observe_typed is not None:
@@ -352,6 +352,9 @@ def read_command(conn, ocf, params, observe_typed=None):
           "command header expected_ocf=" + hex(0xF400 | ocf) +
           " actual=(kind=" + str(kind) + ",channel=" + str(channel) + ",size=" + str(size) + ")")
     packet = prefix + exact(conn, size - len(prefix))
+    # Full read of an expected-size candidate, not validated opcode/parameters.
+    if observe_complete is not None:
+        observe_complete()
     opcode, length = struct.unpack("<HB", packet[:3])
     body = packet[3:]
     check(opcode == (0xF400 | ocf), "command opcode")
@@ -618,7 +621,8 @@ def drive_peer(conn, case, set_step, auth_flow=None, observe_packet=None, observ
     send_event(conn, 0x82, bytes.fromhex("a1a2a3a4a5a6") + bytes([16]) + struct.pack("<H", cid))
     if observe_boundary:
         observe_boundary('incoming_send_after')
-    read_command(conn, 0x44, struct.pack("<H", cid), early('incoming-accept'))
+    read_command(conn, 0x44, struct.pack("<H", cid), early('incoming-accept'),
+                 observe_complete=(lambda: observe_open('open_accept_read_complete')) if observe_open else None)
     if observe_open:
         observe_open('open_accept_validated')
         observe_open('open_send_before')

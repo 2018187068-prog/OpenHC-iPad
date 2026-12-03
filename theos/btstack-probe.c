@@ -1123,7 +1123,14 @@ static int transport_inbound(const char *path, const char *run_dir, fe35_bridge_
     stage = "RFCOMM_ACCEPT";
     {
         uint8_t params[] = {(uint8_t)cid, (uint8_t)(cid >> 8)};
+#if defined(OPENHC_BTSTACK_TEST) || defined(OPENHC_FE35_SIMULATOR_TEST)
+        fe35_open_diag.accept_attempted=true;
+        fe35_open_diag.accept_before=now_ms();
+#endif
         if (command(fd, 0x44, params, sizeof(params), now_ms() + 4000)) goto done;
+#if defined(OPENHC_BTSTACK_TEST) || defined(OPENHC_FE35_SIMULATOR_TEST)
+        fe35_open_diag.accept_returned=now_ms();
+#endif
         accepted = 1;
     }
     stage = "INCOMING_OPEN";
@@ -1386,6 +1393,11 @@ done:;
     memset(peer,0,sizeof(peer));
     printf("BTSTACK_FE35_INBOUND_PRIMARY_STAGE=%s\n", primary_failure_stage);
 #if defined(OPENHC_BTSTACK_TEST) || defined(OPENHC_FE35_SIMULATOR_TEST)
+    if (fe35_open_diag.accept_attempted) {
+        printf("BTSTACK_FE35_ACCEPT_WRITE before_ms=%lld success_ms=%lld\n",
+               (long long)fe35_open_diag.accept_before,
+               accepted ? (long long)fe35_open_diag.accept_returned : -1LL);
+    }
     if(fe35_open_diag.count) {
         const fe36_diag_progress *p=&fe35_open_diag.last;
         printf("BTSTACK_FE35_OPEN_READ start_ms=%lld deadline_ms=%lld end_ms=%lld "

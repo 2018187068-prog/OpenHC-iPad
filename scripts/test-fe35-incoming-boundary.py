@@ -1,7 +1,7 @@
 """Actual production C incoming/cleanup socket regression, no device contact.
 
 The bridge and owner callback are existing test effects. Production framing,
-incoming deadline and cleanup code execute unchanged. Four explicit modes inject
+incoming deadline and cleanup code execute unchanged. Explicit modes inject
 one send/close error at the OS boundary; the remaining cases use real socket IO.
 """
 import argparse
@@ -32,6 +32,7 @@ def run_case(executable, case, mode):
     evidence = peer.IncomingBoundary()
     commands, errors = [], []
     reached_open = case == 'prequeued_open' or case.startswith('open_')
+    attempted_accept = reached_open or mode == 5
     with tempfile.TemporaryDirectory(prefix='oh-incoming-') as directory:
         guard = Path(directory)
         (guard / 'ready').write_text('READY\n', encoding='ascii')
@@ -84,7 +85,7 @@ def run_case(executable, case, mode):
                     evidence.stage('control_sdp_ack_before')
                     # Prequeued event provides a deterministic before-deadline
                     # control, without changing the C deadline or mocking time.
-                    conn.sendall(ack + incoming if reached_open else ack)
+                    conn.sendall(ack + incoming if attempted_accept else ack)
                     evidence.stage('control_sdp_ack_after')
                     if case.startswith('late_'):
                         time.sleep(.35)  # deliberately exceeds original test150ms
@@ -147,6 +148,7 @@ def run_case(executable, case, mode):
             assert proc.stdout.count('BTSTACK_TEST_BRIDGE_CLOSE_CALLED\n') == 1
             stage = ('CONTROL_DISCONNECTED_EARLY' if case == 'prequeued_open' else
                      'OPEN_EVENT_REJECTED' if case == 'open_rejected' else
+                     'RFCOMM_ACCEPT' if mode == 5 else
                      'INCOMING_OPEN' if reached_open else 'INCOMING_TIMEOUT')
             assert 'BTSTACK_FE35_INBOUND_PRIMARY_STAGE=' + stage + '\n' in proc.stdout
             certificate = evidence.finish(proc.stdout, not thread.is_alive())
@@ -155,11 +157,18 @@ def run_case(executable, case, mode):
             assert 0 < deadline - start <= 150
             assert start <= end <= cleanup_start <= cleanup_end
             assert status == 1 and confirmed == int(cleanup)
+            accept = re.findall(r'^BTSTACK_FE35_ACCEPT_WRITE before_ms=(\d+) success_ms=(-?\d+)$', proc.stdout, re.M)
+            assert len(accept) == int(attempted_accept), (case, accept)
+            if attempted_accept:
+                before, success = map(int, accept[0])
+                assert end <= before <= cleanup_start
+                if mode == 5:
+                    assert success == -1
             records = re.findall(r'^BTSTACK_FE35_OPEN_READ (.*)$', proc.stdout, re.M)
             assert len(records) == int(reached_open), (case, records)
             if reached_open:
                 fields = {key: int(value) for key, value in (item.split('=') for item in records[0].split())}
-                assert end <= fields['start_ms'] <= fields['deadline_ms'] <= fields['start_ms'] + 150
+                assert before <= success <= fields['start_ms'] <= fields['deadline_ms'] <= fields['start_ms'] + 150
                 assert fields['start_ms'] <= fields['end_ms'] <= cleanup_start
                 assert fields['attempts'] == 1
                 expected_open = {
@@ -178,7 +187,7 @@ def run_case(executable, case, mode):
             if case == 'prequeued_open':
                 assert received == 0 and end < deadline
                 assert certificate['cleanup_facts'] == [1,1,0,0,1,1,1,0,0,0]
-            elif reached_open:
+            elif attempted_accept:
                 assert received == 0 and end < deadline
                 assert certificate['cleanup_facts'] == [int(case != 'open_eof'),1,0,0,1,0,0,0,0,
                                                         10 if case == 'open_eof' else 0]
@@ -235,6 +244,30 @@ def diagnostic_regression():
         left.close()
         right.close()
 
+    # The marker describes receipt, not validation. Neither a truncated
+    # expected-size candidate nor an unexpected-size frame is reported complete.
+    body = struct.pack('<HBH', 0xf444, 2, 0x2345)
+    for packet, error, complete in (
+        (struct.pack('<HHH', 1, 0, 5) + body, None, True),
+        (struct.pack('<HHH', 1, 0, 5) + body[:-1], EOFError, False),
+        (struct.pack('<HHH', 1, 0, 7) + body + b'xx', AssertionError, False),
+        (struct.pack('<HHH', 1, 0, 5) + body[:-1] + b'\x00', AssertionError, True),
+    ):
+        left, right = socket.socketpair()
+        with left, right:
+            right.settimeout(2)
+            left.sendall(packet)
+            left.shutdown(socket.SHUT_WR)
+            marks = []
+            try:
+                peer.read_command(right, 0x44, struct.pack('<H', 0x2345), lambda *_: None,
+                                  observe_complete=lambda: marks.append('complete'))
+            except (AssertionError, EOFError) as exc:
+                assert type(exc) is error
+            else:
+                assert error is None
+            assert marks == (['complete'] if complete else [])
+
 
 def run_suite(executable, output=None):
     diagnostic_regression()
@@ -243,13 +276,13 @@ def run_suite(executable, output=None):
              ('late_barrier_eof',0), ('original_strict_late',0),
              ('barrier_wrong_channel',0), ('barrier_timeout',0),
              ('remove_handle_send_failure',1), ('remove_channel_send_failure',2),
-             ('barrier_send_failure',3), ('socket_close_failure',4)]
+             ('barrier_send_failure',3), ('socket_close_failure',4), ('accept_send_failure',5)]
     rows = []
     for case, mode in cases:
         rows.append(run_case(executable, case, mode))
         print('FE35_INCOMING_PRODUCTION_C_SOCKET_CASE_OK=' + case)
     if output:
-        Path(output).write_text(json.dumps(dict(boundary='actual-production-C-real-loopback;injected-bridge-owner-and-four-syscall-faults;not-device',
+        Path(output).write_text(json.dumps(dict(boundary='actual-production-C-real-loopback;injected-bridge-owner-and-five-syscall-faults;not-device',
                                                results=rows), indent=2) + '\n', encoding='ascii')
     print('FE35_INCOMING_PRODUCTION_C_SOCKET_CASES_OK=' + str(len(rows)))
 

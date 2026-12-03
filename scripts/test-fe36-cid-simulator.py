@@ -1096,7 +1096,8 @@ def _run_prepared_case(args, h, case, isolation, request, timing, resources, evi
             with accept(daemon) as conn:
                 conn.settimeout(DAEMON_SOCKET_TIMEOUT_SECONDS)
                 h.drive_peer(conn, 'success', phase, auth_flow=flow,
-                             prepared_request=request, timing=timing, observe_open=observe_phase,
+                             prepared_request=request, timing=timing,
+                             observe_boundary=observe_phase, observe_open=observe_phase,
                              observe_packet=lambda k, c, b: observe_handshake_packet(
                                  k, c, b, h.crc16_arc, phase),
                              observe_early=lambda branch, k, c, s, o, n: observe_early_packet(

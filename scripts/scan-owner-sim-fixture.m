@@ -29,7 +29,11 @@ BOOL OHCCheckOwnerAssembly(void);
  * Read only at typed completion, never in the native packet loop. The existing
  * test-only owner log is an observation, not recovery authority. Fail closed
  * on missing/truncated/contradictory evidence; never print its contents here. */
-static int fixture_guard_decision(const char *path, bool cleanup, bool delegated) {
+static int fixture_guard_decision(const char *runDirectory, bool cleanup, bool delegated) {
+    /* The inbound runner writes only to this attempt's guard, not Documents. */
+    char path[4096];
+    int length=snprintf(path,sizeof(path),"%s/fe35-cli-status.log",runDirectory);
+    if(length<0 || (size_t)length>=sizeof(path)) return 0;
     FILE *file=fopen(path,"r");
     if(!file) return 0;
     struct { int count, state, order; long long now, phase; } effects[10]={0};
@@ -325,9 +329,7 @@ int openhc_scan_owner_fixture(const char *run_dir, const char *scenario) {
         OWNER_CHECK(cleaned==1,"cleaned_once");
         OWNER_CHECK(coreClear==1,"owner_core_clear_once");
         fflush(stderr);
-        NSString *statusPath=[[directory stringByDeletingLastPathComponent]
-            stringByAppendingPathComponent:@"fe35-cli-status.log"];
-        int guardDecision=fixture_guard_decision(statusPath.fileSystemRepresentation,expectedCleanup,delegated);
+        int guardDecision=fixture_guard_decision(run_dir,expectedCleanup,delegated);
         fprintf(trace,"OWNER_GUARD_DECISION=%d\n",guardDecision);
         OWNER_CHECK(guardDecision!=0,"cleanup_controls_guard_decision");
         if(!processLease) {

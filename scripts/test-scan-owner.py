@@ -38,6 +38,16 @@ def guard_observation(completed=1199, cleanup=True, tick_first=False):
 
 def guard_regressions(exe, tmp):
     checks = 0
+    parent = Path(tmp) / 'Documents'
+    run_dir = parent / 'owner-guard-success'
+    run_dir.mkdir(parents=True)
+    status_path = run_dir / 'fe35-cli-status.log'
+
+    def native_decision(cleanup, delegated):
+        result = subprocess.run([str(exe), str(run_dir), str(int(cleanup)), str(int(delegated))],
+                                capture_output=True, text=True, check=True, timeout=10)
+        return int(result.stdout)
+
     def verify(status, trace, cleanup, expected, process=False):
         nonlocal checks
         try:
@@ -46,13 +56,22 @@ def guard_regressions(exe, tmp):
             assert str(error).startswith('owner_guard_'), 'fixed redacted assertion label'
             actual = 0
         # Same extracted native fixture routine, actual compiled local C.
-        status_path = Path(tmp) / 'owner-status.log'
         status_path.write_text(status, encoding='ascii')
         delegated = 'OWNER_GUARD_DECISION=1' not in trace
-        result = subprocess.run([str(exe), str(status_path), str(int(cleanup)), str(int(delegated))],
-                                capture_output=True, text=True, check=True, timeout=10)
-        assert actual == expected and int(result.stdout) == expected, (actual, result.stdout, expected)
+        native = native_decision(cleanup, delegated)
+        assert actual == expected and native == expected, (actual, native, expected)
         checks += 1
+
+    valid, trace, decision = guard_observation()
+    verify(valid, trace, True, decision)  # Only the current guard has valid evidence.
+    status_path.unlink()
+    stale_path = parent / status_path.name
+    stale_path.write_text(valid, encoding='ascii')
+    assert native_decision(True, False) == 0, 'parent-only evidence must not authorize a decision'
+    verify('', trace, True, 0)  # An invalid current log cannot fall back to a valid parent log.
+    stale_path.unlink()
+    checks += 1
+
     for completed in (1199, 1200, 1201, 1217):
         for tick_first in (False, True):
             status, trace, decision = guard_observation(completed, tick_first=tick_first)

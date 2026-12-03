@@ -54,6 +54,13 @@ static BOOL same_bridge_input(const fe35_bridge_input *input,const fe35_bridge_i
             (input->const_a[i]^checked->const_a[i]) | (input->const_b[i]^checked->const_b[i]);
     return !different;
 }
+/* Check the interface without polling, opening, or closing the provider. */
+static BOOL network_interface_available(id<OHCNearbyNetwork> network) {
+    return [network respondsToSelector:@selector(poll)] &&
+        [network respondsToSelector:@selector(openListener)] &&
+        [network respondsToSelector:@selector(acceptedPeerIPv4)] &&
+        [network respondsToSelector:@selector(close)];
+}
 static OHCScanOwnerConfiguration *configuration_checked(ohc_native_authority *a,
         const ohc_native_binding *binding,int64_t now,bool owner,fe35_bridge_input *checked) {
     fe35_bridge_input_wipe(checked,sizeof(*checked));
@@ -70,7 +77,7 @@ static OHCScanOwnerConfiguration *configuration_checked(ohc_native_authority *a,
             ohc_native_binding supplied=config.binding;input=config.input;
             NSData *commitment=config.profileCommitment;
             valid=ohc_native_bindings_equal(binding,&supplied) && config.receiver &&
-                config.authentication && config.trust && config.network && config.profile &&
+                config.authentication && config.trust && network_interface_available(config.network) && config.profile &&
                 commitment.length==sizeof(binding->video.profile) &&
                 !memcmp(commitment.bytes,binding->video.profile,sizeof(binding->video.profile)) &&
                 run_directory_representable(config.runDirectory) && config.receiver.lifetimeMillis>0 &&

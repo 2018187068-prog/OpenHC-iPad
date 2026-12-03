@@ -17,6 +17,7 @@
 #include <unistd.h>
 #include <string.h>
 #include <stdio.h>
+#include <stdlib.h>
 struct ohc_native_authority {ohc_native_binding binding;int control,media,lease;};
 static struct ohc_native_authority fixture;
 static OHCScanOwnerConfiguration *snapshot;
@@ -60,6 +61,18 @@ ohc_native_child ohc_native_fixed_original_state(ohc_native_authority *a) {(void
 - (int)openListener {self.calls++;return -1;}
 - (NSString *)acceptedPeerIPv4 {self.calls++;return @"";}
 - (BOOL)close {self.calls++;return YES;}
+@end
+@interface OHCIncompleteAssemblyNetwork : NSObject <OHCNearbyNetwork>
+@property(nonatomic) SEL missingSelector;
+@end
+@implementation OHCIncompleteAssemblyNetwork
+- (BOOL)respondsToSelector:(SEL)selector {
+    return selector!=_missingSelector && [super respondsToSelector:selector];
+}
+- (OHCBWifiNetworkConfig *)poll {abort();}
+- (int)openListener {abort();}
+- (NSString *)acceptedPeerIPv4 {abort();}
+- (BOOL)close {abort();}
 @end
 static NSMutableData *syntheticBridgeRecord(const fe35_bridge_input *input) {
     if(!input)return nil;
@@ -441,7 +454,13 @@ BOOL OHCCheckOwnerAssembly(void) {
     OHCBHiSightConfig *profile=[[OHCBHiSightConfig alloc] initWithScreenWidth:32 screenHeight:32 videoWidth:32 videoHeight:32
         fps:30 dpi:160 gop:nil bitrate:nil touchInput:NO keyInput:NO mediaKeyInput:NO textInput:NO deviceType:4];
     VERIFY(checkConfigFD(receiver, auth, trust, profile));
-    for(unsigned mode=0;mode<36;mode++) {@autoreleasepool {
+    const SEL requiredNetworkSelectors[]={@selector(poll),@selector(openListener),
+        @selector(acceptedPeerIPv4),@selector(close)};
+    const unsigned selectorCount=sizeof(requiredNetworkSelectors)/sizeof(requiredNetworkSelectors[0]);
+    const unsigned networkCasesStart=36;
+    for(unsigned mode=0;mode<networkCasesStart+2*selectorCount;mode++) {@autoreleasepool {
+        BOOL networkAtGuard=mode>=networkCasesStart && mode<networkCasesStart+selectorCount;
+        BOOL networkAtOwner=mode>=networkCasesStart+selectorCount;
         fixture=(struct ohc_native_authority){0};rejectRole=NO;roleChecks=failRoleAt=0;
         changeBindingOnAcquire=mode==18;
         ohc_native_binding *b=&fixture.binding;
@@ -496,6 +515,15 @@ BOOL OHCCheckOwnerAssembly(void) {
         }
         if(mode==27)directory=[OHCUnrepresentableDirectory new];
         id absent=nil;
+        OHCIncompleteAssemblyNetwork *incompleteNetwork=nil;
+        if(networkAtGuard || networkAtOwner) {
+            unsigned missing=(mode-networkCasesStart)%selectorCount;
+            incompleteNetwork=[OHCIncompleteAssemblyNetwork new];
+            incompleteNetwork.missingSelector=requiredNetworkSelectors[missing];
+            for(unsigned i=0;i<selectorCount;i++) {
+                VERIFY([incompleteNetwork respondsToSelector:requiredNetworkSelectors[i]]==(i!=missing));
+            }
+        }
         if(mode==0) {
             NSMutableData *record=syntheticBridgeRecord(&input);VERIFY(record!=nil);
             snapshot=ohc_owner_configuration_from_bridge_record(configBinding,receiver,record.bytes,record.length,
@@ -511,7 +539,8 @@ BOOL OHCCheckOwnerAssembly(void) {
                 auth,trust,network,profile,evidence,directory);
             memset(record.mutableBytes,0,record.length);
         } else snapshot=[[OHCScanOwnerConfiguration alloc] initWithBinding:configBinding receiver:receiver input:input
-            authentication:auth trust:mode==8?absent:trust network:mode==9?absent:network
+            authentication:auth trust:mode==8?absent:trust
+            network:networkAtGuard?incompleteNetwork:(mode==9?absent:network)
             profile:mode==10?absent:profile profileCommitment:mode==19?nil:evidence runDirectory:directory];
         if(mode==0) { /* Mutating the provider's buffer must not change the matched snapshot. */
             ((uint8_t *)evidence.mutableBytes)[31]^=1;
@@ -522,9 +551,9 @@ BOOL OHCCheckOwnerAssembly(void) {
         if(mode==11) {b->launch.deadline=ohc_lease_now();b->video.deadline=b->launch.deadline;}
         BOOL good=mode==0 || mode==13 || mode==14 || mode==22 || mode==32;
         BOOL expiresInGuard=mode==34,expiresInOwner=mode==35;
-        BOOL guardAccepts=good || mode==7 || mode==12 || mode==33 || expiresInOwner;
+        BOOL guardAccepts=good || mode==7 || mode==12 || mode==33 || expiresInOwner || networkAtOwner;
         ohc_native_binding requested=*b;
-        if(guardAccepts || expiresInGuard) {
+        if(guardAccepts || expiresInGuard || networkAtGuard) {
             fe35_bridge_input pinned={0};strcpy(pinned.device_id,"SYNTHETIC_CAR");
             pinned.root_key_size=pinned.const_a_size=pinned.const_b_size=16;
             VERIFY(pinConfiguration(&requested,ohc_lease_now(),&pinned));
@@ -533,6 +562,7 @@ BOOL OHCCheckOwnerAssembly(void) {
         unsigned beforeTake=custodyTakes,beforeTransfer=custodyTransfers;
         expireCustodyOnAcquire=expiresInGuard;
         VERIFY(ohc_owner_configuration_preflight(&fixture,&requested,ohc_lease_now())==guardAccepts);
+        if(networkAtGuard)VERIFY(custody.phase==OHC_CONFIG_PINNED);
         if(expiresInGuard)VERIFY(!expireCustodyOnAcquire && custodyClock==requested.launch.deadline &&
             custody.phase==OHC_CONFIG_CLOSED && custody.size==0 && custodyTransfers==beforeTransfer);
         if(expiresInOwner) {
@@ -544,6 +574,12 @@ BOOL OHCCheckOwnerAssembly(void) {
             input.root_key[0]^=1;
             snapshot=[[OHCScanOwnerConfiguration alloc] initWithBinding:configBinding receiver:receiver input:input
                 authentication:auth trust:trust network:network profile:profile profileCommitment:evidence runDirectory:directory];
+        }
+        if(networkAtOwner) {
+            /* Keep the checked record and all other fields; replace only the network. */
+            VERIFY(custody.phase==OHC_CONFIG_CHECKED);
+            snapshot=[[OHCScanOwnerConfiguration alloc] initWithBinding:configBinding receiver:receiver input:input
+                authentication:auth trust:trust network:incompleteNetwork profile:profile profileCommitment:evidence runDirectory:directory];
         }
         if(mode>=19)VERIFY(providerCalls==beforeAcquire+1 && roleChecks==0 && network.calls==0);
         if(changeBindingOnAcquire) {
@@ -633,5 +669,7 @@ BOOL OHCCheckOwnerAssembly(void) {
     VERIFY(checkSocketSlotIdentity());
     VERIFY(checkPipeLastRelease(0));VERIFY(checkPipeLastRelease(1));VERIFY(checkPipeLastRelease(2));
     puts("OWNER_SAME_LAUNCH_CONFIGURATION_CASES_OK=2;ACTUAL_PREFLIGHT_AND_ASSEMBLY;INERT_ISSUER");
+    printf("OWNER_CONFIGURATION_NETWORK_INTERFACE_CASES_OK=%u;ACTUAL_PREFLIGHT_AND_ASSEMBLY;STRUCTURAL_ONLY\n",
+        2*selectorCount);
     printf("OWNER_ORIGINAL_ASSEMBLY_SIMULATOR_CHECKS=%u;INERT_ISSUER_AND_TAKEOVER_ONLY",checks);puts("");return YES;
 }

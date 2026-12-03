@@ -7,6 +7,7 @@ import io
 import json
 import os
 import stat
+import struct
 from pathlib import Path
 import subprocess
 import tempfile
@@ -25,6 +26,82 @@ wire = load('matrix_wire', 'test-fe35-cli-inbound-simulator.py')
 SAFE_EVIDENCE_OPEN = bool(getattr(os, 'O_NONBLOCK', 0) and getattr(os, 'O_NOFOLLOW', 0))
 
 class MatrixTests(unittest.TestCase):
+    def test_live_tcp_reset_preserves_failure_and_acknowledges_only_actual_close(self):
+        for mode in ('exact', 'wrong-cid', 'incomplete', 'expired', 'ack-fails', 'pre-connect'):
+            with self.subTest(mode=mode):
+                phases, writes, reads = [], [], []
+                evidence = cid.RemoteCloseEvidence()
+                evidence.cleanup_deadline = None if mode == 'pre-connect' else (10 if mode == 'expired' else 11)
+                close_cid = 0x2345
+                body = struct.pack('<HBHB', 0xf441, 3, close_cid + (mode == 'wrong-cid'), 0)
+                incoming = bytearray(struct.pack('<HHH', 1, 0, len(body)) + body)
+                if mode == 'incomplete':
+                    incoming.pop()
+
+                def recv(size):
+                    reads.append(size)
+                    part = bytes(incoming[:size])
+                    del incoming[:size]
+                    return part
+
+                def sendall(data):
+                    if mode == 'ack-fails':
+                        raise BrokenPipeError()
+                    writes.append(data)
+
+                daemon = SimpleNamespace(recv=recv, sendall=sendall, settimeout=lambda _: None)
+
+                def cleanup(conn):
+                    cid.require_cleanup_command(wire.read_packet(conn), 0x41, struct.pack('<HB', close_cid, 0),
+                                                wire.check, phases.append)
+                    cid.acknowledge_control_close(conn, wire, close_cid, phases.append)
+
+                reset = ConnectionResetError('original TCP failure')
+
+                def drive():
+                    raise reset
+
+                with patch.object(cid.time, 'monotonic', return_value=10), self.assertRaises(ConnectionResetError) as caught:
+                    cid.with_remote_close_cleanup(drive, daemon, evidence, cleanup, phases.append)
+                self.assertIs(caught.exception, reset)
+                self.assertEqual(bool(reads), mode not in ('expired', 'pre-connect'))
+                if mode == 'exact':
+                    self.assertEqual(writes, [struct.pack('<HHHBBH', 4, 0, 4, 0x81, 2, close_cid)])
+                    self.assertIn('live-tcp-failure-cleanup-exchange-observed', phases)
+                else:
+                    self.assertEqual(writes, [])
+                    self.assertNotIn('cleanup-control-ack-send-after', phases)
+                    self.assertEqual(any(p.startswith('live-tcp-failure-cleanup-unknown') for p in phases),
+                                     mode != 'pre-connect')
+
+    def test_live_tcp_remote_close_write_does_not_prove_cid_closed(self):
+        for write_fails in (False, True):
+            with self.subTest(write_fails=write_fails):
+                evidence = cid.RemoteCloseEvidence()
+                evidence.cleanup_deadline = 11
+                phases, writes = [], []
+                failure = ConnectionResetError('TCP or write failure')
+
+                def sendall(data):
+                    writes.append(data[:1] if write_fails else data)
+                    if write_fails:
+                        raise failure
+
+                daemon = SimpleNamespace(sendall=sendall)
+
+                def drive():
+                    evidence.send(daemon, wire, 0x2345, phases.append)
+                    raise failure
+
+                with patch.object(cid.time, 'monotonic', return_value=10), self.assertRaises(ConnectionResetError) as caught:
+                    cid.with_remote_close_cleanup(drive, daemon, evidence,
+                                                  lambda _: self.fail('cleanup must not guess CID state'), phases.append)
+                self.assertIs(caught.exception, failure)
+                self.assertEqual(len(writes), 1)
+                self.assertEqual(evidence.state, 'write-uncertain' if write_fails else 'write-complete')
+                self.assertIn('live-tcp-remote-close-' + evidence.state, phases)
+                self.assertIn('live-tcp-failure-cleanup-unknown', phases)
+
     def matrix(self, runner, fails=True):
         with tempfile.TemporaryDirectory() as folder:
             harness = SimpleNamespace(ROOT=Path(folder))

@@ -317,7 +317,59 @@ def inspect_nearby_frame(frame, crc16):
     return result
 
 
-def wifi_negotiate(conn, h, guard, case, phase):
+class RemoteCloseEvidence:
+    def __init__(self):
+        self.state = 'not-sent'
+        self.cleanup_deadline = None
+
+    def send(self, daemon, h, cid, phase):
+        phase('live-tcp-remote-close-send-before')
+        self.state = 'write-uncertain'
+        h.send_event(daemon, 0x81, struct.pack('<H', cid))
+        self.state = 'write-complete'
+        phase('live-tcp-remote-close-send-after')
+
+
+class CleanupSocket:
+    """Keep partial I/O inside the already-running host observation window."""
+    def __init__(self, sock, deadline):
+        self.sock, self.deadline = sock, deadline
+
+    def bound(self):
+        remaining = self.deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError('cleanup observation window elapsed')
+        self.sock.settimeout(remaining)
+
+    def recv(self, size):
+        self.bound()
+        return self.sock.recv(size)
+
+    def sendall(self, data):
+        self.bound()
+        return self.sock.sendall(data)
+
+
+def with_remote_close_cleanup(drive, daemon, evidence, cleanup, observe):
+    try:
+        drive()
+    except Exception:
+        if evidence.cleanup_deadline is not None:
+            observe('live-tcp-remote-close-' + evidence.state)
+            if evidence.state == 'not-sent':
+                try:
+                    cleanup(CleanupSocket(daemon, evidence.cleanup_deadline))
+                except Exception as secondary:
+                    observe('live-tcp-failure-cleanup-unknown-' + safe_exception_name(secondary))
+                else:
+                    observe('live-tcp-failure-cleanup-exchange-observed')
+            else:
+                # Neither a complete nor a partial local write proves receipt.
+                observe('live-tcp-failure-cleanup-unknown')
+        raise
+
+
+def wifi_negotiate(conn, h, guard, case, phase, remote_close=None):
     """Actual Nearby wire packets; injected loopback network, no WiFi hardware effects."""
     cid = 0x2345
 
@@ -428,9 +480,12 @@ def wifi_negotiate(conn, h, guard, case, phase):
         # The negative case supplies a different trusted association to the actual C accept gate.
         tcp.bind(('127.0.0.1', 0))
         tcp.connect(('127.0.0.1', port))
+        if remote_close is not None:
+            # Spend only the existing host socket allowance, starting at connect.
+            remote_close.cleanup_deadline = time.monotonic() + DAEMON_SOCKET_TIMEOUT_SECONDS
         phase('wifi-actual-tcp-connect')
         if case in LIVE_CASES:
-            live_control(tcp, conn, h, guard, case, cid, phase)
+            live_control(tcp, conn, h, guard, case, cid, phase, remote_close=remote_close)
             return
         check(tcp.recv(1) == b'', 'owned TCP boundary is closed at bounded slice completion')
 
@@ -455,11 +510,13 @@ def read_tcp_frame(tcp, h):
     return h.decode_frame(bytes(raw))
 
 
-def live_control(tcp, daemon, h, guard, case, control_cid, phase, receiver_key=None):
+def live_control(tcp, daemon, h, guard, case, control_cid, phase, receiver_key=None, remote_close=None):
     tlv = lambda tag, value=b'': h.ea(tag)+h.ea(len(value))+value
+    phase('live-tcp-connect-id-read')
     first = read_tcp_frame(tcp, h)
     h.check(first[:2] == (0, 0) and first[2].startswith(tlv(15)[:1]), 'live TCP pinned connectId')
     device = b'CD1C73F369C5FE0B80808D3D0335EAF7D99B2AB9FE15403DC621C166FBADCB6F'
+    phase('live-tcp-initiator-read')
     h.check(read_tcp_frame(tcp, h) == (0, 0, tlv(1,b'\x02')+tlv(3,device)+tlv(5,b'\x01')),
             'live TCP pinned initiator')
     # Actual upstream framing/cipher, deliberately fragmented then coalesced.
@@ -467,12 +524,15 @@ def live_control(tcp, daemon, h, guard, case, control_cid, phase, receiver_key=N
         tcp.sendall(h.encrypted_frame(outer, payload, bytes.fromhex('e1e2e3e4e5e6e7e8')))
     handshake = tlv(2,b'\x02')+tlv(4,b'SYNTHETIC_PHONE')+tlv(6,b'\x01')
     raw = h.encrypted_frame(0, handshake, bytes.fromhex('f1f2f3f4f5f6f7f8'))
+    phase('live-tcp-handshake-send')
     tcp.sendall(raw[:3]);tcp.sendall(raw[3:])
     tag = b'SYNTHETIC'
     requests = b''.join(h.encrypted_frame(2, tlv(3,h.ea(3)+h.ea(b)+h.ea(len(tag))+tag+h.ea(1)),
         bytes.fromhex('c1c2c3c4c5c6c7c8')) for b in (19,20))
+    phase('live-tcp-business-requests-send')
     tcp.sendall(requests)
     for business in (19,20):
+        phase('live-tcp-business-response-read-' + str(business))
         expected=tlv(4,h.ea(1)+h.ea(0)+h.ea(3)+h.ea(business)+h.ea(len(tag))+tag+h.ea(0))
         h.check(read_tcp_frame(tcp,h)==(2,1,expected),'live TCP encrypted business rejection')
     phase('live-tcp-handshake-and-encrypted-rejection-validated')
@@ -482,7 +542,7 @@ def live_control(tcp, daemon, h, guard, case, control_cid, phase, receiver_key=N
         phase('live-dmsdp-terminal-closed')
         return
     if case == 'wifi_live_remote_close':
-        h.send_event(daemon,0x81,struct.pack('<H',control_cid))
+        (remote_close or RemoteCloseEvidence()).send(daemon, h, control_cid, phase)
     if case in ('wifi_live_stop','wifi_live_background','wifi_live_owner_eof'):
         (guard / 'stop').write_text('STOP\n',encoding='ascii')
     elif case == 'wifi_live_peer_eof':
@@ -490,8 +550,11 @@ def live_control(tcp, daemon, h, guard, case, control_cid, phase, receiver_key=N
     elif case == 'wifi_live_malformed':
         raw = bytearray(h.encrypted_frame(2,tlv(3),bytes(8)));raw[-1]^=1;tcp.sendall(raw)
     elif case != 'wifi_live_expiry':
+        phase('live-tcp-disconnect-send')
         send(33,tlv(5))
+        phase('live-tcp-disconnect-ack-read')
         h.check(read_tcp_frame(tcp,h)==(33,1,tlv(6)),'live TCP encrypted disconnect ACK')
+    phase('live-tcp-terminal-eof-read')
     h.check(tcp.recv(1)==b'','live TCP owned socket closed after terminal')
     phase('live-tcp-terminal-closed')
 
@@ -620,6 +683,12 @@ def require_cleanup_command(packet, ocf, params, check, phase):
         phase('received-command-' + hex(opcode) + '-length-' + str(length))
     check((kind, channel, body) == (1, 0, struct.pack('<HB', 0xf400 | ocf, len(params)) + params),
           'CID cleanup command component=' + hex(ocf))
+
+
+def acknowledge_control_close(conn, h, cid, observe):
+    observe('cleanup-control-ack-send-before')
+    h.send_event(conn, 0x81, struct.pack('<H', cid))
+    observe('cleanup-control-ack-send-after')
 
 
 def negative_inform(response, case):
@@ -858,7 +927,8 @@ def _run_prepared_case(args, h, case, isolation, request, timing, resources, evi
         conn.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack('ii', 1, 0))
         conn.close()
 
-    def cleanup(conn, owned_auth=True, remote_auth_closed=False, auth_services=True):
+    def cleanup(conn, owned_auth=True, remote_auth_closed=False, auth_services=True,
+                remote_control_write_complete=False):
         step[0] = 'typed_cleanup'
         if owned_auth and not remote_auth_closed:
             if case == 'success':
@@ -882,7 +952,7 @@ def _run_prepared_case(args, h, case, isolation, request, timing, resources, evi
                 reset_cleanup_peer(conn)
                 return
             h.send_event(conn, 0x60, bytes([2]))
-        if case != 'wifi_live_remote_close':
+        if not remote_control_write_complete:
             command(conn, 0x41, struct.pack('<HB', control_cid, 0))
             if case == 'control_cid_close_failure':
                 reset_cleanup_peer(conn)
@@ -891,10 +961,8 @@ def _run_prepared_case(args, h, case, isolation, request, timing, resources, evi
             # A real crypto candidate exists; this unexpected FE35 payload
             # before the close ACK must revoke it, never be silently skipped.
             h.send_packet(conn, 7, control_cid, b'{}')
-        if case != 'wifi_live_remote_close':
-            observe_phase('cleanup-control-ack-send-before')
-            h.send_event(conn, 0x81, struct.pack('<H', control_cid))
-            observe_phase('cleanup-control-ack-send-after')
+        if not remote_control_write_complete:
+            acknowledge_control_close(conn, h, control_cid, observe_phase)
         command(conn, 0x31, struct.pack('<I', 0x10001))
         command(conn, 0x43, bytes([16, 0]))
         command(conn, 1, b'')
@@ -1003,8 +1071,22 @@ def _run_prepared_case(args, h, case, isolation, request, timing, resources, evi
             command(conn, 0x43, bytes([17, 0]))
             command(conn, 1, b'')
             h.send_event(conn, 0x60, bytes([2]))
-            wifi_negotiate(conn, h, guard, case, phase)
-            cleanup(conn, owned_auth=False, auth_services=False)
+            remote_close = RemoteCloseEvidence() if case == 'wifi_live_remote_close' else None
+            if remote_close is None:
+                wifi_negotiate(conn, h, guard, case, phase)
+            else:
+                def failure_cleanup(bounded_conn):
+                    failed_step = step[0]
+                    try:
+                        cleanup(bounded_conn, owned_auth=False, auth_services=False)
+                    finally:
+                        step[0] = failed_step
+
+                with_remote_close_cleanup(
+                    lambda: wifi_negotiate(conn, h, guard, case, phase, remote_close),
+                    conn, remote_close, failure_cleanup, observe_phase)
+            cleanup(conn, owned_auth=False, auth_services=False,
+                    remote_control_write_complete=remote_close is not None and remote_close.state == 'write-complete')
             return
         cleanup(conn, owned_auth=not terminal_auth_closed,
                 remote_auth_closed=terminal_auth_closed)

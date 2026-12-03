@@ -415,11 +415,17 @@ disconnect:
         [self failedLaunch:90]; return;
     }
     _session=[[OHCBScanReceiverSession alloc] initWithConfig:_config];
+    int64_t commonStartNow=ownerNow();
     NSArray *start=_originalAuthority ?
-        [_session startOriginalGeneration:(int64_t)_owner.generation absoluteDeadline:_owner.deadline nowMillis:ownerNow()] :
-        [_session startNowMillis:ownerNow()];
+        [_session startOriginalGeneration:(int64_t)_owner.generation absoluteDeadline:_owner.deadline nowMillis:commonStartNow] :
+        [_session startNowMillis:commonStartNow];
     _commonGeneration=_session.generation;
     _publicationDeadline=MIN(_owner.deadline,_session.deadlineMillis.longLongValue);
+#ifdef OPENHC_SCAN_OWNER_PROCESS_TEST
+    if(_network) fprintf(stderr,"OWNER_COMMON_START generation=%llu now=%lld common_deadline=%lld effective_deadline=%lld\n",
+        (unsigned long long)_workerGeneration,(long long)commonStartNow,
+        _session.deadlineMillis ? _session.deadlineMillis.longLongValue : -1LL,(long long)_publicationDeadline);
+#endif
     _binding=(fe35_scan_binding){(__bridge void *)_session,(__bridge void *)self,ownerSink};
     [self consume:start];
     if(_authConfig) {
@@ -625,6 +631,14 @@ disconnect:
      * A nonterminal ACCEPTED CLEAR has no CLOSE and does not cancel handoff. */
     int64_t now=ownerNow();
     for (OHCBScanReceiverEvent *e in events) {
+#ifdef OPENHC_SCAN_OWNER_PROCESS_TEST
+        if(_network && e.generation==_commonGeneration && [e.kind isEqualToString:@"STOPPED"]) {
+            const char *reason=[e.reason isEqualToString:@"STOP_REQUESTED"] ? "STOP_REQUESTED" :
+                [e.reason isEqualToString:@"DEADLINE_EXPIRED"] ? "DEADLINE_EXPIRED" : "unknown";
+            fprintf(stderr,"OWNER_COMMON_STOP generation=%llu now=%lld reason=%s\n",
+                (unsigned long long)_workerGeneration,(long long)now,reason);
+        }
+#endif
         if(e.generation==_commonGeneration)
             ohc_owner_common_event(&_owner,_workerGeneration,e.kind.UTF8String,now);
     }

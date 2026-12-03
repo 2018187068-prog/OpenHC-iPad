@@ -62,15 +62,24 @@ static int64_t now(void) {
     struct timespec t;if(clock_gettime(CLOCK_MONOTONIC,&t))return -1;
     return (int64_t)t.tv_sec*1000+t.tv_nsec/1000000;
 }
-static bool spawnFixed(ohc_native_authority *a,const char *const *args,bool descriptors,pid_t *child) {
+/* A zero deadline is only for the existing recovery path. Carry the last
+ * accepted monotonic observation across authorization and spawn setup. */
+static bool refresh_spawn_time(int64_t *checkedAt,int64_t deadline) {
+    int64_t t=now();
+    if(t<0 || t<*checkedAt || (deadline && t>=deadline))return false;
+    *checkedAt=t;return true;
+}
+static bool spawnFixed(ohc_native_authority *a,const char *const *args,bool descriptors,pid_t *child,
+    int64_t *checkedAt,int64_t deadline) {
     posix_spawn_file_actions_t f;posix_spawnattr_t attr;int control=-1,media=-1,lease=-1;
     bool actionsReady=false,attrReady=false,ok=true;
     if(!a || !args || !args[0] || !child)return false;
     if(descriptors) {
-        int64_t t=now();
-        bool taken=t>=0 && ohc_native_authority_owner_descriptors(a,t,&control,&media);
+        bool taken=refresh_spawn_time(checkedAt,deadline) &&
+            ohc_native_authority_owner_descriptors(a,*checkedAt,&control,&media);
         if(!taken) {control=-1;media=-1;ok=false;}
-        if(ok)lease=ohc_native_authority_lease_descriptor(a,true,t);
+        if(ok)ok=refresh_spawn_time(checkedAt,deadline);
+        if(ok)lease=ohc_native_authority_lease_descriptor(a,true,*checkedAt);
         if(ok && (control<=5 || media<=5 || lease<=5 || control==media || control==lease || media==lease ||
            !ohc_private_connected_stream(control) || !ohc_private_connected_stream(media) ||
            !ohc_private_connected_stream(lease)))ok=false;
@@ -89,7 +98,8 @@ static bool spawnFixed(ohc_native_authority *a,const char *const *args,bool desc
                        posix_spawn_file_actions_adddup2(&f,media,4) ||
                        posix_spawn_file_actions_adddup2(&f,lease,5)))ok=false;
     char *const env[]={"PATH=/var/jb/usr/bin:/var/jb/bin:/usr/bin:/bin:/usr/sbin:/sbin",NULL};
-    if(ok)ok=posix_spawn(child,args[0],&f,&attr,(char *const *)args,env)==0;
+    if(ok)ok=refresh_spawn_time(checkedAt,deadline) &&
+        posix_spawn(child,args[0],&f,&attr,(char *const *)args,env)==0;
 cleanup:
     if(attrReady)posix_spawnattr_destroy(&attr);
     if(actionsReady)posix_spawn_file_actions_destroy(&f);
@@ -100,8 +110,10 @@ cleanup:
     if(lease>=0 && lease!=control && lease!=media)close(lease);
     return ok;
 }
-static bool command(ohc_native_authority *a,const char *const *args) {
-    pid_t child=-1;bool killed=false;int64_t begin=now();if(begin<0 || !spawnFixed(a,args,false,&child))return false;
+static bool command(ohc_native_authority *a,const char *const *args,int64_t checkedAt,int64_t deadline) {
+    if(!refresh_spawn_time(&checkedAt,deadline))return false;
+    pid_t child=-1;bool killed=false;int64_t begin=checkedAt;
+    if(!spawnFixed(a,args,false,&child,&checkedAt,deadline))return false;
     for(;;) {
         int status=0;pid_t r=waitpid(child,&status,WNOHANG);
         if(r==child)return !killed&&WIFEXITED(status)&&WEXITSTATUS(status)==0;
@@ -173,8 +185,8 @@ bool ohc_native_fixed_apply(ohc_native_authority *a,ohc_native_effect e) {
     int64_t t=now();if(t<0)return false;
     /* The caller's tick time cannot extend native work. Recovery alone may
      * continue after original expiry; original execution must already exit. */
-    if(e!=OHC_N_REVOKE && e!=OHC_N_FINALIZE && originalState!=OHC_N_CHILD_EXITED &&
-       (binding.launch.deadline<=t || binding.launch.deadline-t>OHC_LEASE_MAX_MS))return false;
+    bool workBudget=e!=OHC_N_REVOKE && e!=OHC_N_FINALIZE && originalState!=OHC_N_CHILD_EXITED;
+    if(workBudget && (binding.launch.deadline<=t || binding.launch.deadline-t>OHC_LEASE_MAX_MS))return false;
     if((e==OHC_N_LOAD_TOOL || e==OHC_N_LOAD_DAEMON || e==OHC_N_FINALIZE) &&
        ohc_native_fixed_original_state(a)!=OHC_N_CHILD_EXITED)return false;
     ohc_recovery_record record=recoveryJournal->last;record.intent=(unsigned)e+1;
@@ -182,7 +194,13 @@ bool ohc_native_fixed_apply(ohc_native_authority *a,ohc_native_effect e) {
     if(e==OHC_N_START_ORIGINAL)record.child=OHC_R_SPAWN_INTENT;
     /* A failed/torn write can never precede an effect. Persist spawn intent
      * before posix_spawn, leaving restart fenced even in the return window. */
-    if(!checkpoint(record) || !ohc_native_authority_effect(a,e))return false;
+    if(!checkpoint(record))return false;
+    /* fsync can outlast the original deadline. Keep the persisted intent on
+     * denial; the guard checkpoints UNRESOLVED rather than replaying it.
+     * The existing post-exit recovery/revoke/finalize permissions are unchanged. */
+    int64_t workDeadline=workBudget?binding.launch.deadline:0;
+    if(workBudget && !refresh_spawn_time(&t,workDeadline))return false;
+    if(!ohc_native_authority_effect(a,e))return false;
     bool ok=false;
     if(e==OHC_N_ARM || e==OHC_N_FINALIZE)ok=true;
     else if(e==OHC_N_REVOKE) {
@@ -195,10 +213,12 @@ bool ohc_native_fixed_apply(ohc_native_authority *a,ohc_native_effect e) {
     else if(e==OHC_N_START_ORIGINAL) {
         if(originalState!=OHC_N_NOT_STARTED || originalAuthority)return false;
         originalAuthority=a;
-        if(!spawnFixed(a,original,true,&originalChild)) {originalState=OHC_N_CHILD_UNKNOWN;return false;}
+        if(!spawnFixed(a,original,true,&originalChild,&t,workDeadline)) {
+            originalState=OHC_N_CHILD_UNKNOWN;return false;
+        }
         originalState=OHC_N_CHILD_RUNNING;record.child=OHC_R_RUNNING;ok=true;
     } else {
-        const char *const *args=ohc_native_fixed_argv(e);ok=args && command(a,args);
+        const char *const *args=ohc_native_fixed_argv(e);ok=args && command(a,args,t,workDeadline);
     }
     if(!ok)return false;
     record.intent=0;return checkpoint(record);
@@ -215,14 +235,14 @@ bool ohc_native_fixed_launch_guard(ohc_native_authority *a) {
     /* The guard's fixed entrypoint acquires its sealed recovery directory,
      * incarnation and GUARD_LEASE role itself. No owner roles are inherited
      * by this spawn; the issuer must preserve the original exec transaction. */
-    launched=true;if(!spawnFixed(a,guard,false,&child))return false;
+    launched=true;if(!spawnFixed(a,guard,false,&child,&t,binding.launch.deadline))return false;
     /* Spawn success is not an armed guard receipt. The sealed issuer must
      * query that exact independent incarnation over its own private channel.
      * A missing ready result remains unresolved, never an IDLE/retry grant. */
     ohc_native_sample ready={0};
     return ohc_native_authority_sample(a,1,&ready) &&
         ohc_native_sample_matches(&ready,&binding,incarnation,1) && ready.fence==OHC_N_FENCE_ARMED &&
-        ready.original==OHC_N_NOT_STARTED;
+        ready.original==OHC_N_NOT_STARTED && refresh_spawn_time(&t,binding.launch.deadline);
 }
 #else
 bool ohc_native_fixed_attach_recovery(ohc_native_authority *a,ohc_recovery_journal *j) {(void)a;(void)j;return false;}

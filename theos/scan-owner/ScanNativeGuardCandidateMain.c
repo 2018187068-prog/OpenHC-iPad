@@ -40,7 +40,7 @@ int main(int argc,char **argv) {
             close(lease);ohc_recovery_journal_close(&journal);
             fputs("NATIVE_GUARD_DURABLE_OWNER_RETAINED_DENIED\n",stderr);return 79;
         }
-        bool began=ohc_native_begin(&s,a,journal.last.guard_incarnation,now());
+        bool began=ohc_native_begin(&s,a,&journal.last.binding,journal.last.guard_incarnation,now);
         if(!ohc_native_fixed_checkpoint(a,&s) || !began) {
             (void)ohc_native_fixed_quiesce(a);
             close(lease);ohc_recovery_journal_close(&journal);return 79;

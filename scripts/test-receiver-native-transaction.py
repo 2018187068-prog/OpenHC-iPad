@@ -63,7 +63,10 @@ def main():
             subprocess.run(cc + COMMON + ['scripts/receiver-native-transaction-darwin-tests.c'] + core +
                            [OWNER + 'ScanRecoveryJournal.c', OWNER + 'ScanPrivateDescriptors.c',
                             '-o', str(target)], cwd=ROOT, check=True, timeout=120)
-            for mode in ['restore', 'spawn-failure', 'storage-failure', 'binding-mutation']:
+            for mode in ['restore', 'spawn-failure', 'storage-failure', 'binding-mutation',
+                         'prearm-missing-off', 'arm-intent-expiry', 'release-intent-expiry',
+                         'release-grant-expiry', 'owner-lease-expiry', 'owner-lease-rollback',
+                         'launcher-spawn-expiry']:
                 subprocess.run([str(target), mode], cwd=ROOT, check=True, timeout=20)
             sdk = subprocess.check_output(['xcrun', '--sdk', 'iphoneos', '--show-sdk-path'],
                                           text=True).strip()

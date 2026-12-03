@@ -1,5 +1,5 @@
 /* Separate inert executable: include the exact production backend, replacing
- * only posix_spawn at compile time in THIS translation unit. Fixed service
+ * posix_spawn and injecting time at selected boundaries in THIS translation unit. Fixed service
  * commands are checked then redirected to /usr/bin/true; the original is a
  * real direct child of this fixture. No deployment flag/issuer is introduced.
  * Apple/OFF observations remain synthetic and never count as target evidence. */
@@ -17,10 +17,17 @@
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#include <time.h>
+static int fixture_clock_gettime(clockid_t,struct timespec *);
+static int fixture_spawn_addopen(posix_spawn_file_actions_t *,int,const char *,int,mode_t);
 static int fixture_spawn(pid_t *,const char *,const posix_spawn_file_actions_t *,
     const posix_spawnattr_t *,char *const [],char *const []);
 #define posix_spawn fixture_spawn
+#define clock_gettime fixture_clock_gettime
+#define posix_spawn_file_actions_addopen fixture_spawn_addopen
 #include "../theos/scan-owner/ScanNativeFixedCandidate.c"
+#undef posix_spawn_file_actions_addopen
+#undef clock_gettime
 #undef posix_spawn
 struct ohc_native_authority {ohc_native_binding binding;int control,media;};
 static struct ohc_native_authority issuer;
@@ -28,8 +35,29 @@ static const uint8_t incarnation[16]={7};
 static ohc_private_descriptors *pairs;
 static int64_t provisionerStart;
 static const char *self;
-static bool failSpawn,daemonPresent=true,toolPresent=true,stackPresent=true,finalized;
-static unsigned assertions,commands,spawns;
+static bool failSpawn,daemonPresent=true,toolPresent=true,stackPresent=true,finalized,armed;
+static unsigned assertions,commands,spawns,effectCalls[OHC_N_EFFECT_COUNT];
+static unsigned expireAtIntent;
+static bool missingOff,expireAfterReleaseGrant,expireAfterLease,rollbackAfterLease,expireGuardSetup;
+static bool overrideClock;
+static int64_t clockValue;
+static time_t clockOffset;
+static int takenLease=-1;
+static void set_clock(int64_t value) {clockValue=value;overrideClock=true;}
+static int fixture_clock_gettime(clockid_t clock,struct timespec *t) {
+    if(overrideClock || (expireAtIntent && recoveryJournal && recoveryJournal->last.intent==expireAtIntent)) {
+        int64_t value=overrideClock?clockValue:issuer.binding.launch.deadline;
+        t->tv_sec=value/1000;t->tv_nsec=(value%1000)*1000000;return 0;
+    }
+    int result=clock_gettime(clock,t);
+    if(!result)t->tv_sec+=clockOffset;
+    return result;
+}
+static int fixture_spawn_addopen(posix_spawn_file_actions_t *actions,int fd,const char *path,int flags,mode_t mode) {
+    int result=posix_spawn_file_actions_addopen(actions,fd,path,flags,mode);
+    if(!result && fd==2 && expireGuardSetup)set_clock(issuer.binding.launch.deadline);
+    return result;
+}
 #define CHECK(v) do {if(!(v)) {fprintf(stderr,"native line=%d errno=%d\n",__LINE__,errno);abort();}assertions++;} while(0)
 /* fd3/fd4 retain O_NONBLOCK across exec. Readiness is not delivery; retry
  * EAGAIN/EINTR within one absolute fixture budget, never a renewed timeout. */
@@ -80,12 +108,23 @@ bool ohc_native_authority_owner_descriptors(ohc_native_authority *a,int64_t t,in
     a->control=*c;a->media=*m;return true;
 }
 int ohc_native_authority_lease_descriptor(ohc_native_authority *a,bool owner,int64_t t) {
-    return ohc_private_descriptors_take(pairs,a,owner?OHC_P_OWNER_LEASE:OHC_P_GUARD_LEASE,t);
+    int fd=ohc_private_descriptors_take(pairs,a,owner?OHC_P_OWNER_LEASE:OHC_P_GUARD_LEASE,t);
+    if(owner && fd>=0) {
+        takenLease=fd;
+        if(expireAfterLease)set_clock(issuer.binding.launch.deadline);
+        if(rollbackAfterLease)set_clock(t-1);
+    }
+    return fd;
 }
 bool ohc_native_authority_effect(ohc_native_authority *a,ohc_native_effect e) {
     CHECK(a==&issuer && recoveryJournal!=NULL);
     CHECK(recoveryJournal->last.intent==(unsigned)e+1);
-    if(e==OHC_N_UNLOAD_DAEMON)daemonPresent=false;
+    effectCalls[e]++;
+    if(e==OHC_N_ARM)armed=true;
+    if(e==OHC_N_UNLOAD_DAEMON) {
+        if(expireAfterReleaseGrant)set_clock(issuer.binding.launch.deadline);
+        else daemonPresent=false;
+    }
     if(e==OHC_N_UNLOAD_TOOL)toolPresent=false;
     if(e==OHC_N_UNLOAD_STACK)stackPresent=false;
     if(e==OHC_N_LOAD_STACK)stackPresent=true;
@@ -99,14 +138,22 @@ bool ohc_native_authority_sample(ohc_native_authority *a,uint64_t q,ohc_native_s
     if(a!=&issuer)return false;
     *s=(ohc_native_sample){.binding=a->binding,.query=q,
         .original=ohc_native_fixed_original_state(a),
-        .fence=finalized?OHC_N_FENCE_FINALIZED:OHC_N_FENCE_ARMED,
+        .fence=finalized?OHC_N_FENCE_FINALIZED:armed?OHC_N_FENCE_ARMED:OHC_N_FENCE_PREARM,
         .apple_jobs=daemonPresent&&toolPresent?OHC_N_PRESENT:OHC_N_ABSENT,
         .apple_processes=daemonPresent&&toolPresent?OHC_N_PRESENT:OHC_N_ABSENT,
         .apple_btserver_le_job=daemonPresent?OHC_N_PRESENT:OHC_N_ABSENT,
         .stack_job=stackPresent?OHC_N_PRESENT:OHC_N_ABSENT,
         .stack_process=stackPresent?OHC_N_PRESENT:OHC_N_ABSENT,
-        .recovery_helpers=OHC_N_ABSENT,.off=OHC_N_OFF_OBSERVED};
+        .recovery_helpers=OHC_N_ABSENT,.off=missingOff?OHC_N_OFF_UNKNOWN:OHC_N_OFF_OBSERVED};
     memcpy(s->guard_incarnation,incarnation,16);return true;
+}
+static void check_intent(int directory,uint64_t sequence,ohc_native_effect effect,ohc_recovery_child child) {
+    uint8_t raw[OHC_RECOVERY_RECORD_SIZE];ohc_recovery_record record;
+    int evidence=openat(directory,"recovery.journal",O_RDONLY|O_NOFOLLOW|O_CLOEXEC);CHECK(evidence>=0);
+    CHECK(pread(evidence,raw,sizeof(raw),(off_t)((sequence-1)*sizeof(raw)))==(ssize_t)sizeof(raw));
+    CHECK(!close(evidence));
+    CHECK(ohc_recovery_record_decode(&record,raw) && record.sequence==sequence &&
+          record.intent==(unsigned)effect+1 && record.child==child);
 }
 int main(int argc,char **argv) {
     alarm(15);
@@ -158,8 +205,58 @@ int main(int argc,char **argv) {
     ohc_recovery_journal journal;
     CHECK(ohc_recovery_journal_open(&journal,directory,b,incarnation)==OHC_R_FRESH);
     CHECK(ohc_native_fixed_attach_recovery(&issuer,&journal));
-    ohc_native_candidate candidate={0};CHECK(ohc_native_begin(&candidate,&issuer,journal.last.guard_incarnation,now()));
+    ohc_native_candidate candidate={0};
+    if(!strcmp(argv[1],"launcher-spawn-expiry")) {
+        expireGuardSetup=true;
+        /* The only fixture_spawn paths are fixed service/Owner. Any Guard
+         * spawn (even followed by READY denial) would fail this fixture. */
+        CHECK(!ohc_native_fixed_launch_guard(&issuer) && overrideClock);
+        CHECK(!commands && !spawns && !effectCalls[OHC_N_ARM] && journal.last.sequence==1);
+        goto reopen;
+    }
+    missingOff=!strcmp(argv[1],"prearm-missing-off");
+    if(!strcmp(argv[1],"arm-intent-expiry"))expireAtIntent=OHC_N_ARM+1;
+    bool began=ohc_native_begin(&candidate,&issuer,&journal.last.binding,journal.last.guard_incarnation,now);
+    if(missingOff || expireAtIntent) {
+        CHECK(!began && !armed && !effectCalls[OHC_N_ARM] && !commands && !spawns);
+        CHECK(journal.last.state==OHC_N_NEW && journal.last.child==OHC_R_NOT_STARTED &&
+              journal.last.intent==expireAtIntent && journal.last.sequence==(expireAtIntent?2u:1u));
+        CHECK(candidate.state==OHC_N_UNRESOLVED && ohc_native_fixed_checkpoint(&issuer,&candidate));
+        CHECK(journal.last.state==OHC_N_UNRESOLVED && journal.last.intent==expireAtIntent);
+        goto reopen;
+    }
+    CHECK(began && armed && effectCalls[OHC_N_ARM]==1);
     CHECK(ohc_native_fixed_checkpoint(&issuer,&candidate));
+    expireAfterReleaseGrant=!strcmp(argv[1],"release-grant-expiry");
+    if(expireAfterReleaseGrant || !strcmp(argv[1],"release-intent-expiry")) {
+        if(!expireAfterReleaseGrant)expireAtIntent=OHC_N_UNLOAD_DAEMON+1;
+        uint64_t expiredSequence=journal.last.sequence+1;
+        CHECK(!ohc_native_tick(&candidate,now()) && candidate.state==OHC_N_UNRESOLVED);
+        CHECK(effectCalls[OHC_N_UNLOAD_DAEMON]==(unsigned)expireAfterReleaseGrant &&
+              !effectCalls[OHC_N_UNLOAD_TOOL] && !commands && !spawns);
+        CHECK(effectCalls[OHC_N_REVOKE]==1 && ohc_native_fixed_checkpoint(&issuer,&candidate));
+        check_intent(directory,expiredSequence,OHC_N_UNLOAD_DAEMON,OHC_R_NOT_STARTED);
+        goto reopen;
+    }
+    expireAfterLease=!strcmp(argv[1],"owner-lease-expiry");
+    rollbackAfterLease=!strcmp(argv[1],"owner-lease-rollback");
+    if(expireAfterLease || rollbackAfterLease) {
+        for(unsigned i=0;i<2;i++) {
+            CHECK(ohc_native_tick(&candidate,now()));
+            CHECK(ohc_native_fixed_checkpoint(&issuer,&candidate));
+        }
+        CHECK(candidate.state==OHC_N_START && commands==3);
+        uint64_t intentSequence=journal.last.sequence+3; /* load-stack intent and completion first */
+        CHECK(!ohc_native_tick(&candidate,now()) && candidate.state==OHC_N_UNRESOLVED);
+        CHECK(overrideClock && effectCalls[OHC_N_START_ORIGINAL]==1 && !spawns && commands==4);
+        CHECK(issuer.control>5 && issuer.media>5 && takenLease>5);
+        CHECK(fcntl(issuer.control,F_GETFD)<0 && errno==EBADF);
+        CHECK(fcntl(issuer.media,F_GETFD)<0 && errno==EBADF);
+        CHECK(fcntl(takenLease,F_GETFD)<0 && errno==EBADF);
+        CHECK(ohc_native_fixed_checkpoint(&issuer,&candidate));
+        check_intent(directory,intentSequence,OHC_N_START_ORIGINAL,OHC_R_SPAWN_INTENT);
+        goto reopen;
+    }
     for(unsigned i=0;i<3;i++) {
         bool tick=ohc_native_tick(&candidate,now());
         if(i==2 && failSpawn)CHECK(!tick && candidate.state==OHC_N_UNRESOLVED);
@@ -190,9 +287,12 @@ int main(int argc,char **argv) {
             CHECK(ohc_native_fixed_checkpoint(&issuer,&candidate));
             CHECK(ohc_native_fixed_quiesce(&issuer));
         } else {
-            CHECK(!strcmp(argv[1],"restore"));CHECK(ohc_native_stop(&candidate,b->launch.generation));
+            CHECK(!strcmp(argv[1],"restore"));
+            clockOffset=11; /* Steadily advance past the 10s work deadline, no sleep/renewal. */
+            int64_t recoveryStart=now();CHECK(recoveryStart>=b->launch.deadline);
+            CHECK(ohc_native_stop(&candidate,b->launch.generation));
             CHECK(ohc_native_fixed_checkpoint(&issuer,&candidate));
-            while(candidate.state!=OHC_N_RESTORED && now()-start<8000) {
+            while(candidate.state!=OHC_N_RESTORED && now()-recoveryStart<8000) {
                 (void)ohc_native_tick(&candidate,now());CHECK(candidate.state!=OHC_N_UNRESOLVED);
                 CHECK(ohc_native_fixed_checkpoint(&issuer,&candidate));(void)poll(NULL,0,1);
             }
@@ -203,6 +303,7 @@ int main(int argc,char **argv) {
             CHECK(commands==8 && spawns==1);
         }
     } else CHECK(spawns==1 && journal.last.child==OHC_R_SPAWN_INTENT && journal.last.state==OHC_N_UNRESOLVED);
+reopen:;
     ohc_recovery_record saved=journal.last;ohc_recovery_journal_close(&journal);
     ohc_recovery_open_result reopened=ohc_recovery_journal_open(&journal,directory,b,incarnation);
     CHECK(reopened==(!strcmp(argv[1],"restore")?OHC_R_FINALIZED:OHC_R_OUTSTANDING));

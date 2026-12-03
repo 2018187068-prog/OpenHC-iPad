@@ -12,7 +12,8 @@ bool ohc_native_bindings_equal(const ohc_native_binding *,const ohc_native_bindi
 typedef enum { OHC_N_UNKNOWN, OHC_N_ABSENT, OHC_N_PRESENT } ohc_native_presence;
 typedef enum { OHC_N_CHILD_UNKNOWN, OHC_N_NOT_STARTED, OHC_N_CHILD_RUNNING,
     OHC_N_CHILD_EXITED } ohc_native_child;
-typedef enum { OHC_N_FENCE_UNKNOWN, OHC_N_FENCE_ARMED, OHC_N_FENCE_FINALIZED } ohc_native_fence;
+typedef enum { OHC_N_FENCE_UNKNOWN, OHC_N_FENCE_ARMED, OHC_N_FENCE_FINALIZED,
+    OHC_N_FENCE_PREARM } ohc_native_fence;
 typedef enum { OHC_N_OFF_UNKNOWN, OHC_N_OFF_OBSERVED } ohc_native_off;
 typedef struct {
     ohc_native_binding binding; uint64_t query;
@@ -44,8 +45,10 @@ typedef struct {
     ohc_native_state state; uint64_t query; int64_t last_now;
     bool revoked;
 } ohc_native_candidate;
-/* Incarnation comes from the fresh, attached original journal, not a sample. */
-bool ohc_native_begin(ohc_native_candidate *,ohc_native_authority *,const uint8_t guard_incarnation[16],int64_t now);
+/* Binding and incarnation come from the fresh attached original journal, not
+ * a sample. The guard supplies its own monotonic clock; never a client time. */
+bool ohc_native_begin(ohc_native_candidate *,ohc_native_authority *,const ohc_native_binding *,
+    const uint8_t guard_incarnation[16],int64_t (*monotonic_now)(void));
 bool ohc_native_tick(ohc_native_candidate *,int64_t now);
 bool ohc_native_stop(ohc_native_candidate *,uint64_t generation);
 /* Only releases a typed SAME actor recovery result after all distinct gates.
@@ -56,7 +59,16 @@ bool ohc_native_recovery_observation(ohc_native_candidate *,uint64_t query,int64
  * different inert implementation in an executable with no platform effects. */
 ohc_native_authority *ohc_native_authority_acquire(void);
 bool ohc_native_authority_binding(ohc_native_authority *,ohc_native_binding *);
+/* Each successful sample is fresh evidence for this query on this actor's
+ * channel. PREARM is permitted only for the live guard's fresh journal before
+ * ARM, never from saved state. The pre-ARM observer must bound its own work by
+ * the pinned original deadline. Launcher READY may report ARMED only after
+ * the live guard persists successful ARM and its next checkpoint. OFF requires
+ * live daemon provenance, not an unauthenticated socket or the journal. */
 bool ohc_native_authority_sample(ohc_native_authority *,uint64_t,ohc_native_sample *);
+/* The issuer must recheck the pinned binding and its own monotonic deadline
+ * at the work state transition itself (including ARM); an earlier caller-side
+ * clock check is not authorization. Preserve the separate recovery contract. */
 bool ohc_native_authority_effect(ohc_native_authority *,ohc_native_effect);
 /* Native fixed backend: no command/path/uid/pid parameter can cross this API.
  * Not a trust check: every effect still needs the unavailable sealed issuer. */

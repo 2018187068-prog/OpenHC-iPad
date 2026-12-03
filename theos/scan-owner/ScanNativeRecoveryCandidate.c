@@ -41,17 +41,6 @@ bool ohc_native_stop(ohc_native_candidate *s,uint64_t generation) {
 static bool fail(ohc_native_candidate *s) {
     (void)ohc_native_stop(s,s->binding.launch.generation);s->state=OHC_N_UNRESOLVED;return false;
 }
-bool ohc_native_begin(ohc_native_candidate *s,ohc_native_authority *a,const uint8_t incarnation[16],int64_t now) {
-    if(!s || s->state!=OHC_N_NEW || s->authority || !a)return false;
-    s->authority=a;s->state=OHC_N_UNRESOLVED;
-    if(!ohc_guard_incarnation_valid(incarnation) ||
-       !ohc_native_authority_binding(a,&s->binding) || !valid(&s->binding,now))return false;
-    memcpy(s->guard_incarnation,incarnation,16);
-    s->last_now=now;
-    /* Independent guard owns the durable fence before first service effect. */
-    if(!ohc_native_fixed_apply(a,OHC_N_ARM))return false;
-    s->state=OHC_N_RELEASE_APPLE;return true;
-}
 static bool apple_restored(const ohc_native_sample *o) {
     return o->apple_jobs==OHC_N_PRESENT && o->apple_processes==OHC_N_PRESENT &&
         o->apple_btserver_le_job==OHC_N_PRESENT;
@@ -59,6 +48,34 @@ static bool apple_restored(const ohc_native_sample *o) {
 static bool baseline_off(const ohc_native_sample *o) {
     return o->stack_job==OHC_N_PRESENT && o->off==OHC_N_OFF_OBSERVED &&
         o->recovery_helpers==OHC_N_ABSENT;
+}
+static bool admission_baseline(const ohc_native_sample *o) {
+    return o->original==OHC_N_NOT_STARTED && apple_restored(o) && baseline_off(o) &&
+        o->stack_process==OHC_N_PRESENT;
+}
+bool ohc_native_begin(ohc_native_candidate *s,ohc_native_authority *a,const ohc_native_binding *binding,
+    const uint8_t incarnation[16],int64_t (*monotonic_now)(void)) {
+    if(!s || s->state!=OHC_N_NEW || s->authority || !a || !binding || !monotonic_now)return false;
+    s->authority=a;s->state=OHC_N_UNRESOLVED;
+    s->binding=*binding;
+    if(!ohc_guard_incarnation_valid(incarnation))return false;
+    memcpy(s->guard_incarnation,incarnation,16);
+    ohc_native_binding fresh;
+    if(!ohc_native_authority_binding(a,&fresh) || !ohc_native_bindings_equal(&fresh,&s->binding))return false;
+    int64_t before=monotonic_now();
+    if(!valid(&s->binding,before))return false;
+    ohc_native_sample baseline={0};uint64_t q=++s->query;
+    if(!ohc_native_authority_sample(a,q,&baseline) ||
+       !ohc_native_sample_matches(&baseline,&s->binding,s->guard_incarnation,q) ||
+       baseline.fence!=OHC_N_FENCE_PREARM || !admission_baseline(&baseline) ||
+       ohc_native_fixed_original_state(a)!=OHC_N_NOT_STARTED ||
+       !ohc_native_authority_binding(a,&fresh) || !ohc_native_bindings_equal(&fresh,&s->binding))return false;
+    int64_t after=monotonic_now();
+    if(after<before || !valid(&s->binding,after))return false;
+    s->last_now=after;
+    /* PREARM evidence is not READY; the guard must durably ARM first. */
+    if(!ohc_native_fixed_apply(a,OHC_N_ARM))return false;
+    s->state=OHC_N_RELEASE_APPLE;return true;
 }
 bool ohc_native_tick(ohc_native_candidate *s,int64_t now) {
     if(!s || !s->authority || s->state==OHC_N_NEW || s->state==OHC_N_UNRESOLVED ||
@@ -87,7 +104,8 @@ bool ohc_native_tick(ohc_native_candidate *s,int64_t now) {
     if(o.fence!=OHC_N_FENCE_ARMED)return fail(s);
     switch(s->state) {
         case OHC_N_RELEASE_APPLE:
-            if(o.original!=OHC_N_NOT_STARTED)return fail(s);
+            /* A pre-ARM sample cannot authorize the first service mutation. */
+            if(!admission_baseline(&o))return fail(s);
             if(!ohc_native_fixed_apply(s->authority,OHC_N_UNLOAD_DAEMON) ||
                !ohc_native_fixed_apply(s->authority,OHC_N_UNLOAD_TOOL))return fail(s);
             s->state=OHC_N_RELEASE_STACK;break;

@@ -44,6 +44,13 @@ static const ohc_service_lookup registered_le = {
 };
 static const uint8_t incarnation[16]={7};
 static unsigned effects[OHC_N_EFFECT_COUNT],mode;static int failedEffect=-1;
+static int64_t clockNow,clockAfterSample;
+static bool changeBindingDuringSample;
+static int64_t fixture_now(void) {return clockNow;}
+static bool begin_at(ohc_native_candidate *s,const uint8_t pin[16],int64_t time) {
+    clockNow=time;
+    return ohc_native_begin(s,&actor,&actor.binding,pin,fixture_now);
+}
 static bool fixedStateOverride;static ohc_native_child fixedState;static unsigned fixedStateReads;
 ohc_native_authority *ohc_native_authority_acquire(void) {return NULL;}
 bool ohc_native_authority_binding(ohc_native_authority *a,ohc_native_binding *b) {
@@ -62,6 +69,8 @@ bool ohc_native_authority_sample(ohc_native_authority *a,uint64_t q,ohc_native_s
     const unsigned prior_queries = a->service.calls;
     o->apple_btserver_le_job = ohc_recovery_query_btserver_le(query_fixture, &a->service);
     assert(a->service.calls == prior_queries + 1);
+    if(clockAfterSample!=INT64_MIN)clockNow=clockAfterSample;
+    if(changeBindingDuringSample)a->binding.video.profile[0]++;
     switch(mode) {
         case 1:return false;case 2:o->query--;break;case 3:o->binding.launch.instance[15]++;break;
         case 4:o->binding.launch.caller_token[7]++;break;case 5:o->binding.launch.guard_token[7]++;break;
@@ -83,6 +92,12 @@ static void reset(void) {
     actor.binding.launch.instance[0]=1;actor.binding.launch.caller_token[7]=3;actor.binding.launch.guard_token[7]=4;
     actor.binding.video=(ohc_video_binding){.generation=7,.deadline=1000};
     actor.binding.video.instance[0]=1;actor.binding.video.peer[0]=2;actor.binding.video.profile[0]=3;
+    clockNow=0;clockAfterSample=INT64_MIN;changeBindingDuringSample=false;
+    actor.sample=(ohc_native_sample){.fence=OHC_N_FENCE_PREARM,.original=OHC_N_NOT_STARTED,
+        .apple_jobs=OHC_N_PRESENT,.apple_processes=OHC_N_PRESENT,
+        .stack_job=OHC_N_PRESENT,.stack_process=OHC_N_PRESENT,.off=OHC_N_OFF_OBSERVED};
+    actor.inventory=(ohc_process_inventory){OHC_PROCESS_INVENTORY_COMPLETE,unrelated,2};
+    actor.service.transport=OHC_SERVICE_QUERY_COMPLETE;actor.service.reply=registered_le;
 }
 static void seed(const ohc_native_candidate *s) {
     actor.inventory=(ohc_process_inventory){0};
@@ -93,19 +108,20 @@ static void seed(const ohc_native_candidate *s) {
         .apple_jobs=OHC_N_ABSENT,.apple_processes=OHC_N_ABSENT,
         .stack_job=OHC_N_ABSENT,.stack_process=OHC_N_ABSENT};
     if(s->state>=OHC_N_WAIT_EXIT)actor.sample.original=OHC_N_CHILD_EXITED;
-    if(s->state>=OHC_N_RESTORE_APPLE) {
+    if(s->state==OHC_N_RELEASE_APPLE || s->state>=OHC_N_RESTORE_APPLE) {
         actor.sample.apple_jobs=OHC_N_PRESENT;actor.sample.apple_processes=OHC_N_PRESENT;
         actor.service.reply = registered_le;
     }
-    if(s->state>=OHC_N_VERIFY_BASELINE)actor.sample.stack_job=OHC_N_PRESENT;
-    if(s->state>=OHC_N_VERIFY_OFF) {
+    if(s->state==OHC_N_RELEASE_APPLE)actor.sample.stack_process=OHC_N_PRESENT;
+    if(s->state==OHC_N_RELEASE_APPLE || s->state>=OHC_N_VERIFY_BASELINE)actor.sample.stack_job=OHC_N_PRESENT;
+    if(s->state==OHC_N_RELEASE_APPLE || s->state>=OHC_N_VERIFY_OFF) {
         actor.sample.off=OHC_N_OFF_OBSERVED;
         actor.inventory=(ohc_process_inventory){OHC_PROCESS_INVENTORY_COMPLETE,unrelated,2};
     }
     if(s->state>=OHC_N_VERIFY_FINAL)actor.sample.fence=OHC_N_FENCE_FINALIZED;
 }
 static void start(ohc_native_candidate *s) {
-    assert(ohc_native_begin(s,&actor,incarnation,10));
+    assert(begin_at(s,incarnation,10));
     while(s->state!=OHC_N_ACTIVE) {seed(s);assert(ohc_native_tick(s,20));}
     seed(s);assert(ohc_native_tick(s,21));
 }
@@ -213,11 +229,55 @@ static void service_query_cases(void) {
     printf("RECOVERY_BTSERVER_LE_QUERY_CASES_OK=%zu;INJECTED_TRANSPORT_ONLY\n",
            sizeof(tests) / sizeof(*tests) + 1);
 }
+static void prearm_cases(void) {
+    unsigned cases=0;
+    const unsigned bad[]={1,2,3,6,9,12,15,16,17,18,19,20,21,22,23};
+    const unsigned noEffects[OHC_N_EFFECT_COUNT]={0};
+    for(size_t i=0;i<sizeof(bad)/sizeof(*bad);i++) {
+        reset();ohc_native_candidate s={0};mode=bad[i];
+        assert(!begin_at(&s,incarnation,10) && s.state==OHC_N_UNRESOLVED && s.query==1);
+        assert(!memcmp(effects,noEffects,sizeof(effects)));
+        assert(!begin_at(&s,incarnation,11) && !ohc_native_tick(&s,11) && s.query==1);cases++;
+    }
+    for(unsigned i=0;i<7;i++) {
+        reset();ohc_native_candidate s={0};
+        if(i==0)actor.sample.fence=OHC_N_FENCE_ARMED;
+        if(i==1)actor.sample.fence=OHC_N_FENCE_FINALIZED;
+        if(i==2)actor.service.transport=OHC_SERVICE_QUERY_FAILED;
+        if(i==3)actor.inventory=(ohc_process_inventory){OHC_PROCESS_INVENTORY_COMPLETE,helper_a,1};
+        if(i==4){fixedStateOverride=true;fixedState=OHC_N_CHILD_RUNNING;}
+        if(i==5)changeBindingDuringSample=true;
+        if(i==6)actor.inventory=(ohc_process_inventory){OHC_PROCESS_INVENTORY_PARTIAL,NULL,0};
+        assert(!begin_at(&s,incarnation,10) && s.query==1 && s.state==OHC_N_UNRESOLVED);
+        assert(!memcmp(effects,noEffects,sizeof(effects)));cases++;
+    }
+    const int64_t rejectedTimes[]={9,-1,1000,1001};
+    for(size_t i=0;i<sizeof(rejectedTimes)/sizeof(*rejectedTimes);i++) {
+        reset();ohc_native_candidate s={0};clockAfterSample=rejectedTimes[i];
+        assert(!begin_at(&s,incarnation,10) && s.query==1 && s.state==OHC_N_UNRESOLVED);
+        assert(!memcmp(effects,noEffects,sizeof(effects)));cases++;
+    }
+    reset();ohc_native_candidate s={0};clockAfterSample=999;
+    assert(begin_at(&s,incarnation,10) && s.query==1 && s.last_now==999 && effects[OHC_N_ARM]==1);
+    assert(!effects[OHC_N_UNLOAD_DAEMON] && !effects[OHC_N_UNLOAD_TOOL]);
+    seed(&s);
+    assert(ohc_native_tick(&s,999) && s.query==2 && effects[OHC_N_UNLOAD_DAEMON]==1);cases++;
+    for(unsigned i=0;i<2;i++) {
+        reset();s=(ohc_native_candidate){0};assert(begin_at(&s,incarnation,10));seed(&s);
+        if(i==0)actor.sample.off=OHC_N_OFF_UNKNOWN;
+        else actor.sample.fence=OHC_N_FENCE_PREARM;
+        assert(!ohc_native_tick(&s,11) && s.query==2 && s.state==OHC_N_UNRESOLVED);
+        assert(effects[OHC_N_ARM]==1 && effects[OHC_N_REVOKE]==1 && !effects[OHC_N_UNLOAD_DAEMON] &&
+            !effects[OHC_N_UNLOAD_TOOL] && !effects[OHC_N_START_ORIGINAL]);cases++;
+    }
+    printf("NATIVE_GUARD_PREARM_BASELINE_CASES_OK=%u;INERT_LINK\n",cases);
+}
 int main(void) {
     unsigned cases=0;
     inventory_cases();
     service_lookup_cases();
     service_query_cases();
+    prearm_cases();
     for(unsigned mutation=1;mutation<=15;mutation++) {
         reset();ohc_native_candidate s={0};start(&s);mode=mutation;seed(&s);
         assert(!ohc_native_tick(&s,30));assert(s.state==OHC_N_UNRESOLVED);
@@ -230,9 +290,9 @@ int main(void) {
     }
     for(int effect=0;effect<OHC_N_EFFECT_COUNT;effect++) {
         reset();ohc_native_candidate s={0};failedEffect=effect;
-        if(effect==OHC_N_ARM)assert(!ohc_native_begin(&s,&actor,incarnation,10));
+        if(effect==OHC_N_ARM)assert(!begin_at(&s,incarnation,10));
         else {
-            assert(ohc_native_begin(&s,&actor,incarnation,10));
+            assert(begin_at(&s,incarnation,10));
             for(unsigned n=0;n<20 && s.state!=OHC_N_UNRESOLVED;n++) {
                 if(s.state==OHC_N_ACTIVE)(void)ohc_native_stop(&s,7);
                 if(s.state!=OHC_N_UNRESOLVED) {seed(&s);(void)ohc_native_tick(&s,20);}
@@ -278,21 +338,21 @@ int main(void) {
     assert(s.state==OHC_N_WAIT_EXIT);cases++;
     reset();s=(ohc_native_candidate){0};start(&s);seed(&s);assert(!ohc_native_tick(&s,9));
     assert(s.state==OHC_N_UNRESOLVED && effects[OHC_N_REVOKE]==1);cases++;
-    reset();s=(ohc_native_candidate){0};assert(!ohc_native_begin(&s,&actor,incarnation,1000));cases++;
+    reset();s=(ohc_native_candidate){0};assert(!begin_at(&s,incarnation,1000));cases++;
     reset();s=(ohc_native_candidate){0};actor.binding.video.peer[0]=0;
-    assert(!ohc_native_begin(&s,&actor,incarnation,10) && !effects[OHC_N_ARM]);cases++;
+    assert(!begin_at(&s,incarnation,10) && !effects[OHC_N_ARM]);cases++;
     reset();s=(ohc_native_candidate){0};actor.binding.video.deadline++;
-    assert(!ohc_native_begin(&s,&actor,incarnation,10) && !effects[OHC_N_ARM]);cases++;
+    assert(!begin_at(&s,incarnation,10) && !effects[OHC_N_ARM]);cases++;
     reset();s=(ohc_native_candidate){0};start(&s);
-    assert(!ohc_native_begin(&s,&actor,incarnation,30) && effects[OHC_N_ARM]==1);cases++;
-    reset();s=(ohc_native_candidate){0};assert(ohc_native_begin(&s,&actor,incarnation,10));
+    assert(!begin_at(&s,incarnation,30) && effects[OHC_N_ARM]==1);cases++;
+    reset();s=(ohc_native_candidate){0};assert(begin_at(&s,incarnation,10));
     seed(&s);assert(ohc_native_tick(&s,20));seed(&s);mode=21;
     /* Absence of the independent stack process sample is required before
      * starting original work, not inferred from a launchctl exit code. */
     assert(ohc_native_tick(&s,21));seed(&s);assert(!ohc_native_tick(&s,22));
     assert(s.state==OHC_N_UNRESOLVED && !effects[OHC_N_START_ORIGINAL]);cases++;
     const uint8_t zero[16]={0};
-    reset();s=(ohc_native_candidate){0};assert(!ohc_native_begin(&s,&actor,zero,10));
+    reset();s=(ohc_native_candidate){0};assert(!begin_at(&s,zero,10));
     assert(s.state==OHC_N_UNRESOLVED && !effects[OHC_N_ARM]);cases++;
     /* Exact sample predicate used for initial fixed-launch readiness. */
     ohc_native_sample ready={0};assert(ohc_native_authority_sample(&actor,1,&ready));
@@ -304,7 +364,7 @@ int main(void) {
     memset(ready.guard_incarnation,0,16);
     assert(!ohc_native_sample_matches(&ready,&actor.binding,incarnation,1));cases++;
     for(unsigned mutation=22;mutation<=23;mutation++) {
-        reset();s=(ohc_native_candidate){0};assert(ohc_native_begin(&s,&actor,incarnation,10));
+        reset();s=(ohc_native_candidate){0};assert(begin_at(&s,incarnation,10));
         mode=mutation;seed(&s);assert(!ohc_native_tick(&s,20));
         assert(s.state==OHC_N_UNRESOLVED && effects[OHC_N_REVOKE]==1 &&
             !effects[OHC_N_UNLOAD_DAEMON] && !effects[OHC_N_START_ORIGINAL]);cases++;

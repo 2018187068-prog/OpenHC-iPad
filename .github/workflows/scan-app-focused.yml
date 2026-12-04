@@ -432,7 +432,7 @@ jobs:
           from pathlib import Path
           import hashlib
           root=Path('artifacts/no-radio-entry-pair-source')
-          expected={'openhc-entry-main':'f8d4117b1cc82852b5fc97e26320938d43d0935757d36ab21535e09c9f366625','openhc-entry-acl':'bd4fdcf3faeb82c9fa431993a9ce86f190c897e11fb7630b07398eabb16688f'}
+          expected={'openhc-entry-main':'f8d4117b1cc82852b5fc97e26320938d43d0935757d36ab21535e09c9f366625','openhc-entry-acl':'bd4fdcf3faeb82c9fa431993a9ace86f190c897e11fb7630b07398eabb16688f'}
           for name, sha in expected.items():
               p=root/name
               assert p.is_file() and not p.is_symlink(), f'missing/nonregular pinned input: {name}'
@@ -454,7 +454,7 @@ jobs:
           print('source_artifact_id=15830860296')
           print('source_sha=782f1c2d04e61e3eba1b9d02fc7359b754f1a37b')
           print('source_pair_sha256_main=f8d4117b1cc82852b5fc97e26320938d43d0935757d36ab21535e09c9f366625')
-          print('source_pair_sha256_acl=bd4fdcf3faeb82c9fa431993a9ce86f190c897e11fb7630b07398eabb16688f')
+          print('source_pair_sha256_acl=bd4fdcf3faeb82c9fa431993a9ace86f190c897e11fb7630b07398eabb16688f')
           print('package='+package.name)
           print('package_sha256='+hashlib.sha256(package.read_bytes()).hexdigest())
           print('launch_policy=plists under usr/share; RunAtLoad=false; KeepAlive=false; no maintainer scripts/triggers; no auto-registration/start')

@@ -1,4 +1,5 @@
 #import "ScanOwnerRuntime.h"
+#include "ScanConfigRecordFD.h"
 NS_ASSUME_NONNULL_BEGIN
 /* Immutable issuer-owned snapshot. Construction/equality is consistency only,
  * never authority. Only acquire's separately linked sealed provider may select
@@ -32,6 +33,16 @@ OHCScanOwnerConfiguration * _Nullable ohc_owner_configuration_from_bridge_record
     OHCBFe36AuthConfig * _Nullable authentication,id<OHCBTrustStore> _Nullable trust,
     id<OHCNearbyNetwork> _Nullable network,OHCBHiSightConfig * _Nullable profile,
     NSData * _Nullable profileCommitment,NSString * _Nullable runDirectory);
+/* Consumes an exclusive, issuer-selected AF_UNIX stream FD on every result.
+ * The issuer authenticates the role, original binding, and other fields,
+ * and queues the complete record and EOF before transfer. This is only the
+ * receive/construct step; Guard and Owner still use the separate custody gate. */
+OHCScanOwnerConfiguration * _Nullable ohc_owner_configuration_from_owned_bridge_fd(
+    ohc_native_binding original,int fd,ohc_config_clock clock,void * _Nullable clockContext,
+    OHCBScanReceiverConfig * _Nullable receiver,OHCBFe36AuthConfig * _Nullable authentication,
+    id<OHCBTrustStore> _Nullable trust,id<OHCNearbyNetwork> _Nullable network,
+    OHCBHiSightConfig * _Nullable profile,NSData * _Nullable profileCommitment,
+    NSString * _Nullable runDirectory,ohc_config_read_evidence * _Nullable evidence);
 OHCScanOwnerConfiguration * _Nullable ohc_owner_configuration_acquire(ohc_native_authority *,const ohc_native_binding *);
 /* Separately linked issuer custody. The issuer authenticates the original
  * role and binding independently of the offer. It must sample its own fresh

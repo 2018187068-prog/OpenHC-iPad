@@ -396,14 +396,8 @@ static BOOL checkConfigFD(OHCBScanReceiverConfig *receiver, OHCBFe36AuthConfig *
                 if ((fd >= 0) != expectDelivery) transferError = YES;
             }
             assemblyConfigClock clock = {now, grant.original.launch.deadline, scenario == expiresReading};
-            ohc_config_record incoming;
-            if (!ohc_config_record_read_owned(fd, grant.original.launch.deadline, configNow, &clock, &incoming)) return nil;
-            @try {
-                return ohc_owner_configuration_from_bridge_record(grant.original, receiver, incoming.bytes,
-                    incoming.size, auth, trust, network, profile, commitment, @"/inert/config");
-            } @finally {
-                fe35_bridge_input_wipe(&incoming, sizeof(incoming));
-            }
+            return ohc_owner_configuration_from_owned_bridge_fd(grant.original,fd,configNow,&clock,
+                receiver,auth,trust,network,profile,commitment,@"/inert/config",NULL);
         };
         const unsigned beforeProvider = providerCalls, beforeRole = roleChecks;
         custodyClock=now;

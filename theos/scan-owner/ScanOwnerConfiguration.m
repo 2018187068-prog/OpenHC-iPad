@@ -1,5 +1,6 @@
 #import "ScanOwnerConfiguration.h"
 #include "ScanOwnerConfigurationGate.h"
+#include "ScanPrivateDescriptors.h"
 #include "ScanRecoveryJournal.h"
 #include <limits.h>
 #include <string.h>
@@ -35,6 +36,20 @@ OHCScanOwnerConfiguration *ohc_owner_configuration_from_bridge_record(ohc_native
     volatile unsigned char *bytes=(volatile unsigned char *)&input;
     for(size_t i=0;i<sizeof(input);i++)bytes[i]=0;
     return config;
+}
+OHCScanOwnerConfiguration *ohc_owner_configuration_from_owned_bridge_fd(ohc_native_binding original,
+        int fd,ohc_config_clock clock,void *clockContext,OHCBScanReceiverConfig *receiver,
+        OHCBFe36AuthConfig *authentication,id<OHCBTrustStore> trust,id<OHCNearbyNetwork> network,
+        OHCBHiSightConfig *profile,NSData *profileCommitment,NSString *runDirectory,
+        ohc_config_read_evidence *evidence) {
+    ohc_config_record record;
+    const bool connectedStream=ohc_private_connected_stream(fd);
+    if(!ohc_config_record_read_owned_evidence(fd,original.launch.deadline,
+            connectedStream?clock:NULL,clockContext,&record,evidence))return nil;
+    @try {
+        return ohc_owner_configuration_from_bridge_record(original,receiver,record.bytes,record.size,
+            authentication,trust,network,profile,profileCommitment,runDirectory);
+    } @finally {fe35_bridge_input_wipe(&record,sizeof(record));}
 }
 /* Structural only; this neither examines a directory nor binds it to a recovery FD. */
 static BOOL run_directory_representable(NSString *directory) {

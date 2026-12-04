@@ -58,23 +58,17 @@ OHCScanOwnerConfiguration *ohc_owner_configuration_acquire(ohc_native_authority 
     int64_t now=103; /* Fixed test clock; the original deadline is never renewed. */
     int fd=ohc_config_role_receive(&recipient,getppid(),requested,now);
     CHECK(fd>=0);
-    ohc_config_record record;
     ohc_config_read_evidence evidence;
-    const bool read_ok=ohc_config_record_read_owned_evidence(fd,recipient.original.launch.deadline,
-        config_time,&now,&record,&evidence);
-    fprintf(stderr,"CONFIG_CUSTODY_READ stage=%u bytes_stored=%zu recv_errno=%d close_errno=%d\n",
-        (unsigned)evidence.stage,evidence.bytes_stored,evidence.recv_errno,evidence.close_errno);
-    CHECK(read_ok);
-    CHECK(fcntl(fd,F_GETFD)==-1 && errno==EBADF);
     /* Independently supplied; refusal changes only the opaque commitment. */
     uint8_t commitment[32];memset(commitment,refuse?6:5,sizeof(commitment));
-    OHCScanOwnerConfiguration *config;
-    @try {
-        ConfigFields *fields=[ConfigFields new];
-        config=ohc_owner_configuration_from_bridge_record(recipient.original,(id)fields,record.bytes,
-            record.size,(id)fields,(id)fields,fields,(id)fields,
-            [NSData dataWithBytes:commitment length:sizeof(commitment)],@"/inert/config-custody");
-    } @finally { fe35_bridge_input_wipe(&record,sizeof(record)); }
+    ConfigFields *fields=[ConfigFields new];
+    OHCScanOwnerConfiguration *config=ohc_owner_configuration_from_owned_bridge_fd(recipient.original,fd,
+        config_time,&now,(id)fields,(id)fields,(id)fields,fields,(id)fields,
+        [NSData dataWithBytes:commitment length:sizeof(commitment)],@"/inert/config-custody",&evidence);
+    fprintf(stderr,"CONFIG_CUSTODY_READ stage=%u bytes_stored=%zu recv_errno=%d close_errno=%d\n",
+        (unsigned)evidence.stage,evidence.bytes_stored,evidence.recv_errno,evidence.close_errno);
+    CHECK(evidence.stage==OHC_CONFIG_READ_COMPLETE_EOF && !evidence.close_errno);
+    CHECK(fcntl(fd,F_GETFD)==-1 && errno==EBADF);
     CHECK(config!=nil);snapshots++;
     return config;
 }
@@ -87,6 +81,19 @@ static void get_byte(int fd,int expected) {
 }
 static void put_byte(char byte) { CHECK(send(5,&byte,1,MSG_DONTWAIT)==1); }
 
+static int64_t unexpected_clock(void *unused) { (void)unused;abort(); }
+
+static void reject_datagram(ohc_native_binding binding) {
+    int pair[2];
+    CHECK(socketpair(AF_UNIX,SOCK_DGRAM,0,pair)==0);
+    ohc_config_read_evidence evidence;
+    CHECK(!ohc_owner_configuration_from_owned_bridge_fd(binding,pair[0],unexpected_clock,NULL,
+        nil,nil,nil,nil,nil,nil,nil,&evidence));
+    CHECK(evidence.stage==OHC_CONFIG_READ_INVALID_ARGUMENT && !evidence.bytes_stored && !evidence.close_errno);
+    CHECK(fcntl(pair[0],F_GETFD)==-1 && errno==EBADF);
+    CHECK(close(pair[1])==0);
+}
+
 int main(int argc,char **argv) {
     alarm(5);
     CHECK(argc==3 && (!strcmp(argv[1],"accept") || !strcmp(argv[1],"refuse")));
@@ -96,6 +103,7 @@ int main(int argc,char **argv) {
     /* The fixture's fixed authority is pinned before reading any SCM payload.
      * Spawn ancestry and an exclusive endpoint are not kernel exec identity. */
     issuer.binding=test_record().binding;
+    reject_datagram(issuer.binding);
     const uint8_t pinned[]={1,1,'x',5,1,2,3,4,5,5,6,7,8,9,10,5,11,12,13,14,15};
     CHECK(ohc_inert_config_pin(&custody,&issuer.binding,103,pinned,sizeof(pinned)));
     recipient=(ohc_config_role_receiver){.endpoint=4,.expected_custodian=(pid_t)keeper,.original=issuer.binding};

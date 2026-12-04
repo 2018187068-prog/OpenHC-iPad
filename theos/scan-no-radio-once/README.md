@@ -17,7 +17,8 @@ make -C theos/scan-no-radio-once package FINALPACKAGE=1 THEOS="$THEOS" \
 ```
 
 A successful build should place the distinct `org.openhc.no-radio-once-probe`
-archive in `theos/scan-no-radio-once/packages/`. Before deployment, record its
+archive (version `0.1.1`) in `theos/scan-no-radio-once/packages/`. Do not use
+`0.1.0`: it names the rejected `/private/var/run` namespace. Before deployment, record its
 SHA-256, audit control/data members with `dpkg-deb`, and verify the actual
 Mach-O platform/arm64 slice, minimum iOS 15, ad-hoc signature and absence of
 additional entitlements per project practice. Expected regular data files
@@ -30,13 +31,97 @@ Reject unexpected members, maintainer scripts, path substitutions or any
 changes to the existing PING, Showcase, or Owner. The CPU/build check alone
 is not an archive audit or proof that iPadOS accepts the load.
 
+## Fixed runtime namespace and read-only ACL preflight
+
+Use a dedicated `/private/var/openhc-no-radio-once` leaf, owned by root,
+mode 0700. The recorded target `/private/var/run` is root:daemon 0775:
+0700 on a child there cannot prevent a writer of the parent from replacing
+its name. `/private/var/root` (recorded root:wheel 0750) would require the
+same ancestor and ACL verification plus another component in a personal
+home namespace; it adds no demonstrated protection for the system-domain
+job. The direct leaf adds one temporary directory, needs no data from the
+root home, and is independent of `HOME`, app containers, and rootless
+package placement. Neither candidate's recorded mode establishes ACL safety.
+Do not change any ancestor's mode, owner, or ACL or fall back to another path.
+
+Before provisioning, the coordinator should check `/`, `/private`, and
+`/private/var` individually, in that order, for physical directories with
+UID 0, no non-root mode write bits, and no extended ACL. After provisioning,
+repeat for those ancestors and the leaf; also check the log and, once bound,
+the socket for expected type, UID 0, exact 0600 and no ACL. Record numeric
+UID/GID, mode, type and device/inode for comparison before collection and
+cleanup. Separately apply the same no-untrusted-writer requirement to the
+installed program/manifest and their physical prefix; the runtime check
+cannot validate the package path.
+
+The target currently has GNU `ls` only (`-e` rejected) and no `getfacl`;
+ordinary mode output is not ACL evidence. `AclProbe.c` is a standalone,
+read-only check, excluded from both the DEB and launchd. It takes exactly one
+profile and no caller-selected paths: `ancestors` checks `/`, `/private`,
+`/private/var`; `prepared` adds the directory and log; `bound` adds the
+socket. It stops on the first failure. `prepared` does not assert socket
+absence; still check that separately before bootstrap. This tool deliberately
+does not inspect or resolve the package's rootless prefix.
+
+For each object it calls Darwin `lstatx_np` (no follow on the final
+component), then `filesec_query_property(FILESEC_ACL)` on that snapshot. A
+nonzero value is **present** and rejected. A zero needs matching metadata,
+`pathconf(_PC_EXTENDED_SECURITY_NP) == 1`, and unchanged identity/metadata in
+a follow-up `lstat`; otherwise do not treat an empty or unsupported result
+as absence. `ACL=unknown` includes the stage of failure (missing symbol,
+lookup including ENOENT, query failure, unsupported ACL volume or unstable
+metadata); never use a fallback to mode only. Present/unknown/metadata
+rejection return 78; invalid invocation returns 64. Exit 0 is a bounded
+observation, not an authorization token or an atomic namespace lock.
+Preflight and observation must use the verified administrator maintenance
+window; stop on a collision, change or uncertainty. The launchd JobProbe's
+ordinary `lstat` checks still do not inspect ACLs.
+
+### Standalone build and controls (coordinator only)
+
+```sh
+python3 scripts/test-no-radio-acl-darwin.py
+```
+
+This checks actual iPhoneOS SDK declarations and links a disposable arm64
+witness against the exact APIs at minimum iOS 15; it never runs the witness.
+It tests the same checker core under macOS with ACL-free and explicitly
+ACL-marked directories, a symlink and a missing path. The only ACL changes
+are to test-owned Mac temporary directories; they and the link outputs are
+removed by the test. SDK header/stub evidence (inspect `sys/stat.h`,
+`sys/fcntl.h`, `sys/unistd.h` and `libsystem_c.tbd`) is compile/link evidence,
+not proof that target iPadOS exports the same symbols or that its volumes
+support ACL reads. The implementation uses Apple's Darwin libc filesec
+semantics, not a guessed iOS xattr name.
+
+After review and successful controls, build one raw binary on the project Mac
+(no packaging, no entitlement file) in a fresh temporary directory:
+
+```sh
+acl_work="$(mktemp -d "${TMPDIR:-/tmp}/openhc-acl-build.XXXXXX")" &&
+  acl_probe="$acl_work/openhc-no-radio-acl" &&
+  xcrun --sdk iphoneos clang -std=c11 -arch arm64 -miphoneos-version-min=15.0 \
+    -Wall -Wextra -Werror theos/scan-no-radio-once/AclProbe.c -o "$acl_probe" &&
+  ldid -S "$acl_probe" && shasum -a 256 "$acl_probe"
+```
+
+Audit the binary's platform, signature and absence of entitlement payload
+before any transfer. Run only from an independently verified private rootless
+temporary path chosen by the coordinator, outside the runtime namespace being
+measured. Use no transfer fallback that changes trust or permissions on
+ancestors. Preserve output and exit status, then unlink only the uploaded
+binary proved to be this run's copy and `rmdir` its owned staging leaf if one
+was created. On the Mac, `rm -f "$acl_probe"` and `rmdir "$acl_work"` only for
+the exact paths from this successful `mktemp` invocation. The helper creates
+no files on the target and requires no launchd or package cleanup of its own.
+
 ## One bounded system-job observation (coordinator only)
 
 1. Before activation verify target identity, the physical rootless prefix,
    ownership, modes, no untrusted symlinks or effective ACL/namespace writers,
    and audit both installed files against the archive. Check for collisions
    with the label `org.openhc.no-radio-once`, package ID, and the runtime leaf
-   `/private/var/run/openhc-no-radio-once`. An unknown query is not proof of
+   `/private/var/openhc-no-radio-once`. An unknown query is not proof of
    absence. Stop on uncertainty or existing unexpected paths; do not adopt
    or delete any prior object.
 2. Only under the verified system-controlled runtime parent, provision the
@@ -63,10 +148,13 @@ is not an archive audit or proof that iPadOS accepts the load.
    verified, stop before removing anything it might still use. Remove only
    `org.openhc.no-radio-once-probe` with the package manager; verify the two
    payload paths are gone. If needed remove only the exact recorded
-   `job.sock` (if still present, verified as its owned socket) and `probe.log`
-   (verified as its owned file), then `rmdir` the exact owned runtime leaf.
-   Check identities before removal; no recursive deletion, broad kills, or
-   changes to system state outside this probe's owned objects.
+   `/private/var/openhc-no-radio-once/job.sock` (if still present, verified
+   as its owned socket) and `/private/var/openhc-no-radio-once/probe.log`
+   (verified as its owned file), then `rmdir /private/var/openhc-no-radio-once`
+   for the exact owned leaf. Check recorded identities before removal; no
+   recursive deletion, broad kills, or changes outside this probe's owned
+   objects. This revision does not own any path under `/private/var/run`
+   from a previous trial; never clean it up by inference.
 
 `launch_activate_socket` is documented for macOS and Mac Catalyst, not
 iPhoneOS. The probe resolves that exact public name to observe availability,

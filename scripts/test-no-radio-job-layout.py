@@ -7,7 +7,7 @@ base = Path(__file__).resolve().parents[1] / 'theos/scan-no-radio-once'
 label = 'org.openhc.no-radio-once'
 name = 'openhc-no-radio-job-probe'
 install_dir = '/usr/libexec/openhc-no-radio-once'
-probe_dir = '/private/var/run/openhc-no-radio-once'
+probe_dir = '/private/var/openhc-no-radio-once'
 plist_path = f'usr/share/openhc-no-radio-once/{label}.plist'
 
 
@@ -19,8 +19,16 @@ class LayoutTests(unittest.TestCase):
         package = dict(line.split(': ', 1) for line in (base / 'control').read_text().splitlines())
         self.assertEqual(package['Package'], label + '-probe')
         self.assertEqual(package['Architecture'], 'iphoneos-arm64')
+        self.assertEqual(package['Version'], '0.1.1')
         for name in ('preinst', 'postinst', 'prerm', 'postrm', 'triggers'):
             self.assertFalse((base / name).exists())
+
+    def test_documented_cleanup_uses_only_the_fixed_probe_leaf(self):
+        procedure = (base / 'README.md').read_text()
+        for item in (probe_dir, f'{probe_dir}/job.sock', f'{probe_dir}/probe.log'):
+            self.assertIn(f'`{item}`', procedure)
+        self.assertNotIn('/private/var/run/openhc-no-radio-once', procedure)
+        self.assertNotIn('/private/var/root/openhc-no-radio-once', procedure)
 
     def test_job_and_binary_agree_on_fixed_paths_and_socket(self):
         with (base / 'layout' / plist_path).open('rb') as f:

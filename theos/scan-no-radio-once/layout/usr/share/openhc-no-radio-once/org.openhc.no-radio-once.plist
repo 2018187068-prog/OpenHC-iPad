@@ -11,7 +11,7 @@
     <key>RunAtLoad</key>
     <false/>
     <key>StandardOutPath</key>
-    <string>/private/var/run/openhc-no-radio-once/probe.log</string>
+    <string>/private/var/openhc-no-radio-once/probe.log</string>
     <key>Sockets</key>
     <dict>
         <key>OpenHCNoRadioOnce</key>
@@ -21,7 +21,7 @@
             <key>SockPassive</key>
             <true/>
             <key>SockPathName</key>
-            <string>/private/var/run/openhc-no-radio-once/job.sock</string>
+            <string>/private/var/openhc-no-radio-once/job.sock</string>
             <key>SockPathMode</key>
             <integer>384</integer>
         </dict>

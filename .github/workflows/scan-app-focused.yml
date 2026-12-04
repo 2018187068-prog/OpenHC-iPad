@@ -200,8 +200,13 @@ jobs:
           packages=(theos/scan-no-radio-once/packages/*.deb)
           test "${#packages[@]}" = 1
           cp "${packages[0]}" artifacts/no-radio-job/
+          python3 scripts/test-no-radio-acl-darwin.py -v
+          xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=15.0 \
+            -std=c11 -Wall -Wextra -Werror theos/scan-no-radio-once/AclProbe.c \
+            -o artifacts/no-radio-job/openhc-no-radio-acl-readonly
+          ldid -S artifacts/no-radio-job/openhc-no-radio-acl-readonly
           cd artifacts/no-radio-job
-          shasum -a 256 -- *.deb > SHA256SUMS
+          shasum -a 256 -- *.deb openhc-no-radio-acl-readonly > SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
           name: no-radio-job-${{ github.sha }}

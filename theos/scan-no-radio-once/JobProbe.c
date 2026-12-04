@@ -21,9 +21,10 @@ int main(int argc,char **argv) {
     size_t count=0;
     int err=activate("OpenHCNoRadioOnce",&fds,&count);
     if(err){printf("NO_RADIO_JOB=checkin-rejected;ERROR=%d;EFFECTS=0\n",err);return 78;}
-    static const char parent[]="/private/var/run/openhc-no-radio-once";
-    static const char endpoint[]="/private/var/run/openhc-no-radio-once/job.sock";
+    static const char parent[]="/private/var/openhc-no-radio-once";
+    static const char endpoint[]="/private/var/openhc-no-radio-once/job.sock";
     struct sockaddr_un addr={0};
+    _Static_assert(sizeof(endpoint)<=sizeof(addr.sun_path),"probe socket path must fit sun_path");
     struct stat st;
     int type=0,listening=0;
     socklen_t size=sizeof(addr),tlen=sizeof(type),llen=sizeof(listening);

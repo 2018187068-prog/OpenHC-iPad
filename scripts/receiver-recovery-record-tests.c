@@ -3,6 +3,95 @@
 #include <stdio.h>
 static unsigned checked;
 #define CHECK(v) do {assert(v);checked++;} while(0)
+
+/* No issuance, filesystem, clock syscall or deployable authority here. */
+enum { TEST_NO_RADIO=1 };
+typedef enum { TEST_MISSING, TEST_FRESH, TEST_CONSUMED, TEST_HISTORICAL, TEST_UNKNOWN } test_state;
+typedef struct {
+    uint8_t boot[16];
+    unsigned scope;
+    int64_t signed_at;
+    ohc_native_binding binding;
+} test_terms;
+typedef struct {
+    test_state state;
+    bool persist_ok;
+} test_storage;
+
+static void attempt(const test_terms *terms,const test_terms *pinned,
+        const int64_t samples[2],test_storage *storage,unsigned *receipts) {
+    static const uint8_t zero_boot[16]={0};
+    int64_t start=pinned->signed_at,deadline=pinned->binding.launch.deadline;
+    if(storage->state!=TEST_FRESH || terms->scope!=TEST_NO_RADIO || pinned->scope!=TEST_NO_RADIO ||
+       !memcmp(terms->boot,zero_boot,sizeof(terms->boot)) ||
+       memcmp(terms->boot,pinned->boot,sizeof(terms->boot)) ||
+       !ohc_native_bindings_equal(&terms->binding,&pinned->binding) ||
+       terms->signed_at!=start || start<0 || start>=deadline ||
+       samples[0]<start || samples[0]>=deadline || samples[1]<samples[0] || samples[1]>=deadline) return;
+    /* Simulate persist-before-action. Uncertain consumption cannot retry. */
+    storage->state=storage->persist_ok?TEST_CONSUMED:TEST_UNKNOWN;
+    if(storage->state==TEST_CONSUMED)++*receipts;
+}
+
+static void test_admin_once(void) {
+    unsigned before=checked;
+    const test_terms pinned={.boot={1,2,3},.scope=TEST_NO_RADIO,.signed_at=100,.binding=test_binding()};
+    const int64_t end=pinned.binding.launch.deadline;
+    const int64_t timely[]={pinned.signed_at,end-1};
+    test_storage storage={.state=TEST_FRESH,.persist_ok=true};
+    unsigned receipts=0;
+    attempt(&pinned,&pinned,timely,&storage,&receipts);
+    CHECK(receipts==1 && storage.state==TEST_CONSUMED);
+    attempt(&pinned,&pinned,timely,&storage,&receipts);
+    CHECK(receipts==1 && storage.state==TEST_CONSUMED);
+    test_storage reopened={.state=storage.state,.persist_ok=true};
+    unsigned after_reopen=0;
+    attempt(&pinned,&pinned,timely,&reopened,&after_reopen);
+    CHECK(after_reopen==0 && reopened.state==TEST_CONSUMED);
+
+    enum { wrong_boot, no_boot, wrong_scope, wrong_instance, wrong_generation, wrong_peer, renew_deadline,
+           changed_start, early_first, early_consume, empty_window,
+           expired_first, expires_at_consume, no_first_clock, no_consume_clock, backwards,
+           missing, historical, unknown, persist_failure };
+    for(unsigned i=wrong_boot;i<=persist_failure;i++) {
+        test_terms terms=pinned;
+        test_terms observed=pinned;
+        int64_t samples[]={timely[0],timely[1]};
+        storage=(test_storage){.state=TEST_FRESH,.persist_ok=true};
+        switch(i) {
+            case wrong_boot: terms.boot[15]++;break;
+            case no_boot: memset(terms.boot,0,sizeof(terms.boot));break;
+            case wrong_scope: terms.scope++;break;
+            case wrong_instance: terms.binding.launch.instance[0]++;terms.binding.video.instance[0]++;break;
+            case wrong_generation: terms.binding.launch.generation++;terms.binding.video.generation++;break;
+            case wrong_peer: terms.binding.video.peer[0]++;break;
+            case renew_deadline: terms.binding.launch.deadline++;terms.binding.video.deadline++;break;
+            case changed_start: terms.signed_at--;break;
+            case early_first: samples[0]=pinned.signed_at-1;break;
+            case early_consume: samples[1]=pinned.signed_at-1;break;
+            case empty_window: observed.signed_at=terms.signed_at=end;samples[0]=end;samples[1]=end;break;
+            case expired_first: samples[0]=end;samples[1]=end;break;
+            case expires_at_consume: samples[1]=end;break;
+            case no_first_clock: samples[0]=-1;break;
+            case no_consume_clock: samples[1]=-1;break;
+            case backwards: samples[1]=samples[0]-1;break;
+            case missing: storage.state=TEST_MISSING;break;
+            case historical: storage.state=TEST_HISTORICAL;break;
+            case unknown: storage.state=TEST_UNKNOWN;break;
+            case persist_failure: storage.persist_ok=false;break;
+        }
+        test_state expected=i==persist_failure?TEST_UNKNOWN:storage.state;
+        receipts=0;
+        attempt(&terms,&observed,samples,&storage,&receipts);
+        CHECK(receipts==0 && storage.state==expected);
+    }
+    /* Restoring availability must not let an ambiguous consume retry. */
+    reopened=(test_storage){.state=storage.state,.persist_ok=true};
+    attempt(&pinned,&pinned,timely,&reopened,&receipts);
+    CHECK(receipts==0 && reopened.state==TEST_UNKNOWN);
+    printf("ADMIN_ONCE_FIXTURE_ASSERTIONS=%u;NO_ISSUANCE_OR_PERSISTENCE\n",checked-before);
+}
+
 int main(void) {
     ohc_recovery_record r=test_record(),out={0};uint8_t bytes[OHC_RECOVERY_RECORD_SIZE],again[OHC_RECOVERY_RECORD_SIZE];
     CHECK(ohc_recovery_record_encode(&r,bytes));CHECK(ohc_recovery_record_decode(&out,bytes));
@@ -92,5 +181,6 @@ int main(void) {
         }
     }
     CHECK(r.sequence<=OHC_RECOVERY_MAX_RECORDS && r.state==OHC_N_RESTORED);
-    printf("RECOVERY_RECORD_ASSERTIONS=%u;NO_AUTHORITY_OR_EFFECTS\n",checked);return 0;
+    printf("RECOVERY_RECORD_ASSERTIONS=%u;NO_AUTHORITY_OR_EFFECTS\n",checked);
+    test_admin_once();return 0;
 }

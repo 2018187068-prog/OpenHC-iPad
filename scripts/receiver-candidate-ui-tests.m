@@ -130,9 +130,41 @@ static void productionConnectionDenied(void) {
 - (BOOL)primeOwnerSmokeConnectionSource:(OHCScanOwnerFixtureSource)source;
 - (void)setOwnerSmokePairingDisplayed:(void (^)(uint64_t))callback;
 @end
+static void receiverControllerDeallocationLateResult(void) {
+    __weak OHCReceiverController *weak=nil;
+    __block OHCScanOwnerConnectionCompletion deliver=nil;
+    __block unsigned requested=0,cancelled=0;
+    int fd[2];R(socketpair(AF_UNIX,SOCK_STREAM,0,fd)==0);
+    __attribute__((objc_precise_lifetime)) OHCScanOwnerForeground *client=nil;
+    @autoreleasepool {
+        OHCReceiverController *controller=[OHCReceiverController new];
+        weak=controller;[controller loadViewIfNeeded];
+        R([controller primeOwnerSmokeConnectionSource:^dispatch_block_t(OHCScanOwnerConnectionCompletion result){
+            R(NSThread.isMainThread);requested++;deliver=[result copy];
+            return ^{R(NSThread.isMainThread);cancelled++;};
+        }]);
+        [controller.startButton sendActionsForControlEvents:UIControlEventTouchUpInside];
+        R(requested==1 && deliver && controller.stopButton.enabled && !controller.startButton.enabled);
+        client=[[OHCScanOwnerForeground alloc] initWithConnectedDescriptor:fd[0]];R(client);
+        controller=nil;
+    }
+    /* Drain UIKit's autoreleased setup objects before asserting dealloc. */
+    R(!weak && requested==1 && cancelled==1);
+    OHCScanOwnerConnectionCompletion late=deliver;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{late(client);});
+    deliver=nil;
+    const int peer=fd[1];
+    awaitSocket(^BOOL{
+        char message[16];ssize_t n=recv(peer,message,sizeof(message),MSG_DONTWAIT);
+        if(n<0){R(errno==EAGAIN || errno==EWOULDBLOCK || errno==EINTR);return NO;}
+        R(n==0); /* Late result after actual dealloc closes without commands. */
+        return YES;
+    });
+    close(peer);
+}
 static void receiverControllerPendingCancellation(void) {
     for(unsigned scenario=0;scenario<4;scenario++) {
-        const BOOL destroyed=scenario==3;
+        if(scenario==3) { receiverControllerDeallocationLateResult(); continue; }
         OHCReceiverController *c=[OHCReceiverController new];[c loadViewIfNeeded];
         __weak OHCReceiverController *weak=c;
         __block OHCScanOwnerConnectionCompletion deliver=nil;
@@ -164,9 +196,6 @@ static void receiverControllerPendingCancellation(void) {
             deliver(nil);
             awaitSocket(^BOOL{return !c.stopButton.enabled;});
             R([c.statusLabel.text containsString:OHCScanOwnerForeground.productionBlockReason]);
-        } else {
-            c=nil;
-            R(!weak);
         }
         R(cancelled==(scenario==2?0:1));
         NSString *status=c.statusLabel.text;
@@ -183,10 +212,8 @@ static void receiverControllerPendingCancellation(void) {
             return YES;
         });
         close(peer);
-        if(!destroyed) {
-            R([c.statusLabel.text isEqualToString:status] && !c.startButton.enabled && !c.stopButton.enabled);
-            R(c.qrView.hidden && !c.qrView.image && c.pinLabel.hidden && !c.pinLabel.text);
-        }
+        R([c.statusLabel.text isEqualToString:status] && !c.startButton.enabled && !c.stopButton.enabled);
+        R(c.qrView.hidden && !c.qrView.image && c.pinLabel.hidden && !c.pinLabel.text);
     }
     puts("RECEIVER_CONTROLLER_PENDING_CANCEL_OK=4;LATE_EOF_WITHOUT_COMMANDS=1;SIMULATOR_SOCKET_ONLY=1");
 }

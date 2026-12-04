@@ -36,6 +36,14 @@ int main(int argc,char **argv) {
     struct stat a,b;
     assert(fstat(leaf,&a)==0 && fstatat(root,paths[3],&b,AT_SYMLINK_NOFOLLOW)==0);
     assert(a.st_dev==b.st_dev && a.st_ino==b.st_ino);
+    static const char sibling[]="var/lib/openhc/no-radio-once";
+    assert(open_leaf(root,owner,"no-radio-once")==-1 && errno==ENOENT);
+    assert(symlinkat("owner",root,sibling)==0);
+    assert(open_leaf(root,owner,"no-radio-once")==-1);
+    assert(unlinkat(root,sibling,0)==0 && mkdirat(root,sibling,0700)==0);
+    int isolated=open_leaf(root,owner,"no-radio-once");
+    assert(isolated>=0 && fstat(isolated,&b)==0 && (a.st_dev!=b.st_dev || a.st_ino!=b.st_ino));
+    assert(close(isolated)==0);
     assert(fstatat(leaf,"recovery.lock",&b,AT_SYMLINK_NOFOLLOW)==-1 && errno==ENOENT);
     assert(fstatat(leaf,"recovery.journal",&b,AT_SYMLINK_NOFOLLOW)==-1 && errno==ENOENT);
     assert(close(leaf)==0 && first_free(root)==free_fd);

@@ -8,5 +8,7 @@
  * input. Returns an owned CLOEXEC FD for var/lib/openhc/owner, or -1/errno.
  * A future issuer must retain the FD for the journal, not reopen by path. */
 int ohc_owner_state_directory_open(int verified_root);
+/* Same verification, isolated sibling leaf; never the recovery journal. */
+int ohc_owner_noradio_state_directory_open(int verified_root);
 
 #endif

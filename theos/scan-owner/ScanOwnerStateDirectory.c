@@ -22,8 +22,8 @@ static bool verify_directory(int fd,uid_t owner,bool leaf) {
 
 /* Check each opened object, not a pre-open stat that could name a different
  * inode. Trusted root must control its namespace for the whole transaction. */
-static int open_directory(int root,uid_t owner) {
-    static const char *const parts[]={"var","lib","openhc","owner"};
+static int open_leaf(int root,uid_t owner,const char *leaf) {
+    const char *const parts[]={"var","lib","openhc",leaf};
     if(!verify_directory(root,owner,false))return -1;
     int parent=root;
     for(unsigned i=0;i<sizeof(parts)/sizeof(parts[0]);i++) {
@@ -39,6 +39,14 @@ static int open_directory(int root,uid_t owner) {
     return parent;
 }
 
+static int open_directory(int root,uid_t owner) {
+    return open_leaf(root,owner,"owner");
+}
+
 int ohc_owner_state_directory_open(int verified_root) {
     return open_directory(verified_root,0);
+}
+
+int ohc_owner_noradio_state_directory_open(int verified_root) {
+    return open_leaf(verified_root,0,"no-radio-once");
 }

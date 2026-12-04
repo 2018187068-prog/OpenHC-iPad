@@ -38,6 +38,9 @@ for name in (
     'scripts/test-recovery-process-collector.py', 'scripts/recovery-process-collector-tests.c',
     'scripts/receiver-native-fixed-tests.c', 'scripts/test-receiver-native-transaction.py',
     'scripts/test-owner-state-directory.py', 'scripts/owner-state-directory-tests.c',
+    'scripts/test-no-radio-once.py', 'scripts/no-radio-once-tests.c',
+    'theos/scan-no-radio-once/Grant.c', 'theos/scan-no-radio-once/Grant.h',
+    'theos/scan-no-radio-once/JobProbe.c', 'theos/scan-no-radio-once/Makefile',
     'theos/scan-owner/ScanRecoveryProcessCollector.h',
     'scripts/receiver-recovery-test-support.h', 'scripts/receiver-recovery-record-tests.c',
     'scripts/receiver-recovery-posix-tests.c',
@@ -106,6 +109,13 @@ python3 scripts/test-fe35-bridge-input-decoder.py 2>&1 | tee artifacts/logs/owne
 # Run the new bounded native gates before framework/SDK/UI/package work.
 # These runners cannot invoke target fixed effects or issue deployment authority.
 python3 scripts/test-owner-state-directory.py 2>&1 | tee artifacts/logs/owner-state-directory.log
+python3 scripts/test-no-radio-once.py 2>&1 | tee artifacts/logs/owner-no-radio-grant.log
+# Build from the current probe inputs only. No stage/package/install or job load.
+(
+  probe_dir="$(mktemp -d "$RUNNER_TEMP/openhc-no-radio-probe.XXXXXX")" &&
+    cp theos/scan-no-radio-once/{Makefile,JobProbe.c} "$probe_dir/" &&
+    make -C "$probe_dir" all THEOS="$THEOS" TARGET_CODESIGN=ldid TARGET_CODESIGN_FLAGS=-S
+) 2>&1 | tee artifacts/logs/owner-no-radio-probe-build.log
 python3 scripts/test-receiver-native-recovery.py 2>&1 | tee artifacts/logs/owner-native-recovery.log
 python3 scripts/test-recovery-process-collector.py 2>&1 | tee artifacts/logs/owner-process-collector.log
 python3 scripts/test-receiver-native-transaction.py 2>&1 | tee artifacts/logs/owner-native-transaction.log

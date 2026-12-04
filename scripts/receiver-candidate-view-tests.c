@@ -33,6 +33,8 @@ int main(void) {
     ohc_receiver_view v=started();
     T(!ohc_view_observe(&v,OHC_VIEW_PAIRING,6,1000,101));T(!v.pairing_visible);
     T(ohc_view_observe(&v,OHC_VIEW_PAIRING,7,1000,102));T(v.pairing_visible && v.deadline==1000);
+    T(!ohc_view_observe(&v,OHC_VIEW_PAIRING,7,900,103));
+    T(v.accepting && v.pairing_visible && v.deadline==1000);
     T(ohc_view_observe(&v,OHC_VIEW_CLEAR,7,1000,103));T(!v.pairing_visible && !v.pairing_allowed);
     T(!ohc_view_observe(&v,OHC_VIEW_PAIRING,7,1000,104));
     T(ohc_view_observe(&v,OHC_VIEW_HANDOFF,7,1000,105));T(!v.frame);

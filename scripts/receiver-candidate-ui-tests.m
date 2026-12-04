@@ -89,7 +89,10 @@ static void foregroundSockets(void) {
         awaitSocket(^BOOL{return pairing==1;});R(started==1 && visible && !withdrawn && !cleared);
         if(scenario==0){close(fd[1]);fd[1]=-1;} /* real EOF */
         else if(scenario==1)[client stop];
-        else socketFrame(fd[1],@"PAIRING_READY",generation,deadline+1); /* renewal rejected */
+        else {
+            socketFrame(fd[1],@"PAIRING_READY",generation,deadline-1); /* replay ignored */
+            socketFrame(fd[1],@"PAIRING_READY",generation,deadline+1); /* renewal rejected */
+        }
         awaitSocket(^BOOL{return withdrawn!=0;});
         R(!visible && cleared && pairing==1 && started==1 && fence.closed);
         R(!ohc_owner_start_allowed(&fence)); /* local withdrawal is not recovery */

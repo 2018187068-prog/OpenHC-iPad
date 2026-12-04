@@ -61,10 +61,12 @@ static inline bool ohc_view_observe(ohc_receiver_view *v,ohc_view_event e,
     }
     if(!generation || generation!=v->generation)return false; /* stale frame */
     if(deadline<=now || deadline>v->deadline) {ohc_view_stop(v);return false;}
+    /* Each generation publishes one QR/PIN pair. A replay cannot replace it
+     * or update its deadline. Invalid deadline extensions still close the view. */
+    if(e==OHC_VIEW_PAIRING && (!v->pairing_allowed || v->ready_seen))return false;
     v->deadline=deadline; /* common deadline can shorten, never renew owner lease */
     switch(e) {
     case OHC_VIEW_PAIRING:
-        if(!v->pairing_allowed)return false;
         v->pairing_visible=true;v->ready_seen=true;return true;
     case OHC_VIEW_CLEAR:
         v->pairing_visible=false;v->pairing_allowed=false;return true;

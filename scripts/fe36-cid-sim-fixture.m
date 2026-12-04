@@ -79,7 +79,13 @@ int openhc_fe36_cid_fixture(const char *run_dir,const char *scenario) {
     if(!trace) return 91;
     OHCCIDLease *lease=[OHCCIDLease new];lease.privateRunDirectory=directory;
     OHCBHostIdentity *host=[[OHCBHostIdentity alloc] initWithModelId:@"A1B2C3" subModelId:@"D4" brand:@"Synthetic" deviceName:@"Synthetic"];
-    OHCBScanReceiverConfig *config=[[OHCBScanReceiverConfig alloc] initWithHost:host bluetoothAddress:@"A0:B1:C2:D3:E4:F5" supportsUsb:NO lifetimeMillis:2000];
+    /* Expiry cases deliberately run out the common deadline. Other cases need
+     * to reach their protocol assertion even if the hosted Simulator stalls
+     * between authentication listener registrations. The bound is still fixed
+     * at Start and stays below the fixture's 15-second completion watchdog. */
+    BOOL expiryCase=[@[@"deadline",@"wifi_expiry",@"wifi_live_expiry"] containsObject:name];
+    int64_t lifetimeMillis=expiryCase?2000:8000;
+    OHCBScanReceiverConfig *config=[[OHCBScanReceiverConfig alloc] initWithHost:host bluetoothAddress:@"A0:B1:C2:D3:E4:F5" supportsUsb:NO lifetimeMillis:lifetimeMillis];
     fe35_bridge_input input={0};
     strcpy(input.device_id,"CD1C73F369C5FE0B80808D3D0335EAF7D99B2AB9FE15403DC621C166FBADCB6F");
     input.root_key_size=input.const_a_size=input.const_b_size=16;

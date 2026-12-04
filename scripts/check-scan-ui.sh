@@ -145,6 +145,7 @@ make -C "$repo_root/theos/platform-status-plugin" package FINALPACKAGE=1 THEOS="
   TARGET_CODESIGN=ldid TARGET_CODESIGN_FLAGS=-S
 plugin_package=("$repo_root"/theos/platform-status-plugin/packages/com.gcbond.openhc-platform-status_*.deb)
 test "${#plugin_package[@]}" = 1 && test -f "${plugin_package[0]}"
+dpkg-deb -c "${plugin_package[0]}"
 python3 "$repo_root/scripts/check-platform-status-plugin.py" --require-xz "${plugin_package[0]}"
 cp "${plugin_package[0]}" "$repo_root/artifacts/scan-ui/"
 dpkg-deb -c "${plugin_package[0]}"

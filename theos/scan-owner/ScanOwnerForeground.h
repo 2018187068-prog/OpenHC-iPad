@@ -1,13 +1,34 @@
 #import <Foundation/Foundation.h>
+#import <dispatch/dispatch.h>
+#ifdef OPENHC_RECEIVER_OWNER_SIM_FIXTURE
+#import <TargetConditionals.h>
+#if !TARGET_OS_SIMULATOR
+#error Receiver fixture authority is Simulator only
+#endif
+#endif
 NS_ASSUME_NONNULL_BEGIN
+@class OHCScanOwnerForeground;
+/* Success transfers one unstarted client to the completion, on main. The
+ * receiver must adopt it exactly once or discard it without sending commands. */
+typedef void (^OHCScanOwnerConnectionCompletion)(OHCScanOwnerForeground * _Nullable client);
+#ifdef OPENHC_RECEIVER_OWNER_SIM_FIXTURE
+/* One new, exclusively transferred test client per delivery. A source can
+ * report absence with nil, or complete late even after being asked to cancel. */
+typedef dispatch_block_t _Nullable (^OHCScanOwnerFixtureSource)(OHCScanOwnerConnectionCompletion deliver);
+#endif
 /* Foreground-only client to an already connected dedicated owner endpoint.
  * No root/guard/identity API. A fresh instance/connection per Start; no reconnect
- * or authority inference. Installed receiver uses only the denied factory. */
+ * or authority inference. Installed receiver uses only the production request. */
 @interface OHCScanOwnerForeground : NSObject
-/* No rootless launcher/FD/caller/recovery proof exists. This production factory
- * is unconditionally unavailable, including in Simulator/test builds. No path,
- * environment, URL, preference or test flag may turn this into admission. */
-+ (nullable instancetype)productionClient;
+/* Main only. Completion is deferred to main, at most once. The returned
+ * main-only cancellation block revokes delivery; an undelivered client is
+ * closed without commands. Keep the block until settlement or cancel it when
+ * ending the attempt. Production has no trusted handoff source today. */
++ (dispatch_block_t)connectProductionWithCompletion:(OHCScanOwnerConnectionCompletion)completion;
+#ifdef OPENHC_RECEIVER_OWNER_SIM_FIXTURE
++ (dispatch_block_t)connectFixtureSource:(OHCScanOwnerFixtureSource)source
+                              completion:(OHCScanOwnerConnectionCompletion)completion;
+#endif
 + (NSString *)productionBlockReason;
 /* Authoritative lookup seam on App launch/restart. No verified idle/recovery
  * publisher is deployed; therefore this query reports unavailable. A local
@@ -17,6 +38,8 @@ NS_ASSUME_NONNULL_BEGIN
 - (instancetype)initWithConnectedDescriptor:(int)fd NS_DESIGNATED_INITIALIZER;
 @property(nonatomic, copy, nullable) void (^publication)(NSString *kind, uint64_t generation,
                                                        NSString * _Nullable qr, NSString * _Nullable pin);
+/* Close an unstarted delivery without sending START, STOP or BACKGROUND. */
+- (void)discardUnstartedConnection;
 - (void)start;
 - (void)stop;
 - (void)background;

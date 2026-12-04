@@ -14,7 +14,15 @@ ohc_platform_plugin_result ohc_platform_status_read_from_path(const char *path,
 /* Link-only denial seam. The unchanged receiver view can render and install
  * its targets; no actual foreground client, bridge, or issuer is linked. */
 @implementation OHCScanOwnerForeground
-+ (instancetype)productionClient {return nil;}
++ (dispatch_block_t)connectProductionWithCompletion:(OHCScanOwnerConnectionCompletion)completion {
+    /* Link-only denial; there is no transport in this target. */
+    __block OHCScanOwnerConnectionCompletion callback=[completion copy];
+    dispatch_async(dispatch_get_main_queue(),^{
+        OHCScanOwnerConnectionCompletion result=callback;callback=nil;
+        if(result)result(nil);
+    });
+    return ^{callback=nil;};
+}
 + (NSString *)productionBlockReason {return @"TEST ONLY — no production client linked";}
 + (void)queryProductionOwnerState:(void (^)(BOOL))result {if(result)result(YES);}
 - (instancetype)initWithConnectedDescriptor:(int)fd {
@@ -22,6 +30,7 @@ ohc_platform_plugin_result ohc_platform_status_read_from_path(const char *path,
     self=[super init];
     return nil;
 }
+- (void)discardUnstartedConnection {}
 - (void)start {}
 - (void)stop {}
 - (void)background {}

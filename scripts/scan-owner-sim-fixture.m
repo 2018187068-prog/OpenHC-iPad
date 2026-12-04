@@ -264,7 +264,7 @@ int openhc_scan_owner_fixture(const char *run_dir, const char *scenario) {
         OWNER_CHECK([[controller.stopButton actionsForTarget:controller forControlEvent:UIControlEventTouchUpInside]
                         containsObject:NSStringFromSelector(@selector(stopReceiver))],"receiver_stop_action_registered");
         OWNER_CHECK(!controller.startButton.enabled && !controller.stopButton.enabled &&
-            [OHCScanOwnerForeground productionClient]==nil,"receiver_production_still_blocked");
+            [controller.statusLabel.text containsString:OHCScanOwnerForeground.productionBlockReason],"receiver_production_still_blocked");
         OWNER_CHECK([controller primeOwnerSmokeClient:foreground],"receiver_fixture_initial_endpoint");
         if(invalid){close(fds[0]);fclose(trace);return 96;}
         runtime.testWaitForReadyStop=YES;

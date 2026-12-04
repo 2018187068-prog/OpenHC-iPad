@@ -30,6 +30,7 @@ def main():
         text=(ROOT/p).read_text()
         assert 'ScanLaunchCandidate' not in text and 'ScanVideoChannel' not in text and 'OHCForegroundVideoPipe' not in text
     text=(ROOT/'theos/scan-owner/ScanOwnerForeground.m').read_text()
-    assert '+ (instancetype)productionClient { return nil; }' in text
+    production = text.split('+ (dispatch_block_t)connectProductionWithCompletion:',1)[1].split('#ifdef OPENHC_RECEIVER_OWNER_SIM_FIXTURE',1)[0]
+    assert '[pending deliver:nil]' in production and 'socket(' not in production
     print('RECEIVER_CONVERGENCE_FOCUSED_OK;PLATFORM_BACKEND_AND_PRIVATE_FD_GRANT_UNPROVEN')
 if __name__=='__main__':main()

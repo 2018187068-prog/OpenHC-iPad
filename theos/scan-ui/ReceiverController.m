@@ -4,13 +4,6 @@
 #import "../scan-owner/ScanOwnerForeground.h"
 #include "../scan-owner/ScanReceiverViewState.h"
 #include "HotspotReadiness.h"
-#ifdef OPENHC_RECEIVER_OWNER_SIM_FIXTURE
-#import <TargetConditionals.h>
-#if !TARGET_OS_SIMULATOR
-#error Receiver fixture authority is Simulator only
-#endif
-#endif
-
 @interface OHCReceiverController ()
 @property(nonatomic, strong) UILabel *statusLabel;
 @property(nonatomic, strong) UILabel *hotspotStatusLabel;
@@ -20,14 +13,16 @@
 @property(nonatomic, strong) UIButton *startButton;
 @property(nonatomic, strong) UIButton *stopButton;
 - (void)refreshHotspotReadinessFromPluginPath:(const char *)path;
+- (void)adoptClient:(OHCScanOwnerForeground *)client forAttempt:(NSUInteger)attempt;
 @end
 @implementation OHCReceiverController {
     OHCScanOwnerForeground *_client;
+    dispatch_block_t _cancelConnection;
     NSUInteger _attempt;
     BOOL _foreground, _accepting;
     ohc_owner_start_fence _ownerFence;
 #ifdef OPENHC_RECEIVER_OWNER_SIM_FIXTURE
-    OHCScanOwnerForeground *_fixtureClient;
+    OHCScanOwnerFixtureSource _fixtureSource;
     NSUInteger _fixtureStartEntries;
     void (^_fixturePairingDisplayed)(uint64_t);
 #endif
@@ -76,16 +71,23 @@
     }];
 }
 #ifdef OPENHC_RECEIVER_OWNER_SIM_FIXTURE
-/* Seed only the first Start in the separately linked Owner smoke app. The
- * fixture supplies an already connected test endpoint, not recovery evidence. */
-- (BOOL)primeOwnerSmokeClient:(OHCScanOwnerForeground *)client {
+/* Seed only the first Start in the separately linked Simulator app.
+ * Neither this source nor this fence reset is in the installed receiver. */
+- (BOOL)primeOwnerSmokeConnectionSource:(OHCScanOwnerFixtureSource)source {
     if(!NSThread.isMainThread || !self.isViewLoaded || !_foreground ||
-       _attempt || _accepting || _fixtureClient || _client || !client ||
+       _attempt || _accepting || _fixtureSource || _client || !source ||
        ohc_owner_start_allowed(&_ownerFence) || self.startButton.enabled)return NO;
-    _fixtureClient=client;
+    _fixtureSource=[source copy];
     ohc_owner_fence_init(&_ownerFence);
     self.startButton.enabled=YES;
     return YES;
+}
+- (BOOL)primeOwnerSmokeClient:(OHCScanOwnerForeground *)client {
+    if(!client)return NO;
+    return [self primeOwnerSmokeConnectionSource:^dispatch_block_t(OHCScanOwnerConnectionCompletion deliver){
+        deliver(client);
+        return nil;
+    }];
 }
 - (NSUInteger)ownerSmokeStartEntries {return _fixtureStartEntries;}
 - (void)setOwnerSmokePairingDisplayed:(void (^)(uint64_t))callback {_fixturePairingDisplayed=[callback copy];}
@@ -145,21 +147,40 @@
 #endif
     if(!_foreground || _accepting || !ohc_owner_start_allowed(&_ownerFence))return;
     [self clearPairing];NSUInteger attempt=++_attempt;
-    /* The sole production route. No synthetic fallback, PONG or local PIN. A
-     * future trusted launcher must implement this factory after target review. */
-#ifdef OPENHC_RECEIVER_OWNER_SIM_FIXTURE
-    if(_fixtureClient) {_client=_fixtureClient;_fixtureClient=nil;}
-    else
-#endif
-    _client=[OHCScanOwnerForeground productionClient];
-    if(!_client) {
-        self.statusLabel.text=[@"Start blocked: " stringByAppendingString:OHCScanOwnerForeground.productionBlockReason];
-        self.stopButton.enabled=NO;return;
-    }
-    /* Lock before START: after this client exists, local UI/transport teardown
-     * cannot prove the independent lease/guard has restored the original owner. */
+    /* Fence before requesting the handoff. Neither denial nor cancellation
+     * can attest that the original owner/Guard restored its state. */
     ohc_owner_fence_close(&_ownerFence);
     _accepting=YES;self.startButton.enabled=NO;self.stopButton.enabled=YES;
+    self.statusLabel.text=@"等待原 owner 的授权连接…";
+    __weak OHCReceiverController *weak=self;
+    OHCScanOwnerConnectionCompletion completion=^(OHCScanOwnerForeground *client) {
+        OHCReceiverController *strong=weak;
+        if(!strong || strong->_attempt!=attempt || !strong->_foreground ||
+           !strong->_accepting || !strong->_ownerFence.closed) {
+            [client discardUnstartedConnection];
+            return;
+        }
+        strong->_cancelConnection=nil;
+        if(!client) {
+            ++strong->_attempt;strong->_accepting=NO;
+            ohc_owner_fence_local_end(&strong->_ownerFence,OHC_LOCAL_WITHDRAWN);
+            strong.stopButton.enabled=NO;
+            strong.statusLabel.text=[@"Start blocked: " stringByAppendingString:OHCScanOwnerForeground.productionBlockReason];
+            return;
+        }
+        [strong adoptClient:client forAttempt:attempt];
+    };
+#ifdef OPENHC_RECEIVER_OWNER_SIM_FIXTURE
+    if(_fixtureSource) {
+        OHCScanOwnerFixtureSource source=_fixtureSource;_fixtureSource=nil;
+        _cancelConnection=[OHCScanOwnerForeground connectFixtureSource:source completion:completion];
+        return;
+    }
+#endif
+    _cancelConnection=[OHCScanOwnerForeground connectProductionWithCompletion:completion];
+}
+- (void)adoptClient:(OHCScanOwnerForeground *)client forAttempt:(NSUInteger)attempt {
+    _client=client;
     self.statusLabel.text=@"等待原 owner 的真实 FE35 双就绪…";
     __weak OHCReceiverController *weak=self;
     _client.publication=^(NSString *kind,uint64_t generation,NSString *qr,NSString *pin) {
@@ -208,24 +229,36 @@
     };
     [_client start];
 }
+- (BOOL)cancelPendingConnection {
+    dispatch_block_t cancel=_cancelConnection;_cancelConnection=nil;
+    if(cancel)cancel();
+    return cancel!=nil;
+}
 - (void)stopReceiver {
     NSAssert(NSThread.isMainThread,@"receiver on main");
     ++_attempt;_accepting=NO;[self clearPairing];
+    BOOL pending=[self cancelPendingConnection];
     OHCScanOwnerForeground *client=_client;_client=nil;client.publication=nil;[client stop];
-    if(client)ohc_owner_fence_local_end(&_ownerFence,OHC_LOCAL_STOP);
-    self.statusLabel.text=client?@"已请求停止；等待独立恢复证明，Start 仍锁定":@"未发送停止；原 owner 状态未知，Start 仍锁定";
+    if(client || pending)ohc_owner_fence_local_end(&_ownerFence,OHC_LOCAL_STOP);
+    self.statusLabel.text=client?@"已请求停止；等待独立恢复证明，Start 仍锁定":
+        pending?@"已取消授权连接；原 owner 状态未知，Start 仍锁定":@"未发送停止；原 owner 状态未知，Start 仍锁定";
     self.startButton.enabled=_foreground && ohc_owner_start_allowed(&_ownerFence);self.stopButton.enabled=NO;
 }
 - (void)invalidateForBackground {
     _foreground=NO;self.refreshHotspotButton.enabled=NO;
     ++_attempt;_accepting=NO;[self clearPairing];
+    BOOL pending=[self cancelPendingConnection];
     OHCScanOwnerForeground *client=_client;_client=nil;client.publication=nil;[client background];
-    if(client)ohc_owner_fence_local_end(&_ownerFence,OHC_LOCAL_BACKGROUND);
-    self.statusLabel.text=client?@"后台：配对已撤销；等待独立恢复证明，Start 保持锁定":@"后台；原 owner 状态未知，Start 保持锁定";
+    if(client || pending)ohc_owner_fence_local_end(&_ownerFence,OHC_LOCAL_BACKGROUND);
+    self.statusLabel.text=client?@"后台：配对已撤销；等待独立恢复证明，Start 保持锁定":
+        pending?@"后台：已取消授权连接；原 owner 状态未知，Start 保持锁定":@"后台；原 owner 状态未知，Start 保持锁定";
     self.startButton.enabled=NO;self.stopButton.enabled=NO;
 }
 - (void)resumeForeground {_foreground=YES;self.refreshHotspotButton.enabled=YES;[self refreshHotspotReadiness];self.startButton.enabled=!_accepting && ohc_owner_start_allowed(&_ownerFence);}
-- (void)dealloc {_client.publication=nil;[_client stop];}
+- (void)dealloc {
+    if(_cancelConnection)_cancelConnection();
+    _client.publication=nil;[_client stop];
+}
 @end
 @implementation OHCReceiverDelegate
 - (BOOL)application:(UIApplication *)app didFinishLaunchingWithOptions:(NSDictionary *)options {

@@ -17,6 +17,39 @@ static BOOL frameInteger(id value) {
         CFGetTypeID((__bridge CFTypeRef)value)!=CFBooleanGetTypeID() &&
         !CFNumberIsFloatType((__bridge CFNumberRef)value);
 }
+/* Main owns settlement; the producer can deliver on any queue, including
+ * after cancellation. The queued result owns its client until settlement. */
+@interface OHCScanOwnerPendingConnection : NSObject
+@property(nonatomic, copy, nullable) OHCScanOwnerConnectionCompletion completion;
+#ifdef OPENHC_RECEIVER_OWNER_SIM_FIXTURE
+@property(nonatomic, copy, nullable) dispatch_block_t cancelSource;
+#endif
+- (void)deliver:(OHCScanOwnerForeground * _Nullable)client;
+- (void)cancel;
+@end
+@implementation OHCScanOwnerPendingConnection
+- (void)deliver:(OHCScanOwnerForeground *)client {
+    dispatch_async(dispatch_get_main_queue(),^{
+        OHCScanOwnerConnectionCompletion completion=self.completion;
+        self.completion=nil;
+#ifdef OPENHC_RECEIVER_OWNER_SIM_FIXTURE
+        self.cancelSource=nil;
+#endif
+        if(completion)completion(client);
+        else [client discardUnstartedConnection];
+    });
+}
+- (void)cancel {
+    NSAssert(NSThread.isMainThread,@"connection cancellation on main");
+    self.completion=nil;
+#ifdef OPENHC_RECEIVER_OWNER_SIM_FIXTURE
+    dispatch_block_t cancelSource=self.cancelSource;
+    self.cancelSource=nil;
+    if(cancelSource)cancelSource();
+#endif
+}
+@end
+
 @interface OHCScanOwnerForeground ()
 - (void)fail;
 - (void)readFrames;
@@ -27,10 +60,31 @@ static BOOL frameInteger(id value) {
     dispatch_queue_t _io;
     dispatch_source_t _timer;
     NSMutableData *_input;
-    BOOL _started;
+    BOOL _started, _invalidated;
     ohc_receiver_view _view;
 }
-+ (instancetype)productionClient { return nil; }
++ (dispatch_block_t)connectProductionWithCompletion:(OHCScanOwnerConnectionCompletion)completion {
+    NSAssert(NSThread.isMainThread,@"connection request on main");
+    OHCScanOwnerPendingConnection *pending=[OHCScanOwnerPendingConnection new];
+    pending.completion=completion;
+    /* No trusted per-attempt FD issuer is deployed. A future handoff must
+     * come from the existing launcher/Guard through ScanOwnerAssembly's
+     * original authority, caller/descriptor, configuration and lease checks,
+     * with independent recovery evidence. This client does not perform or
+     * replace those checks, open another transport, or infer owner state. */
+    [pending deliver:nil];
+    return ^{[pending cancel];};
+}
+#ifdef OPENHC_RECEIVER_OWNER_SIM_FIXTURE
++ (dispatch_block_t)connectFixtureSource:(OHCScanOwnerFixtureSource)source
+                              completion:(OHCScanOwnerConnectionCompletion)completion {
+    NSAssert(NSThread.isMainThread,@"connection request on main");
+    OHCScanOwnerPendingConnection *pending=[OHCScanOwnerPendingConnection new];
+    pending.completion=completion;
+    pending.cancelSource=source(^(OHCScanOwnerForeground *client){[pending deliver:client];});
+    return ^{[pending cancel];};
+}
+#endif
 + (NSString *)productionBlockReason { return @"TRUSTED_LAUNCH_FD_CALLER_RECOVERY_UNVERIFIED"; }
 + (void)queryProductionOwnerState:(void (^)(BOOL))result {
     /* Deliberately no idle/restored result, lookup path or test override.
@@ -45,8 +99,6 @@ static BOOL frameInteger(id value) {
            setsockopt(fd,SOL_SOCKET,SO_NOSIGPIPE,&one,sizeof(one))) {close(fd);_fd=-1;return nil;}
         _io=dispatch_queue_create("org.openhc.scan-foreground.io",DISPATCH_QUEUE_SERIAL);
         _input=[NSMutableData data];
-        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(backgroundNotification:)
-            name:UIApplicationWillResignActiveNotification object:nil];
     } return self;
 }
 - (void)clear {
@@ -56,23 +108,36 @@ static BOOL frameInteger(id value) {
 }
 - (void)invalidate:(const char *)frame {
     NSAssert(NSThread.isMainThread,@"foreground lifecycle on main");
-    ohc_view_stop(&_view);[self clear];
-    if(self.publication)self.publication(@"WITHDRAWN",_view.generation,nil,nil);
+    if(_invalidated)return;
+    _invalidated=YES;
+    [NSNotificationCenter.defaultCenter removeObserver:self];
+    const char *command=_started?frame:NULL;
+    ohc_view_stop(&_view);
+    if(_started) {
+        [self clear];
+        if(self.publication)self.publication(@"WITHDRAWN",_view.generation,nil,nil);
+    }
     dispatch_async(_io,^{
         if(self->_fd>=0) {
-            if(frame){ssize_t n=send(self->_fd,frame,strlen(frame),0);(void)n;}
+            if(command){ssize_t n=send(self->_fd,command,strlen(command),0);(void)n;}
             shutdown(self->_fd,SHUT_RDWR);close(self->_fd);self->_fd=-1;
         }
         if(self->_timer)dispatch_source_cancel(self->_timer);
         [self->_input setLength:0];
     });
 }
+- (void)discardUnstartedConnection {
+    NSAssert(!_started,@"only an unstarted delivery can be discarded");
+    [self invalidate:NULL];
+}
 - (void)stop {[self invalidate:"STOP\n"];}
 - (void)background {[self invalidate:"BACKGROUND\n"];}
 - (void)backgroundNotification:(NSNotification *)notification {(void)notification;[self background];}
 - (void)start {
     NSAssert(NSThread.isMainThread,@"foreground Start on main");
-    if(_started)return;_started=YES;ohc_view_begin(&_view);
+    if(_started || _invalidated)return;_started=YES;ohc_view_begin(&_view);
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(backgroundNotification:)
+        name:UIApplicationWillResignActiveNotification object:nil];
     dispatch_async(_io,^{
         if(self->_fd<0 || send(self->_fd,"START\n",6,0)!=6){[self fail];return;}
         self->_timer=dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER,0,0,self->_io);

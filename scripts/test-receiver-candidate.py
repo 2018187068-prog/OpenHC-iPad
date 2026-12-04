@@ -21,7 +21,10 @@ def main():
         subprocess.run(command,cwd=ROOT,check=True,timeout=120)
         subprocess.run([str(exe)],cwd=ROOT,check=True,timeout=10)
     foreground=source('theos/scan-owner/ScanOwnerForeground.m')
-    assert '+ (instancetype)productionClient { return nil; }' in foreground
+    production = foreground.split('+ (dispatch_block_t)connectProductionWithCompletion:',1)[1].split('#ifdef OPENHC_RECEIVER_OWNER_SIM_FIXTURE',1)[0]
+    assert '[pending deliver:nil]' in production
+    assert 'socket(' not in production and 'ScanOwnerAssembly' in production
+    assert 'else [client discardUnstartedConnection]' in foreground
     assert '+ (NSString *)productionBlockReason' in foreground
     assert 'ohc_view_observe(&self->_view' in foreground and 'ohc_view_tick(&self->_view' in foreground
     assert 'frameInteger(deadline)' in foreground and 'CFBooleanGetTypeID()' in foreground
@@ -46,7 +49,10 @@ def main():
     launch_c=source('theos/scan-owner/ScanLaunchCandidate.c')
     assert 'same(&s->binding,&o.binding)' in launch_c and 'OHC_LAUNCH_RESTORED' in launch_c
     controller=source('theos/scan-ui/ReceiverController.m')
-    assert '_client=[OHCScanOwnerForeground productionClient]' in controller
+    assert '_cancelConnection=[OHCScanOwnerForeground connectProductionWithCompletion:completion]' in controller
+    assert 'strong->_attempt!=attempt || !strong->_foreground' in controller
+    assert '[client discardUnstartedConnection]' in controller
+    assert 'BOOL pending=[self cancelPendingConnection]' in controller
     assert 'ohc_owner_start_allowed(&_ownerFence)' in controller
     assert 'ohc_owner_fence_close(&_ownerFence)' in controller
     assert 'ohc_owner_fence_bind(&strong->_ownerFence,generation)' in controller

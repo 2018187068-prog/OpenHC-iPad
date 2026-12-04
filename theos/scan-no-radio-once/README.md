@@ -211,3 +211,80 @@ contract) and `python scripts/test-no-radio-once.py` (isolated grant storage;
 POSIX compile-only on Windows). The first distinguishing observation here is
 job socket delivery, not independent boot/clock/terms provenance, durable
 consumption on-device, or authorization to enable the fixed child.
+
+## Matched entry-point pair (standalone, not part of the DEB)
+
+The first ACL preflight on iPad5,1 (19H422) was killed with shell status 137
+and no output. That does not establish whether it entered `main`. The
+recorded Mach-O comparison found matching architecture, deployment target,
+SDK and libSystem linkage against the already running PING, but different
+RPATHs, code identifiers and deployment contexts. This pair holds the
+build/link/signing rules constant **between its members**; it is not a PING
+replacement, and neither sample supplies a cross-context positive control.
+It deliberately keeps the failing helper's **no RPATH** direct-link shape
+rather than changing the program and the loader search paths at once.
+
+Both compile the same `EntryPair.c`; only `OHC_ENTRY_ACL` differs. Both use
+normal iOS startup and the standard `libSystem` `write(2)` wrapper. The
+baseline executes no ACL code. Do not replace libSystem with a private raw
+syscall or custom entry/loader to make an otherwise unsupported no-libc
+executable. No other dylibs, entitlement file, trust change or package.
+Both get the same new project diagnostic identifier, not PING's identifier.
+The binaries necessarily have different content hashes and load/import
+sizes; ACL symbols are resolved after the first marker, not imported by
+name at launch.
+
+Exact manual `macos-15` runner commands (coordinator only, after review;
+this is not a workflow dispatch or package/install step):
+
+```bash
+set -euo pipefail
+export DEVELOPER_DIR=/Applications/Xcode_16.4.app/Contents/Developer
+xcodebuild -version
+xcrun --sdk iphoneos --show-sdk-version
+brew install ldid-procursus
+brew list --versions ldid-procursus
+signer="$(brew --prefix ldid-procursus)/bin/ldid"
+bash scripts/build-no-radio-entry-pair.sh "$signer" "$RUNNER_TEMP/openhc-entry-pair"
+```
+
+The script expects a new output directory and fails on an audit mismatch.
+Preserve the two raw executables, `SHA256SUMS` and per-binary audit text from
+that directory; no files from PING or Showcase are inputs. For an offline
+Mac build use the same command with a fresh private temporary parent in place
+of `RUNNER_TEMP`. Reuse neither an output directory nor a binary from a failed
+build. Audit compares both iOS build records, requires arm64/iOS 15 and SDK 18.5, exactly
+libSystem, no LC_RPATH, the shared identifier, ad-hoc verification and no
+entitlement payload. Keep the raw signer/loader audit with the results.
+
+If the coordinator subsequently approves an on-device comparison, verify
+both hashes after transfer and use **one verified private staging leaf**,
+the same user, shell, working directory, permissions, stderr capture and
+bounded execution for both. Pass **no arguments**. Check stderr capture with
+an independent shell marker first; do not reuse the production log or write
+under the job's runtime leaf. Run the baseline once. Only if it reports
+both fixed markers and exits 0, run the ACL variant once in the same
+context. Stop on partial/truncated capture, signal, timeout or ambiguity:
+
+- `OHC_ENTRY=main` is the first application marker for both. No marker means
+  **not observed**; it cannot distinguish loader/admission, early failure,
+  or loss of stderr. The baseline then emits `OHC_ENTRY=baseline-complete`
+  (0); unexpected arguments (64) and unsuccessful marker writes (74) are
+  not successful controls.
+- The ACL variant emits fixed `before-*` markers for symbol lookup, filesec
+  allocation, `lstatx_np` on `/`, ACL property query, and filesec release.
+  The last marker locates a bounded stage, not the underlying cause of a
+  signal. Missing symbol, allocation, stat or query failure returns 78
+  with its marker; release is attempted on every allocated normal path.
+  A completed query prints `property-present` or `property-not-reported`
+  (0 for either). Not reported does **not** prove absence or storage
+  support, and no result here substitutes for the full ACL preflight.
+
+The programs create no target files. After evidence capture and confirming
+both exact invocations have exited, unlink only the two verified uploads and
+any captures this invocation created, then `rmdir` the recorded staging leaf
+if empty. No broad kills or changes to existing installations, directories or
+protection controls. Runner artifacts can be kept for audit; otherwise remove
+only the named executables, `SHA256SUMS`, and their generated `.build.txt`,
+`.loads.txt`, `.signature.txt`, `.entitlements.txt` and `.codesign.txt` files
+from the new output directory, then `rmdir` it.

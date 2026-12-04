@@ -166,9 +166,15 @@
         OHCReceiverController *strong=weak;
         if(!strong || strong->_attempt!=attempt)return;
         if([kind isEqualToString:@"STARTED"]) {
-            (void)ohc_owner_fence_bind(&strong->_ownerFence,generation);return;
+            if(!ohc_owner_fence_bind(&strong->_ownerFence,generation)) {
+                [strong stopReceiver];
+                strong.statusLabel.text=@"FE35 session generation rejected; pairing remains hidden";
+                return;
+            }
+            return;
         }
-        if(!strong->_foreground || !strong->_accepting)return;
+        if(!strong->_foreground || !strong->_accepting ||
+           !strong->_ownerFence.closed || strong->_ownerFence.generation!=generation)return;
         if([kind isEqualToString:@"PAIRING_READY"]) {
             UIImage *image=OHCScanQRCode(qr,3,NULL);
             if(!image){[strong stopReceiver];strong.statusLabel.text=@"二维码显示失败；已请求停止";return;}

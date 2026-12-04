@@ -1,5 +1,15 @@
 #import "../scan-owner/ScanOwnerForeground.h"
 #import "../scan-ui/ScanQRCode.h"
+#import "../scan-ui/HotspotReadiness.h"
+
+/* The inherited view can ask for status, but this target never opens a plugin. */
+ohc_platform_plugin_result ohc_platform_status_read_from_path(const char *path,
+                                                              ohc_platform_status_snapshot *out) {
+    (void)path;
+    if (!out) return OHC_PLATFORM_PLUGIN_QUERY_FAILED;
+    *out = (ohc_platform_status_snapshot){.bridge100_state = OHC_PLATFORM_BRIDGE_UNKNOWN};
+    return OHC_PLATFORM_PLUGIN_MISSING;
+}
 
 /* Link-only denial seam. The unchanged receiver view can render and install
  * its targets; no actual foreground client, bridge, or issuer is linked. */

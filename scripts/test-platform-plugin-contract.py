@@ -11,6 +11,13 @@ app=(ROOT/'theos/scan-ui/HotspotReadiness.c').read_text(encoding='utf-8')
 control=(ROOT/'theos/platform-status-plugin/control').read_text(encoding='utf-8')
 makefile=(ROOT/'theos/platform-status-plugin/Makefile').read_text(encoding='utf-8')
 ui=(ROOT/'theos/scan-ui/ReceiverController.m').read_text(encoding='utf-8')
+# Check the translation units in the same link invocation, not arbitrary mentions.
+for script_name in ('check-scan-ui.sh', 'test-fe35-cli-smoke-simulator.sh'):
+    script = (ROOT / 'scripts' / script_name).read_text(encoding='utf-8')
+    commands = script.replace('\\\n', ' ').splitlines()
+    controller_link, = (line for line in commands if line.lstrip().startswith('xcrun ')
+                        and '"$repo_root/theos/scan-ui/ReceiverController.m"' in line)
+    assert '"$repo_root/theos/scan-ui/HotspotReadiness.c"' in controller_link, script_name
 assert 'OHC_PLATFORM_STATUS_ABI_VERSION 1u' in abi
 assert 'phone_connectability = OHC_PLATFORM_VALUE_UNKNOWN' in plugin
 assert 'device_capability = OHC_PLATFORM_VALUE_UNKNOWN' in plugin

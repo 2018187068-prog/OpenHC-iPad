@@ -1,0 +1,8 @@
+Package: org.openhc.no-radio-once-probe
+Name: OpenHC No-Radio Job Probe (TEST ONLY)
+Version: 0.1.0
+Architecture: iphoneos-arm64
+Description: Inert system launchd socket delivery observation; no grant or radio action
+Maintainer: OpenHC-iPad validation
+Section: Development
+Depends: firmware (>= 15.0)

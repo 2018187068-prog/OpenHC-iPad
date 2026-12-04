@@ -95,8 +95,11 @@ class DiagnosticTests(unittest.TestCase):
                 self.assertEqual(list(dict.fromkeys(branches)), [
                     'early-initial-state', 'early-control-listener', 'early-control-sdp',
                     'early-incoming-accept', 'early-bridge-start'])
-                labels = ['open_accept_validated', 'open_send_before', 'open_send_after']
+                labels = ['open_accept_read_complete', 'open_accept_validated',
+                          'open_send_before', 'open_send_after']
                 self.assertEqual([item for item in phases if item.startswith('open_')], labels)
+                self.assertLess(max(i for i, item in enumerate(phases)
+                                    if item.startswith('early-incoming-accept-')), phases.index(labels[0]))
                 self.assertLess(phases.index(labels[-1]), next(i for i, item in enumerate(phases)
                                                                if item.startswith('early-bridge-start-')))
                 if expected is AssertionError:
@@ -106,6 +109,17 @@ class DiagnosticTests(unittest.TestCase):
                 left.close()
                 right.close()
                 thread.join(2)
+
+    def test_expected_size_invalid_accept_is_read_but_not_validated(self):
+        left, right = socket.socketpair()
+        with left, right:
+            left.settimeout(2)
+            wire.send_packet(right, 1, 0, b'\x44\xf4\x02XX')
+            phases = []
+            with self.assertRaisesRegex(AssertionError, 'command parameters'):
+                wire.read_command(left, 0x44, b'\x45\x23',
+                                  observe_complete=lambda: phases.append('read-complete'))
+            self.assertEqual(phases, ['read-complete'])
 
     def test_early_unexpected_close_opcode_channel_and_length_still_fail(self):
         cases = [

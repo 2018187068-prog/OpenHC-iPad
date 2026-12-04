@@ -189,6 +189,24 @@ jobs:
             echo "THEOS=$RUNNER_TEMP/theos" >> "$GITHUB_ENV"
             python3 scripts/test-scan-demo-archive.py --native-writer scripts/scan-demo-dpkg-deb.sh
           } 2>&1 | tee artifacts/logs/owner-packaging-tools.log
+      - name: Build standalone inert no-radio job observation archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts/no-radio-job
+          make -C theos/scan-no-radio-once package FINALPACKAGE=1 \
+            TARGET_CODESIGN=ldid TARGET_CODESIGN_FLAGS=-S 2>&1 | tee artifacts/logs/no-radio-job-package.log
+          shopt -s nullglob
+          packages=(theos/scan-no-radio-once/packages/*.deb)
+          test "${#packages[@]}" = 1
+          cp "${packages[0]}" artifacts/no-radio-job/
+          cd artifacts/no-radio-job
+          shasum -a 256 -- *.deb > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: no-radio-job-${{ github.sha }}
+          path: artifacts/no-radio-job/
+          if-no-files-found: error
       - name: Run combined current owner/native/common/UI software acceptance
         shell: bash
         run: |

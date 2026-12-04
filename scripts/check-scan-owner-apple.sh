@@ -39,6 +39,8 @@ for name in (
     'scripts/receiver-native-fixed-tests.c', 'scripts/test-receiver-native-transaction.py',
     'scripts/test-owner-state-directory.py', 'scripts/owner-state-directory-tests.c',
     'scripts/test-no-radio-once.py', 'scripts/no-radio-once-tests.c',
+    'scripts/test-no-radio-job-layout.py', 'theos/scan-no-radio-once/control',
+    'theos/scan-no-radio-once/layout/usr/share/openhc-no-radio-once/org.openhc.no-radio-once.plist',
     'theos/scan-no-radio-once/Grant.c', 'theos/scan-no-radio-once/Grant.h',
     'theos/scan-no-radio-once/JobProbe.c', 'theos/scan-no-radio-once/Makefile',
     'theos/scan-owner/ScanRecoveryProcessCollector.h',
@@ -110,6 +112,7 @@ python3 scripts/test-fe35-bridge-input-decoder.py 2>&1 | tee artifacts/logs/owne
 # These runners cannot invoke target fixed effects or issue deployment authority.
 python3 scripts/test-owner-state-directory.py 2>&1 | tee artifacts/logs/owner-state-directory.log
 python3 scripts/test-no-radio-once.py 2>&1 | tee artifacts/logs/owner-no-radio-grant.log
+python3 scripts/test-no-radio-job-layout.py 2>&1 | tee artifacts/logs/owner-no-radio-job-layout.log
 # Build from the current probe inputs only. No stage/package/install or job load.
 (
   probe_dir="$(mktemp -d "$RUNNER_TEMP/openhc-no-radio-probe.XXXXXX")" &&

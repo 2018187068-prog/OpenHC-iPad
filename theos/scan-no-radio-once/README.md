@@ -1,31 +1,86 @@
-# Uninstalled no-radio job candidate
+# Standalone no-radio job observation package
 
-The isolated filesystem library implements real issuance storage and one-time
-consumption. Neither operation is reachable from the build-only job probe.
-There is no installed service, issuer CLI, child, recovery journal, or radio
-operation. Do not package or load this target as part of the deployed owner.
+This test-only target builds just `JobProbe.c` and ships one inactive job
+manifest. It never issues or consumes a grant, accepts a connection, spawns a
+child, starts a session, or exercises radio/production recovery. The manifest
+is deliberately in `usr/share`, not `Library/LaunchDaemons`; there are no
+maintainer scripts. Neither installing the archive nor booting the device is
+a request to run it. Do not incorporate it into the Owner package.
 
-## Candidate system job (not installed)
+## Build and audit (coordinator only, after review)
 
-Use label `org.openhc.no-radio-once`, a fixed administrator-installed probe
-executable, `RunAtLoad=false`, no `KeepAlive`, no Mach service or mobile IPC,
-and a single named `Sockets` entry `OpenHCNoRadioOnce`: stream, passive Unix
-socket, `SockPathName=/private/var/run/openhc-no-radio-once/job.sock`,
-`SockPathMode=384` (0600). Independently verify that the physical socket parent
-is root-owned, exact 0700, not a symlink, and in a namespace root controls.
-An administrator explicitly starts the system job; no one connects to the
-socket. Socket registration itself is on-demand activation, so connecting
-could also trigger it; never use a connection as the authorization event.
+On the project's Mac with Theos, iPhoneOS SDK, `ldid` and `dpkg-deb`:
+
+```sh
+make -C theos/scan-no-radio-once package FINALPACKAGE=1 THEOS="$THEOS" \
+  TARGET_CODESIGN=ldid TARGET_CODESIGN_FLAGS=-S
+```
+
+A successful build should place the distinct `org.openhc.no-radio-once-probe`
+archive in `theos/scan-no-radio-once/packages/`. Before deployment, record its
+SHA-256, audit control/data members with `dpkg-deb`, and verify the actual
+Mach-O platform/arm64 slice, minimum iOS 15, ad-hoc signature and absence of
+additional entitlements per project practice. Expected regular data files
+(root-owned, with only the executable marked executable):
+
+- `/var/jb/usr/libexec/openhc-no-radio-once/openhc-no-radio-job-probe`
+- `/var/jb/usr/share/openhc-no-radio-once/org.openhc.no-radio-once.plist`
+
+Reject unexpected members, maintainer scripts, path substitutions or any
+changes to the existing PING, Showcase, or Owner. The CPU/build check alone
+is not an archive audit or proof that iPadOS accepts the load.
+
+## One bounded system-job observation (coordinator only)
+
+1. Before activation verify target identity, the physical rootless prefix,
+   ownership, modes, no untrusted symlinks or effective ACL/namespace writers,
+   and audit both installed files against the archive. Check for collisions
+   with the label `org.openhc.no-radio-once`, package ID, and the runtime leaf
+   `/private/var/run/openhc-no-radio-once`. An unknown query is not proof of
+   absence. Stop on uncertainty or existing unexpected paths; do not adopt
+   or delete any prior object.
+2. Only under the verified system-controlled runtime parent, provision the
+   dedicated physical runtime leaf as root, exact 0700. For stdout precreate
+   only `probe.log` as a fresh root-owned regular file, mode 0600; leave
+   `job.sock` absent for launchd to create. Confirm the same protections for
+   these objects before interpreting results. Do not create or alter the
+   grant directory, an app Library, or any production state.
+3. In the reviewed maintenance window, explicitly register the archived
+   manifest using `launchctl bootstrap system <installed-plist>`; no
+   `RunAtLoad`/`KeepAlive`. Independently confirm the exact registered label,
+   program, no initial execution and protected endpoint; if observed
+   otherwise, stop and clean up the reviewed registration. Start once with
+   `launchctl kickstart system/org.openhc.no-radio-once` (no `-k`). Record the
+   earliest observation, last exit and that the exact job is no longer
+   running in a bounded window; expected probe exit is 78. Kickstart's return
+   alone does not report the probe result. There is no supervised child in
+   this archive, so this cannot establish child cleanup/recovery. The named
+   socket is on-demand activation; never connect to it, and never interpret
+   bootstrapping, kickstarting, or receipt of a launchd FD as a grant.
+4. Complete the negative controls below, then use
+   `launchctl bootout system/org.openhc.no-radio-once` **only** for the registration just made;
+   verify it is removed and no owned probe is running. If that cannot be
+   verified, stop before removing anything it might still use. Remove only
+   `org.openhc.no-radio-once-probe` with the package manager; verify the two
+   payload paths are gone. If needed remove only the exact recorded
+   `job.sock` (if still present, verified as its owned socket) and `probe.log`
+   (verified as its owned file), then `rmdir` the exact owned runtime leaf.
+   Check identities before removal; no recursive deletion, broad kills, or
+   changes to system state outside this probe's owned objects.
 
 `launch_activate_socket` is documented for macOS and Mac Catalyst, not
 iPhoneOS. The probe resolves that exact public name to observe availability,
 never uses private bootstrap fallback calls, never `accept`s, and always
-returns a denial. On the target, separately compare the fixed job to direct
-execution as root, direct execution with an inherited lookalike FD, and a
-different root job without the matching registration. Only the first may
-report `candidate-socket`. Check launched service identity independently;
-symbol absent, every unexpected result, or success in a negative control is
-unknown, stop. Also verify the returned local address length and pathname
+returns a denial. Preserve the job result before running negative controls;
+collect their output separately from `probe.log`. Compare the registered job
+to direct execution as root, direct execution with an inherited lookalike FD
+(not connected to the real job socket), and a separately reviewed temporary
+root control job without the matching registration. Do not use an existing
+unrelated job for the last control; remove only the registration and files
+created for that control. Require `candidate-socket` in the positive and
+`checkin-rejected` in each bound negative; otherwise the distinction is
+unproven. Check launched service identity independently. If the symbol is
+absent or any result is ambiguous, stop. Also verify the returned local address length and pathname
 against the target's real socket representation. A successful check-in is
 evidence for socket delivery only, not the origin of the start or the grant.
 UID/PID/PPID, launchctl success, unsolicited FDs, and an unrelated job's PING
@@ -63,5 +118,8 @@ deadline, fixed argv and environment, supervise and reap only the exact child
 in the backend. Service exit/crash must never restore the grant or run a
 replacement child. No interaction with Showcase or production authority.
 
-Review entry points: `make -C theos/scan-no-radio-once all` on the existing
-Theos Mac; `python scripts/test-no-radio-once.py` for local filesystem tests.
+Review entry points: `python scripts/test-no-radio-job-layout.py` (source
+contract) and `python scripts/test-no-radio-once.py` (isolated grant storage;
+POSIX compile-only on Windows). The first distinguishing observation here is
+job socket delivery, not independent boot/clock/terms provenance, durable
+consumption on-device, or authorization to enable the fixed child.

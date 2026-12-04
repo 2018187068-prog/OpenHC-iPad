@@ -37,6 +37,7 @@ for name in (
     'scripts/receiver-config-snapshot-tests.c',
     'scripts/test-recovery-process-collector.py', 'scripts/recovery-process-collector-tests.c',
     'scripts/receiver-native-fixed-tests.c', 'scripts/test-receiver-native-transaction.py',
+    'scripts/test-owner-state-directory.py', 'scripts/owner-state-directory-tests.c',
     'theos/scan-owner/ScanRecoveryProcessCollector.h',
     'scripts/receiver-recovery-test-support.h', 'scripts/receiver-recovery-record-tests.c',
     'scripts/receiver-recovery-posix-tests.c',
@@ -103,7 +104,8 @@ source_manifest > artifacts/scan-owner/source-inputs.sha256
 python3 scripts/test-owner-simulator-gate-order.py 2>&1 | tee artifacts/logs/owner-simulator-gate-order.log
 python3 scripts/test-fe35-bridge-input-decoder.py 2>&1 | tee artifacts/logs/owner-fe35-v1-decoder.log
 # Run the new bounded native gates before framework/SDK/UI/package work.
-# Neither runner can invoke target fixed effects or issue deployment authority.
+# These runners cannot invoke target fixed effects or issue deployment authority.
+python3 scripts/test-owner-state-directory.py 2>&1 | tee artifacts/logs/owner-state-directory.log
 python3 scripts/test-receiver-native-recovery.py 2>&1 | tee artifacts/logs/owner-native-recovery.log
 python3 scripts/test-recovery-process-collector.py 2>&1 | tee artifacts/logs/owner-process-collector.log
 python3 scripts/test-receiver-native-transaction.py 2>&1 | tee artifacts/logs/owner-native-transaction.log

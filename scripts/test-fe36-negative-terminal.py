@@ -153,7 +153,8 @@ def loopback_negative(case, code, cleanup_failure=False):
             HandshakeTiming=base.HandshakeTiming, prepare_handshake_request=base.prepare_handshake_request,
             # This negative-auth-only substitute has no early inbound reads.
             drive_peer=lambda conn, case, phase, auth_flow, observe_packet=None, observe_early=None,
-                prepared_request=None, timing=None, crypto=None, observe_auth=None, observe_open=None: auth_flow(conn))
+                prepared_request=None, timing=None, crypto=None, observe_auth=None, observe_open=None,
+                observe_boundary=None: auth_flow(conn))
         def preserve(guard, label):
             (root / 'artifacts/scan-owner/simulator-cases' / label).mkdir(parents=True, exist_ok=True)
         harness.preserve_case_evidence = preserve

@@ -23,7 +23,7 @@ assert 'OHC_PLATFORM_PLUGIN_MISSING' in app and 'OHC_PLATFORM_PLUGIN_ABI_MISMATC
 assert '/var/jb/usr/lib/libopenhcplatformstatus.dylib' in ui
 assert 'read-only' not in plugin.lower() or 'bridge100' in plugin
 assert 'Package: com.gcbond.openhc-platform-status' in control
-assert 'override _THEOS_PLATFORM_DPKG_DEB := /../../scripts/scan-demo-dpkg-deb.sh' in makefile
+assert 'override _THEOS_PLATFORM_DPKG_DEB := $(THEOS_PROJECT_DIR)/../../scripts/scan-demo-dpkg-deb.sh' in makefile
 assert 'com.gcbond.openhc-platform-status' != 'com.gcbond.openhc-scan-demo'
 subprocess.run([sys.executable,str(ROOT/'scripts/check-platform-status-plugin.py'),'--self-test'],check=True)
 print('PLATFORM_STATUS_PLUGIN_CONTRACT_OK=1;NO_COMMAND_API=1;NO_READINESS_LAUNDERING=1')

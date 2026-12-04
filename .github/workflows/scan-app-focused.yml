@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       validation_scope:
-        description: App-only reuse, owner software validation, or inert diagnostic package review
+        description: App-only reuse, owner software validation, inert diagnostics, or pinned entry-job packaging review
         required: true
         type: choice
         default: app
@@ -267,7 +267,7 @@ jobs:
 
   focused-required:
     if: always()
-    needs: [focused-host, focused-apple, owner-apple, inert-apple]
+    needs: [focused-host, focused-apple, owner-apple, inert-apple, entry-jobs-package]
     runs-on: ubuntu-24.04
     steps:
       - name: Require both focused jobs (no full protocol claim)
@@ -276,10 +276,17 @@ jobs:
           APPLE_RESULT: ${{ needs.focused-apple.result }}
           OWNER_RESULT: ${{ needs.owner-apple.result }}
           INERT_RESULT: ${{ needs.inert-apple.result }}
+          ENTRY_JOBS_RESULT: ${{ needs.entry-jobs-package.result }}
           VALIDATION_SCOPE: ${{ inputs.validation_scope }}
         run: |
           set -eu
-          if [ "$VALIDATION_SCOPE" = inert ]; then
+          if [ "$VALIDATION_SCOPE" = entry-jobs ]; then
+            test "$ENTRY_JOBS_RESULT" = success
+            test "$HOST_RESULT" = skipped
+            test "$APPLE_RESULT" = skipped
+            test "$OWNER_RESULT" = skipped
+            test "$INERT_RESULT" = skipped
+          elif [ "$VALIDATION_SCOPE" = inert ]; then
             test "$INERT_RESULT" = success
             test "$HOST_RESULT" = skipped
             test "$APPLE_RESULT" = skipped

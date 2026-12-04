@@ -16,7 +16,10 @@ def require(condition, message):
         raise ValueError(message)
 
 
-def audit(data):
+PAIR_IDENTIFIER = 'org.openhc.no-radio-entry-pair'
+
+
+def audit(data, *, entry_pair=False):
     def unpack(fmt, offset, end=None):
         size = struct.calcsize(fmt)
         require(0 <= offset <= (len(data) if end is None else end) - size,
@@ -44,8 +47,14 @@ def audit(data):
             require(build[0] == 2 and build[1] <= 0x000f0000,
                     'REQUIRES_IOS_MINIMUM_AT_MOST_15_0')
         if command == 0x80000028:
-            unpack('<QQ', offset + 8, offset + length)
+            address, stack = unpack('<QQ', offset + 8, offset + length)
+            if entry_pair:
+                require(not entry and address >= end and stack == 0, 'INVALID_LC_MAIN')
             entry = True
+        if entry_pair:
+            require(command not in (0x4, 0x5, 0x11, 0x1a, 0x24, 0x25, 0x2f, 0x30),
+                    'UNEXPECTED_LEGACY_ENTRY_OR_PLATFORM')
+            require(command not in (0x18, 0x1f, 0x23, 0x80000020, 0xd), 'UNEXPECTED_DYLIB_COMMAND')
         if command == 0x2c:
             require(unpack('<III', offset + 8, offset + length)[2] == 0,
                     'ENCRYPTED_BINARY')
@@ -100,6 +109,13 @@ def audit(data):
                 'CODEDIRECTORY_IDENTIFIER_RANGE')
         require(b'\0' in data[pos + identifier:pos + hash_offset - special * hashsize],
                 'CODEDIRECTORY_IDENTIFIER_TERMINATION')
+        if entry_pair:
+            name = data[pos + identifier:pos + hash_offset - special * hashsize].split(b'\0', 1)[0]
+            require(name == PAIR_IDENTIFIER.encode('ascii'), 'UNEXPECTED_CODEDIRECTORY_IDENTIFIER')
+            require(unpack('>I', pos + 48, pos + length)[0] == 0, 'UNEXPECTED_TEAM_ID')
+            require(cdflags == 2, 'REQUIRES_EXPLICIT_ADHOC_FLAG')
+            require(slot == (0 if hashtype == 1 else 0x1000), 'UNEXPECTED_CODEDIRECTORY_SLOT')
+            require(special >= 2, 'MISSING_REQUIREMENTS_HASH')
         require(hash_offset + pages * hashsize <= length, 'CODEDIRECTORY_HASH_RANGE')
         digest = hashlib.sha256 if hashtype == 2 else hashlib.sha1
         for i in range(pages):
@@ -116,11 +132,48 @@ def audit(data):
         directories.append({'hash': hashtype, 'page_bytes': 1 << page,
                             'flags': cdflags, 'cdhash': digest(data[pos:pos + length]).hexdigest()[:40]})
     require({d['hash'] for d in directories} == {1, 2}, 'REQUIRES_BOTH_CODEDIRECTORIES')
-    return {'sha256': hashlib.sha256(data).hexdigest(), 'platform': build[0],
+    if entry_pair:
+        require(build[:3] == (2, 0xf0000, 0x120500), 'REQUIRES_IOS_15_0_SDK_18_5')
+        require(address < start, 'LC_MAIN_OUTSIDE_SIGNED_CODE')
+        require(set(slots) == {0, 2, 0x1000}, 'UNEXPECTED_PAIR_SIGNATURE_SLOTS')
+    result = {'sha256': hashlib.sha256(data).hexdigest(), 'platform': build[0],
             'minos': build[1], 'sdk': build[2], 'chained_fixups': chained,
             'dependencies': dependencies, 'directories': directories,
             'entitlements': 'absent', 'status': 'STRUCTURAL_AUDIT_OK'}
+    if entry_pair:
+        code = data[end:start]
+        require(b'OHC_ENTRY=main\n' in code, 'MISSING_COMMON_ENTRY_MARKER')
+        baseline = b'OHC_ENTRY=baseline-complete\n' in code
+        acl = b'OHC_ACL=before-lstatx-root\n' in code
+        require(baseline != acl, 'INVALID_ENTRY_MEMBER_MARKERS')
+        result['member'] = 'baseline' if baseline else 'acl'
+    return result
+
+
+def compare_entry_pair(baseline, acl):
+    require(baseline['sha256'] != acl['sha256'], 'IDENTICAL_PAIR_MEMBERS')
+    require((baseline['member'], acl['member']) == ('baseline', 'acl'), 'WRONG_ENTRY_MEMBER_ORDER')
+    for key in ('platform', 'minos', 'sdk', 'chained_fixups', 'dependencies', 'entitlements'):
+        require(baseline[key] == acl[key], f'PAIR_MISMATCH_{key.upper()}')
+    for key in ('hash', 'page_bytes', 'flags'):
+        require(sorted(d[key] for d in baseline['directories']) ==
+                sorted(d[key] for d in acl['directories']), f'PAIR_MISMATCH_{key.upper()}')
 
 
 if __name__ == '__main__':
-    print(json.dumps(audit(Path(sys.argv[1]).read_bytes()), indent=2))
+    try:
+        args = sys.argv[1:]
+        if len(args) == 3 and args[0] == '--entry-pair':
+            baseline, acl = (audit(Path(path).read_bytes(), entry_pair=True) for path in args[1:])
+            compare_entry_pair(baseline, acl)
+            print(json.dumps({'baseline': baseline, 'acl': acl}, indent=2))
+        elif len(args) == 3 and args[0] == '--entry-member':
+            result = audit(Path(args[2]).read_bytes(), entry_pair=True)
+            require(result['member'] == args[1], 'WRONG_ENTRY_MEMBER')
+            print(json.dumps(result, indent=2))
+        elif len(args) == 1:
+            print(json.dumps(audit(Path(args[0]).read_bytes()), indent=2))
+        else:
+            raise ValueError('usage: audit-role-binary.py [--entry-member ROLE] BINARY or --entry-pair BASELINE ACL')
+    except (ValueError, OSError) as exc:
+        sys.exit(f'MACHO_AUDIT_FAILED: {exc}')

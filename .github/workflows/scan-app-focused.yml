@@ -464,7 +464,7 @@ jobs:
           print('source_pair_sha256_acl=bd4fdcf3faeb82c9fa431993a9ace86f190c897e11fb7630b07398eabb16688f')
           print('package='+package.name)
           print('package_sha256='+hashlib.sha256(package.read_bytes()).hexdigest())
-          print('launch_policy=plists under usr/share; RunAtLoad=false; KeepAlive=false; no maintainer scripts/triggers; no auto-registration/start')
+          print('launch_policy=plists shipped under var/jb/usr/libexec outside LaunchDaemons; RunAtLoad=false; KeepAlive=false; no maintainer scripts/triggers; install does not register or start jobs')
           PY
           (cd artifacts/no-radio-entry-jobs && sha256sum -- *.deb BUILD.txt MANIFEST.txt deb-contents.txt package-tests.log package-build-audit.log package-independent-audit.log > SHA256SUMS)
       - uses: actions/upload-artifact@v4

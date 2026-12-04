@@ -10,3 +10,4 @@ openhcplatformstatus_CFLAGS = -Wall -Wextra -Werror -fvisibility=hidden
 openhcplatformstatus_INSTALL_PATH = /usr/lib
 
 include $(THEOS_MAKE_PATH)/library.mk
+override _THEOS_PLATFORM_DPKG_DEB := $(THEOS_PROJECT_DIR)/../../scripts/scan-demo-dpkg-deb.sh

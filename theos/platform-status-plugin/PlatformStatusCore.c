@@ -11,4 +11,3 @@ ohc_platform_bridge_state ohc_platform_bridge_state_from_ifaddrs(const struct if
     }
     return found ? OHC_PLATFORM_BRIDGE_DOWN : OHC_PLATFORM_BRIDGE_ABSENT;
 }
-

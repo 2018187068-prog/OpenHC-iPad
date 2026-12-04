@@ -1,16 +1,16 @@
 #ifndef OHC_HOTSPOT_READINESS_H
 #define OHC_HOTSPOT_READINESS_H
-#include <ifaddrs.h>
+#include "../platform-status-plugin/PlatformStatusABI.h"
 
 typedef enum {
-    OHC_HOTSPOT_INSPECTION_FAILED = -1,
-    OHC_HOTSPOT_INTERFACE_ABSENT = 0,
-    OHC_HOTSPOT_INTERFACE_DOWN = 1,
-    OHC_HOTSPOT_INTERFACE_UP = 2
-} ohc_hotspot_readiness;
+    OHC_PLATFORM_PLUGIN_LOADED = 0,
+    OHC_PLATFORM_PLUGIN_MISSING = 1,
+    OHC_PLATFORM_PLUGIN_ABI_MISMATCH = 2,
+    OHC_PLATFORM_PLUGIN_QUERY_FAILED = 3
+} ohc_platform_plugin_result;
 
-/* Mirrors Showcase's read-only bridge100 + IFF_UP gate. It does not prove SSID,
- * Personal Hotspot ownership, client association, or HiCar/Wi-Fi readiness. */
-ohc_hotspot_readiness ohc_hotspot_readiness_from_ifaddrs(const struct ifaddrs *interfaces);
-ohc_hotspot_readiness ohc_hotspot_readiness_read(void);
+/* Resolve only the fixed ABI symbol from this library path. Production uses
+ * the rootless plugin path; Simulator tests may use a bundled fixture. */
+ohc_platform_plugin_result ohc_platform_status_read_from_path(const char *path,
+                                                              ohc_platform_status_snapshot *out);
 #endif

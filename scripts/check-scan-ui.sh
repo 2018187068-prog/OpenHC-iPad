@@ -2,6 +2,7 @@
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "$0")/.." && pwd)"
+python3 "$repo_root/scripts/test-platform-plugin-contract.py"
 mode=runtime; sdk=iphonesimulator; target=iosSimulatorArm64; minimum=-mios-simulator-version-min=15.0
 if [[ "$#" != 0 ]]; then
   [[ "$#" == 2 && "$1" == --compile-only && ( "$2" == iphoneos || "$2" == iphonesimulator ) ]] || {
@@ -17,6 +18,14 @@ app="$test_root/OpenHCScanDemo.app"
 bundle_id="com.gcbond.openhc-scan-demo"
 mkdir -p "$app" "$repo_root/artifacts/scan-ui"
 if [[ "$mode" == runtime ]]; then python3 "$repo_root/scripts/test-scan-qr-cpu.py"; fi
+# Build the optional status plugin separately for this simulator test bundle.
+plugin="$test_root/libopenhcplatformstatus.dylib"
+xcrun --sdk "$sdk" clang -arch arm64 "$minimum" -dynamiclib -fvisibility=hidden \
+  -Wall -Wextra -Werror -I"$repo_root/theos/platform-status-plugin" \
+  "$repo_root/theos/platform-status-plugin/PlatformStatusPlugin.c" \
+  "$repo_root/theos/platform-status-plugin/PlatformStatusCore.c" \
+  -install_name @rpath/libopenhcplatformstatus.dylib -o "$plugin"
+if [[ "$mode" == runtime ]]; then mkdir -p "$app/Frameworks"; cp "$plugin" "$app/Frameworks/"; fi
 cp "$repo_root/theos/scan-ui/Resources/Info.plist" "$app/Info.plist"
 for source in ScanQRBitmap vendor/qrcodegen/qrcodegen; do
   xcrun --sdk "$sdk" clang -arch arm64 "$minimum" \
@@ -32,7 +41,9 @@ xcrun --sdk "$sdk" clang -arch arm64 "$minimum" \
   -framework Foundation -framework CoreFoundation -framework CoreImage -framework CoreGraphics -framework QuartzCore \
   -framework VideoToolbox -framework CoreMedia -framework CoreVideo -framework AVFoundation \
   "$repo_root/theos/scan-ui/main.m" "$repo_root/theos/scan-ui/ScanDemo.m" \
+  -DOPENHC_SCAN_UI_TEST -I"$repo_root/theos/platform-status-plugin" \
   "$repo_root/theos/scan-ui/ReceiverController.m" "$repo_root/theos/scan-ui/HotspotReadiness.c" "$repo_root/theos/scan-owner/ScanOwnerForeground.m" \
+  "$repo_root/theos/platform-status-plugin/PlatformStatusCore.c" \
   "$repo_root/theos/scan-owner/OHCForegroundVideoPipe.m" "$repo_root/theos/scan-owner/ScanVideoChannel.c" \
   "$repo_root/scripts/receiver-candidate-ui-tests.m" \
   "$repo_root/theos/scan-ui/ScanQRCode.m" \
@@ -51,6 +62,7 @@ if [[ "$mode" == compile-only ]]; then
   echo "APPLE_HISIGHT_CONTROL_SOCKET_CARRIER_COMPILE_LINK_OK=$sdk;RUNTIME_NOT_RUN=1"
   exit 0
 fi
+codesign --force --sign - "$app/Frameworks/libopenhcplatformstatus.dylib"
 codesign --force --sign - "$app"
 udid="$(python3 - <<'PY'
 import json, subprocess
@@ -127,3 +139,21 @@ if otool -L "$binary" | grep -E 'CoreImage|OpenGLES'; then
 fi
 ldid -h "$binary" 2>&1 | grep CodeDirectory
 echo SCAN_UI_ROOTLESS_ARM64_PACKAGE_OK
+
+# Separate optional plugin package; it contains one fixed-status dylib only.
+make -C "$repo_root/theos/platform-status-plugin" package FINALPACKAGE=1 THEOS="$THEOS" \
+  TARGET_CODESIGN=ldid TARGET_CODESIGN_FLAGS=-S
+plugin_package=("$repo_root"/theos/platform-status-plugin/packages/com.gcbond.openhc-platform-status_*.deb)
+test "${#plugin_package[@]}" = 1 && test -f "${plugin_package[0]}"
+python3 "$repo_root/scripts/check-platform-status-plugin.py" --require-xz "${plugin_package[0]}"
+cp "${plugin_package[0]}" "$repo_root/artifacts/scan-ui/"
+dpkg-deb -c "${plugin_package[0]}"
+dpkg-deb -x "${plugin_package[0]}" "$test_root/plugin-package"
+plugin_binary="$test_root/plugin-package/var/jb/usr/lib/libopenhcplatformstatus.dylib"
+test -f "$plugin_binary"
+lipo "$plugin_binary" -verify_arch arm64
+nm -gU "$plugin_binary" | grep -q '_ohc_platform_status_query_v1$'
+if nm -gU "$plugin_binary" | grep -v '_ohc_platform_status_query_v1$' | grep -q '_ohc_'; then
+  echo 'Plugin must export only its versioned query ABI' >&2; exit 1
+fi
+echo OPENHC_PLATFORM_STATUS_PLUGIN_ROOTLESS_PACKAGE_OK

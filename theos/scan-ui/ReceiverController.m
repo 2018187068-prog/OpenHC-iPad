@@ -18,6 +18,7 @@
 @property(nonatomic, strong) UILabel *pinLabel;
 @property(nonatomic, strong) UIButton *startButton;
 @property(nonatomic, strong) UIButton *stopButton;
+- (void)refreshHotspotReadinessFromPluginPath:(const char *)path;
 @end
 @implementation OHCReceiverController {
     OHCScanOwnerForeground *_client;
@@ -87,16 +88,46 @@
 - (BOOL)ownerSmokeRestartFenced {return ohc_owner_start_allowed(&_ownerFence)==false;}
 #endif
 - (void)refreshHotspotReadiness {
-    switch(ohc_hotspot_readiness_read()) {
-        case OHC_HOTSPOT_INTERFACE_UP:
-            self.hotspotStatusLabel.text=@"Hotspot link: bridge100 is up (read-only; no HiCar acceptance)";break;
-        case OHC_HOTSPOT_INTERFACE_DOWN:
-            self.hotspotStatusLabel.text=@"Hotspot link: bridge100 is present but down (read-only)";break;
-        case OHC_HOTSPOT_INTERFACE_ABSENT:
-            self.hotspotStatusLabel.text=@"Hotspot link: bridge100 not observed (read-only)";break;
-        default:
-            self.hotspotStatusLabel.text=@"Hotspot link: inspection unavailable (read-only)";break;
+    const char *path="/var/jb/usr/lib/libopenhcplatformstatus.dylib";
+#ifdef OPENHC_SCAN_UI_TEST
+    NSString *bundled=[[NSBundle mainBundle] pathForResource:@"libopenhcplatformstatus" ofType:@"dylib" inDirectory:@"Frameworks"];
+    if (bundled) path=bundled.fileSystemRepresentation;
+    else path="/openhc-test-plugin-missing.dylib";
+#endif
+    [self refreshHotspotReadinessFromPluginPath:path];
+}
+#ifdef OPENHC_SCAN_UI_TEST
+- (void)refreshHotspotReadinessForTestingAtPluginPath:(NSString *)path {
+    [self refreshHotspotReadinessFromPluginPath:path.fileSystemRepresentation];
+}
+#endif
+- (void)refreshHotspotReadinessFromPluginPath:(const char *)path {
+    ohc_platform_status_snapshot snapshot={0};
+    ohc_platform_plugin_result result=ohc_platform_status_read_from_path(path,&snapshot);
+    if(result==OHC_PLATFORM_PLUGIN_MISSING) {
+        self.hotspotStatusLabel.text=@"Hotspot: UNKNOWN — OpenHC status plugin missing. Capability: UNKNOWN; bridge100: UNKNOWN; phone reachability: UNKNOWN.";
+        return;
     }
+    if(result!=OHC_PLATFORM_PLUGIN_LOADED) {
+        self.hotspotStatusLabel.text=@"Hotspot: UNKNOWN — OpenHC status plugin incompatible/unavailable. Capability: UNKNOWN; bridge100: UNKNOWN; phone reachability: UNKNOWN.";
+        return;
+    }
+    NSString *bridge=@"UNKNOWN";
+    switch(snapshot.bridge100_state) {
+        case OHC_PLATFORM_BRIDGE_UP: bridge=@"UP (interface only)";break;
+        case OHC_PLATFORM_BRIDGE_DOWN: bridge=@"DOWN";break;
+        case OHC_PLATFORM_BRIDGE_ABSENT: bridge=@"ABSENT";break;
+        default: break;
+    }
+    self.hotspotStatusLabel.text=[NSString stringWithFormat:
+        @"Hotspot: %@; device capability: %@; bridge100: %@; phone reachability: %@.",
+        snapshot.hotspot_availability==OHC_PLATFORM_VALUE_AVAILABLE?@"AVAILABLE":
+            snapshot.hotspot_availability==OHC_PLATFORM_VALUE_UNAVAILABLE?@"UNAVAILABLE":@"UNKNOWN",
+        snapshot.device_capability==OHC_PLATFORM_VALUE_AVAILABLE?@"AVAILABLE":
+            snapshot.device_capability==OHC_PLATFORM_VALUE_UNAVAILABLE?@"UNAVAILABLE":@"UNKNOWN",
+        bridge,
+        snapshot.phone_connectability==OHC_PLATFORM_VALUE_AVAILABLE?@"AVAILABLE":
+            snapshot.phone_connectability==OHC_PLATFORM_VALUE_UNAVAILABLE?@"UNAVAILABLE":@"UNKNOWN"];
 }
 - (void)startReceiver {
     NSAssert(NSThread.isMainThread,@"receiver on main");

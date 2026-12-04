@@ -12,6 +12,7 @@
 #include <string.h>
 #include "../theos/scan-owner/ScanReceiverViewState.h"
 #include "../theos/scan-ui/HotspotReadiness.h"
+#include "../theos/platform-status-plugin/PlatformStatusCore.h"
 #include <net/if.h>
 static unsigned checks;
 extern NSData *OHCAppleVideoTestAnnexB(void);
@@ -345,16 +346,23 @@ static void hotspotReadiness(void) {
     other.ifa_name="bridge1000";other.ifa_flags=IFF_UP;
     down.ifa_name="bridge100";down.ifa_flags=0;
     up.ifa_name="bridge100";up.ifa_flags=IFF_UP;
-    R(ohc_hotspot_readiness_from_ifaddrs(NULL)==OHC_HOTSPOT_INTERFACE_ABSENT);
-    R(ohc_hotspot_readiness_from_ifaddrs(&other)==OHC_HOTSPOT_INTERFACE_ABSENT);
-    R(ohc_hotspot_readiness_from_ifaddrs(&down)==OHC_HOTSPOT_INTERFACE_DOWN);
+    R(ohc_platform_bridge_state_from_ifaddrs(NULL)==OHC_PLATFORM_BRIDGE_ABSENT);
+    R(ohc_platform_bridge_state_from_ifaddrs(&other)==OHC_PLATFORM_BRIDGE_ABSENT);
+    R(ohc_platform_bridge_state_from_ifaddrs(&down)==OHC_PLATFORM_BRIDGE_DOWN);
     down.ifa_next=&other;
-    R(ohc_hotspot_readiness_from_ifaddrs(&down)==OHC_HOTSPOT_INTERFACE_DOWN);
+    R(ohc_platform_bridge_state_from_ifaddrs(&down)==OHC_PLATFORM_BRIDGE_DOWN);
     other.ifa_next=&up;
-    R(ohc_hotspot_readiness_from_ifaddrs(&down)==OHC_HOTSPOT_INTERFACE_UP);
-    ohc_hotspot_readiness observed=ohc_hotspot_readiness_read();
-    R(observed>=OHC_HOTSPOT_INSPECTION_FAILED && observed<=OHC_HOTSPOT_INTERFACE_UP);
-    puts("SHOWCASE_BRIDGE100_READINESS_ADAPTER_OK=1;READ_ONLY=1;HI_CAR_READY_NOT_CLAIMED=1");
+    R(ohc_platform_bridge_state_from_ifaddrs(&down)==OHC_PLATFORM_BRIDGE_UP);
+    ohc_platform_status_snapshot snapshot={0};
+    R(ohc_platform_status_read_from_path("/openhc-definitely-missing-plugin.dylib",&snapshot)==OHC_PLATFORM_PLUGIN_MISSING);
+    NSString *plugin=[[NSBundle mainBundle] pathForResource:@"libopenhcplatformstatus" ofType:@"dylib" inDirectory:@"Frameworks"];
+    R(plugin.length>0);
+    R(ohc_platform_status_read_from_path(plugin.fileSystemRepresentation,&snapshot)==OHC_PLATFORM_PLUGIN_LOADED);
+    R(snapshot.hotspot_availability==OHC_PLATFORM_VALUE_UNKNOWN);
+    R(snapshot.device_capability==OHC_PLATFORM_VALUE_UNKNOWN);
+    R(snapshot.phone_connectability==OHC_PLATFORM_VALUE_UNKNOWN);
+    R(snapshot.bridge100_state>=OHC_PLATFORM_BRIDGE_UNKNOWN && snapshot.bridge100_state<=OHC_PLATFORM_BRIDGE_UP);
+    puts("OPENHC_PLATFORM_PLUGIN_LINK_OK=1;MISSING_EXPLICIT=1;DEVICE_CAPABILITY_UNKNOWN=1;PHONE_REACHABILITY_UNKNOWN=1");
 }
 void OHCCheckReceiverCandidateUI(void) {
     R(NSThread.isMainThread);
@@ -363,7 +371,9 @@ void OHCCheckReceiverCandidateUI(void) {
     OHCReceiverController *c=[OHCReceiverController new];[c loadViewIfNeeded];
     R(c.qrView.hidden && !c.qrView.image && !c.pinLabel.text);
     [c refreshHotspotReadiness];
-    R([c.hotspotStatusLabel.text containsString:@"bridge100"] && [c.hotspotStatusLabel.text containsString:@"read-only"] && ![c.hotspotStatusLabel.text containsString:@"HiCar QR ready"]);
+    R([c.hotspotStatusLabel.text containsString:@"bridge100"] && [c.hotspotStatusLabel.text containsString:@"device capability: UNKNOWN"] && [c.hotspotStatusLabel.text containsString:@"phone reachability: UNKNOWN"]);
+    [c refreshHotspotReadinessForTestingAtPluginPath:@"/openhc-definitely-missing-plugin.dylib"];
+    R([c.hotspotStatusLabel.text containsString:@"plugin missing"] && [c.hotspotStatusLabel.text containsString:@"Hotspot: UNKNOWN"]);
     [c startReceiver];
     R([c.statusLabel.text containsString:@"TRUSTED_LAUNCH_FD_CALLER_RECOVERY_UNVERIFIED"]);
     R(!c.startButton.enabled && !c.stopButton.enabled);

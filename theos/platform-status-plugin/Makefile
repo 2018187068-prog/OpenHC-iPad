@@ -1,0 +1,12 @@
+ARCHS = arm64
+TARGET = iphone:clang:latest:15.0
+THEOS_PACKAGE_SCHEME = rootless
+THEOS_PLATFORM_DEB_COMPRESSION_TYPE = xz
+include $(THEOS)/makefiles/common.mk
+
+LIBRARY_NAME = openhcplatformstatus
+openhcplatformstatus_FILES = PlatformStatusPlugin.c PlatformStatusCore.c
+openhcplatformstatus_CFLAGS = -Wall -Wextra -Werror -fvisibility=hidden
+openhcplatformstatus_INSTALL_PATH = /usr/lib
+
+include $(THEOS_MAKE_PATH)/library.mk

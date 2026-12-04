@@ -1,22 +1,27 @@
 #include "HotspotReadiness.h"
-#include <net/if.h>
+#include <dlfcn.h>
 #include <string.h>
-#include <ifaddrs.h>
 
-ohc_hotspot_readiness ohc_hotspot_readiness_from_ifaddrs(const struct ifaddrs *interfaces) {
-    int found = 0;
-    for (const struct ifaddrs *entry = interfaces; entry; entry = entry->ifa_next) {
-        if (!entry->ifa_name || strcmp(entry->ifa_name, "bridge100") != 0) continue;
-        found = 1;
-        if (entry->ifa_flags & IFF_UP) return OHC_HOTSPOT_INTERFACE_UP;
-    }
-    return found ? OHC_HOTSPOT_INTERFACE_DOWN : OHC_HOTSPOT_INTERFACE_ABSENT;
-}
-
-ohc_hotspot_readiness ohc_hotspot_readiness_read(void) {
-    struct ifaddrs *interfaces = NULL;
-    if (getifaddrs(&interfaces) != 0) return OHC_HOTSPOT_INSPECTION_FAILED;
-    ohc_hotspot_readiness result = ohc_hotspot_readiness_from_ifaddrs(interfaces);
-    freeifaddrs(interfaces);
-    return result;
+ohc_platform_plugin_result ohc_platform_status_read_from_path(const char *path,
+                                                              ohc_platform_status_snapshot *out) {
+    if (!path || !path[0] || !out) return OHC_PLATFORM_PLUGIN_QUERY_FAILED;
+    void *library = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+    if (!library) return OHC_PLATFORM_PLUGIN_MISSING;
+    ohc_platform_status_query_fn query = (ohc_platform_status_query_fn)dlsym(library, OHC_PLATFORM_STATUS_QUERY_SYMBOL);
+    if (!query) { dlclose(library); return OHC_PLATFORM_PLUGIN_ABI_MISMATCH; }
+    memset(out, 0, sizeof(*out));
+    int status = query(out, sizeof(*out));
+    dlclose(library);
+    if (status != 0) return OHC_PLATFORM_PLUGIN_QUERY_FAILED;
+    if (out->abi_version != OHC_PLATFORM_STATUS_ABI_VERSION || out->struct_size < sizeof(*out) ||
+        out->hotspot_availability < OHC_PLATFORM_VALUE_UNKNOWN ||
+        out->hotspot_availability > OHC_PLATFORM_VALUE_UNAVAILABLE ||
+        out->device_capability < OHC_PLATFORM_VALUE_UNKNOWN ||
+        out->device_capability > OHC_PLATFORM_VALUE_UNAVAILABLE ||
+        out->bridge100_state < OHC_PLATFORM_BRIDGE_UNKNOWN ||
+        out->bridge100_state > OHC_PLATFORM_BRIDGE_UP ||
+        out->phone_connectability < OHC_PLATFORM_VALUE_UNKNOWN ||
+        out->phone_connectability > OHC_PLATFORM_VALUE_UNAVAILABLE)
+        return OHC_PLATFORM_PLUGIN_ABI_MISMATCH;
+    return OHC_PLATFORM_PLUGIN_LOADED;
 }

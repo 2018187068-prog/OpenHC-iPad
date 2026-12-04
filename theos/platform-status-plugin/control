@@ -1,0 +1,9 @@
+Package: com.gcbond.openhc-platform-status
+Name: OpenHC Platform Status Plugin
+Version: 0.1.0
+Architecture: iphoneos-arm64
+Description: Read-only hotspot observation plugin for OpenHC Receiver
+Maintainer: OpenHC-iPad validation
+Author: OpenHC-iPad validation
+Section: Development
+Depends: firmware (>= 15.0)

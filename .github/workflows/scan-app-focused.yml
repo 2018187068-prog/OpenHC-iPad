@@ -100,8 +100,8 @@ jobs:
           bash scripts/build-dmsdp-adapter.sh 2>&1 | tee artifacts/logs/focused-dmsdp-adapter.log
           gradle :bridge:linkReleaseFrameworkIosArm64 --no-daemon --stacktrace 2>&1 | tee artifacts/logs/focused-ios-framework.log
           gradle :bridge:linkReleaseFrameworkIosSimulatorArm64 --no-daemon --stacktrace 2>&1 | tee artifacts/logs/focused-simulator-framework.log
-          bash scripts/verify-apple-artifact.sh artifacts/iosArm64/OpenHCBridge.framework
-          bash scripts/verify-apple-artifact.sh artifacts/iosSimulatorArm64/OpenHCBridge.framework
+          bash scripts/verify-apple-artifact.sh bridge/build/bin/iosArm64/releaseFramework/OpenHCBridge.framework
+          bash scripts/verify-apple-artifact.sh bridge/build/bin/iosSimulatorArm64/releaseFramework/OpenHCBridge.framework
       - name: Validate changed Darwin host and iOS C paths without helper rebuild
         shell: bash
         run: |
@@ -122,6 +122,7 @@ jobs:
           brew install ldid dpkg
           git clone --depth 1 --recursive https://github.com/theos/theos.git "$RUNNER_TEMP/theos"
           echo "THEOS=$RUNNER_TEMP/theos" >> "$GITHUB_ENV"
+          echo "OPENHC_BRIDGE_FRAMEWORK_DIR=$PWD/bridge/build/bin/iosArm64/releaseFramework" >> "$GITHUB_ENV"
           python3 scripts/test-scan-demo-archive.py --native-writer scripts/scan-demo-dpkg-deb.sh 2>&1 | tee artifacts/logs/app-archive-writer.log
       - name: Validate CPU QR system decoder, UIKit lifecycle and actual App DEB
         if: ${{ !cancelled() }}

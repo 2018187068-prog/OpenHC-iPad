@@ -83,47 +83,97 @@ if ! xcrun simctl list devices | grep -F "$udid" | grep -F '(Booted)' >/dev/null
   xcrun simctl boot "$udid"
   booted_by_test=1
 fi
-cleanup() {
-  xcrun simctl terminate "$udid" "$bundle_id" || true
-  if [[ "$booted_by_test" == 1 ]]; then xcrun simctl shutdown "$udid" || true; fi
+stdout_log="$test_root/stdout.log"
+stderr_log="$test_root/stderr.log"
+launch_log="$test_root/launch.log"
+stage_log="$test_root/stage.txt"
+result_log="$test_root/result.txt"
+capture_simulator_failure() {
+  local status=$?
+  trap - EXIT
+  if [[ "$status" != 0 ]]; then
+    {
+      echo "SIMULATOR_FAILURE_STATUS=$status"
+      echo "SIMULATOR_UDID=$udid"
+      echo "SIMULATOR_BUNDLE_ID=$bundle_id"
+      echo "SIMULATOR_DATA_DIR=${data_dir:-unavailable}"
+      echo "SIMULATOR_STAGE=$(cat "$stage_log" 2>/dev/null || echo MISSING)"
+      echo "SIMULATOR_RESULT=$(cat "$result_log" 2>/dev/null || echo MISSING)"
+      echo '--- launch stdout ---'
+      cat "$stdout_log" 2>/dev/null || true
+      echo '--- launch stderr ---'
+      cat "$stderr_log" 2>/dev/null || true
+      echo '--- launch command ---'
+      cat "$launch_log" 2>/dev/null || true
+      echo '--- simulator state ---'
+      xcrun simctl list devices 2>&1 || true
+      echo '--- app process snapshot ---'
+      xcrun simctl spawn "$udid" launchctl list 2>&1 | grep -F "$bundle_id" || true
+      echo '--- recent app unified log ---'
+      xcrun simctl spawn "$udid" log show --last 10m --style compact \
+        --predicate "process == 'OpenHCScanProbe'" 2>&1 || true
+    } > "$test_root/simulator-failure.log"
+    mkdir -p "$repo_root/artifacts/scan-ui"
+    cp "$test_root/simulator-failure.log" "$repo_root/artifacts/scan-ui/" || true
+    cp "$stdout_log" "$stderr_log" "$launch_log" "$stage_log" "$result_log" \
+      "$repo_root/artifacts/scan-ui/" 2>/dev/null || true
+    cat "$test_root/simulator-failure.log" >&2
+  fi
+  xcrun simctl terminate "$udid" "$bundle_id" >/dev/null 2>&1 || true
+  if [[ "$booted_by_test" == 1 ]]; then xcrun simctl shutdown "$udid" >/dev/null 2>&1 || true; fi
+  exit "$status"
 }
-trap cleanup EXIT
+trap capture_simulator_failure EXIT
 xcrun simctl bootstatus "$udid" -b
 xcrun simctl install "$udid" "$app"
 data_dir="$(xcrun simctl get_app_container "$udid" "$bundle_id" data)"
 rm -f "$data_dir/Documents/scan-ui-result" "$data_dir/Documents/scan-ui-stage"
-xcrun simctl launch --stdout="$test_root/stdout.log" --stderr="$test_root/stderr.log" "$udid" "$bundle_id"
+: > "$stdout_log"; : > "$stderr_log"; : > "$launch_log"
+rm -f "$stage_log" "$result_log"
+if ! xcrun simctl launch --stdout="$stdout_log" --stderr="$stderr_log" "$udid" "$bundle_id" >"$launch_log" 2>&1; then
+  echo 'SIMULATOR_LAUNCH_COMMAND_FAILED' >&2
+  exit 1
+fi
 for _ in $(seq 1 60); do
-  if [[ -f "$data_dir/Documents/scan-ui-stage" ]]; then break; fi
+  [[ ! -f "$data_dir/Documents/scan-ui-stage" ]] || cp "$data_dir/Documents/scan-ui-stage" "$stage_log"
+  if [[ -f "$stage_log" ]]; then break; fi
   sleep .5
 done
-test "$(cat "$data_dir/Documents/scan-ui-stage")" = READY_FOR_HOME
+if [[ ! -f "$stage_log" ]] || [[ "$(cat "$stage_log")" != READY_FOR_HOME ]]; then
+  echo 'SIMULATOR_APP_DID_NOT_REACH_READY_FOR_HOME' >&2
+  exit 1
+fi
 # Launch another system app: UIKit delivers the real resign/background lifecycle.
 xcrun simctl launch "$udid" com.apple.Preferences
 for _ in $(seq 1 30); do
-  if [[ -f "$data_dir/Documents/scan-ui-result" ]]; then break; fi
+  [[ ! -f "$data_dir/Documents/scan-ui-result" ]] || cp "$data_dir/Documents/scan-ui-result" "$result_log"
+  if [[ -f "$result_log" ]]; then break; fi
   sleep .5
 done
-cat "$test_root/stdout.log"
-cat "$test_root/stderr.log"
+if [[ ! -f "$result_log" ]] || [[ "$(cat "$result_log")" != PASS* ]]; then
+  echo 'SIMULATOR_APP_DID_NOT_REPORT_PASS' >&2
+  exit 1
+fi
+cat "$stdout_log"
+cat "$stderr_log"
 
-grep -q '^RECEIVER_FOREGROUND_SOCKET_CASES_OK=3$' "$test_root/stdout.log"
-grep -q '^RECEIVER_PRODUCTION_CONNECTION_DENIED_OK=1;ASYNC=1;CANCEL_SUPPRESSES_COMPLETION=1$' "$test_root/stdout.log"
-grep -q '^RECEIVER_CONTROLLER_PENDING_CANCEL_OK=4;LATE_EOF_WITHOUT_COMMANDS=1;SIMULATOR_SOCKET_ONLY=1$' "$test_root/stdout.log"
-grep -q '^RECEIVER_CONTROLLER_TERMINATION_OK=3;SIMULATOR_SOCKET_ONLY=1$' "$test_root/stdout.log"
-grep -q '^RECEIVER_FOREGROUND_PRIVATE_AU_CASES_OK=2;EXPECTED_DECODE_ENQUEUE=1;VISIBLE_FRAME_NOT_PROVEN$' "$test_root/stdout.log"
-grep -q '^RECEIVER_FOREGROUND_PARTIAL_IO_OK=1;SHORT_WRITE=1;WRITE_READY_RESUMED=1;SHORT_READ=1;FRAMING=1;MOCK_RECEIPT_ACK=1;NO_BUFFER_RETAINED=1;DECODE_NOT_CLAIMED=1$' "$test_root/stdout.log"
-grep -q '^RECEIVER_FOREGROUND_DEADLINE_REVOKE_OK=1;SAME_GENERATION=1;NO_READ_AFTER_EXPIRY=1;NO_BUFFER_RETAINED=1$' "$test_root/stdout.log"
-grep -q '^RECEIVER_FOREGROUND_PUMP_BACKPRESSURE_OK=1;ONE_SLOT_REJECTED=1;EOF=1;NO_BUFFER_RETAINED=1$' "$test_root/stdout.log"
-grep -Eq '^RECEIVER_FOREGROUND_SOCKET_ASSERTIONS_OK=[1-9][0-9]*$' "$test_root/stdout.log"
-grep -q '^HISIGHT_APPLE_ACTUAL_DECODE_ENQUEUE_OK=1$' "$test_root/stdout.log"
-grep -q '^HISIGHT_APPLE_CONTROL_SOCKET_CASES_OK=13$' "$test_root/stdout.log"
-grep -Eq '^HISIGHT_APPLE_CONTROL_SOCKET_ASSERTIONS_OK=[1-9][0-9]*$' "$test_root/stdout.log"
-grep -q '^HISIGHT_APPLE_CONTROL_SOCKET_DECODE_ENQUEUE_OK=4$' "$test_root/stdout.log"
-test "$(grep -c '^HISIGHT_APPLE_CONTROL_SOCKET_CASE_OK=' "$test_root/stdout.log")" = 13
+grep -q '^RECEIVER_FOREGROUND_SOCKET_CASES_OK=3$' "$stdout_log"
+grep -q '^RECEIVER_PRODUCTION_CONNECTION_DENIED_OK=1;ASYNC=1;CANCEL_SUPPRESSES_COMPLETION=1$' "$stdout_log"
+grep -q '^RECEIVER_CONTROLLER_PENDING_CANCEL_OK=4;LATE_EOF_WITHOUT_COMMANDS=1;SIMULATOR_SOCKET_ONLY=1$' "$stdout_log"
+grep -q '^RECEIVER_CONTROLLER_TERMINATION_OK=3;SIMULATOR_SOCKET_ONLY=1$' "$stdout_log"
+grep -q '^RECEIVER_FOREGROUND_PRIVATE_AU_CASES_OK=2;EXPECTED_DECODE_ENQUEUE=1;VISIBLE_FRAME_NOT_PROVEN$' "$stdout_log"
+grep -q '^RECEIVER_FOREGROUND_PARTIAL_IO_OK=1;SHORT_WRITE=1;WRITE_READY_RESUMED=1;SHORT_READ=1;FRAMING=1;MOCK_RECEIPT_ACK=1;NO_BUFFER_RETAINED=1;DECODE_NOT_CLAIMED=1$' "$stdout_log"
+grep -q '^RECEIVER_FOREGROUND_DEADLINE_REVOKE_OK=1;SAME_GENERATION=1;NO_READ_AFTER_EXPIRY=1;NO_BUFFER_RETAINED=1$' "$stdout_log"
+grep -q '^RECEIVER_FOREGROUND_PUMP_BACKPRESSURE_OK=1;ONE_SLOT_REJECTED=1;EOF=1;NO_BUFFER_RETAINED=1$' "$stdout_log"
+grep -Eq '^RECEIVER_FOREGROUND_SOCKET_ASSERTIONS_OK=[1-9][0-9]*$' "$stdout_log"
+grep -q '^HISIGHT_APPLE_ACTUAL_DECODE_ENQUEUE_OK=1$' "$stdout_log"
+grep -q '^HISIGHT_APPLE_CONTROL_SOCKET_CASES_OK=13$' "$stdout_log"
+grep -Eq '^HISIGHT_APPLE_CONTROL_SOCKET_ASSERTIONS_OK=[1-9][0-9]*$' "$stdout_log"
+grep -q '^HISIGHT_APPLE_CONTROL_SOCKET_DECODE_ENQUEUE_OK=4$' "$stdout_log"
+test "$(grep -c '^HISIGHT_APPLE_CONTROL_SOCKET_CASE_OK=' "$stdout_log")" = 13
 test "$(cat "$data_dir/Documents/scan-ui-result")" = PASS
 cp "$data_dir/Documents/scan-ui-"*.png "$repo_root/artifacts/scan-ui/"
-cp "$test_root/stdout.log" "$test_root/stderr.log" "$repo_root/artifacts/scan-ui/"
+cp "$stdout_log" "$stderr_log" "$repo_root/artifacts/scan-ui/"
 echo SCAN_UI_SIMULATOR_ACCEPTANCE_OK
 
 # Independent rootless UIKit package. Existing CLI target and DEB remain intact.

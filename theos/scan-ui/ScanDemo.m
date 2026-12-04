@@ -225,6 +225,9 @@ void OHCCheckScanBackground(OHCScanDemoController *controller);
 @implementation OHCScanDemoDelegate
 #ifdef OPENHC_SCAN_UI_TEST
 - (void)runScanUITests {
+    /* Preserve the last completed assertion if Simulator exits mid-suite. */
+    setvbuf(stdout,NULL,_IONBF,0);
+    setvbuf(stderr,NULL,_IONBF,0);
     OHCCheckScanUI(self.controller);
 }
 #endif

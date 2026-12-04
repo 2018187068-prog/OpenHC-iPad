@@ -217,7 +217,7 @@ jobs:
 
   focused-required:
     if: always()
-    needs: [focused-host, focused-apple, owner-apple]
+    needs: [focused-host, focused-apple, owner-apple, inert-apple]
     runs-on: ubuntu-24.04
     steps:
       - name: Require both focused jobs (no full protocol claim)
@@ -225,14 +225,21 @@ jobs:
           HOST_RESULT: ${{ needs.focused-host.result }}
           APPLE_RESULT: ${{ needs.focused-apple.result }}
           OWNER_RESULT: ${{ needs.owner-apple.result }}
+          INERT_RESULT: ${{ needs.inert-apple.result }}
           VALIDATION_SCOPE: ${{ inputs.validation_scope }}
         run: |
           set -eu
-          test "$HOST_RESULT" = success
-          if [ "$VALIDATION_SCOPE" = owner ]; then
+          if [ "$VALIDATION_SCOPE" = inert ]; then
+            test "$INERT_RESULT" = success
+            test "$HOST_RESULT" = skipped
+            test "$APPLE_RESULT" = skipped
+            test "$OWNER_RESULT" = skipped
+          elif [ "$VALIDATION_SCOPE" = owner ]; then
+            test "$HOST_RESULT" = success
             test "$OWNER_RESULT" = success
             test "$APPLE_RESULT" = skipped
           elif [ "$VALIDATION_SCOPE" = app ]; then
+            test "$HOST_RESULT" = success
             test "$APPLE_RESULT" = success
             test "$OWNER_RESULT" = skipped
           else
@@ -317,10 +324,20 @@ jobs:
                    $1=="minos" {minos++; floor+=($2 ~ /^15\.0(\.0)?$/)}
                    END {exit !(cmd==1 && build==1 && platform==1 && ios==1 && minos==1 && floor==1)}' \
                 "$binary.build-version"
-              "$INERT_LDID" -h "$binary"
+              "$INERT_LDID" -h "$binary" 2>&1 | tee "$binary.code-directory"
+              grep -F 'CodeDirectory' "$binary.code-directory"
+              grep -F 'flags=0x2(adhoc)' "$binary.code-directory"
+              identifier=$(sed -n 's/^Identifier=//p' "$binary.code-directory")
+              test "$(printf '%s\n' "$identifier" | wc -l | tr -d ' ')" = 1
+              expected_id=${relative##*/}
+              expected_id=${expected_id%.*}
+              [[ "$identifier" =~ ^${expected_id}\.[[:alnum:]]+\.unsigned$ ]]
               codesign --display --verbose=4 "$binary" 2>&1 | tee "$binary.signature"
               grep -Fx 'Signature=adhoc' "$binary.signature"
-              codesign --verify --strict --verbose=2 "$binary"
+              # Ad-hoc signatures have no Apple-anchored default DR. Keep strict
+              # code-integrity verification and test an explicit identifier requirement.
+              codesign --verify --strict --verbose=1 \
+                --test-requirement "=identifier \"$identifier\"" "$binary"
               "$INERT_LDID" -e "$binary" > "$binary.ldid-entitlements"
               codesign --display --entitlements - "$binary" > "$binary.codesign-entitlements"
               if [[ -s "$binary.ldid-entitlements" || -s "$binary.codesign-entitlements" ]]; then

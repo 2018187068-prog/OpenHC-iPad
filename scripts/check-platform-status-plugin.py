@@ -30,7 +30,7 @@ def check(raw, require_xz=False):
     archive_check.require(fields.get('Architecture') == 'iphoneos-arm64', 'PLUGIN_ARCH')
     archive_check.require(fields.get('Depends') == 'firmware (>= 15.0)', 'PLUGIN_DEPENDS')
     data = archive_check.read_tar(data_raw)
-    archive_check.require(set(data) == set(LAYOUT), 'PLUGIN_LAYOUT')
+    archive_check.require(set(data) == set(LAYOUT), 'PLUGIN_LAYOUT:'+repr(sorted(data)))
     for name, mode in LAYOUT.items():
         member, payload = data[name]
         archive_check.require(member.mode == mode, 'PLUGIN_MODE:'+name)

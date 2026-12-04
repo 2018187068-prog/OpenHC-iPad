@@ -35,7 +35,7 @@ jobs:
           set -uo pipefail
           mkdir -p artifacts/logs
           failed=0
-          for suite in fe35-bridge-config btstack-probe btstack-transport-socket btstack-session-gate btstack-transport-runner btstack-transport-metadata capture-btstack-session-evidence session-owner-probe btstack-power scan-demo-archive scan-qr-cpu install-scan-demo; do
+          for suite in fe35-bridge-config platform-plugin-loader btstack-probe btstack-transport-socket btstack-session-gate btstack-transport-runner btstack-transport-metadata capture-btstack-session-evidence session-owner-probe btstack-power scan-demo-archive scan-qr-cpu install-scan-demo; do
             python3 "scripts/test-$suite.py" >"artifacts/logs/host-$suite.log" 2>&1 || failed=1
             cat "artifacts/logs/host-$suite.log"
           done

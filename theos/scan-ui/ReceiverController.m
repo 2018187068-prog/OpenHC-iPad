@@ -173,8 +173,23 @@
             }
             return;
         }
-        if(!strong->_foreground || !strong->_accepting ||
-           !strong->_ownerFence.closed || strong->_ownerFence.generation!=generation)return;
+        if(!strong->_foreground || !strong->_accepting || !strong->_ownerFence.closed)return;
+        /* WITHDRAWN is a local terminal from the current client, including
+         * generation zero if its connection failed before STARTED. It can
+         * only revoke this attempt; it never binds a generation or restores. */
+        if([kind isEqualToString:@"WITHDRAWN"] && strong->_ownerFence.generation==generation) {
+            ++strong->_attempt;
+            strong->_accepting=NO;
+            strong->_client.publication=nil;
+            strong->_client=nil;
+            [strong clearPairing];
+            ohc_owner_fence_local_end(&strong->_ownerFence,OHC_LOCAL_WITHDRAWN);
+            strong.stopButton.enabled=NO;strong.startButton.enabled=NO;
+            strong.statusLabel.text=generation?@"会话已撤销；等待同 generation 的独立恢复证明；Start 仍锁定":
+                @"FE35 会话未建立：控制连接已关闭；恢复状态未知，Start 仍锁定";
+            return;
+        }
+        if(!generation || strong->_ownerFence.generation!=generation)return;
         if([kind isEqualToString:@"PAIRING_READY"]) {
             UIImage *image=OHCScanQRCode(qr,3,NULL);
             if(!image){[strong stopReceiver];strong.statusLabel.text=@"二维码显示失败；已请求停止";return;}
@@ -188,11 +203,7 @@
             if([kind isEqualToString:@"AUTH_HANDOFF"])strong.statusLabel.text=@"同会话认证进行中（不是认证成功）";
             else if([kind isEqualToString:@"NETWORK_CONNECTED"])strong.statusLabel.text=@"原 lease 下 TCP 已接入；等待真实视频帧";
             else if([kind isEqualToString:@"FIRST_FRAME_ENQUEUED"])strong.statusLabel.text=@"首帧已解码并入显示队列；不代表设备互通验收或完整投屏服务";
-            else if([kind isEqualToString:@"WITHDRAWN"]) {
-                ohc_owner_fence_local_end(&strong->_ownerFence,OHC_LOCAL_WITHDRAWN);
-                strong->_accepting=NO;strong.stopButton.enabled=NO;strong.startButton.enabled=NO;
-                strong.statusLabel.text=@"会话已撤销；等待同 generation 的独立恢复证明；Start 仍锁定";
-            } else strong.statusLabel.text=@"配对信息已撤销";
+            else strong.statusLabel.text=@"配对信息已撤销";
         }
     };
     [_client start];

@@ -111,6 +111,47 @@ static void foregroundSockets(void) {
     }
     puts("RECEIVER_FOREGROUND_SOCKET_CASES_OK=3");
 }
+#ifdef OPENHC_RECEIVER_OWNER_SIM_FIXTURE
+@interface OHCReceiverController (ReceiverSocketFixture)
+- (BOOL)primeOwnerSmokeClient:(OHCScanOwnerForeground *)client;
+@end
+static void receiverControllerTermination(void) {
+    for(unsigned scenario=0;scenario<3;scenario++) {
+        int fd[2];R(socketpair(AF_UNIX,SOCK_STREAM,0,fd)==0);
+        OHCReceiverController *c=[OHCReceiverController new];[c loadViewIfNeeded];
+        OHCScanOwnerForeground *client=[[OHCScanOwnerForeground alloc] initWithConnectedDescriptor:fd[0]];
+        R(client && [c primeOwnerSmokeClient:client]);
+        [c.startButton sendActionsForControlEvents:UIControlEventTouchUpInside];
+        R(c.stopButton.enabled && !c.startButton.enabled);
+        enum {startLength=6};
+        char command[startLength]; __block size_t received=0;
+        char *buffer=command;
+        const int peer=fd[1];
+        awaitSocket(^BOOL{
+            if(received==startLength)return YES;
+            ssize_t n=recv(peer,buffer+received,startLength-received,MSG_DONTWAIT);
+            if(n<0){R(errno==EAGAIN || errno==EWOULDBLOCK || errno==EINTR);return NO;}
+            R(n>0);received+=(size_t)n;return received==startLength;
+        });
+        R(memcmp(command,"START\n",startLength)==0);
+        if(scenario) {
+            int64_t deadline=socketNow()+10000;
+            socketFrame(peer,@"STARTED",71,deadline);
+            socketFrame(peer,@"PAIRING_READY",71,deadline);
+            awaitSocket(^BOOL{return !c.qrView.hidden;});
+            R(c.qrView.image && !c.pinLabel.hidden && [c.pinLabel.text isEqualToString:@"123456"]);
+        }
+        if(scenario==2)[c.stopButton sendActionsForControlEvents:UIControlEventTouchUpInside];
+        else close(peer);
+        awaitSocket(^BOOL{return !c.stopButton.enabled;});
+        R(!c.startButton.enabled && c.qrView.hidden && !c.qrView.image && c.pinLabel.hidden && !c.pinLabel.text);
+        if(!scenario)R([c.statusLabel.text containsString:@"FE35 会话未建立"]);
+        [c resumeForeground];R(!c.startButton.enabled);
+        if(scenario==2)close(peer);
+    }
+    puts("RECEIVER_CONTROLLER_TERMINATION_OK=3;SIMULATOR_SOCKET_ONLY=1");
+}
+#endif
 static OHCBKotlinByteArray *pipeBytes(NSData *data) {
     OHCBKotlinByteArray *bytes=[OHCBKotlinByteArray arrayWithSize:(int32_t)data.length];
     const uint8_t *p=data.bytes;for(int32_t i=0;i<bytes.size;i++)[bytes setIndex:i value:(int8_t)p[i]];
@@ -400,6 +441,9 @@ void OHCCheckReceiverCandidateUI(void) {
     [c resumeForeground];[c startReceiver];R(!c.startButton.enabled && !c.stopButton.enabled && c.refreshHotspotButton.enabled && c.qrView.hidden);
     printf("RECEIVER_CANDIDATE_UI_DENY_ASSERTIONS_OK=%u\n",checks);
     foregroundSockets();
+#ifdef OPENHC_RECEIVER_OWNER_SIM_FIXTURE
+    receiverControllerTermination();
+#endif
     foregroundMedia(c.view.layer);
     foregroundMediaPartialIo(c.view.layer);
     foregroundMediaDeadlineRevocation(c.view.layer);

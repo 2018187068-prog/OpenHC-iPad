@@ -52,7 +52,6 @@ def main():
     assert 'ohc_owner_fence_bind(&strong->_ownerFence,generation)' in controller
     assert 'strong->_ownerFence.generation!=generation)return' in controller
     assert '[strong stopReceiver]' in controller.split('if([kind isEqualToString:@"STARTED"])',1)[1].split('if(!strong->_foreground',1)[0]
-    assert 'strong->_ownerFence.generation!=generation' in controller
     assert 'ohc_owner_fence_local_end(&_ownerFence,OHC_LOCAL_STOP)' in controller
     assert 'ohc_owner_fence_local_end(&_ownerFence,OHC_LOCAL_BACKGROUND)' in controller
     assert 'ohc_owner_fence_local_end(&strong->_ownerFence,OHC_LOCAL_WITHDRAWN)' in controller

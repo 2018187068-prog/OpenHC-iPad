@@ -35,8 +35,11 @@ done
 xcrun --sdk "$sdk" clang -arch arm64 "$minimum" \
   -std=c11 -O2 -Wall -Wextra -Werror -DOPENHC_SCAN_OWNER_TEST \
   -c "$repo_root/theos/scan-owner/ScanOwner.c" -o "$test_root/HiSightScanOwner.o"
+receiver_fixture_flag=""
+if [[ "$mode" == runtime ]]; then receiver_fixture_flag=-DOPENHC_RECEIVER_OWNER_SIM_FIXTURE; fi
 xcrun --sdk "$sdk" clang -arch arm64 "$minimum" \
   -fobjc-arc -Wall -Wextra -Werror -Wno-deprecated-declarations -Wno-sign-compare -DOPENHC_SCAN_UI_TEST -DOPENHC_SCAN_OWNER_TEST \
+  ${receiver_fixture_flag:+"$receiver_fixture_flag"} \
   -F"$(dirname "$framework")" -framework OpenHCBridge -framework UIKit \
   -framework Foundation -framework CoreFoundation -framework CoreImage -framework CoreGraphics -framework QuartzCore \
   -framework VideoToolbox -framework CoreMedia -framework CoreVideo -framework AVFoundation \
@@ -105,6 +108,7 @@ cat "$test_root/stdout.log"
 cat "$test_root/stderr.log"
 
 grep -q '^RECEIVER_FOREGROUND_SOCKET_CASES_OK=3$' "$test_root/stdout.log"
+grep -q '^RECEIVER_CONTROLLER_TERMINATION_OK=3;SIMULATOR_SOCKET_ONLY=1$' "$test_root/stdout.log"
 grep -q '^RECEIVER_FOREGROUND_PRIVATE_AU_CASES_OK=2;EXPECTED_DECODE_ENQUEUE=1;VISIBLE_FRAME_NOT_PROVEN$' "$test_root/stdout.log"
 grep -q '^RECEIVER_FOREGROUND_PARTIAL_IO_OK=1;SHORT_WRITE=1;WRITE_READY_RESUMED=1;SHORT_READ=1;FRAMING=1;MOCK_RECEIPT_ACK=1;NO_BUFFER_RETAINED=1;DECODE_NOT_CLAIMED=1$' "$test_root/stdout.log"
 grep -q '^RECEIVER_FOREGROUND_DEADLINE_REVOKE_OK=1;SAME_GENERATION=1;NO_READ_AFTER_EXPIRY=1;NO_BUFFER_RETAINED=1$' "$test_root/stdout.log"

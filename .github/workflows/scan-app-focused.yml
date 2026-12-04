@@ -334,9 +334,10 @@ jobs:
               [[ "$identifier" =~ ^${expected_id}\.[[:alnum:]]+\.unsigned$ ]]
               codesign --display --verbose=4 "$binary" 2>&1 | tee "$binary.signature"
               grep -Fx 'Signature=adhoc' "$binary.signature"
-              # Ad-hoc signatures have no Apple-anchored default DR. Keep strict
-              # code-integrity verification and test an explicit identifier requirement.
-              codesign --verify --strict --verbose=1 \
+              # Keep strict integrity verification and test the explicit identifier
+              # requirement. Avoid verbose verification: codesign then also evaluates
+              # its implicit designated requirement, unsuitable for ldid adhoc signatures.
+              codesign --verify --strict \
                 --test-requirement "=identifier \"$identifier\"" "$binary"
               "$INERT_LDID" -e "$binary" > "$binary.ldid-entitlements"
               codesign --display --entitlements - "$binary" > "$binary.codesign-entitlements"

@@ -2,7 +2,6 @@
 #define ID_APP_STORAGE
 #import "InertStorage.h"
 #include <limits.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -15,12 +14,12 @@ static void showHolding(void *context) {
 static const char childPath[]="/var/jb/usr/libexec/openhc-inert-diagnostic/openhc-inert-child";
 /* Scope the durable fence to this diagnostic application's storage. The
  * marker is never read as evidence about the production Owner or recovery. */
-static int openTestDirectory(id_evidence *ev) {
+static int openAppLibrary(uid_t owner,id_evidence *ev) {
     __attribute__((objc_precise_lifetime)) NSString *home=NSHomeDirectory();
     const char *homePath=home.fileSystemRepresentation;
     if(!id_data_home(homePath)){id_note(ev,"app-home-not-container",0);return -1;}
     NSError *lookupError=nil;
-    NSURL *library=[NSFileManager.defaultManager URLForDirectory:NSLibraryDirectory
+    __attribute__((objc_precise_lifetime)) NSURL *library=[NSFileManager.defaultManager URLForDirectory:NSLibraryDirectory
         inDomain:NSUserDomainMask appropriateForURL:nil create:NO error:&lookupError];
     if(!library.isFileURL) {
         if([lookupError.domain isEqualToString:NSPOSIXErrorDomain])id_note(ev,"library-locate-posix",(int)lookupError.code);
@@ -28,30 +27,28 @@ static int openTestDirectory(id_evidence *ev) {
         else id_note(ev,"library-locate",0);
         return -1;
     }
-    if(!id_data_library(homePath,library.path.fileSystemRepresentation)) {
+    const char *libraryPath=library.fileSystemRepresentation;
+    if(!id_data_library(homePath,libraryPath)) {
         id_note(ev,"library-not-in-app-home",0);return -1;
     }
-    uid_t owner=geteuid();
     if(!owner){id_note(ev,"app-uid-root",0);return -1;}
-    char canonical[PATH_MAX],opened[PATH_MAX];
-    /* The home namespace/UUID is already checked and bounded; never open the
-     * shared mobile home or create anything outside the opened Library. */
-    int n=snprintf(canonical,sizeof(canonical),"/private%s",id_data_path(homePath));
-    if(n<0 || (size_t)n>=sizeof(canonical)){id_note(ev,"app-home-path-size",0);return -1;}
-    int base=open(canonical,ID_DIR_FLAGS),lib=-1,dir=-1;
-    if(base<0){id_note(ev,"app-home-open",errno);return -1;}
-    if(fcntl(base,F_GETPATH,opened)<0)id_note(ev,"app-home-fd-path",errno);
-    else if(strcmp(id_data_path(canonical),id_data_path(opened)))id_note(ev,"app-home-fd-mismatch",0);
-    else if(id_check_directory(base,owner,false,ev,"app-home-stat","app-home-owner","app-home-mode")) {
-        lib=openat(base,"Library",ID_DIR_FLAGS);
-        if(lib<0)id_note(ev,"library-open",errno);
-        else if(fcntl(lib,F_GETPATH,opened)<0)id_note(ev,"library-fd-path",errno);
-        else if(!id_data_library(canonical,opened))id_note(ev,"library-fd-mismatch",0);
-        else if(id_check_directory(lib,owner,false,ev,"library-stat","library-owner","library-mode"))
-            dir=id_open_test_directory(lib,owner,ev);
-    }
-    if(lib>=0)close(lib);
-    close(base);
+    /* Probe only the Foundation-selected Library. Opening the container
+     * root as a directory is not required; do not try alternate paths/flags. */
+    int lib=open(libraryPath,ID_DIR_FLAGS);
+    if(lib<0){id_note(ev,"library-direct-open",errno);return -1;}
+    char opened[PATH_MAX];
+    if(fcntl(lib,F_GETPATH,opened)<0)id_note(ev,"library-fd-path",errno);
+    else if(!id_data_library(homePath,opened))id_note(ev,"library-fd-mismatch",0);
+    else if(id_check_directory(lib,owner,false,ev,"library-stat","library-owner","library-mode"))return lib;
+    close(lib);
+    return -1;
+}
+static int openTestDirectory(id_evidence *ev) {
+    uid_t owner=geteuid();
+    int lib=openAppLibrary(owner,ev);
+    if(lib<0)return -1;
+    int dir=id_open_test_directory(lib,owner,ev);
+    close(lib);
     return dir;
 }
 

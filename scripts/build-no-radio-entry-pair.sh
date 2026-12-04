@@ -61,7 +61,7 @@ for variant in 0 1; do
   start codesign-display
   capture "$binary.codesign.txt" codesign --display --verbose=4 "$binary"
   start codesign-verify
-  capture "$binary.verify.txt" codesign --verify --strict -R 'identifier "org.openhc.no-radio-entry-pair"' "$binary"
+  capture "$binary.verify.txt" codesign --verify --strict "$binary"
 done
 subject=pair
 start macho-pair

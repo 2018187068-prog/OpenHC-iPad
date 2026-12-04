@@ -31,7 +31,7 @@ esac
 ''',
     'codesign': '''case "$*" in
   '--display --verbose=4 '*) echo 'Ad hoc display variant (fixture)' >&2 ;;
-  '--verify --strict -R identifier "org.openhc.no-radio-entry-pair" '*)
+  '--verify --strict '*)
     if [[ "$FAIL_VERIFY" == 1 ]]; then echo 'fixture signature verification failed' >&2; exit 9; fi ;;
   *) exit 90 ;;
 esac

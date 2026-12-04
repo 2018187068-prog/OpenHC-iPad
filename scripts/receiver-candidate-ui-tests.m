@@ -11,6 +11,8 @@
 #include <errno.h>
 #include <string.h>
 #include "../theos/scan-owner/ScanReceiverViewState.h"
+#include "../theos/scan-ui/HotspotReadiness.h"
+#include <net/if.h>
 static unsigned checks;
 extern NSData *OHCAppleVideoTestAnnexB(void);
 extern NSData *OHCAppleVideoTestPacket(NSData *,uint16_t);
@@ -338,11 +340,30 @@ static void foregroundOneSlotBackpressure(void) {
     R(eof && drained==filled);close(peerFD);[writer close];
     puts("RECEIVER_FOREGROUND_PUMP_BACKPRESSURE_OK=1;ONE_SLOT_REJECTED=1;EOF=1;NO_BUFFER_RETAINED=1");
 }
+static void hotspotReadiness(void) {
+    struct ifaddrs down={0}, other={0}, up={0};
+    other.ifa_name="bridge1000";other.ifa_flags=IFF_UP;
+    down.ifa_name="bridge100";down.ifa_flags=0;
+    up.ifa_name="bridge100";up.ifa_flags=IFF_UP;
+    R(ohc_hotspot_readiness_from_ifaddrs(NULL)==OHC_HOTSPOT_INTERFACE_ABSENT);
+    R(ohc_hotspot_readiness_from_ifaddrs(&other)==OHC_HOTSPOT_INTERFACE_ABSENT);
+    R(ohc_hotspot_readiness_from_ifaddrs(&down)==OHC_HOTSPOT_INTERFACE_DOWN);
+    down.ifa_next=&other;
+    R(ohc_hotspot_readiness_from_ifaddrs(&down)==OHC_HOTSPOT_INTERFACE_DOWN);
+    other.ifa_next=&up;
+    R(ohc_hotspot_readiness_from_ifaddrs(&down)==OHC_HOTSPOT_INTERFACE_UP);
+    ohc_hotspot_readiness observed=ohc_hotspot_readiness_read();
+    R(observed>=OHC_HOTSPOT_INSPECTION_FAILED && observed<=OHC_HOTSPOT_INTERFACE_UP);
+    puts("SHOWCASE_BRIDGE100_READINESS_ADAPTER_OK=1;READ_ONLY=1;HI_CAR_READY_NOT_CLAIMED=1");
+}
 void OHCCheckReceiverCandidateUI(void) {
     R(NSThread.isMainThread);
+    hotspotReadiness();
     R([OHCScanOwnerForeground productionClient]==nil);
     OHCReceiverController *c=[OHCReceiverController new];[c loadViewIfNeeded];
     R(c.qrView.hidden && !c.qrView.image && !c.pinLabel.text);
+    [c refreshHotspotReadiness];
+    R([c.hotspotStatusLabel.text containsString:@"bridge100"] && [c.hotspotStatusLabel.text containsString:@"read-only"] && ![c.hotspotStatusLabel.text containsString:@"HiCar QR ready"]);
     [c startReceiver];
     R([c.statusLabel.text containsString:@"TRUSTED_LAUNCH_FD_CALLER_RECOVERY_UNVERIFIED"]);
     R(!c.startButton.enabled && !c.stopButton.enabled);

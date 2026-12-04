@@ -3,10 +3,12 @@
  * address, path, environment switch or native admission input is accepted. */
 @interface OHCReceiverController : UIViewController
 @property(nonatomic, readonly) UILabel *statusLabel;
+@property(nonatomic, readonly) UILabel *hotspotStatusLabel;
 @property(nonatomic, readonly) UIImageView *qrView;
 @property(nonatomic, readonly) UILabel *pinLabel;
 @property(nonatomic, readonly) UIButton *startButton;
 @property(nonatomic, readonly) UIButton *stopButton;
+- (void)refreshHotspotReadiness;
 - (void)startReceiver;
 - (void)stopReceiver;
 - (void)invalidateForBackground;

@@ -3,6 +3,7 @@
 #import "ScanQRCode.h"
 #import "../scan-owner/ScanOwnerForeground.h"
 #include "../scan-owner/ScanReceiverViewState.h"
+#include "HotspotReadiness.h"
 #ifdef OPENHC_RECEIVER_OWNER_SIM_FIXTURE
 #import <TargetConditionals.h>
 #if !TARGET_OS_SIMULATOR
@@ -12,6 +13,7 @@
 
 @interface OHCReceiverController ()
 @property(nonatomic, strong) UILabel *statusLabel;
+@property(nonatomic, strong) UILabel *hotspotStatusLabel;
 @property(nonatomic, strong) UIImageView *qrView;
 @property(nonatomic, strong) UILabel *pinLabel;
 @property(nonatomic, strong) UIButton *startButton;
@@ -44,6 +46,7 @@
     limits.text=@"生产接入：拒绝。目标启动 / 私有 FD / 调用者 / 独立恢复未验证。\nH.264 实验接线；DMSDP 服务为空，音频和触摸控制不可用。";
     self.statusLabel=[UILabel new];self.statusLabel.numberOfLines=0;
     self.statusLabel.text=[@"Start blocked: " stringByAppendingString:OHCScanOwnerForeground.productionBlockReason];
+    self.hotspotStatusLabel=[UILabel new];self.hotspotStatusLabel.numberOfLines=0;[self refreshHotspotReadiness];
     self.qrView=[UIImageView new];self.qrView.contentMode=UIViewContentModeCenter;
     self.qrView.layer.magnificationFilter=kCAFilterNearest;self.qrView.layer.minificationFilter=kCAFilterNearest;
     self.pinLabel=[UILabel new];self.pinLabel.font=[UIFont monospacedDigitSystemFontOfSize:28 weight:UIFontWeightMedium];
@@ -51,7 +54,7 @@
     [self.startButton addTarget:self action:@selector(startReceiver) forControlEvents:UIControlEventTouchUpInside];
     self.stopButton=[UIButton buttonWithType:UIButtonTypeSystem];[self.stopButton setTitle:@"Stop Receiver" forState:UIControlStateNormal];
     [self.stopButton addTarget:self action:@selector(stopReceiver) forControlEvents:UIControlEventTouchUpInside];self.stopButton.enabled=NO;
-    UIStackView *stack=[[UIStackView alloc] initWithArrangedSubviews:@[title,limits,self.statusLabel,self.qrView,self.pinLabel,self.startButton,self.stopButton]];
+    UIStackView *stack=[[UIStackView alloc] initWithArrangedSubviews:@[title,limits,self.statusLabel,self.hotspotStatusLabel,self.qrView,self.pinLabel,self.startButton,self.stopButton]];
     stack.axis=UILayoutConstraintAxisVertical;stack.spacing=16;stack.alignment=UIStackViewAlignmentCenter;stack.translatesAutoresizingMaskIntoConstraints=NO;
     [self.view addSubview:stack];
     [NSLayoutConstraint activateConstraints:@[
@@ -83,6 +86,18 @@
 - (void)setOwnerSmokePairingDisplayed:(void (^)(uint64_t))callback {_fixturePairingDisplayed=[callback copy];}
 - (BOOL)ownerSmokeRestartFenced {return ohc_owner_start_allowed(&_ownerFence)==false;}
 #endif
+- (void)refreshHotspotReadiness {
+    switch(ohc_hotspot_readiness_read()) {
+        case OHC_HOTSPOT_INTERFACE_UP:
+            self.hotspotStatusLabel.text=@"Hotspot link: bridge100 is up (read-only; no HiCar acceptance)";break;
+        case OHC_HOTSPOT_INTERFACE_DOWN:
+            self.hotspotStatusLabel.text=@"Hotspot link: bridge100 is present but down (read-only)";break;
+        case OHC_HOTSPOT_INTERFACE_ABSENT:
+            self.hotspotStatusLabel.text=@"Hotspot link: bridge100 not observed (read-only)";break;
+        default:
+            self.hotspotStatusLabel.text=@"Hotspot link: inspection unavailable (read-only)";break;
+    }
+}
 - (void)startReceiver {
     NSAssert(NSThread.isMainThread,@"receiver on main");
 #ifdef OPENHC_RECEIVER_OWNER_SIM_FIXTURE
@@ -152,7 +167,7 @@
     self.statusLabel.text=client?@"后台：配对已撤销；等待独立恢复证明，Start 保持锁定":@"后台；原 owner 状态未知，Start 保持锁定";
     self.startButton.enabled=NO;self.stopButton.enabled=NO;
 }
-- (void)resumeForeground {_foreground=YES;self.startButton.enabled=!_accepting && ohc_owner_start_allowed(&_ownerFence);}
+- (void)resumeForeground {_foreground=YES;[self refreshHotspotReadiness];self.startButton.enabled=!_accepting && ohc_owner_start_allowed(&_ownerFence);}
 - (void)dealloc {_client.publication=nil;[_client stop];}
 @end
 @implementation OHCReceiverDelegate

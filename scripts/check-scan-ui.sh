@@ -32,7 +32,7 @@ xcrun --sdk "$sdk" clang -arch arm64 "$minimum" \
   -framework Foundation -framework CoreFoundation -framework CoreImage -framework CoreGraphics -framework QuartzCore \
   -framework VideoToolbox -framework CoreMedia -framework CoreVideo -framework AVFoundation \
   "$repo_root/theos/scan-ui/main.m" "$repo_root/theos/scan-ui/ScanDemo.m" \
-  "$repo_root/theos/scan-ui/ReceiverController.m" "$repo_root/theos/scan-owner/ScanOwnerForeground.m" \
+  "$repo_root/theos/scan-ui/ReceiverController.m" "$repo_root/theos/scan-ui/HotspotReadiness.c" "$repo_root/theos/scan-owner/ScanOwnerForeground.m" \
   "$repo_root/theos/scan-owner/OHCForegroundVideoPipe.m" "$repo_root/theos/scan-owner/ScanVideoChannel.c" \
   "$repo_root/scripts/receiver-candidate-ui-tests.m" \
   "$repo_root/theos/scan-ui/ScanQRCode.m" \

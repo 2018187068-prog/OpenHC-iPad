@@ -214,6 +214,39 @@ jobs:
           name: no-radio-entry-pair-failure-${{ github.sha }}
           path: artifacts/no-radio-entry-pair-failure/
           if-no-files-found: ignore
+
+      - name: Build and audit dual-job diagnostic DEB from the pinned entry pair
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts/no-radio-entry-jobs artifacts/no-radio-entry-pair-source
+          gh api repos/2018187068-prog/OpenHC-iPad/actions/artifacts/15830860296/zip > "$RUNNER_TEMP/entry-pair.zip"
+          unzip -q "$RUNNER_TEMP/entry-pair.zip" -d artifacts/no-radio-entry-pair-source
+          python3 scripts/test-no-radio-entry-jobs-package.py -v 2>&1 | tee artifacts/no-radio-entry-jobs/package-tests.log
+          package="artifacts/no-radio-entry-jobs/org.openhc.no-radio-entry-jobs_0.1.0_iphoneos-arm64.deb"
+          python3 scripts/package-no-radio-entry-jobs.py --pair-dir artifacts/no-radio-entry-pair-source "$package" 2>&1 | tee artifacts/no-radio-entry-jobs/package-build-audit.log
+          python3 scripts/package-no-radio-entry-jobs.py "$package" 2>&1 | tee artifacts/no-radio-entry-jobs/package-independent-audit.log
+          dpkg-deb --contents "$package" > artifacts/no-radio-entry-jobs/deb-contents.txt
+          python3 - "$package" <<'PY' > artifacts/no-radio-entry-jobs/MANIFEST.txt
+          import hashlib, pathlib, plistlib, subprocess, sys
+          package = pathlib.Path(sys.argv[1])
+          print('source_run=47313639978')
+          print('source_artifact_id=15830860296')
+          print('source_sha=782f1c2d04e61e3eba1b9d02fc7359b754f1a37b')
+          print('source_pair_sha256_main=f8d4117b1cc82852b5fc97e26320938d43d0935757d36ab21535e09c9f366625')
+          print('source_pair_sha256_acl=bd4fdcf3faeb82c9fa431993a9ce86f190c897e11fb7630b07398eabb16688f')
+          print('package=' + package.name)
+          print('package_sha256=' + hashlib.sha256(package.read_bytes()).hexdigest())
+          print('launch_policy=two system plists under usr/share; RunAtLoad=false; KeepAlive=false; no maintainer scripts/triggers; no auto-registration/start')
+          PY
+          (cd artifacts/no-radio-entry-jobs && shasum -a 256 -- *.deb MANIFEST.txt deb-contents.txt package-tests.log package-build-audit.log package-independent-audit.log > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: no-radio-entry-jobs-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/no-radio-entry-jobs/
+          if-no-files-found: error
       - name: Build standalone inert no-radio job observation archive
         shell: bash
         run: |

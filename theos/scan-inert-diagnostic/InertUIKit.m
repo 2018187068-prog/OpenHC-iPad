@@ -1,6 +1,8 @@
 #import "../scan-ui/ReceiverController.h"
-#import "InertProcess.h"
-#include <fcntl.h>
+#define ID_APP_STORAGE
+#import "InertStorage.h"
+#include <limits.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -11,23 +13,46 @@ static void showHolding(void *context) {
 }
 
 static const char childPath[]="/var/jb/usr/libexec/openhc-inert-diagnostic/openhc-inert-child";
-static const char testDirectory[]="com.gcbond.openhc-inert-diagnostic.v1";
-
 /* Scope the durable fence to this diagnostic application's storage. The
  * marker is never read as evidence about the production Owner or recovery. */
-static int openTestDirectory(NSURL *root) {
-    if(!root.isFileURL)return -1;
-    int base=open(root.fileSystemRepresentation,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
-    if(base<0)return -1;
-    (void)mkdirat(base,testDirectory,0700);
-    int dir=openat(base,testDirectory,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
-    if(dir>=0) {
-        struct stat st;
-        if(fstat(dir,&st) || st.st_uid!=geteuid() || (st.st_mode&077) || fsync(base)) {
-            close(dir);dir=-1;
-        }
+static int openTestDirectory(id_evidence *ev) {
+    __attribute__((objc_precise_lifetime)) NSString *home=NSHomeDirectory();
+    const char *homePath=home.fileSystemRepresentation;
+    if(!id_data_home(homePath)){id_note(ev,"app-home-not-container",0);return -1;}
+    NSError *lookupError=nil;
+    NSURL *library=[NSFileManager.defaultManager URLForDirectory:NSLibraryDirectory
+        inDomain:NSUserDomainMask appropriateForURL:nil create:NO error:&lookupError];
+    if(!library.isFileURL) {
+        if([lookupError.domain isEqualToString:NSPOSIXErrorDomain])id_note(ev,"library-locate-posix",(int)lookupError.code);
+        else if([lookupError.domain isEqualToString:NSCocoaErrorDomain])id_note(ev,"library-locate-cocoa",(int)lookupError.code);
+        else id_note(ev,"library-locate",0);
+        return -1;
     }
-    close(base);return dir;
+    if(!id_data_library(homePath,library.path.fileSystemRepresentation)) {
+        id_note(ev,"library-not-in-app-home",0);return -1;
+    }
+    uid_t owner=geteuid();
+    if(!owner){id_note(ev,"app-uid-root",0);return -1;}
+    char canonical[PATH_MAX],opened[PATH_MAX];
+    /* The home namespace/UUID is already checked and bounded; never open the
+     * shared mobile home or create anything outside the opened Library. */
+    int n=snprintf(canonical,sizeof(canonical),"/private%s",id_data_path(homePath));
+    if(n<0 || (size_t)n>=sizeof(canonical)){id_note(ev,"app-home-path-size",0);return -1;}
+    int base=open(canonical,ID_DIR_FLAGS),lib=-1,dir=-1;
+    if(base<0){id_note(ev,"app-home-open",errno);return -1;}
+    if(fcntl(base,F_GETPATH,opened)<0)id_note(ev,"app-home-fd-path",errno);
+    else if(strcmp(id_data_path(canonical),id_data_path(opened)))id_note(ev,"app-home-fd-mismatch",0);
+    else if(id_check_directory(base,owner,false,ev,"app-home-stat","app-home-owner","app-home-mode")) {
+        lib=openat(base,"Library",ID_DIR_FLAGS);
+        if(lib<0)id_note(ev,"library-open",errno);
+        else if(fcntl(lib,F_GETPATH,opened)<0)id_note(ev,"library-fd-path",errno);
+        else if(!id_data_library(canonical,opened))id_note(ev,"library-fd-mismatch",0);
+        else if(id_check_directory(lib,owner,false,ev,"library-stat","library-owner","library-mode"))
+            dir=id_open_test_directory(lib,owner,ev);
+    }
+    if(lib>=0)close(lib);
+    close(base);
+    return dir;
 }
 
 @interface InertController : OHCReceiverController
@@ -72,16 +97,15 @@ static int openTestDirectory(NSURL *root) {
         [strong finishBackgroundTask];
     }];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
-        NSURL *root=[NSFileManager.defaultManager URLForDirectory:NSApplicationSupportDirectory
-            inDomain:NSUserDomainMask appropriateForURL:nil create:YES error:NULL];
-        int dir=openTestDirectory(root),result=ID_FENCED,launchError=0;
+        id_evidence evidence={0};
+        int dir=openTestDirectory(&evidence),result=ID_FENCED;
         if(dir>=0) {
             uint8_t nonce[ID_NONCE];arc4random_buf(nonce,sizeof(nonce));
             dispatch_block_t update=^{
                 if(self->_running && self->_generation==generation && !atomic_load(&self->_cancel))
                     self.statusLabel.text=@"TEST ONLY - synthetic snapshot verified; holding for Stop/background.";
             };
-            result=id_run(dir,childPath,nonce,generation,start,&self->_cancel,&launchError,
+            result=id_run(dir,childPath,nonce,generation,start,&self->_cancel,&evidence,
                           showHolding,(__bridge void *)update);close(dir);
         }
         dispatch_async(dispatch_get_main_queue(),^{
@@ -89,14 +113,17 @@ static int openTestDirectory(NSURL *root) {
             [self finishBackgroundTask];
             self.startButton.enabled=self->_active && !self->_fenced;
             self.stopButton.enabled=NO;
-            if(result==ID_FENCED)self.statusLabel.text=@"TEST ONLY - unresolved diagnostic fence or storage failure. Start blocked.";
+            if(result==ID_FENCED)self.statusLabel.text=@"TEST ONLY - diagnostic fence or storage failure. Start blocked.";
             else if(result==ID_CANCEL_EOF_REAPED)self.statusLabel.text=@"TEST ONLY - CANCEL_EOF_REAPED; diagnostic fence cleared.";
             else if(result==ID_CANCEL_FORCED_REAP)self.statusLabel.text=@"TEST ONLY FAIL - CANCEL_FORCED_REAP; child reaped, not graceful.";
             else if(result==ID_CANCEL_OTHER_REAP)self.statusLabel.text=@"TEST ONLY FAIL - child reaped; graceful cancellation not confirmed.";
             else if(result==ID_CANCEL_NO_CHILD)self.statusLabel.text=@"TEST ONLY - cancelled before child launch; no reap measured.";
             else if(result==ID_PASS)self.statusLabel.text=@"TEST ONLY PASS - private receipt and direct-child reap. No pairing.";
-            else if(result==ID_SPAWN_FAILED)self.statusLabel.text=[NSString stringWithFormat:@"TEST ONLY FAIL - fixed child launch rejected (%d).",launchError];
+            else if(result==ID_SPAWN_FAILED)self.statusLabel.text=@"TEST ONLY FAIL - fixed child launch rejected.";
             else self.statusLabel.text=@"TEST ONLY FAIL - launch, receipt, exit or deadline rejected.";
+            self.statusLabel.text=[self.statusLabel.text stringByAppendingFormat:
+                @"\n%s; error=%d; spawned=%d; reaped=%d",evidence.stage?evidence.stage:"unknown",
+                evidence.error,evidence.spawned,evidence.reaped];
         });
     });
 }

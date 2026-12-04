@@ -1,5 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
+#define ID_APP_STORAGE
 #include "InertProcess.h"
+#include "InertStorage.h"
 #include <assert.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -91,6 +93,36 @@ static void steal_wait_on_staged(void *arg) {
     cancel_on_staged(arg);
 }
 
+static void storage_cases(int dir) {
+    id_evidence ev={0};uid_t owner=geteuid();
+    int target=id_open_test_directory(dir,owner,&ev);
+    assert(target>=0 && !ev.stage);assert(close(target)==0);
+    assert(id_open_test_directory(dir,owner^1u,&ev)<0 && !strcmp(ev.stage,"test-directory-owner"));
+    assert(fchmodat(dir,id_test_directory,0755,0)==0);
+    assert(id_open_test_directory(dir,owner,&ev)<0 && !strcmp(ev.stage,"test-directory-mode"));
+    assert(unlinkat(dir,id_test_directory,AT_REMOVEDIR)==0);
+    assert(symlinkat(".",dir,id_test_directory)==0);
+    assert(id_open_test_directory(dir,owner,&ev)<0 && !strcmp(ev.stage,"test-directory-open"));
+    assert(unlinkat(dir,id_test_directory,0)==0);
+    assert(symlinkat(".",dir,"Application Support")==0);
+    assert(id_open_test_directory(dir,owner,&ev)<0 && !strcmp(ev.stage,"legacy-support-open"));
+    assert(unlinkat(dir,"Application Support",0)==0);
+    assert(mkdirat(dir,"Application Support",0700)==0);
+    int support=openat(dir,"Application Support",ID_DIR_FLAGS);assert(support>=0);
+    assert(mkdirat(support,id_test_directory,0700)==0);
+    int old=openat(support,id_test_directory,ID_DIR_FLAGS);assert(old>=0);
+    /* Even a dangling old marker blocks. The new directory is not made. */
+    assert(symlinkat("missing",old,"inert-unresolved")==0);
+    assert(id_open_test_directory(dir,owner,&ev)<0 && !strcmp(ev.stage,"legacy-fence-present"));
+    struct stat s;
+    assert(fstatat(old,"inert-unresolved",&s,AT_SYMLINK_NOFOLLOW)==0 && S_ISLNK(s.st_mode));
+    assert(fstatat(dir,id_test_directory,&s,AT_SYMLINK_NOFOLLOW)<0 && errno==ENOENT);
+    assert(unlinkat(old,"inert-unresolved",0)==0 && close(old)==0);
+    assert(unlinkat(support,id_test_directory,AT_REMOVEDIR)==0 && close(support)==0);
+    assert(unlinkat(dir,"Application Support",AT_REMOVEDIR)==0);
+    puts("INERT_STORAGE_OWNER_MODE_NOFOLLOW_LEGACY_CASES_OK");
+}
+
 int main(int argc,char **argv) {
     if(argc==1) { /* Unpackaged controls, never selected by UIKit. */
         if(strstr(argv[0],"crash-child")) {raise(SIGTERM);return 99;}
@@ -114,17 +146,23 @@ int main(int argc,char **argv) {
     for(unsigned mode=0;mode<=11;mode++)client_case(argv[1],mode);
     int dir=open(argv[2],O_RDONLY|O_DIRECTORY|O_CLOEXEC);assert(dir>=0);
     bool before[FD_LIMIT];snapshot(before);
+    storage_cases(dir);assert_fds(before);
     atomic_bool cancel=ATOMIC_VAR_INIT(false);
-    assert(id_run(dir,argv[1],nonce,8,id_now(),&cancel,NULL,NULL,NULL)==ID_PASS);
+    id_evidence evidence;
+    assert(id_run(-1,argv[1],nonce,7,id_now(),&cancel,&evidence,NULL,NULL)==ID_FENCED);
+    assert(!strcmp(evidence.stage,"fence-create") && evidence.error==EBADF && !evidence.spawned && !evidence.reaped);
+    expect_clean(dir,before);
+    assert(id_run(dir,argv[1],nonce,8,id_now(),&cancel,&evidence,NULL,NULL)==ID_PASS);
+    assert(!strcmp(evidence.stage,"complete") && evidence.spawned && evidence.reaped && !evidence.error);
     expect_clean(dir,before);
     assert(id_run(dir,argv[1],nonce,14,id_now(),&cancel,NULL,cancel_on_staged,&cancel)==ID_CANCEL_EOF_REAPED);
     atomic_store(&cancel,false);expect_clean(dir,before);
     char adverse[4096];
     int len=snprintf(adverse,sizeof(adverse),"%s/crash-child",argv[2]);
     assert(len>0 && (size_t)len<sizeof(adverse));
-    int launchError=0;
-    assert(id_run(dir,adverse,nonce,12,id_now(),&cancel,&launchError,NULL,NULL)==ID_SPAWN_FAILED);
-    assert(launchError==ENOENT);expect_clean(dir,before);
+    assert(id_run(dir,adverse,nonce,12,id_now(),&cancel,&evidence,NULL,NULL)==ID_SPAWN_FAILED);
+    assert(!strcmp(evidence.stage,"posix-spawn") && evidence.error==ENOENT && !evidence.spawned && !evidence.reaped);
+    expect_clean(dir,before);
     assert(symlink(argv[0],adverse)==0);
     assert(id_run(dir,adverse,nonce,13,id_now(),&cancel,NULL,NULL,NULL)==ID_REJECT);
     expect_clean(dir,before);assert(unlink(adverse)==0);
@@ -138,10 +176,12 @@ int main(int argc,char **argv) {
     atomic_store(&cancel,false);expect_clean(dir,before);assert(unlink(adverse)==0);
     len=snprintf(adverse,sizeof(adverse),"%s/stolen-child",argv[2]);
     assert(len>0 && (size_t)len<sizeof(adverse));assert(symlink(argv[0],adverse)==0);
-    assert(id_run(dir,adverse,nonce,11,id_now(),&cancel,NULL,steal_wait_on_staged,&cancel)==ID_FENCED);
+    assert(id_run(dir,adverse,nonce,11,id_now(),&cancel,&evidence,steal_wait_on_staged,&cancel)==ID_FENCED);
+    assert(!strcmp(evidence.stage,"cleanup-waitpid") && evidence.error==ECHILD && evidence.spawned && !evidence.reaped);
     atomic_store(&cancel,false);assert_fds(before);assert(unlink(adverse)==0);
     assert(faccessat(dir,"inert-unresolved",F_OK,0)==0);
-    assert(id_run(dir,argv[1],nonce,15,id_now(),&cancel,NULL,NULL,NULL)==ID_FENCED);
+    assert(id_run(dir,argv[1],nonce,15,id_now(),&cancel,&evidence,NULL,NULL)==ID_FENCED);
+    assert(!strcmp(evidence.stage,"fence-present") && evidence.error==EEXIST && !evidence.spawned && !evidence.reaped);
     assert(faccessat(dir,"inert-unresolved",F_OK,0)==0);assert_fds(before);
     assert(unlinkat(dir,"inert-unresolved",0)==0);close(dir);
     puts("INERT_POSIX_EOF_FORCED_WAIT_LOSS_AND_FD_SNAPSHOTS_OK");return 0;

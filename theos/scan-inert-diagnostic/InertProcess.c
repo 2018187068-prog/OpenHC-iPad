@@ -85,7 +85,9 @@ int id_child(int fd) {
 
 #endif
 #if !defined(ID_CHILD_ONLY)
-static int spawn_child(const char *path,int endpoint,pid_t *pid,int64_t *last,int64_t end,const atomic_bool *cancel) {
+static int spawn_child(const char *path,int endpoint,pid_t *pid,int64_t *last,int64_t end,
+        const atomic_bool *cancel,const char **stage) {
+    *stage="pre-spawn-setup";
     int source=fcntl(endpoint,F_DUPFD_CLOEXEC,10);if(source<0)return errno;
     posix_spawnattr_t attr;posix_spawn_file_actions_t files;
     int r=posix_spawnattr_init(&attr);
@@ -97,8 +99,11 @@ static int spawn_child(const char *path,int endpoint,pid_t *pid,int64_t *last,in
         if(!r) {
             r=posix_spawn_file_actions_adddup2(&files,source,ID_FD);
             char *const args[]={(char *)path,NULL};char *const env[]={NULL};
-            if(!r && !live(last,end,cancel))r=ETIMEDOUT;
-            if(!r) { pid_t spawned=-1;r=posix_spawn(&spawned,path,&files,&attr,args,env);if(!r)*pid=spawned; }
+            if(!r && !live(last,end,cancel)){*stage="pre-spawn-clock-or-cancel";r=ETIMEDOUT;}
+            if(!r) {
+                *stage="posix-spawn";
+                pid_t spawned=-1;r=posix_spawn(&spawned,path,&files,&attr,args,env);if(!r)*pid=spawned;
+            }
             posix_spawn_file_actions_destroy(&files);
         }
         posix_spawnattr_destroy(&attr);
@@ -108,19 +113,20 @@ static int spawn_child(const char *path,int endpoint,pid_t *pid,int64_t *last,in
 
 /* After successful spawn, only this thread waits or signals the direct child.
  * Never use a stored PID after a failed wait or across an app restart. */
-static bool reap(pid_t child,int *status,int64_t *last,bool *sentKill) {
+static bool reap(pid_t child,int *status,int64_t *last,bool *sentKill,id_evidence *ev) {
     enum { EOF_GRACE_MS=800 };
-    int64_t begin=id_now();if(begin<*last || begin<0 || begin>INT64_MAX-ID_CLEAN_MS)return false;
+    int64_t begin=id_now();if(begin<*last || begin<0 || begin>INT64_MAX-ID_CLEAN_MS)
+        return id_note(ev,"cleanup-clock",0);
     int64_t end=begin+ID_CLEAN_MS;bool killed=false;
     for(;;) {
-        if(!id_time(last,id_now(),end))return false;
+        if(!id_time(last,id_now(),end))return id_note(ev,"cleanup-clock-or-deadline",0);
         pid_t p=waitpid(child,status,WNOHANG);
         if(p==child)return true;
-        if(p<0 && errno!=EINTR)return false;
-        if(!id_time(last,id_now(),end))return false;
+        if(p<0 && errno!=EINTR)return id_note(ev,"cleanup-waitpid",errno);
+        if(!id_time(last,id_now(),end))return id_note(ev,"cleanup-clock-or-deadline",0);
         if(!killed && p==0 && *last-begin>=EOF_GRACE_MS) {
             if(!kill(child,SIGKILL))*sentKill=true;
-            else if(errno!=ESRCH)return false;
+            else if(errno!=ESRCH)return id_note(ev,"cleanup-sigkill",errno);
             killed=true;
         }
         const struct timespec pause={0,10000000};nanosleep(&pause,NULL);
@@ -128,32 +134,43 @@ static bool reap(pid_t child,int *status,int64_t *last,bool *sentKill) {
 }
 
 int id_run(int dir,const char *child,const uint8_t nonce[ID_NONCE],uint64_t generation,
-           int64_t start,const atomic_bool *cancel,int *spawnError,
+           int64_t start,const atomic_bool *cancel,id_evidence *ev,
            void (*staged)(void *),void *context) {
-    if(spawnError)*spawnError=0;
+    if(ev)*ev=(id_evidence){.stage="pre-spawn-clock"};
     if(start<0 || start>INT64_MAX-ID_WORK_MS)return ID_REJECT;
     int64_t last=start,end=start+ID_WORK_MS;
-    if(cancel && atomic_load(cancel))return ID_CANCEL_NO_CHILD;
+    if(cancel && atomic_load(cancel)){id_note(ev,"pre-spawn-cancel",0);return ID_CANCEL_NO_CHILD;}
     if(!live(&last,end,NULL))return ID_REJECT;
     int lock=openat(dir,"inert-unresolved",O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600);
-    if(lock<0)return ID_FENCED;
-    int persist=fsync(lock);int closed=close(lock);
-    if(persist || closed || fsync(dir))return ID_FENCED; /* never spawn before durable intent */
+    if(lock<0){id_note(ev,errno==EEXIST?"fence-present":"fence-create",errno);return ID_FENCED;}
+    int persist=fsync(lock),persistError=persist?errno:0;
+    int closed=close(lock),closeError=closed?errno:0;
+    if(persist){id_note(ev,"fence-file-sync",persistError);return ID_FENCED;}
+    if(closed){id_note(ev,"fence-file-close",closeError);return ID_FENCED;}
+    if(fsync(dir)){id_note(ev,"fence-directory-sync",errno);return ID_FENCED;}
     int s[2]={-1,-1},result=ID_REJECT,status=0;
-    pid_t pid=-1;bool receipt=false,held=false;int launchError=0;
+    pid_t pid=-1;bool receipt=false,held=false;int launchError=0;const char *spawnStage=NULL;
     struct sigaction disposition;
     uint8_t req[2*ID_FRAME],reply[ID_FRAME];
     id_frame(req,ID_PIN,nonce,generation,end);id_frame(req+ID_FRAME,ID_CONFIG,nonce,generation,end);
-    if(id_pin(req,last) && !sigaction(SIGCHLD,NULL,&disposition) &&
-       disposition.sa_handler==SIG_DFL && !(disposition.sa_flags&SA_NOCLDWAIT) &&
-       !socketpair(AF_UNIX,SOCK_STREAM,0,s) &&
-       !fcntl(s[0],F_SETFD,FD_CLOEXEC) && !fcntl(s[1],F_SETFD,FD_CLOEXEC) && nonblock(s[0]) &&
-       !(launchError=spawn_child(child,s[1],&pid,&last,end,cancel))) {
+    if(!id_pin(req,last))id_note(ev,"pre-spawn-binding",0);
+    else if(sigaction(SIGCHLD,NULL,&disposition))id_note(ev,"pre-spawn-sigchld-query",errno);
+    else if(disposition.sa_handler!=SIG_DFL || (disposition.sa_flags&SA_NOCLDWAIT))
+        id_note(ev,"pre-spawn-sigchld-policy",0);
+    else if(socketpair(AF_UNIX,SOCK_STREAM,0,s))id_note(ev,"pre-spawn-socketpair",errno);
+    else if(fcntl(s[0],F_SETFD,FD_CLOEXEC) || fcntl(s[1],F_SETFD,FD_CLOEXEC) || !nonblock(s[0]))
+        id_note(ev,"pre-spawn-socket-flags",errno);
+    else if((launchError=spawn_child(child,s[1],&pid,&last,end,cancel,&spawnStage)))
+        id_note(ev,spawnStage,launchError);
+    else {
+        if(ev)ev->spawned=true;
+        id_note(ev,"staged-receipt",0);
         close(s[1]);s[1]=-1;
         if(transfer(s[0],req,sizeof(req),true,&last,end,cancel) &&
            transfer(s[0],reply,sizeof(reply),false,&last,end,cancel) &&
            id_match(req+ID_FRAME,reply,ID_STAGED) && end-last>ID_HOLD_MS) {
             held=true;
+            id_note(ev,"final-receipt",0);
             int64_t heldSince=last;
             if(staged)staged(context);
             while(live(&last,end,cancel) && last-heldSince<ID_HOLD_MS) {
@@ -168,17 +185,25 @@ int id_run(int dir,const char *child,const uint8_t nonce[ID_NONCE],uint64_t gene
     bool cancelled=cancel && atomic_load(cancel),sentKill=false;
     if(s[0]>=0)close(s[0]);
     if(s[1]>=0)close(s[1]);
-    if(pid>0 && !reap(pid,&status,&last,&sentKill))return ID_FENCED;
+    if(pid>0) {
+        if(!reap(pid,&status,&last,&sentKill,ev))return ID_FENCED;
+        if(ev)ev->reaped=true;
+    }
     if(cancelled) {
         if(pid<=0)result=ID_CANCEL_NO_CHILD;
         else if(sentKill && WIFSIGNALED(status) && WTERMSIG(status)==SIGKILL)result=ID_CANCEL_FORCED_REAP;
         else if(held && WIFEXITED(status) && WEXITSTATUS(status)==ID_CHILD_EOF_WHILE_HELD)result=ID_CANCEL_EOF_REAPED;
         else result=ID_CANCEL_OTHER_REAP;
     }
-    else if(launchError){result=ID_SPAWN_FAILED;if(spawnError)*spawnError=launchError;}
-    else if(receipt && WIFEXITED(status) && WEXITSTATUS(status)==0 && live(&last,end,cancel))result=ID_PASS;
-    if(unlinkat(dir,"inert-unresolved",0))return ID_FENCED;
+    else if(launchError)result=ID_SPAWN_FAILED;
+    else if(receipt) {
+        if(!WIFEXITED(status) || WEXITSTATUS(status)!=0)id_note(ev,"child-exit-status",0);
+        else if(!live(&last,end,cancel))id_note(ev,"finish-clock-or-cancel",0);
+        else {result=ID_PASS;id_note(ev,"complete",0);}
+    }
+    if(unlinkat(dir,"inert-unresolved",0)){id_note(ev,"cleanup-fence-unlink",errno);return ID_FENCED;}
     if(fsync(dir)) {
+        id_note(ev,"cleanup-directory-sync",errno);
         int fd=openat(dir,"inert-unresolved",O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600);
         if(fd>=0){(void)fsync(fd);(void)close(fd);(void)fsync(dir);}
         return ID_FENCED;

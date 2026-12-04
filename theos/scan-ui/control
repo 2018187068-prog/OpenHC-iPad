@@ -1,4 +1,4 @@
-Package: com.gcbond.openhc-scan-demo
+Package: com.gcbond.openhc-scan-probe
 Name: OpenHC Receiver Candidate
 Version: 0.1.0
 Architecture: iphoneos-arm64

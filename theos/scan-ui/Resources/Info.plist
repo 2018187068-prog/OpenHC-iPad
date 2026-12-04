@@ -1,10 +1,10 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-<key>CFBundleExecutable</key><string>OpenHCScanDemo</string>
-<key>CFBundleIdentifier</key><string>com.gcbond.openhc-scan-demo</string>
-<key>CFBundleName</key><string>OpenHC Scan Demo</string>
-<key>CFBundleDisplayName</key><string>OpenHC Receiver</string>
+<key>CFBundleExecutable</key><string>OpenHCScanProbe</string>
+<key>CFBundleIdentifier</key><string>com.gcbond.openhc-scan-probe</string>
+<key>CFBundleName</key><string>OpenHC Scan Probe</string>
+<key>CFBundleDisplayName</key><string>OpenHC Status Probe</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleVersion</key><string>2</string>
 <key>OHCReceiverCandidateRevision</key><string>receiver-r1-default-deny</string>

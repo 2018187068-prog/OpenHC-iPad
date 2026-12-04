@@ -26,6 +26,6 @@ assert 'Package: com.gcbond.openhc-platform-status' in control
 assert 'override _THEOS_PLATFORM_DPKG_DEB := $(THEOS_PROJECT_DIR)/../../scripts/scan-demo-dpkg-deb.sh' in makefile
 assert 'LIBRARY_NAME = libopenhcplatformstatus' in makefile
 assert 'libopenhcplatformstatus_FILES =' in makefile
-assert 'com.gcbond.openhc-platform-status' != 'com.gcbond.openhc-scan-demo'
+assert 'com.gcbond.openhc-platform-status' != 'com.gcbond.openhc-scan-probe'
 subprocess.run([sys.executable,str(ROOT/'scripts/check-platform-status-plugin.py'),'--self-test'],check=True)
 print('PLATFORM_STATUS_PLUGIN_CONTRACT_OK=1;NO_COMMAND_API=1;NO_READINESS_LAUNDERING=1')

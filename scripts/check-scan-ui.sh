@@ -14,8 +14,8 @@ fi
 framework="$repo_root/bridge/build/bin/$target/releaseFramework/OpenHCBridge.framework"
 test_root="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/openhc-scan-ui-check"
 if [[ "$mode" == compile-only ]]; then test_root="$test_root-preflight-$sdk"; fi
-app="$test_root/OpenHCScanDemo.app"
-bundle_id="com.gcbond.openhc-scan-demo"
+app="$test_root/OpenHCScanProbe.app"
+bundle_id="com.gcbond.openhc-scan-probe"
 mkdir -p "$app" "$repo_root/artifacts/scan-ui"
 if [[ "$mode" == runtime ]]; then python3 "$repo_root/scripts/test-scan-qr-cpu.py"; fi
 # Build the optional status plugin separately for this simulator test bundle.
@@ -53,11 +53,11 @@ xcrun --sdk "$sdk" clang -arch arm64 "$minimum" \
   "$repo_root/scripts/apple-video-sink-tests.m" "$repo_root/theos/OHCAppleVideoSink.m" \
   "$repo_root/scripts/apple-hisight-control-socket-tests.m" \
   "$repo_root/theos/fe35-control-bridge.m" "$test_root/HiSightScanOwner.o" \
-  -o "$app/OpenHCScanDemo"
+  -o "$app/OpenHCScanProbe"
 if [[ "$mode" == compile-only ]]; then
   # Exact existing carrier and current generated framework/header; no simctl,
   # signing, app launch, VT runtime or package claim. Runtime gates stay below.
-  shasum -a 256 "$framework/Headers/OpenHCBridge.h" "$app/OpenHCScanDemo"
+  shasum -a 256 "$framework/Headers/OpenHCBridge.h" "$app/OpenHCScanProbe"
   echo "APPLE_VIDEO_CARRIER_COMPILE_LINK_OK=$sdk;RUNTIME_NOT_RUN=1"
   echo "APPLE_HISIGHT_CONTROL_SOCKET_CARRIER_COMPILE_LINK_OK=$sdk;RUNTIME_NOT_RUN=1"
   exit 0
@@ -129,7 +129,7 @@ cp "$package" "$repo_root/artifacts/scan-ui/"
 dpkg-deb -c "$package"
 dpkg-deb -f "$package" Package Architecture
 dpkg-deb -x "$package" "$test_root/device-package"
-binary="$test_root/device-package/var/jb/Applications/OpenHCScanDemo.app/OpenHCScanDemo"
+binary="$test_root/device-package/var/jb/Applications/OpenHCScanProbe.app/OpenHCScanProbe"
 test -f "$binary"
 lipo "$binary" -verify_arch arm64
 otool -L "$binary"

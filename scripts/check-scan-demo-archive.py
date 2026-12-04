@@ -12,14 +12,14 @@ class InvalidArchive(ValueError):
     pass
 
 
-APP = 'var/jb/Applications/OpenHCScanDemo.app'
+APP = 'var/jb/Applications/OpenHCScanProbe.app'
 HELPER = 'var/jb/usr/libexec/openhc-scan-ping-helper'
 JOB = 'var/jb/Library/LaunchDaemons/com.gcbond.openhc-scan-ping-helper.plist'
 RUNTIME = 'var/jb/var/run/openhc'
 LAYOUTS = {
-    'com.gcbond.openhc-scan-demo': {
+    'com.gcbond.openhc-scan-probe': {
         'var': 0o755, 'var/jb': 0o755, 'var/jb/Applications': 0o755,
-        APP: 0o755, APP+'/Info.plist': 0o644, APP+'/OpenHCScanDemo': 0o755,
+        APP: 0o755, APP+'/Info.plist': 0o644, APP+'/OpenHCScanProbe': 0o755,
         APP+'/QR-Code-generator-LICENSE.txt': 0o644,
     },
     'com.gcbond.openhc-scan-ping-helper': {
@@ -30,7 +30,7 @@ LAYOUTS = {
         RUNTIME+'/README.txt': 0o644,
     },
 }
-FILES = {APP+'/Info.plist', APP+'/OpenHCScanDemo', APP+'/QR-Code-generator-LICENSE.txt',
+FILES = {APP+'/Info.plist', APP+'/OpenHCScanProbe', APP+'/QR-Code-generator-LICENSE.txt',
          HELPER, JOB, RUNTIME+'/README.txt'}
 
 
@@ -115,7 +115,7 @@ def check(raw, require_xz=False):
     else:
         info = plistlib.loads(data[APP+'/Info.plist'][1])
         require(info.get('CFBundleIdentifier') == package and
-                info.get('CFBundleExecutable') == 'OpenHCScanDemo', 'APP_IDENTITY')
+                info.get('CFBundleExecutable') == 'OpenHCScanProbe', 'APP_IDENTITY')
     return package
 
 

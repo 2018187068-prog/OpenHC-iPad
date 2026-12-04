@@ -40,7 +40,7 @@ def fixture(package, mutate=None, mutate_control=None, compression='gz'):
                 'ProcessType': 'Background',
             })
         elif name.endswith('Info.plist'):
-            content = plistlib.dumps({'CFBundleIdentifier': package, 'CFBundleExecutable': 'OpenHCScanDemo'})
+            content = plistlib.dumps({'CFBundleIdentifier': package, 'CFBundleExecutable': 'OpenHCScanProbe'})
         else:
             content = b'synthetic binary or README'
         info.size = len(content) if content else 0
@@ -127,7 +127,7 @@ class ArchiveTests(unittest.TestCase):
     def test_executable_mode_required(self):
         def change(entries):
             for info, _ in entries:
-                if info.name in (checker.HELPER, checker.APP+'/OpenHCScanDemo'):
+                if info.name in (checker.HELPER, checker.APP+'/OpenHCScanProbe'):
                     info.mode = 0o644
         self.each_rejected(change, 'PACKAGE_MODE')
 

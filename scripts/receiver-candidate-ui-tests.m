@@ -354,7 +354,15 @@ static void hotspotReadiness(void) {
     other.ifa_next=&up;
     R(ohc_platform_bridge_state_from_ifaddrs(&down)==OHC_PLATFORM_BRIDGE_UP);
     ohc_platform_status_snapshot snapshot={0};
+    memset(&snapshot,0xff,sizeof(snapshot));
     R(ohc_platform_status_read_from_path("/openhc-definitely-missing-plugin.dylib",&snapshot)==OHC_PLATFORM_PLUGIN_MISSING);
+    R(snapshot.abi_version==0 && snapshot.bridge100_state==OHC_PLATFORM_BRIDGE_UNKNOWN);
+    /* Info.plist exists but is not a library: an installed-but-unloadable path
+     * must not be reported as absent, nor preserve an old successful result. */
+    NSString *unloadable=[[NSBundle mainBundle].bundlePath stringByAppendingPathComponent:@"Info.plist"];
+    memset(&snapshot,0xff,sizeof(snapshot));
+    R(ohc_platform_status_read_from_path(unloadable.fileSystemRepresentation,&snapshot)==OHC_PLATFORM_PLUGIN_LOAD_FAILED);
+    R(snapshot.abi_version==0 && snapshot.bridge100_state==OHC_PLATFORM_BRIDGE_UNKNOWN);
     NSString *plugin=[[NSBundle mainBundle] pathForResource:@"libopenhcplatformstatus" ofType:@"dylib" inDirectory:@"Frameworks"];
     R(plugin.length>0);
     R(ohc_platform_status_read_from_path(plugin.fileSystemRepresentation,&snapshot)==OHC_PLATFORM_PLUGIN_LOADED);
@@ -374,13 +382,19 @@ void OHCCheckReceiverCandidateUI(void) {
     R([c.hotspotStatusLabel.text containsString:@"bridge100"] && [c.hotspotStatusLabel.text containsString:@"device capability: UNKNOWN"] && [c.hotspotStatusLabel.text containsString:@"phone reachability: UNKNOWN"]);
     [c refreshHotspotReadinessForTestingAtPluginPath:@"/openhc-definitely-missing-plugin.dylib"];
     R([c.hotspotStatusLabel.text containsString:@"plugin missing"] && [c.hotspotStatusLabel.text containsString:@"Hotspot: UNKNOWN"]);
+    [c refreshHotspotReadinessForTestingAtPluginPath:[[NSBundle mainBundle].bundlePath stringByAppendingPathComponent:@"Info.plist"]];
+    R([c.hotspotStatusLabel.text containsString:@"plugin could not be loaded"]);
+    R(c.refreshHotspotButton.enabled && !c.startButton.enabled);
+    [c.refreshHotspotButton sendActionsForControlEvents:UIControlEventTouchUpInside];
+    R(![c.hotspotStatusLabel.text containsString:@"plugin"] && [c.hotspotStatusLabel.text containsString:@"phone reachability: UNKNOWN"]);
+    R(!c.startButton.enabled && c.qrView.hidden);
     [c startReceiver];
     R([c.statusLabel.text containsString:@"TRUSTED_LAUNCH_FD_CALLER_RECOVERY_UNVERIFIED"]);
     R(!c.startButton.enabled && !c.stopButton.enabled);
     R(c.qrView.hidden && !c.qrView.image && !c.pinLabel.text);
     [c stopReceiver];[c stopReceiver];R(!c.stopButton.enabled && c.qrView.hidden && !c.startButton.enabled);
-    [c invalidateForBackground];[c startReceiver];R(!c.startButton.enabled && c.qrView.hidden);
-    [c resumeForeground];[c startReceiver];R(!c.startButton.enabled && !c.stopButton.enabled && c.qrView.hidden);
+    [c invalidateForBackground];[c startReceiver];R(!c.startButton.enabled && !c.refreshHotspotButton.enabled && c.qrView.hidden);
+    [c resumeForeground];[c startReceiver];R(!c.startButton.enabled && !c.stopButton.enabled && c.refreshHotspotButton.enabled && c.qrView.hidden);
     printf("RECEIVER_CANDIDATE_UI_DENY_ASSERTIONS_OK=%u\n",checks);
     foregroundSockets();
     foregroundMedia(c.view.layer);

@@ -14,6 +14,7 @@
 @interface OHCReceiverController ()
 @property(nonatomic, strong) UILabel *statusLabel;
 @property(nonatomic, strong) UILabel *hotspotStatusLabel;
+@property(nonatomic, strong) UIButton *refreshHotspotButton;
 @property(nonatomic, strong) UIImageView *qrView;
 @property(nonatomic, strong) UILabel *pinLabel;
 @property(nonatomic, strong) UIButton *startButton;
@@ -48,6 +49,9 @@
     self.statusLabel=[UILabel new];self.statusLabel.numberOfLines=0;
     self.statusLabel.text=[@"Start blocked: " stringByAppendingString:OHCScanOwnerForeground.productionBlockReason];
     self.hotspotStatusLabel=[UILabel new];self.hotspotStatusLabel.numberOfLines=0;[self refreshHotspotReadiness];
+    self.refreshHotspotButton=[UIButton buttonWithType:UIButtonTypeSystem];
+    [self.refreshHotspotButton setTitle:@"Refresh hotspot status" forState:UIControlStateNormal];
+    [self.refreshHotspotButton addTarget:self action:@selector(refreshHotspotReadiness) forControlEvents:UIControlEventTouchUpInside];
     self.qrView=[UIImageView new];self.qrView.contentMode=UIViewContentModeCenter;
     self.qrView.layer.magnificationFilter=kCAFilterNearest;self.qrView.layer.minificationFilter=kCAFilterNearest;
     self.pinLabel=[UILabel new];self.pinLabel.font=[UIFont monospacedDigitSystemFontOfSize:28 weight:UIFontWeightMedium];
@@ -55,7 +59,7 @@
     [self.startButton addTarget:self action:@selector(startReceiver) forControlEvents:UIControlEventTouchUpInside];
     self.stopButton=[UIButton buttonWithType:UIButtonTypeSystem];[self.stopButton setTitle:@"Stop Receiver" forState:UIControlStateNormal];
     [self.stopButton addTarget:self action:@selector(stopReceiver) forControlEvents:UIControlEventTouchUpInside];self.stopButton.enabled=NO;
-    UIStackView *stack=[[UIStackView alloc] initWithArrangedSubviews:@[title,limits,self.statusLabel,self.hotspotStatusLabel,self.qrView,self.pinLabel,self.startButton,self.stopButton]];
+    UIStackView *stack=[[UIStackView alloc] initWithArrangedSubviews:@[title,limits,self.statusLabel,self.hotspotStatusLabel,self.refreshHotspotButton,self.qrView,self.pinLabel,self.startButton,self.stopButton]];
     stack.axis=UILayoutConstraintAxisVertical;stack.spacing=16;stack.alignment=UIStackViewAlignmentCenter;stack.translatesAutoresizingMaskIntoConstraints=NO;
     [self.view addSubview:stack];
     [NSLayoutConstraint activateConstraints:@[
@@ -88,6 +92,7 @@
 - (BOOL)ownerSmokeRestartFenced {return ohc_owner_start_allowed(&_ownerFence)==false;}
 #endif
 - (void)refreshHotspotReadiness {
+    if (!_foreground) return;
     const char *path="/var/jb/usr/lib/libopenhcplatformstatus.dylib";
 #ifdef OPENHC_SCAN_UI_TEST
     NSString *bundled=[[NSBundle mainBundle] pathForResource:@"libopenhcplatformstatus" ofType:@"dylib" inDirectory:@"Frameworks"];
@@ -106,6 +111,10 @@
     ohc_platform_plugin_result result=ohc_platform_status_read_from_path(path,&snapshot);
     if(result==OHC_PLATFORM_PLUGIN_MISSING) {
         self.hotspotStatusLabel.text=@"Hotspot: UNKNOWN — OpenHC status plugin missing. Capability: UNKNOWN; bridge100: UNKNOWN; phone reachability: UNKNOWN.";
+        return;
+    }
+    if(result==OHC_PLATFORM_PLUGIN_LOAD_FAILED) {
+        self.hotspotStatusLabel.text=@"Hotspot: UNKNOWN — OpenHC status plugin could not be loaded. Capability: UNKNOWN; bridge100: UNKNOWN; phone reachability: UNKNOWN.";
         return;
     }
     if(result!=OHC_PLATFORM_PLUGIN_LOADED) {
@@ -191,14 +200,14 @@
     self.startButton.enabled=_foreground && ohc_owner_start_allowed(&_ownerFence);self.stopButton.enabled=NO;
 }
 - (void)invalidateForBackground {
-    _foreground=NO;
+    _foreground=NO;self.refreshHotspotButton.enabled=NO;
     ++_attempt;_accepting=NO;[self clearPairing];
     OHCScanOwnerForeground *client=_client;_client=nil;client.publication=nil;[client background];
     if(client)ohc_owner_fence_local_end(&_ownerFence,OHC_LOCAL_BACKGROUND);
     self.statusLabel.text=client?@"后台：配对已撤销；等待独立恢复证明，Start 保持锁定":@"后台；原 owner 状态未知，Start 保持锁定";
     self.startButton.enabled=NO;self.stopButton.enabled=NO;
 }
-- (void)resumeForeground {_foreground=YES;[self refreshHotspotReadiness];self.startButton.enabled=!_accepting && ohc_owner_start_allowed(&_ownerFence);}
+- (void)resumeForeground {_foreground=YES;self.refreshHotspotButton.enabled=YES;[self refreshHotspotReadiness];self.startButton.enabled=!_accepting && ohc_owner_start_allowed(&_ownerFence);}
 - (void)dealloc {_client.publication=nil;[_client stop];}
 @end
 @implementation OHCReceiverDelegate

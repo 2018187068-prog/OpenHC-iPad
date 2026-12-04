@@ -4,6 +4,7 @@
 @interface OHCReceiverController : UIViewController
 @property(nonatomic, readonly) UILabel *statusLabel;
 @property(nonatomic, readonly) UILabel *hotspotStatusLabel;
+@property(nonatomic, readonly) UIButton *refreshHotspotButton;
 @property(nonatomic, readonly) UIImageView *qrView;
 @property(nonatomic, readonly) UILabel *pinLabel;
 @property(nonatomic, readonly) UIButton *startButton;

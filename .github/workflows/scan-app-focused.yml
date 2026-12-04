@@ -4,13 +4,14 @@ on:
   workflow_dispatch:
     inputs:
       validation_scope:
-        description: App-only reuse or current owner/native/common/UI software validation
+        description: App-only reuse, owner software validation, or inert diagnostic package review
         required: true
         type: choice
         default: app
         options:
           - app
           - owner
+          - inert
 
 permissions:
   contents: read
@@ -18,6 +19,7 @@ permissions:
 
 jobs:
   focused-host:
+    if: inputs.validation_scope != 'inert'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -236,3 +238,104 @@ jobs:
           else
             exit 1
           fi
+
+  inert-apple:
+    if: inputs.validation_scope == 'inert'
+    runs-on: macos-15
+    timeout-minutes: 25
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v4
+      - name: Record source and run Darwin wire and direct-child tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p inert-results
+          printf 'source_commit=%s\nrun_id=%s\nrun_attempt=%s\nscope=inert-package-review-only\n' \
+            "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > inert-results/BUILD.txt
+          {
+            test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+            test "$(uname -s)" = Darwin
+            xcodebuild -version
+            xcrun --sdk iphoneos --show-sdk-version
+            python3 -u scripts/test-scan-inert-diagnostic.py
+          } 2>&1 | tee inert-results/darwin.log
+          grep -Fx 'INERT_POSIX_EOF_FORCED_WAIT_LOSS_AND_FD_SNAPSHOTS_OK' inert-results/darwin.log
+      - name: Build the standalone rootless test-only DEB
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            # Procursus ldid can set the explicit ad-hoc bit for strict codesign verification.
+            # Unlink the conflicting formula only on this job's ephemeral runner.
+            installed=$(brew list --formula -1)
+            if printf '%s\n' "$installed" | grep -Fx ldid >/dev/null; then
+              brew unlink ldid
+            fi
+            brew install ldid-procursus dpkg
+            brew list --versions ldid-procursus dpkg
+            signer="$(brew --prefix ldid-procursus)/bin/ldid"
+            [[ "$signer" == /* && -x "$signer" ]]
+            printf 'INERT_LDID=%s\n' "$signer" >> "$GITHUB_ENV"
+            git clone --depth 1 --recursive https://github.com/theos/theos.git "$RUNNER_TEMP/theos"
+            printf 'theos_commit=%s\n' "$(git -C "$RUNNER_TEMP/theos" rev-parse HEAD)"
+            make -C theos/scan-inert-diagnostic package FINALPACKAGE=1 THEOS="$RUNNER_TEMP/theos" \
+              TARGET_CODESIGN="$signer" TARGET_CODESIGN_FLAGS='-S -Cadhoc'
+          } 2>&1 | tee inert-results/package-build.log
+      - name: Audit both DEB archives and extracted iOS executables (no install)
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            [[ "$INERT_LDID" == /* && -x "$INERT_LDID" ]]
+            packages=(theos/scan-inert-diagnostic/packages/*.deb)
+            if [[ ${#packages[@]} != 1 || ! -f "${packages[0]}" ]]; then
+              echo 'Expected exactly one diagnostic DEB from the clean build' >&2
+              exit 1
+            fi
+            package=${packages[0]}
+            dpkg-deb --info "$package"
+            dpkg-deb --contents "$package"
+            # --deb validates both archives before extraction and also reruns the host tests.
+            python3 -u scripts/test-scan-inert-diagnostic.py --deb "$package"
+            extracted="$RUNNER_TEMP/inert-deb"
+            dpkg-deb --extract "$package" "$extracted"
+            for relative in \
+              Applications/OpenHCInertDiagnostic.app/OpenHCInertDiagnostic \
+              usr/libexec/openhc-inert-diagnostic/openhc-inert-child; do
+              # Check the signed Mach-O bytes, not a macOS app bundle/resource seal.
+              binary="$RUNNER_TEMP/${relative##*/}"
+              cp "$extracted/var/jb/$relative" "$binary"
+              echo "Inspecting $relative"
+              archs=$(xcrun lipo -archs "$binary")
+              printf 'archs=%s\n' "$archs"
+              test "$archs" = arm64
+              xcrun vtool -show-build "$binary" | tee "$binary.build-version"
+              awk '$1=="cmd" {cmd++; build+=($2=="LC_BUILD_VERSION")}
+                   $1=="platform" {platform++; ios+=($2=="IOS")}
+                   $1=="minos" {minos++; floor+=($2 ~ /^15\.0(\.0)?$/)}
+                   END {exit !(cmd==1 && build==1 && platform==1 && ios==1 && minos==1 && floor==1)}' \
+                "$binary.build-version"
+              "$INERT_LDID" -h "$binary"
+              codesign --display --verbose=4 "$binary" 2>&1 | tee "$binary.signature"
+              grep -Fx 'Signature=adhoc' "$binary.signature"
+              codesign --verify --strict --verbose=2 "$binary"
+              "$INERT_LDID" -e "$binary" > "$binary.ldid-entitlements"
+              codesign --display --entitlements - "$binary" > "$binary.codesign-entitlements"
+              if [[ -s "$binary.ldid-entitlements" || -s "$binary.codesign-entitlements" ]]; then
+                echo "Unexpected embedded entitlements: $relative" >&2
+                exit 1
+              fi
+              echo 'INERT_MACHO_SIGNATURE_OK (no entitlements)'
+            done
+            filename=${package##*/}
+            (cd "${package%/*}" && shasum -a 256 "$filename") | tee inert-results/DEB.sha256
+            cp "$package" "inert-results/$filename"
+          } 2>&1 | tee inert-results/package-audit.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: scan-focused-inert-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: inert-results/
+          if-no-files-found: error

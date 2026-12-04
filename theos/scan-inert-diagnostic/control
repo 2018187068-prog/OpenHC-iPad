@@ -1,0 +1,9 @@
+Package: com.gcbond.openhc-inert-diagnostic
+Name: OpenHC Inert Diagnostic (TEST ONLY)
+Version: 0.1.0
+Architecture: iphoneos-arm64
+Description: Temporary UIKit private-child launch test; no Bluetooth or production permission
+Maintainer: OpenHC-iPad validation
+Author: OpenHC-iPad validation
+Section: Development
+Depends: firmware (>= 15.0)

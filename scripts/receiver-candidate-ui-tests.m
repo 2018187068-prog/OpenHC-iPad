@@ -166,7 +166,6 @@ static void receiverControllerPendingCancellation(void) {
     for(unsigned scenario=0;scenario<4;scenario++) {
         if(scenario==3) { receiverControllerDeallocationLateResult(); continue; }
         OHCReceiverController *c=[OHCReceiverController new];[c loadViewIfNeeded];
-        __weak OHCReceiverController *weak=c;
         __block OHCScanOwnerConnectionCompletion deliver=nil;
         __block unsigned requested=0,cancelled=0;
         R([c primeOwnerSmokeConnectionSource:^dispatch_block_t(OHCScanOwnerConnectionCompletion result){

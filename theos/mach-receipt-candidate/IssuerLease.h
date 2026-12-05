@@ -14,5 +14,5 @@ bool ohc_issuer_socket_pair(int type, int pair[2]);
 bool ohc_issuer_lease_open(ohc_issuer_lease_pair *);
 void ohc_issuer_lease_close(ohc_issuer_lease_pair *);
 bool ohc_issuer_lease_offer(ohc_issuer_lease_pair *, unsigned role, int channel, const ohc_issuer_lease_tag *);
-int ohc_issuer_lease_receive(int channel, uint64_t nonce, uint64_t deadline, ohc_issuer_lease_tag *);
+int ohc_issuer_lease_receive(int channel, uint64_t nonce, uint64_t deadline, bool guard, ohc_issuer_lease_tag *);
 bool ohc_issuer_lease_probe(int fd, const ohc_issuer_lease_tag *, bool guard);

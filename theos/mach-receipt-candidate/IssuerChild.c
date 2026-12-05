@@ -33,7 +33,7 @@ int ohc_issuer_child_main(ohc_issuer_entry entry) {
     if (!now || now >= challenge.deadline) return 74;
     bool guard = entry == OHC_ISSUER_GUARD_ENTRY;
     ohc_issuer_lease_tag lease;
-    int fd = ohc_issuer_lease_receive(OHC_ISSUER_LEASE_FD, challenge.nonce, challenge.deadline, &lease);
+    int fd = ohc_issuer_lease_receive(OHC_ISSUER_LEASE_FD, challenge.nonce, challenge.deadline, guard, &lease);
     if (guard) close(OHC_ISSUER_LEASE_FD);
     if (fd < 0) return 76;
     bool probed = ohc_issuer_lease_probe(fd, &lease, guard);

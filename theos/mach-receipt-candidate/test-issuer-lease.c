@@ -17,25 +17,40 @@ int main(void) {
     assert(ohc_issuer_lease_offer(&pair, 0, channel[0], &owner));
     assert(!ohc_issuer_lease_offer(&pair, 0, channel[0], &owner));
     ohc_issuer_lease_tag accepted;
-    int fd = ohc_issuer_lease_receive(channel[1], owner.nonce, owner.deadline, &accepted);
+    int fd = ohc_issuer_lease_receive(channel[1], owner.nonce, owner.deadline, false, &accepted);
     assert(fd >= 0 && accepted.attempt == owner.attempt);
     assert(ohc_issuer_lease_probe(fd, &accepted, false));
     close(fd);
     assert(ohc_issuer_lease_offer(&pair, 1, channel[0], &guard));
-    fd = ohc_issuer_lease_receive(channel[1], guard.nonce, guard.deadline, &accepted);
-    assert(fd >= 0 && ohc_issuer_lease_probe(fd, &accepted, true));
+    fd = ohc_issuer_lease_receive(channel[1], guard.nonce, guard.deadline, true, &accepted);
+    assert(fd >= 0);
+    assert(accepted.attempt == guard.attempt);
+    assert(ohc_issuer_lease_probe(fd, &accepted, true));
     close(fd);
     ohc_issuer_lease_close(&pair);
     assert(!ohc_issuer_lease_offer(&pair, 1, channel[0], &guard));
 
+    /* EOF and a valid descriptor cannot replace the paired lease marker. */
     assert(ohc_issuer_lease_open(&pair));
     assert(ohc_issuer_lease_offer(&pair, 0, channel[0], &owner));
-    assert(ohc_issuer_lease_receive(channel[1], guard.nonce, guard.deadline, &accepted) == -1);
+    fd = ohc_issuer_lease_receive(channel[1], owner.nonce, owner.deadline, false, &accepted);
+    assert(fd >= 0);
+    close(fd);
+    assert(ohc_issuer_lease_offer(&pair, 1, channel[0], &guard));
+    fd = ohc_issuer_lease_receive(channel[1], guard.nonce, guard.deadline, true, &accepted);
+    assert(fd >= 0);
+    assert(!ohc_issuer_lease_probe(fd, &accepted, true));
+    close(fd);
     ohc_issuer_lease_close(&pair);
 
     assert(ohc_issuer_lease_open(&pair));
     assert(ohc_issuer_lease_offer(&pair, 0, channel[0], &owner));
-    fd = ohc_issuer_lease_receive(channel[1], owner.nonce, owner.deadline, &accepted);
+    assert(ohc_issuer_lease_receive(channel[1], guard.nonce, guard.deadline, false, &accepted) == -1);
+    ohc_issuer_lease_close(&pair);
+
+    assert(ohc_issuer_lease_open(&pair));
+    assert(ohc_issuer_lease_offer(&pair, 0, channel[0], &owner));
+    fd = ohc_issuer_lease_receive(channel[1], owner.nonce, owner.deadline, false, &accepted);
     assert(fd >= 0);
     ohc_issuer_lease_close(&pair);
     char extra;
@@ -44,10 +59,10 @@ int main(void) {
 
     assert(ohc_issuer_lease_open(&pair));
     assert(ohc_issuer_lease_offer(&pair, 0, channel[0], &owner));
-    int owner_fd = ohc_issuer_lease_receive(channel[1], owner.nonce, owner.deadline, &accepted);
+    int owner_fd = ohc_issuer_lease_receive(channel[1], owner.nonce, owner.deadline, false, &accepted);
     assert(owner_fd >= 0);
     assert(ohc_issuer_lease_offer(&pair, 1, channel[0], &guard));
-    int guard_fd = ohc_issuer_lease_receive(channel[1], guard.nonce, guard.deadline, &accepted);
+    int guard_fd = ohc_issuer_lease_receive(channel[1], guard.nonce, guard.deadline, true, &accepted);
     assert(guard_fd >= 0);
     ohc_issuer_lease_close(&pair);
     assert(recv(owner_fd, &extra, 1, 0) == 0 && recv(guard_fd, &extra, 1, 0) == 0);

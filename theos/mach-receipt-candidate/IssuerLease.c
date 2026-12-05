@@ -75,7 +75,8 @@ bool ohc_issuer_lease_offer(ohc_issuer_lease_pair *pair, unsigned role, int chan
     return true;
 }
 
-int ohc_issuer_lease_receive(int channel, uint64_t nonce, uint64_t deadline, ohc_issuer_lease_tag *tag) {
+int ohc_issuer_lease_receive(int channel, uint64_t nonce, uint64_t deadline, bool guard,
+        ohc_issuer_lease_tag *tag) {
     ohc_issuer_lease_tag data = {0};
     struct iovec bytes = {.iov_base = &data, .iov_len = sizeof(data)};
     union { struct cmsghdr alignment; unsigned char data[CMSG_SPACE(2 * sizeof(int))]; } control = {0};
@@ -95,13 +96,17 @@ int ohc_issuer_lease_receive(int channel, uint64_t nonce, uint64_t deadline, ohc
             if (count++ == 0) fd = next; else close(next);
         }
     }
-    struct sockaddr_un peer;
+    struct sockaddr_un address = {0};
     int type = 0;
-    socklen_t length = sizeof(type), peer_length = sizeof(peer);
+    socklen_t length = sizeof(type), address_length = sizeof(address);
+    /* Guard receives its end after the owner has closed. The challenge
+     * authenticates the offer and the Guard probe requires the paired frame
+     * followed by EOF. A live peer address is only required for the owner. */
     if (fd < 0 || count != 1 || received != sizeof(data) || (message.msg_flags & (MSG_TRUNC | MSG_CTRUNC)) ||
         !data.attempt || data.nonce != nonce || data.deadline != deadline || !live(deadline) ||
         getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &length) || type != SOCK_STREAM ||
-        getpeername(fd, (struct sockaddr *)&peer, &peer_length) || peer.sun_family != AF_UNIX ||
+        (guard ? getsockname(fd, (struct sockaddr *)&address, &address_length) :
+            getpeername(fd, (struct sockaddr *)&address, &address_length)) || address.sun_family != AF_UNIX ||
         fcntl(fd, F_SETFD, FD_CLOEXEC)) {
         if (fd >= 0) close(fd);
         return -1;

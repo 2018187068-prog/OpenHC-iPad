@@ -33,6 +33,7 @@ struct ohc_native_authority {ohc_native_binding binding;int control,media;};
 static struct ohc_native_authority issuer;
 static const uint8_t incarnation[16]={7};
 static ohc_private_descriptors *pairs;
+static ohc_start_role_issuer *guardRoles;
 static int64_t provisionerStart;
 static const char *self;
 static bool failSpawn,daemonPresent=true,toolPresent=true,stackPresent=true,finalized,armed;
@@ -100,6 +101,11 @@ bool ohc_native_authority_binding(ohc_native_authority *a,ohc_native_binding *b)
 bool ohc_native_authority_recovery(ohc_native_authority *a,int *directory,uint8_t pin[16]) {
     if(a!=&issuer || !directory || !pin || !recoveryJournal)return false;
     *directory=recoveryJournal->directory;memcpy(pin,incarnation,16);return true;
+}
+ohc_start_role_issuer *ohc_native_authority_start_roles(ohc_native_authority *a,ohc_start_role_pin *pin) {
+    if(a!=&issuer || !guardRoles)return NULL;
+    *pin=(ohc_start_role_pin){.attempt=1,.binding=a->binding};
+    memcpy(pin->guard,incarnation,16);return guardRoles;
 }
 bool ohc_native_authority_owner_descriptors(ohc_native_authority *a,int64_t t,int *c,int *m) {
     if(c)*c=-1;if(m)*m=-1;
@@ -207,10 +213,19 @@ int main(int argc,char **argv) {
     CHECK(ohc_native_fixed_attach_recovery(&issuer,&journal));
     ohc_native_candidate candidate={0};
     if(!strcmp(argv[1],"launcher-spawn-expiry")) {
+        int observer[2];CHECK(!socketpair(AF_UNIX,SOCK_STREAM,0,observer));
+        ohc_start_role_pin pin={.attempt=1,.binding=issuer.binding};
+        memcpy(pin.guard,incarnation,16);
+        ohc_lease_channel owner={.fd=ohc_native_authority_lease_descriptor(&issuer,true,now()),
+            .generation=b->launch.generation,.deadline=b->launch.deadline};
+        int guardLease=ohc_native_authority_lease_descriptor(&issuer,false,now());
+        guardRoles=ohc_start_role_issuer_create_with_guard(&issuer,&pin,&owner,guardLease,observer[1]);
+        CHECK(guardRoles);
         expireGuardSetup=true;
         /* The only fixture_spawn paths are fixed service/Owner. Any Guard
          * spawn (even followed by READY denial) would fail this fixture. */
         CHECK(!ohc_native_fixed_launch_guard(&issuer) && overrideClock);
+        ohc_start_role_issuer_destroy(guardRoles);guardRoles=NULL;close(observer[0]);
         CHECK(!commands && !spawns && !effectCalls[OHC_N_ARM] && journal.last.sequence==1);
         goto reopen;
     }

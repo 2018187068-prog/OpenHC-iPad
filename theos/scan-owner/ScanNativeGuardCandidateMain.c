@@ -1,97 +1,104 @@
+#if defined(__linux__) && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
 #ifdef OPENHC_MACH_ISSUER_DIAGNOSTIC
 #include "IssuerDiagnostic.h"
 int main(void) { return ohc_issuer_child_main(OHC_ISSUER_GUARD_ENTRY); }
 #else
-#include "ScanNativeRecoveryCandidate.h"
-#include "ScanRecoveryJournal.h"
-#include "ScanNativeLease.h"
-#include "ScanOwnerConfigurationGate.h"
+#include "ScanNativeGuardProvision.h"
 #include <stdio.h>
-#ifdef __APPLE__
-#include <signal.h>
-#include <poll.h>
-#include <unistd.h>
-#include "ScanPrivateDescriptors.h"
+#if defined(__APPLE__) || defined(OHC_GUARD_SPAWN_TEST)
 #include "ScanLeaseChannel.h"
-#include <time.h>
-static int64_t now(void) {
-    struct timespec t;if(clock_gettime(CLOCK_MONOTONIC,&t))return -1;
-    return (int64_t)t.tv_sec*1000+t.tv_nsec/1000000;
+#include "ScanPrivateDescriptors.h"
+#include "ScanRecoveryObserverChannel.h"
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+static bool read_pins(ohc_guard_provision_pins *pins) {
+    const int fd=OHC_GUARD_PINS_FD;
+    struct stat st;
+    int flags=fcntl(fd,F_GETFL);
+    if(flags<0 || (flags&O_ACCMODE)!=O_RDONLY || fstat(fd,&st) || !S_ISFIFO(st.st_mode) ||
+       fcntl(fd,F_SETFL,flags|O_NONBLOCK)<0)return false;
+    ssize_t n;
+    do n=read(fd,pins,sizeof(*pins));while(n<0 && errno==EINTR);
+    if(n!=(ssize_t)sizeof(*pins))return false;
+    uint8_t extra;
+    do n=read(fd,&extra,1);while(n<0 && errno==EINTR);
+    return n==0 && ohc_guard_provision_pins_valid(pins,ohc_lease_now());
+}
+static int64_t observer_now(void *context) {
+    (void)context;return ohc_lease_now();
+}
+static bool lease_timeout(const ohc_guard_provision_pins *pins,int *timeout) {
+    int64_t now=ohc_lease_now(),deadline=pins->binding.launch.deadline;
+    if(now<0 || now>=deadline)return false;
+    *timeout=deadline-now>100?100:(int)(deadline-now);
+    return true;
+}
+static bool reject_pending_lease(const ohc_guard_provision_pins *pins) {
+    const int fd=OHC_GUARD_LEASE_FD;
+    int flags=fcntl(fd,F_GETFL);
+    if(!ohc_private_connected_stream(fd) || flags<0 || fcntl(fd,F_SETFL,flags|O_NONBLOCK)<0)return false;
+#ifdef __APPLE__
+    int one=1;
+    if(setsockopt(fd,SOL_SOCKET,SO_NOSIGPIPE,&one,sizeof(one))<0)return false;
+#endif
+    /* An early Owner request can only receive DENIED. It supplies neither
+     * baseline evidence nor a new generation or deadline. */
+    struct pollfd p={.fd=fd,.events=POLLIN};
+    int ready=poll(&p,1,0);
+    if(ready<=0)return ready==0;
+    int timeout;
+    ohc_lease_frame frame;
+    if(!lease_timeout(pins,&timeout) || !ohc_lease_read(fd,&frame,timeout) ||
+       frame.op!=OHC_L_ARM || frame.sequence!=1 || frame.flags || frame.status ||
+       frame.generation!=pins->binding.launch.generation || frame.deadline!=pins->binding.launch.deadline ||
+       !lease_timeout(pins,&timeout))return false;
+    frame.op=OHC_L_DENIED;
+    return ohc_lease_write(fd,&frame,timeout);
 }
 #endif
+
 int main(int argc,char **argv) {
-    (void)argv;if(argc!=1)return 78;
-    ohc_native_authority *a=ohc_native_authority_acquire();
-#ifdef __APPLE__
-    /* Establish exclusive wait custody before any spawn. An inherited ignored
-     * SIGCHLD/NOCLDWAIT could auto-reap and make a stored PID recyclable. */
-    struct sigaction childDisposition={0};childDisposition.sa_handler=SIG_DFL;
-    sigemptyset(&childDisposition.sa_mask);
-    if(sigaction(SIGCHLD,&childDisposition,NULL))return 79;
-    ohc_native_candidate s={0};ohc_native_binding binding;int directory=-1,lease=-1;uint8_t incarnation[16]={0};
-    ohc_recovery_journal journal={.directory=-1,.lock=-1,.file=-1};
-    int64_t preflightAt,checkedAt;
-    if(a && ohc_native_authority_binding(a,&binding) &&
-       ohc_owner_configuration_preflight(a,&binding,(preflightAt=now())) &&
-       (checkedAt=now())>=preflightAt && checkedAt<binding.launch.deadline &&
-       ohc_native_authority_recovery(a,&directory,incarnation) && ohc_guard_incarnation_valid(incarnation) &&
-       (lease=ohc_native_authority_lease_descriptor(a,false,now()))>5 &&
-       ohc_private_connected_stream(lease)) {
-        ohc_recovery_open_result opened=ohc_recovery_journal_open(&journal,directory,&binding,incarnation);
-        if(opened!=OHC_R_FRESH || !ohc_native_fixed_attach_recovery(a,&journal)) {
-            /* Prior original ownership is never overwritten after restart. A
-             * FINALIZED record is historical status, not fresh native proof. */
-            close(lease);ohc_recovery_journal_close(&journal);
-            fputs("NATIVE_GUARD_DURABLE_OWNER_RETAINED_DENIED\n",stderr);return 79;
-        }
-        bool began=ohc_native_begin(&s,a,&journal.last.binding,journal.last.guard_incarnation,now);
-        if(!ohc_native_fixed_checkpoint(a,&s) || !began) {
-            (void)ohc_native_fixed_quiesce(a);
-            close(lease);ohc_recovery_journal_close(&journal);return 79;
-        }
-        ohc_lease_guard channel={0};int64_t ownerStarted=-1;bool channelClosed=false;
-        /* Independent actor owns sampling, original child wait and fixed
-         * recovery, not the UI/worker's completion claims. Unknown evidence
-         * stops effects and retains its unresolved durable fence. */
-        while(s.state!=OHC_N_RESTORED && s.state!=OHC_N_UNRESOLVED) {
-            int64_t tickNow=now();
-            if(s.state==OHC_N_ACTIVE && ownerStarted<0)ownerStarted=tickNow;
-            bool stop=false;
-            if(!channelClosed && s.state==OHC_N_ACTIVE) {
-                struct pollfd p={lease,POLLIN,0};int ready=poll(&p,1,0);
-                if(ready<0)stop=true;
-                if(ready>0) {
-                    ohc_lease_frame frame;
-                    if(!ohc_lease_read(lease,&frame,100))stop=true;
-                    else {
-                        bool accepted=ohc_native_lease_step(&channel,&binding,s.state,&frame,now(),&stop);
-                        frame.op=accepted?OHC_L_OK:OHC_L_DENIED;frame.flags=0;frame.status=0;
-                        if(!ohc_lease_write(lease,&frame,100))stop=true;
-                    }
-                }
-                if((!channel.armed && tickNow-ownerStarted>=3000) || ohc_lease_overdue(&channel,tickNow))stop=true;
-            }
-            if(stop) {
-                close(lease);lease=-1;channelClosed=true;
-                (void)ohc_native_stop(&s,binding.launch.generation);
-            }
-            /* Recovery has its own finite budget; it never renews original
-             * work. No endless wait on NOT_STARTED/unknown/reparented child. */
-            if(tickNow<0 || (tickNow>=binding.launch.deadline &&
-               tickNow-binding.launch.deadline>=60000)) {
-                (void)ohc_native_stop(&s,binding.launch.generation);s.state=OHC_N_UNRESOLVED;
-            } else (void)ohc_native_tick(&s,tickNow);
-            if(!ohc_native_fixed_checkpoint(a,&s)) {s.state=OHC_N_UNRESOLVED;break;}
-            struct timespec pause={0,20000000};(void)nanosleep(&pause,NULL);
-        }
-        if(s.state!=OHC_N_RESTORED)(void)ohc_native_fixed_quiesce(a);
-        if(lease>=0)close(lease);
-        ohc_recovery_journal_close(&journal);return s.state==OHC_N_RESTORED?0:79;
+    (void)argv;
+#if defined(__APPLE__) || defined(OHC_GUARD_SPAWN_TEST)
+    const char *diagnostic="NATIVE_GUARD_DIRECT_EXEC_PROVISION_AUTHORITY_UNAVAILABLE_DENIED\n";
+    ohc_guard_provision_pins pins;
+    ohc_observer_channel channel={0};
+    bool observer_consumed=false;
+    if(argc!=1 || fcntl(OHC_GUARD_OBSERVER_FD,F_SETFD,FD_CLOEXEC)<0 ||
+       fcntl(OHC_GUARD_LEASE_FD,F_SETFD,FD_CLOEXEC)<0 ||
+       fcntl(OHC_GUARD_PINS_FD,F_SETFD,FD_CLOEXEC)<0 || !read_pins(&pins) ||
+       !reject_pending_lease(&pins))goto deny;
+    observer_consumed=true;
+    if(!ohc_observer_channel_adopt(&channel,OHC_GUARD_OBSERVER_FD,
+        &pins.binding,pins.guard_incarnation))goto deny;
+    ohc_recovery_source source;
+    ohc_recovery_observer observer={0};
+    ohc_native_sample sample;
+    diagnostic="NATIVE_GUARD_INDEPENDENT_PREARM_SAMPLE_DENIED\n";
+    if(ohc_observer_channel_source(&channel,&source) &&
+       ohc_recovery_observer_init(&observer,&source,&pins.binding,pins.guard_incarnation,observer_now,NULL) &&
+       ohc_recovery_observer_sample(&observer,1,OHC_OBSERVE_PREARM,&sample)) {
+        /* Evidence only. The inherited bundle cannot issue effect authority or
+         * configuration, so there is no ARM or service effect in this entry. */
+        diagnostic="NATIVE_GUARD_EFFECT_AUTHORITY_UNAVAILABLE_DENIED\n";
     }
-    if(lease>=0)close(lease);
+deny:
+    if(observer_consumed)ohc_observer_channel_close(&channel);
+    else (void)close(OHC_GUARD_OBSERVER_FD);
+    (void)close(OHC_GUARD_LEASE_FD);
+    (void)close(OHC_GUARD_PINS_FD);
+    fputs(diagnostic,stderr);
 #else
-    (void)a;
+    (void)argc;
+    fputs("NATIVE_GUARD_CANDIDATE_AUTHORITY_UNAVAILABLE_DENIED\n",stderr);
 #endif
-    fputs("NATIVE_GUARD_CANDIDATE_AUTHORITY_UNAVAILABLE_DENIED\n",stderr);return 78;
+    return 78;
 }
 #endif

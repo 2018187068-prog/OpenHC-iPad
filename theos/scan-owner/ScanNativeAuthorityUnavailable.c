@@ -1,4 +1,4 @@
-#include "ScanNativeRecoveryCandidate.h"
+#include "ScanStartRoleIssuer.h"
 #include <string.h>
 /* Unconditional deployment link. No compile-time test flag, preferences, UID,
  * inherited fd, path, PID, caller token or verified boolean can issue a grant.
@@ -19,3 +19,6 @@ bool ohc_native_authority_recovery(ohc_native_authority *a,int *d,uint8_t i[16])
     (void)a;if(d)*d=-1;if(i)memset(i,0,16);return false;
 }
 int ohc_native_authority_lease_descriptor(ohc_native_authority *a,bool o,int64_t n) {(void)a;(void)o;(void)n;return -1;}
+ohc_start_role_issuer *ohc_native_authority_start_roles(ohc_native_authority *a,ohc_start_role_pin *pin) {
+    (void)a;if(pin)memset(pin,0,sizeof(*pin));return NULL;
+}

@@ -1,3 +1,6 @@
+#if defined(__linux__) && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include "ScanNativeRecoveryCandidate.h"
 #include "ScanRecoveryJournal.h"
 /* Trial's fixed rootless effect map, not an arbitrary launcher. Kept separate
@@ -20,8 +23,9 @@ const char *const *ohc_native_fixed_argv(ohc_native_effect e) {
         case OHC_N_START_ORIGINAL:return original;default:return NULL;
     }
 }
-#ifdef __APPLE__
+#if defined(__APPLE__) || defined(OHC_GUARD_SPAWN_TEST)
 #include "ScanPrivateDescriptors.h"
+#include "ScanStartRoleIssuer.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -70,7 +74,7 @@ static bool refresh_spawn_time(int64_t *checkedAt,int64_t deadline) {
     *checkedAt=t;return true;
 }
 static bool spawnFixed(ohc_native_authority *a,const char *const *args,bool descriptors,pid_t *child,
-    int64_t *checkedAt,int64_t deadline) {
+    int64_t *checkedAt,int64_t deadline,const ohc_start_guard_roles *guard_roles) {
     posix_spawn_file_actions_t f;posix_spawnattr_t attr;int control=-1,media=-1,lease=-1;
     bool actionsReady=false,attrReady=false,ok=true;
     if(!a || !args || !args[0] || !child)return false;
@@ -91,12 +95,19 @@ static bool spawnFixed(ohc_native_authority *a,const char *const *args,bool desc
     attrReady=true;
     sigset_t defaults,mask;sigemptyset(&defaults);sigemptyset(&mask);
     if(sigaddset(&defaults,SIGCHLD) || sigaddset(&defaults,SIGTERM) || sigaddset(&defaults,SIGINT))ok=false;
-    if(ok)ok=!posix_spawnattr_setflags(&attr,POSIX_SPAWN_CLOEXEC_DEFAULT|POSIX_SPAWN_SETSIGDEF|POSIX_SPAWN_SETSIGMASK) &&
+    short flags=POSIX_SPAWN_SETSIGDEF|POSIX_SPAWN_SETSIGMASK;
+#ifdef __APPLE__
+    flags|=POSIX_SPAWN_CLOEXEC_DEFAULT;
+#endif
+    if(ok)ok=!posix_spawnattr_setflags(&attr,flags) &&
         !posix_spawnattr_setsigdefault(&attr,&defaults) && !posix_spawnattr_setsigmask(&attr,&mask);
     for(int fd=0;fd<3;fd++)if(posix_spawn_file_actions_addopen(&f,fd,"/dev/null",fd?O_WRONLY:O_RDONLY,0))ok=false;
     if(descriptors && (posix_spawn_file_actions_adddup2(&f,control,3) ||
                        posix_spawn_file_actions_adddup2(&f,media,4) ||
                        posix_spawn_file_actions_adddup2(&f,lease,5)))ok=false;
+    if(guard_roles && (posix_spawn_file_actions_adddup2(&f,guard_roles->observer,OHC_GUARD_OBSERVER_FD) ||
+                       posix_spawn_file_actions_adddup2(&f,guard_roles->lease,OHC_GUARD_LEASE_FD) ||
+                       posix_spawn_file_actions_adddup2(&f,guard_roles->pins_fd,OHC_GUARD_PINS_FD)))ok=false;
     char *const env[]={"PATH=/var/jb/usr/bin:/var/jb/bin:/usr/bin:/bin:/usr/sbin:/sbin",NULL};
     if(ok)ok=refresh_spawn_time(checkedAt,deadline) &&
         posix_spawn(child,args[0],&f,&attr,(char *const *)args,env)==0;
@@ -113,7 +124,7 @@ cleanup:
 static bool command(ohc_native_authority *a,const char *const *args,int64_t checkedAt,int64_t deadline) {
     if(!refresh_spawn_time(&checkedAt,deadline))return false;
     pid_t child=-1;bool killed=false;int64_t begin=checkedAt;
-    if(!spawnFixed(a,args,false,&child,&checkedAt,deadline))return false;
+    if(!spawnFixed(a,args,false,&child,&checkedAt,deadline,NULL))return false;
     for(;;) {
         int status=0;pid_t r=waitpid(child,&status,WNOHANG);
         if(r==child)return !killed&&WIFEXITED(status)&&WEXITSTATUS(status)==0;
@@ -213,7 +224,7 @@ bool ohc_native_fixed_apply(ohc_native_authority *a,ohc_native_effect e) {
     else if(e==OHC_N_START_ORIGINAL) {
         if(originalState!=OHC_N_NOT_STARTED || originalAuthority)return false;
         originalAuthority=a;
-        if(!spawnFixed(a,original,true,&originalChild,&t,workDeadline)) {
+        if(!spawnFixed(a,original,true,&originalChild,&t,workDeadline,NULL)) {
             originalState=OHC_N_CHILD_UNKNOWN;return false;
         }
         originalState=OHC_N_CHILD_RUNNING;record.child=OHC_R_RUNNING;ok=true;
@@ -232,10 +243,16 @@ bool ohc_native_fixed_launch_guard(ohc_native_authority *a) {
        !ohc_native_authority_recovery(a,&directory,incarnation) ||
        !ohc_guard_incarnation_valid(incarnation))return false;
     int64_t t=now();if(t<0 || binding.launch.deadline<=t || binding.launch.deadline-t>OHC_LEASE_MAX_MS)return false;
-    /* The guard's fixed entrypoint acquires its sealed recovery directory,
-     * incarnation and GUARD_LEASE role itself. No owner roles are inherited
-     * by this spawn; the issuer must preserve the original exec transaction. */
-    launched=true;if(!spawnFixed(a,guard,false,&child,&t,binding.launch.deadline))return false;
+    ohc_start_role_pin pin={0};
+    ohc_start_role_issuer *issuer=ohc_native_authority_start_roles(a,&pin);
+    if(!issuer || !ohc_native_bindings_equal(&pin.binding,&binding) ||
+       memcmp(pin.guard,incarnation,sizeof(incarnation)))return false;
+    ohc_start_guard_roles roles=ohc_start_role_take_guard(issuer,a,&pin);
+    if(roles.pins_fd<0)return false;
+    launched=true;
+    bool spawned=spawnFixed(a,guard,false,&child,&t,roles.pins.binding.launch.deadline,&roles);
+    ohc_start_guard_roles_close(&roles);
+    if(!spawned)return false;
     /* Spawn success is not an armed guard receipt. The sealed issuer must
      * query that exact independent incarnation over its own private channel.
      * A missing ready result remains unresolved, never an IDLE/retry grant. */

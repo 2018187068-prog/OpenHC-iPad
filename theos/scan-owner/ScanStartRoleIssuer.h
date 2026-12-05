@@ -1,6 +1,6 @@
 #ifndef OHC_SCAN_START_ROLE_ISSUER_H
 #define OHC_SCAN_START_ROLE_ISSUER_H
-#include "ScanNativeRecoveryCandidate.h"
+#include "ScanNativeGuardProvision.h"
 #include "ScanLeaseChannel.h"
 
 /* Private to the fixed launcher's serial executor. This is FD custody, not
@@ -14,6 +14,22 @@ typedef struct {
 } ohc_start_role_pin;
 typedef struct { int control, media, lease; } ohc_start_owner_roles;
 typedef struct { int control, media; } ohc_start_foreground_roles;
+typedef struct {
+    int observer, lease, pins_fd;
+    ohc_guard_provision_pins pins;
+} ohc_start_guard_roles;
+
+/* Consumes observer and guard_lease, plus the original owner lease, on every
+ * outcome. Trusted provisioning supplies the exclusive original lease peer
+ * and the channel to a separate collector, pre-pinned at that actor. */
+ohc_start_role_issuer *ohc_start_role_issuer_create_with_guard(ohc_native_authority *,
+    const ohc_start_role_pin *,ohc_lease_channel *original_owner_lease,int guard_lease,int observer);
+/* The private authority link retains issuer custody for the original attempt. */
+ohc_start_role_issuer *ohc_native_authority_start_roles(ohc_native_authority *,ohc_start_role_pin *);
+/* All three sources are CLOEXEC, above fd 8, and transferred at most once. */
+ohc_start_guard_roles ohc_start_role_take_guard(ohc_start_role_issuer *,
+    ohc_native_authority *,const ohc_start_role_pin *);
+void ohc_start_guard_roles_close(ohc_start_guard_roles *);
 
 /* Consumes original_owner_lease on every outcome (if supplied). Only the
  * launcher may pass the exclusive, not-yet-used owner end of this Guard's

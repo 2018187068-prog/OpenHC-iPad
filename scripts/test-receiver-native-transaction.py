@@ -60,9 +60,12 @@ def main():
             print('RECOVERY_POSIX_RUNTIME_NOT_RUN=Windows;NO_PLATFORM_ACCEPTANCE')
         if sys.platform == 'darwin':
             target = Path(tmp) / 'native-fixed-transaction'
+            darwin = [OWNER + name for name in (
+                'ScanRecoveryJournal.c', 'ScanPrivateDescriptors.c', 'ScanStartRoleIssuer.c',
+                'ScanLeaseChannel.c', 'ScanLeaseProtocol.c',
+            )]
             subprocess.run(cc + COMMON + ['scripts/receiver-native-transaction-darwin-tests.c'] + core +
-                           [OWNER + 'ScanRecoveryJournal.c', OWNER + 'ScanPrivateDescriptors.c',
-                            '-o', str(target)], cwd=ROOT, check=True, timeout=120)
+                           darwin + ['-o', str(target)], cwd=ROOT, check=True, timeout=120)
             for mode in ['restore', 'spawn-failure', 'storage-failure', 'binding-mutation',
                          'prearm-missing-off', 'arm-intent-expiry', 'release-intent-expiry',
                          'release-grant-expiry', 'owner-lease-expiry', 'owner-lease-rollback',

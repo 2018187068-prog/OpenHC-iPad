@@ -56,7 +56,8 @@ def main():
         if os.name!='nt':
             backend += [OWNER+'ScanRecoveryRecord.c', OWNER+'ScanRecoveryJournal.c',
                         OWNER+'ScanPrivateDescriptors.c',OWNER+'ScanNativeLease.c',
-                        OWNER+'ScanLeaseProtocol.c',OWNER+'ScanLeaseChannel.c']
+                        OWNER+'ScanLeaseProtocol.c',OWNER+'ScanLeaseChannel.c',OWNER+'ScanStartRoleIssuer.c',
+                        OWNER+'ScanRecoveryObserverAdapter.c',OWNER+'ScanRecoveryObserverChannel.c']
         p=build('fixed',['scripts/receiver-native-fixed-tests.c',OWNER+'ScanNativeRecoveryCandidate.c']+backend)
         subprocess.run([p],check=True,timeout=10)
         for kind in ['Launcher','Guard']:

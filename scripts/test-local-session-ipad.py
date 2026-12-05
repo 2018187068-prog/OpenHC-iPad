@@ -155,7 +155,9 @@ def check_source():
         preflight_source = ROOT/'theos/mach-receipt-candidate'
         lookup = pp(file, [define, diagnostic, preflight, '-I', str(preflight_source), *device])
         for required in (b'bootstrap_look_up(bootstrap_port', b'controller->_attempt != attempt',
-                         b'mach_port_deallocate(mach_task_self(), port)', b'Lookup send right revoked'):
+                         b'mach_port_deallocate(mach_task_self(), port)', b'Lookup send right revoked',
+                         b'time_t clicked = time(', b'time_t started = time(', b'time_t returned = time(',
+                         b'rpc=%lld..%lld'):
             assert required in lookup, required
         for forbidden in (b'ohc_receipt_begin(&_receipt', b'ohc_receipt_poll(&controller->_receipt',
                           b'Mach request observed', b'connectProductionWithCompletion'):

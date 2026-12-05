@@ -131,20 +131,23 @@ static bool verifyReceiptResponder(const audit_token_t *sender, void *context) {
         return;
     }
     NSUInteger attempt = ++_attempt;
+    time_t clicked = time(NULL);
     uint64_t deadline = receiptDeadline();
-    if (getuid() != 501 || geteuid() != 501 || !deadline) {
+    if (getuid() != 501 || geteuid() != 501 || !deadline || clicked == (time_t)-1) {
         [self finishReceiptWithStatus:@"Lookup unavailable for this process"];
         return;
     }
     _accepting = YES;
     self.startButton.enabled = NO;
     self.stopButton.enabled = YES;
-    self.statusLabel.text = @"Looking up Mach service";
+    self.statusLabel.text = [NSString stringWithFormat:@"Looking up Mach service\nclick=%lld", (long long)clicked];
     __weak OHCReceiverController *weak = self;
     _lookupInFlight = YES;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
         mach_port_t port = MACH_PORT_NULL;
+        time_t started = time(NULL);
         kern_return_t result = bootstrap_look_up(bootstrap_port, OHC_RENDEZVOUS_LABEL, &port);
+        time_t returned = time(NULL);
         dispatch_async(dispatch_get_main_queue(), ^{
             OHCReceiverController *controller = weak;
             if (controller) controller->_lookupInFlight = NO;
@@ -159,11 +162,15 @@ static bool verifyReceiptResponder(const audit_token_t *sender, void *context) {
                 [controller finishReceiptWithStatus:@"Lookup window expired"];
                 return;
             }
-            if (result != KERN_SUCCESS || !ohc_rendezvous_has_right(port, MACH_PORT_TYPE_SEND)) {
-                [controller finishReceiptWithStatus:[NSString stringWithFormat:@"Lookup failed (kr=%d, uid=501)", result]];
+            BOOL hasSend = result == KERN_SUCCESS && ohc_rendezvous_has_right(port, MACH_PORT_TYPE_SEND);
+            NSString *evidence = [NSString stringWithFormat:@"%@ (kr=%d, uid=501)\nclick=%lld rpc=%lld..%lld",
+                hasSend ? @"Lookup returned a send right" : @"Lookup failed", result,
+                (long long)clicked, (long long)started, (long long)returned];
+            if (!hasSend) {
+                [controller finishReceiptWithStatus:evidence];
                 return;
             }
-            controller.statusLabel.text = @"Lookup returned a send right (uid=501)";
+            controller.statusLabel.text = evidence;
         });
     });
     _receiptPoll = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());

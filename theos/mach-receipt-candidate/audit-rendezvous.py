@@ -18,7 +18,8 @@ BIN = 'var/jb/usr/libexec/openhc-mach-port-test/responder'
 JOB = f'var/jb/usr/share/openhc-mach-port-test/{LABEL}.plist'
 FILES = {f'{APP}/Info.plist': 0o644, f'{APP}/OpenHCMachPortTest': 0o755, BIN: 0o755, JOB: 0o644}
 JOB_VALUE = dict(Label=LABEL, UserName='mobile', ProgramArguments=['/' + BIN],
-                 RunAtLoad=False, KeepAlive=False, MachServices={LABEL: True})
+                 RunAtLoad=False, KeepAlive=False, MachServices={LABEL: True},
+                 StandardErrorPath='/private/var/tmp/openhc-mach-port-window/responder.stderr')
 
 
 def audit(raw):

@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       validation_scope:
-        description: App, owner, inert diagnostics, entry-job packaging, or standalone iPad candidate
+        description: App, owner, inert diagnostics, entry-job packaging, standalone iPad candidate, or Mach receipt compile
         required: true
         type: choice
         default: app
@@ -14,6 +14,7 @@ on:
           - inert
           - entry-jobs
           - local-ipad
+          - mach-receipt
 
 permissions:
   contents: read
@@ -265,7 +266,7 @@ jobs:
 
   focused-required:
     if: always()
-    needs: [focused-host, focused-apple, owner-apple, inert-apple, entry-jobs-package, local-ipad-apple]
+    needs: [focused-host, focused-apple, owner-apple, inert-apple, entry-jobs-package, local-ipad-apple, mach-receipt-apple]
     runs-on: ubuntu-24.04
     steps:
       - name: Require both focused jobs (no full protocol claim)
@@ -274,12 +275,21 @@ jobs:
           APPLE_RESULT: ${{ needs.focused-apple.result }}
           OWNER_RESULT: ${{ needs.owner-apple.result }}
           INERT_RESULT: ${{ needs.inert-apple.result }}
+          MACH_RECEIPT_RESULT: ${{ needs.mach-receipt-apple.result }}
           LOCAL_IPAD_RESULT: ${{ needs.local-ipad-apple.result }}
           ENTRY_JOBS_RESULT: ${{ needs.entry-jobs-package.result }}
           VALIDATION_SCOPE: ${{ inputs.validation_scope }}
         run: |
           set -eu
-          if [ "$VALIDATION_SCOPE" = local-ipad ]; then
+          if [ "$VALIDATION_SCOPE" = mach-receipt ]; then
+            test "$MACH_RECEIPT_RESULT" = success
+            test "$HOST_RESULT" = skipped
+            test "$APPLE_RESULT" = skipped
+            test "$OWNER_RESULT" = skipped
+            test "$INERT_RESULT" = skipped
+            test "$ENTRY_JOBS_RESULT" = skipped
+            test "$LOCAL_IPAD_RESULT" = skipped
+          elif [ "$VALIDATION_SCOPE" = local-ipad ]; then
             test "$LOCAL_IPAD_RESULT" = success
             test "$HOST_RESULT" = skipped
             test "$APPLE_RESULT" = skipped
@@ -528,4 +538,41 @@ jobs:
         with:
           name: scan-local-ipad-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: local-ipad-results/
+          if-no-files-found: error
+
+  mach-receipt-apple:
+    if: inputs.validation_scope == 'mach-receipt'
+    runs-on: macos-15
+    timeout-minutes: 10
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile the isolated Mach receipt object for iPhoneOS
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$PWD/mach-receipt-results"
+          mkdir -p "$out"
+          printf 'source_commit=%s\nrun_id=%s\nrun_attempt=%s\nscope=iphoneos-object-compile-only\n' \
+            "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$out/BUILD.txt"
+          {
+            test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+            xcodebuild -version
+            sdk=$(xcrun --sdk iphoneos --show-sdk-path)
+            xcrun --sdk iphoneos --show-sdk-version
+            object="$RUNNER_TEMP/openhc-mach-receipt-arm64.o"
+            xcrun --sdk iphoneos clang -isysroot "$sdk" -target arm64-apple-ios15.0 \
+              -std=c11 -Wall -Wextra -Werror -c theos/mach-receipt-candidate/MachReceipt.c \
+              -o "$object"
+            xcrun lipo "$object" -verify_arch arm64
+            xcrun vtool -show-build "$object"
+            shasum -a 256 "$object"
+            echo MACH_RECEIPT_IPHONEOS_COMPILE_OK
+          } 2>&1 | tee "$out/compile.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: scan-mach-receipt-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: mach-receipt-results/
           if-no-files-found: error

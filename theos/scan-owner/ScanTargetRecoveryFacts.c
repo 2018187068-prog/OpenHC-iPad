@@ -1,0 +1,437 @@
+#include "ScanTargetRecoveryFacts.h"
+#include "ScanTargetRecoveryFactsOS.h"
+#include "ScanLeaseChannel.h"
+#include <limits.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static const char *const targets[OHC_T_JOB_COUNT]={
+    "system/com.apple.bluetoothd", "system/com.apple.BlueTool",
+    "system/com.apple.BTServer.le", "system/ch.ringwald.BTstack"
+};
+static const char *const programs[OHC_T_JOB_COUNT]={
+    "/usr/sbin/bluetoothd", "/usr/sbin/BlueTool", "/usr/sbin/BTLEServer", OHC_T_STACK_PROGRAM
+};
+typedef struct { ohc_native_presence registration; uint32_t running_pid; bool activation; } job;
+
+static bool within(int64_t end) {
+    int64_t now=ohc_lease_now();
+    return now>=0 && now<end;
+}
+static int64_t slice(int64_t end,int64_t duration) {
+    int64_t now=ohc_lease_now();
+    if(now<0 || now>=end)return 0;
+    return end-now>duration?now+duration:end;
+}
+static bool digits(const char *s, uint32_t *value) {
+    uint32_t n=0;
+    if(*s<'1' || *s>'9')return false;
+    for(;*s;s++) {
+        if(*s<'0' || *s>'9' || n>((uint32_t)INT32_MAX-(unsigned)(*s-'0'))/10)return false;
+        n=n*10+(unsigned)(*s-'0');
+    }
+    *value=n;return true;
+}
+static job read_job(unsigned which,int64_t end) {
+    const job unknown={0};
+    ohc_t_job_output r={0};
+    end=slice(end,120);
+    if(!within(end) || !ohc_t_os_job(which,end,&r) || !within(end) ||
+       !r.size || r.size>=sizeof(r.bytes) || memchr(r.bytes,'\0',r.size) || r.bytes[r.size-1]!='\n')return unknown;
+    for(size_t i=0;i<r.size;i++) {
+        unsigned char c=(unsigned char)r.bytes[i];
+        if(c!='\n' && c!='\t' && (c<' ' || c==127))return unknown;
+    }
+    r.bytes[r.size]=0;
+    char exact[128];
+    if(r.status==113) {
+        int n=snprintf(exact,sizeof(exact),"Could not find service \"%s\" in domain for system\n",targets[which]+7);
+        return n>0 && (size_t)n==r.size && !memcmp(r.bytes,exact,r.size)?(job){OHC_N_ABSENT,0,false}:unknown;
+    }
+    if(r.status!=0)return unknown;
+    int n=snprintf(exact,sizeof(exact),"%s = {\n",targets[which]);
+    if(n<=0 || (size_t)n>=r.size || memcmp(r.bytes,exact,(size_t)n))return unknown;
+    bool domain=false,program=false,state=false,running=false,pid=false,activation=false;
+    uint32_t running_pid=0;
+    unsigned depth=1;
+    for(char *s=r.bytes+n;*s;) {
+        char *next=strchr(s,'\n');
+        if(!next)return unknown;
+        *next++=0;
+        if(!strcmp(s,"}")) {
+            if(*next || depth!=1 || !domain || !program || !state || running!=pid)return unknown;
+            return (job){OHC_N_PRESENT,running_pid,activation};
+        }
+        if(*s) {
+            unsigned indent=0;
+            while(s[indent]=='\t')indent++;
+            if(!indent || indent>depth || (indent<depth && (indent+1!=depth || strcmp(s+indent,"}"))))return unknown;
+            char *field=s+indent;
+            size_t len=strlen(field);
+            if(!len)return unknown;
+            if(depth==1) {
+                if(!strncmp(field,"domain = ",9)) {
+                    if(domain || strcmp(field+9,"system"))return unknown;
+                    domain=true;
+                } else if(!strncmp(field,"program = ",10)) {
+                    if(program || strcmp(field+10,programs[which]))return unknown;
+                    program=true;
+                } else if(!strncmp(field,"state = ",8)) {
+                    if(state)return unknown;
+                    state=true;running=!strcmp(field+8,"running");
+                    if(!running && strcmp(field+8,"not running"))return unknown;
+                } else if(!strncmp(field,"pid = ",6)) {
+                    if(pid || !digits(field+6,&running_pid))return unknown;
+                    pid=true;
+                } else if(!strncmp(field,"sockets",7) || !strncmp(field,"inetd",5))activation=true;
+            }
+            if(indent==depth && field[len-1]=='{') {
+                if(++depth>16)return unknown;
+            } else if(indent<depth)depth--;
+        }
+        s=next;
+    }
+    return unknown;
+}
+
+typedef struct {
+    ohc_native_presence apple,stack,helpers;
+    uint32_t sole_stack, daemon_pid;
+} inventory;
+static int cmp_pid(const void *a,const void *b) {
+    uint32_t l=*(const uint32_t *)a,r=*(const uint32_t *)b;
+    return (l>r)-(l<r);
+}
+static bool list(uint32_t pids[OHC_T_PID_LIMIT],size_t *n,int64_t end) {
+    if(!within(end) || !ohc_t_os_pids(pids,n,end) || !*n || *n>=OHC_T_PID_LIMIT)return false;
+    qsort(pids,*n,sizeof(*pids),cmp_pid);
+    for(size_t i=0;i<*n;i++)if(!pids[i] || (i && pids[i]==pids[i-1]))return false;
+    return pids[0]==1 && within(end);
+}
+static inventory read_inventory(int64_t end) {
+    uint32_t pids[OHC_T_PID_LIMIT],after[OHC_T_PID_LIMIT],stack_pid=0;
+    size_t n=0,m=0,stacks=0,daemons=0;
+    uint32_t daemon_pid=0;
+    bool apple=false,helper=false,complete=list(pids,&n,end);
+    if(!complete)return (inventory){0};
+    for(size_t i=0;i<n;i++) {
+        char path[OHC_T_PATH_BYTES]={0};
+        if(!within(end))return (inventory){0};
+        if(!ohc_t_os_path(pids[i],path,end) || path[0]!='/' || !memchr(path,0,sizeof(path))) {
+            complete=false;continue;
+        }
+        const char *name=strrchr(path,'/')+1;
+        if(!*name){complete=false;continue;}
+        if(!strcmp(name,"bluetoothd") || !strcmp(name,"BlueTool"))apple=true;
+        if(!strcmp(path,programs[OHC_T_JOB_DAEMON])){daemons++;daemon_pid=pids[i];}
+        if(!strcmp(name,"BTdaemon")){stacks++;stack_pid=pids[i];}
+        if(!strcmp(name,"CarDisplaySim") || !strcmp(name,"carplay_bt"))helper=true;
+    }
+    /* Re-enumerate after resolving paths; churn/missing rows cannot establish
+     * either absence or a unique daemon. Exact positives still block release. */
+    complete=complete && list(after,&m,end) && n==m && !memcmp(after,pids,n*sizeof(*pids));
+    if(!complete)return (inventory){.helpers=helper?OHC_N_PRESENT:OHC_N_UNKNOWN};
+    /* Apple restoration requires the launch-observed bluetoothd process;
+     * BlueTool may be idle. Either basename precludes an Apple release, even
+     * at an unexpected path; BTServer.le registration is a separate fact. */
+    return (inventory){daemons==1?OHC_N_PRESENT:(!apple?OHC_N_ABSENT:OHC_N_UNKNOWN),
+        stacks?OHC_N_PRESENT:OHC_N_ABSENT,helper?OHC_N_PRESENT:OHC_N_ABSENT,
+        stacks==1?stack_pid:0,daemons==1?daemon_pid:0};
+}
+static bool exact_path(const char *path,const char *canonical) {
+    return memchr(path,0,OHC_T_PATH_BYTES) && (!strcmp(path,OHC_T_STACK_PROGRAM) || !strcmp(path,canonical));
+}
+static bool same_process(const ohc_t_process *a,const ohc_t_process *b) {
+    return a->pid==b->pid && a->parent==b->parent && a->uid==b->uid &&
+        a->start_s==b->start_s && a->start_us==b->start_us;
+}
+static bool stack_process(uint32_t pid,const char *canonical,int64_t end,ohc_t_process *proc) {
+    char path[OHC_T_PATH_BYTES]={0};
+    return within(end) && ohc_t_os_process(pid,end,proc) && proc->pid==pid && proc->parent==1 &&
+        proc->uid==0 && proc->start_s && proc->start_us<1000000 &&
+        ohc_t_os_path(pid,path,end) && exact_path(path,canonical) && within(end);
+}
+static bool check_peer(int fd,uint32_t pid,const char *canonical,int64_t end,ohc_t_peer *peer) {
+    return within(end) && ohc_t_os_peer(fd,end,peer) && peer->pid==pid && peer->uid==0 &&
+        peer->version && exact_path(peer->path,canonical) && within(end);
+}
+static bool observe_off(job stack,inventory inv,int64_t end) {
+    if(!stack.running_pid || stack.running_pid!=inv.sole_stack || stack.activation ||
+       inv.helpers!=OHC_N_ABSENT || !within(end))return false;
+    int64_t io_end=slice(end,180);
+    char canonical[OHC_T_PATH_BYTES]={0};
+    ohc_t_process before={0},after={0};
+    if(!ohc_t_os_stack_path(canonical,io_end) || canonical[0]!='/' || !memchr(canonical,0,sizeof(canonical)) ||
+       !stack_process(stack.running_pid,canonical,io_end,&before))return false;
+    int fd=ohc_t_os_connect(stack.running_pid,io_end);
+    if(fd<0)return false;
+    ohc_t_peer peer={0},again={0};
+    /* BTstack packet type 1, channel 0, payload length 3; vendor opcode
+     * 0xf401 (GET_STATE), zero parameters. There is no power opcode path. */
+    uint8_t request[]={1,0,0,0,3,0,1,0xf4,0},event[9];
+    bool off=check_peer(fd,stack.running_pid,canonical,io_end,&peer) &&
+        stack_process(stack.running_pid,canonical,end,&after) && same_process(&before,&after) &&
+        ohc_t_os_io(fd,request,sizeof(request),true,io_end) &&
+        ohc_t_os_io(fd,event,sizeof(event),false,io_end) &&
+        !memcmp(event,(const uint8_t[]){4,0,0,0,3,0,0x60,1,0},sizeof(event)) &&
+        check_peer(fd,stack.running_pid,canonical,io_end,&again) && peer.version==again.version &&
+        stack_process(stack.running_pid,canonical,end,&after) && same_process(&before,&after);
+    ohc_t_os_close(fd);
+    if(!off)return false;
+    job latest=read_job(OHC_T_JOB_STACK,end);
+    inventory latest_inv=read_inventory(end);
+    return latest_inv.sole_stack==stack.running_pid && latest_inv.helpers==OHC_N_ABSENT &&
+        latest.running_pid==stack.running_pid && !latest.activation &&
+        stack_process(stack.running_pid,canonical,end,&after) && same_process(&before,&after);
+}
+
+typedef struct {
+    ohc_native_binding binding;
+    uint8_t guard[16];
+    ohc_target_recovery_transaction transaction;
+} target_context;
+static bool collect(void *p,uint64_t query,ohc_observer_phase phase,int64_t end,ohc_observer_reply *reply) {
+    const target_context *ctx=p;
+    const ohc_target_recovery_transaction *t=&ctx->transaction;
+    int64_t before=ohc_lease_now();
+    if(before<0 || before>=end || phase!=t->phase || (unsigned)t->original>OHC_N_CHILD_EXITED ||
+       (phase==OHC_OBSERVE_PREARM && (t->fence!=OHC_N_FENCE_PREARM || t->original!=OHC_N_NOT_STARTED)) ||
+       (phase==OHC_OBSERVE_RUNNING && t->fence!=OHC_N_FENCE_ARMED) ||
+       (phase==OHC_OBSERVE_FINAL && (t->fence!=OHC_N_FENCE_FINALIZED || t->original!=OHC_N_CHILD_EXITED ||
+        t->cleanup_at<=0 || t->cleanup_at>before)) ||
+       (phase!=OHC_OBSERVE_FINAL && t->cleanup_at!=0))return false;
+    /* Reserve time for the authenticated reply even after an OS timeout.
+     * The channel still refuses a reply if an OS call overruns the hard end. */
+    int64_t work_end=end-before>25?end-25:0;
+    job daemon=read_job(OHC_T_JOB_DAEMON,work_end),tool=read_job(OHC_T_JOB_TOOL,work_end);
+    job le=read_job(OHC_T_JOB_LE,work_end),stack=read_job(OHC_T_JOB_STACK,work_end);
+    inventory inv=read_inventory(work_end);
+    bool off=observe_off(stack,inv,work_end);
+    if(inv.apple==OHC_N_PRESENT && daemon.running_pid!=inv.daemon_pid)inv.apple=OHC_N_UNKNOWN;
+    int64_t now=ohc_lease_now();
+    if(now<before || now>=end)return false; /* Never emit stale/over-budget IPC. */
+    *reply=(ohc_observer_reply){.sample={.binding=ctx->binding,.query=query,.original=t->original,
+        .fence=t->fence,.apple_jobs=daemon.registration==tool.registration?daemon.registration:OHC_N_UNKNOWN,
+        .apple_processes=inv.apple,.apple_btserver_le_job=le.registration,.stack_job=stack.registration,
+        .stack_process=inv.stack,.recovery_helpers=inv.helpers,.off=off?OHC_N_OFF_OBSERVED:OHC_N_OFF_UNKNOWN},
+        .sampled_at=now,.cleanup_at=t->cleanup_at};
+    memcpy(reply->sample.guard_incarnation,ctx->guard,sizeof(ctx->guard));
+    return true;
+}
+bool ohc_target_recovery_serve(ohc_observer_channel *channel,int64_t idle_limit,
+    const ohc_target_recovery_transaction *transaction) {
+    if(!channel || !channel->active || !transaction)return false;
+    target_context ctx={.binding=channel->binding,.transaction=*transaction};
+    memcpy(ctx.guard,channel->guard,sizeof(ctx.guard));
+    return ohc_observer_channel_serve(channel,idle_limit,collect,&ctx);
+}
+
+#if defined(__APPLE__) && !defined(OHC_TARGET_RECOVERY_TEST_LINK)
+#include <errno.h>
+#include <fcntl.h>
+#include <libproc.h>
+#include <mach/message.h>
+#include <poll.h>
+#include <signal.h>
+#include <spawn.h>
+#include <sys/proc.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#define FIXED_PRINT "/var/jb/usr/bin/launchctl"
+
+static int remaining(int64_t end) {
+    int64_t now=ohc_lease_now();
+    return now<0 || now>=end?0:(end-now>INT_MAX?INT_MAX:(int)(end-now));
+}
+static bool ready(int fd,short events,int64_t end) {
+    struct pollfd p={fd,events,0};
+    int ms;
+    while((ms=remaining(end))>0) {
+        int rc=poll(&p,1,ms);
+        if(rc<0 && errno==EINTR)continue;
+        return rc==1 && (p.revents&events) && within(end);
+    }
+    return false;
+}
+
+/* All child handling is private to the dedicated observer; in particular the
+ * only possible signal is to its still-waitable launchctl print subprocess. */
+static pid_t pending_print;
+static bool print_stdout_end(int fd,ohc_t_job_output *out,int64_t end) {
+    while(within(end) && out->size<sizeof(out->bytes)) {
+        ssize_t n=read(fd,out->bytes+out->size,sizeof(out->bytes)-out->size);
+        if(n>0){out->size+=(size_t)n;continue;}
+        if(n==0)return true;
+        if(errno==EINTR)continue;
+        if(errno!=EAGAIN && errno!=EWOULDBLOCK)return false;
+        struct pollfd p={fd,POLLIN,0};
+        int rc=poll(&p,1,remaining(end));
+        if(rc<0 && errno==EINTR)continue;
+        if(rc!=1 || !(p.revents&(POLLIN|POLLHUP)))return false;
+    }
+    return false;
+}
+bool ohc_t_os_job(unsigned which,int64_t end,ohc_t_job_output *out) {
+    struct stat executable;
+    if(which>=OHC_T_JOB_COUNT || geteuid()!=0 || !within(end) || stat(FIXED_PRINT,&executable) ||
+       !S_ISREG(executable.st_mode) || executable.st_uid!=0 || (executable.st_mode&(S_IWGRP|S_IWOTH)))return false;
+    struct sigaction sig;
+    if(sigaction(SIGCHLD,NULL,&sig) || sig.sa_handler!=SIG_DFL || (sig.sa_flags&SA_NOCLDWAIT))return false;
+    if(pending_print>0) {
+        if(waitpid(pending_print,NULL,WNOHANG)!=pending_print)return false;
+        pending_print=0;
+    }
+    pid_t child=0;
+    int pair[2];
+    if(pipe(pair))return false;
+    bool ok=false;
+    if(pair[0]<3 || pair[1]<3 || fcntl(pair[0],F_SETFL,O_NONBLOCK) ||
+       fcntl(pair[0],F_SETFD,FD_CLOEXEC) || fcntl(pair[1],F_SETFD,FD_CLOEXEC))goto close_pipe;
+    posix_spawnattr_t attrs;
+    posix_spawn_file_actions_t actions;
+    if(posix_spawnattr_init(&attrs))goto close_pipe;
+    if(posix_spawn_file_actions_init(&actions))goto destroy_attrs;
+    char *const argv[]={FIXED_PRINT,"print",(char *)targets[which],NULL};
+    char *const env[]={"LC_ALL=C",NULL};
+    ok=!posix_spawnattr_setflags(&attrs,POSIX_SPAWN_CLOEXEC_DEFAULT) &&
+        !posix_spawn_file_actions_addopen(&actions,STDIN_FILENO,"/dev/null",O_RDONLY,0) &&
+        !posix_spawn_file_actions_adddup2(&actions,pair[1],STDOUT_FILENO) &&
+        !posix_spawn_file_actions_adddup2(&actions,pair[1],STDERR_FILENO) && within(end) &&
+        !posix_spawn(&child,argv[0],&actions,&attrs,argv,env);
+    (void)posix_spawn_file_actions_destroy(&actions);
+destroy_attrs:
+    (void)posix_spawnattr_destroy(&attrs);
+close_pipe:
+    (void)close(pair[1]);
+    if(ok)ok=print_stdout_end(pair[0],out,end);
+    (void)close(pair[0]);
+    if(child<=0)return false;
+    int status=0;
+    while(ok && within(end)) {
+        pid_t got=waitpid(child,&status,WNOHANG);
+        if(got==child) {
+            if(!WIFEXITED(status) || !within(end))return false;
+            out->status=WEXITSTATUS(status);return true;
+        }
+        if(got<0 && errno!=EINTR)return false;
+        (void)poll(NULL,0,1);
+    }
+    pid_t got=waitpid(child,NULL,WNOHANG);
+    if(got==0) {
+        (void)kill(child,SIGKILL);
+        if(waitpid(child,NULL,WNOHANG)!=child)pending_print=child;
+    } else if(got<0 && errno==EINTR)pending_print=child;
+    return false;
+}
+bool ohc_t_os_pids(uint32_t out[OHC_T_PID_LIMIT],size_t *count,int64_t end) {
+    if(geteuid()!=0 || !within(end))return false;
+    pid_t pids[OHC_T_PID_LIMIT];
+    int n=proc_listpids(PROC_ALL_PIDS,0,pids,sizeof(pids));
+    if(n<=0 || (size_t)n>=sizeof(pids) || (size_t)n%sizeof(*pids) || !within(end))return false;
+    *count=0;
+    for(size_t i=0;i<(size_t)n/sizeof(*pids);i++) {
+        if(pids[i]<0)return false;
+        if(pids[i]>0)out[(*count)++]=(uint32_t)pids[i]; /* kernel PID 0 is not an executable */
+    }
+    return true;
+}
+static bool path_length(const char *s,int got) {
+    return got>0 && got<OHC_T_PATH_BYTES-1 && strnlen(s,OHC_T_PATH_BYTES)==(size_t)got && *s=='/';
+}
+bool ohc_t_os_path(uint32_t pid,char out[OHC_T_PATH_BYTES],int64_t end) {
+    return within(end) && pid<=INT_MAX && path_length(out,proc_pidpath((int)pid,out,OHC_T_PATH_BYTES)) && within(end);
+}
+bool ohc_t_os_process(uint32_t pid,int64_t end,ohc_t_process *out) {
+    struct proc_bsdinfo b;
+    if(!within(end) || pid>INT_MAX || proc_pidinfo((int)pid,PROC_PIDTBSDINFO,0,&b,sizeof(b))!=sizeof(b) ||
+       b.pbi_pid!=pid || b.pbi_status==0 || b.pbi_status==SZOMB || !within(end))return false;
+    *out=(ohc_t_process){b.pbi_pid,b.pbi_ppid,b.pbi_uid,b.pbi_start_tvsec,b.pbi_start_tvusec};
+    return true;
+}
+bool ohc_t_os_stack_path(char out[OHC_T_PATH_BYTES],int64_t end) {
+    struct stat s;
+    return within(end) && realpath(OHC_T_STACK_PROGRAM,out) && !stat(out,&s) && S_ISREG(s.st_mode) &&
+        s.st_uid==0 && !(s.st_mode&(S_IWGRP|S_IWOTH)) && within(end);
+}
+
+/* This endpoint must be independently daemon-owned, NOT a launchd listening
+ * descriptor. Otherwise even connecting to issue GET_STATE could start a job.
+ * Root is trusted not to replace/reconfigure the fixed endpoint concurrently;
+ * a normal unprivileged process cannot replace a root-owned socket here. */
+static bool endpoint(struct stat *s) {
+    char dir[PATH_MAX];struct stat d;
+    return realpath("/tmp",dir) && !strcmp(dir,"/private/tmp") && !lstat(dir,&d) && S_ISDIR(d.st_mode) &&
+        d.st_uid==0 && (!(d.st_mode&(S_IWGRP|S_IWOTH)) || (d.st_mode&S_ISVTX)) &&
+        !lstat(OHC_T_SOCKET,s) && S_ISSOCK(s->st_mode) && s->st_uid==0;
+}
+static int listeners(uint32_t pid,int64_t end) {
+    struct proc_fdinfo fds[4096];
+    if(!within(end) || pid>INT_MAX)return -1;
+    int n=proc_pidinfo((int)pid,PROC_PIDLISTFDS,0,fds,sizeof(fds)),found=0;
+    if(n<=0 || (size_t)n>=sizeof(fds) || (size_t)n%sizeof(*fds))return -1;
+    for(size_t i=0;i<(size_t)n/sizeof(*fds);i++) {
+        if(!within(end))return -1;
+        if(fds[i].proc_fdtype!=PROX_FDTYPE_SOCKET)continue;
+        struct socket_fdinfo fd;
+        if(proc_pidfdinfo((int)pid,fds[i].proc_fd,PROC_PIDFDSOCKETINFO,&fd,sizeof(fd))!=sizeof(fd))return -1;
+        const struct socket_info *s=&fd.psi;
+        if(s->soi_family!=AF_UNIX || s->soi_kind!=SOCKINFO_UN || s->soi_type!=SOCK_STREAM ||
+           !(s->soi_options&SO_ACCEPTCONN))continue;
+        const struct sockaddr_un *a=&s->soi_proto.pri_un.unsi_addr.ua_sun;
+        if(a->sun_family!=AF_UNIX || a->sun_len>sizeof(*a) || a->sun_len<=offsetof(struct sockaddr_un,sun_path))continue;
+        size_t cap=(size_t)a->sun_len-offsetof(struct sockaddr_un,sun_path);
+        size_t len=strnlen(a->sun_path,cap);
+        if((len==sizeof(OHC_T_SOCKET)-1 && !memcmp(a->sun_path,OHC_T_SOCKET,len)) ||
+           (len==sizeof("/private" OHC_T_SOCKET)-1 && !memcmp(a->sun_path,"/private" OHC_T_SOCKET,len)))found++;
+    }
+    return within(end)?found:-1;
+}
+int ohc_t_os_connect(uint32_t pid,int64_t end) {
+    struct stat before,after;
+    if(!within(end) || !endpoint(&before) || listeners(1,end)!=0 || listeners(pid,end)!=1 || !within(end))return -1;
+    int fd=socket(AF_UNIX,SOCK_STREAM,0),one=1;
+    if(fd<0)return -1;
+    struct sockaddr_un a={.sun_len=sizeof(a),.sun_family=AF_UNIX,.sun_path=OHC_T_SOCKET};
+    if(fcntl(fd,F_SETFD,FD_CLOEXEC) || fcntl(fd,F_SETFL,O_NONBLOCK) ||
+       setsockopt(fd,SOL_SOCKET,SO_NOSIGPIPE,&one,sizeof(one)) || !within(end))goto fail;
+    if(connect(fd,(struct sockaddr *)&a,sizeof(a))) {
+        int e=0;socklen_t n=sizeof(e);
+        if(errno!=EINPROGRESS || !ready(fd,POLLOUT,end) || getsockopt(fd,SOL_SOCKET,SO_ERROR,&e,&n) ||
+           n!=sizeof(e) || e)goto fail;
+    }
+    if(!endpoint(&after) || before.st_dev!=after.st_dev || before.st_ino!=after.st_ino || !within(end))goto fail;
+    return fd;
+fail:
+    (void)close(fd);return -1;
+}
+bool ohc_t_os_peer(int fd,int64_t end,ohc_t_peer *out) {
+#if defined(LOCAL_PEERTOKEN)
+    audit_token_t tok;socklen_t n=sizeof(tok);
+    uid_t uid;gid_t gid;
+    if(!within(end) || getpeereid(fd,&uid,&gid) || getsockopt(fd,SOL_LOCAL,LOCAL_PEERTOKEN,&tok,&n) ||
+       n!=sizeof(tok) || uid!=tok.val[1] || gid!=tok.val[2] || !tok.val[5] || !tok.val[7] ||
+       !path_length(out->path,proc_pidpath_audittoken(&tok,out->path,sizeof(out->path))) || !within(end))return false;
+    out->uid=uid;out->pid=tok.val[5];out->version=tok.val[7];return true;
+#else
+    (void)fd;(void)end;(void)out;return false;
+#endif
+}
+bool ohc_t_os_io(int fd,void *data,size_t size,bool sending,int64_t end) {
+    unsigned char *p=data;
+    while(size && within(end)) {
+        ssize_t n=sending?send(fd,p,size,0):recv(fd,p,size,0);
+        if(n>0){p+=n;size-=(size_t)n;continue;}
+        if(n<0 && errno==EINTR)continue;
+        if(n<0 && (errno==EAGAIN || errno==EWOULDBLOCK) && ready(fd,sending?POLLOUT:POLLIN,end))continue;
+        return false;
+    }
+    return size==0 && within(end);
+}
+void ohc_t_os_close(int fd) {(void)close(fd);}
+#elif !defined(OHC_TARGET_RECOVERY_TEST_LINK)
+#error "Target recovery collector requires Darwin or a separately linked OS fixture"
+#endif

@@ -1,0 +1,192 @@
+#define _POSIX_C_SOURCE 200809L
+#include "../theos/scan-owner/ScanTargetRecoveryFacts.h"
+#include "../theos/scan-owner/ScanTargetRecoveryFactsOS.h"
+#include "../theos/scan-owner/ScanLeaseChannel.h"
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+/* The real observer IPC and classifier are linked. This fixture only replaces
+ * the private OS boundary, and has no effect/launch backend. */
+bool ohc_native_fixed_apply(ohc_native_authority *a,ohc_native_effect e) {(void)a;(void)e;assert(0);return false;}
+ohc_native_child ohc_native_fixed_original_state(ohc_native_authority *a) {(void)a;assert(0);return OHC_N_CHILD_UNKNOWN;}
+
+typedef enum {
+    GOOD, ABSENT, ALIAS_JOB, WRONG_DOMAIN, NOT_FOUND_WRONG_LABEL, WRONG_EXIT, TRUNCATED_JOB,
+    JOB_TIMEOUT, INVALID_STATE, WRONG_STACK_JOB_PROGRAM, WRONG_DAEMON_JOB_PID, WRONG_STACK_JOB_PID,
+    WRONG_PROCESS_PATH, WRONG_PROCESS_PARENT, REUSED_PROCESS, WRONG_PEER_PID, WRONG_PEER_PATH,
+    WRONG_PEER_UID, CHANGED_PEER, MALFORMED_EVENT, BAD_CHANNEL, WORKING, EVENT_TIMEOUT,
+    EXPIRED_SAMPLE, CONFLICT_SIM, CONFLICT_BT, SUFFIX_HELPER, DUP_STACK, PARTIAL_PIDS, MISSING_PATH,
+    PID_CHURN, LAUNCHD_SOCKET, KERNEL_LISTENER_DENIED, DIFFERENT_STACK_AFTER, PREARM, FINAL, BAD_METADATA
+} scenario;
+static scenario mode;
+static unsigned connects,sends,reads,closes,peers,lists,processes,jobs[OHC_T_JOB_COUNT];
+static const char *const labels[]={"com.apple.bluetoothd","com.apple.BlueTool","com.apple.BTServer.le","ch.ringwald.BTstack"};
+static const char *const paths[]={"/usr/sbin/bluetoothd","/usr/sbin/BlueTool","/usr/sbin/BTLEServer",OHC_T_STACK_PROGRAM};
+
+bool ohc_t_os_job(unsigned which,int64_t end,ohc_t_job_output *out) {
+    assert(which<OHC_T_JOB_COUNT && ohc_lease_now()<end);
+    jobs[which]++;
+    if(mode==JOB_TIMEOUT && which==OHC_T_JOB_LE)return false;
+    const char *label=labels[which];bool running=which!=OHC_T_JOB_TOOL;
+    if(mode==ALIAS_JOB && which==OHC_T_JOB_LE)label="com.apple.BTServer.le.extra";
+    bool absent=mode==ABSENT || (mode==NOT_FOUND_WRONG_LABEL && which==OHC_T_JOB_LE);
+    int n;
+    if(absent) {
+        out->status=113;
+        if(mode==NOT_FOUND_WRONG_LABEL)label="com.apple.BTServer";
+        n=snprintf(out->bytes,sizeof(out->bytes),"Could not find service \"%s\" in domain for system\n",label);
+    } else {
+        out->status=mode==WRONG_EXIT && which==OHC_T_JOB_LE?1:0;
+        const char *domain=mode==WRONG_DOMAIN && which==OHC_T_JOB_LE?"user/501":"system";
+        const char *state=mode==INVALID_STATE && which==OHC_T_JOB_STACK?"running-ish":running?"running":"not running";
+        const char *program=mode==WRONG_STACK_JOB_PROGRAM && which==OHC_T_JOB_STACK?"/var/tmp/BTdaemon":paths[which];
+        unsigned pid=which==OHC_T_JOB_STACK?20:which==OHC_T_JOB_DAEMON?10:30;
+        if((which==OHC_T_JOB_DAEMON && mode==WRONG_DAEMON_JOB_PID) ||
+           (which==OHC_T_JOB_STACK && (mode==WRONG_STACK_JOB_PID ||
+            (mode==DIFFERENT_STACK_AFTER && jobs[which]>1))))pid++;
+        char pidline[32]="";
+        if(running)assert(snprintf(pidline,sizeof(pidline),"\tpid = %u\n",pid)>0);
+        const char *extra=mode==LAUNCHD_SOCKET && which==OHC_T_JOB_STACK?
+            "\tsockets = {\n\t\t\"Listeners\" = {\n\t\t\tpath = /tmp/BTstack\n\t\t}\n\t}\n":"";
+        n=snprintf(out->bytes,sizeof(out->bytes),"system/%s = {\n\tstate = %s\n\tprogram = %s\n"
+            "\targuments = {\n\t\t%s\n\t}\n\n\tdomain = %s\n%s%s%s",label,state,program,program,
+            domain,pidline,extra,mode==TRUNCATED_JOB && which==OHC_T_JOB_LE?"":"}\n");
+    }
+    assert(n>0 && (size_t)n<sizeof(out->bytes));out->size=(size_t)n;return true;
+}
+bool ohc_t_os_pids(uint32_t pids[OHC_T_PID_LIMIT],size_t *n,int64_t end) {
+    assert(ohc_lease_now()<end);
+    lists++;
+    if(mode==PARTIAL_PIDS){*n=OHC_T_PID_LIMIT;return true;}
+    pids[0]=1;*n=1;
+    if(mode==ABSENT)return true;
+    pids[(*n)++]=20;pids[(*n)++]=10;pids[(*n)++]=30;
+    if(mode==CONFLICT_SIM || mode==CONFLICT_BT || mode==SUFFIX_HELPER || mode==DUP_STACK ||
+       mode==MISSING_PATH || (mode==PID_CHURN && lists%2==0))pids[(*n)++]=40;
+    return true;
+}
+bool ohc_t_os_path(uint32_t pid,char out[OHC_T_PATH_BYTES],int64_t end) {
+    assert(ohc_lease_now()<end);
+    const char *path=NULL;
+    switch(pid) {
+        case 1:path="/sbin/launchd";break;
+        case 10:path="/usr/sbin/bluetoothd";break;
+        case 20:path=mode==WRONG_PROCESS_PATH?"/usr/bin/BTdaemon":OHC_T_STACK_PROGRAM;break;
+        case 30:path="/usr/sbin/BTLEServer";break;
+        case 40:
+            if(mode==MISSING_PATH)return false;
+            path=mode==CONFLICT_SIM?"/usr/bin/CarDisplaySim":mode==CONFLICT_BT?"/usr/bin/carplay_bt":
+                mode==DUP_STACK?"/tmp/BTdaemon":"/usr/bin/CarDisplaySim-extra";
+            break;
+        default:assert(0);return false;
+    }
+    strcpy(out,path);return true;
+}
+bool ohc_t_os_process(uint32_t pid,int64_t end,ohc_t_process *out) {
+    assert(ohc_lease_now()<end && pid==20);
+    processes++;
+    *out=(ohc_t_process){pid,mode==WRONG_PROCESS_PARENT?2:1,0,2000,mode==REUSED_PROCESS && processes>1?8:7};
+    return true;
+}
+bool ohc_t_os_stack_path(char out[OHC_T_PATH_BYTES],int64_t end) {
+    assert(ohc_lease_now()<end);strcpy(out,"/private/preboot/jb/usr/bin/BTdaemon");return true;
+}
+int ohc_t_os_connect(uint32_t pid,int64_t end) {
+    assert(ohc_lease_now()<end && pid==20);connects++;
+    return mode==KERNEL_LISTENER_DENIED?-1:9;
+}
+bool ohc_t_os_peer(int fd,int64_t end,ohc_t_peer *out) {
+    assert(fd==9 && ohc_lease_now()<end);peers++;
+    *out=(ohc_t_peer){.pid=mode==WRONG_PEER_PID?1:20,.uid=mode==WRONG_PEER_UID?501:0,
+        .version=mode==CHANGED_PEER && peers>1?2:1};
+    strcpy(out->path,mode==WRONG_PEER_PATH?"/tmp/BTdaemon":"/private/preboot/jb/usr/bin/BTdaemon");return true;
+}
+bool ohc_t_os_io(int fd,void *buf,size_t size,bool send,int64_t end) {
+    assert(fd==9 && size==9 && ohc_lease_now()<end);
+    if(send) {
+        sends++;
+        assert(peers==1 && !memcmp(buf,(const unsigned char[]){1,0,0,0,3,0,1,0xf4,0},size));
+        return true;
+    }
+    reads++;assert(sends==1);
+    if(mode==EVENT_TIMEOUT || mode==EXPIRED_SAMPLE) {
+        int64_t stop=end+(mode==EXPIRED_SAMPLE?600:0);
+        while(ohc_lease_now()<stop) {
+            const struct timespec ts={.tv_nsec=1000000};(void)nanosleep(&ts,NULL);
+        }
+        return false;
+    }
+    uint8_t data[]={4,0,mode==BAD_CHANNEL?1:0,0,3,0,0x60,mode==MALFORMED_EVENT?2:1,mode==WORKING?2:0};
+    memcpy(buf,data,size);return true;
+}
+void ohc_t_os_close(int fd) {assert(fd==9);closes++;}
+
+static ohc_native_binding binding;
+static const uint8_t guard[16]={9};
+static void run(scenario s) {
+    mode=s;
+    int pair[2];assert(!socketpair(AF_UNIX,SOCK_STREAM,0,pair));
+    pid_t child=fork();assert(child>=0);
+    bool reply=s!=BAD_METADATA && s!=EXPIRED_SAMPLE;
+    ohc_observer_phase phase=s==PREARM?OHC_OBSERVE_PREARM:s==FINAL?OHC_OBSERVE_FINAL:OHC_OBSERVE_RUNNING;
+    ohc_native_child original=s==PREARM?OHC_N_NOT_STARTED:OHC_N_CHILD_EXITED;
+    ohc_native_fence fence=s==PREARM?OHC_N_FENCE_PREARM:s==FINAL?OHC_N_FENCE_FINALIZED:OHC_N_FENCE_ARMED;
+    int64_t cleanup=s==FINAL?ohc_lease_now():0;
+    if(!child) {
+        close(pair[0]);ohc_observer_channel c={0};
+        assert(ohc_observer_channel_adopt(&c,pair[1],&binding,guard));
+        const ohc_target_recovery_transaction tx={.phase=s==BAD_METADATA?OHC_OBSERVE_FINAL:phase,
+            .original=original,.fence=fence,.cleanup_at=cleanup};
+        assert(ohc_target_recovery_serve(&c,ohc_lease_now()+3000,&tx)==reply);
+        if(s==BAD_METADATA)assert(!jobs[0] && !lists && !connects);
+        if(s==ABSENT || s==LAUNCHD_SOCKET || s==WRONG_STACK_JOB_PID || s==WRONG_STACK_JOB_PROGRAM ||
+           s==INVALID_STATE || s==CONFLICT_SIM || s==CONFLICT_BT || s==DUP_STACK || s==PARTIAL_PIDS ||
+           s==MISSING_PATH || s==PID_CHURN || s==WRONG_PROCESS_PATH || s==WRONG_PROCESS_PARENT)assert(!connects);
+        if(s==WRONG_PEER_PID || s==WRONG_PEER_PATH || s==WRONG_PEER_UID || s==REUSED_PROCESS)
+            assert(connects==1 && closes==1 && !sends && !reads);
+        if(s==KERNEL_LISTENER_DENIED)assert(connects==1 && !closes && !sends);
+        if(s==GOOD || s==SUFFIX_HELPER)assert(connects==1 && closes==1 && sends==1 && reads==1 &&
+            peers==2 && jobs[OHC_T_JOB_STACK]==2 && lists==4);
+        ohc_observer_channel_close(&c);_exit(0);
+    }
+    close(pair[1]);ohc_observer_channel c={0};ohc_recovery_source src={0};ohc_observer_reply r={0};
+    assert(ohc_observer_channel_adopt(&c,pair[0],&binding,guard) && ohc_observer_channel_source(&c,&src));
+    assert(src.collect(src.context,1,phase,ohc_lease_now()+500,&r)==reply);
+    if(reply) {
+        assert(r.sample.query==1 && r.sample.original==original && r.sample.fence==fence && r.cleanup_at==cleanup);
+        bool off=s==GOOD || s==PREARM || s==FINAL || s==SUFFIX_HELPER || s==ALIAS_JOB || s==WRONG_DOMAIN || s==NOT_FOUND_WRONG_LABEL ||
+            s==WRONG_EXIT || s==TRUNCATED_JOB || s==JOB_TIMEOUT || s==WRONG_DAEMON_JOB_PID;
+        assert(r.sample.off==(off?OHC_N_OFF_OBSERVED:OHC_N_OFF_UNKNOWN));
+        assert(r.sample.apple_jobs==(s==ABSENT?OHC_N_ABSENT:OHC_N_PRESENT));
+        assert(r.sample.apple_btserver_le_job==(s==ABSENT?OHC_N_ABSENT:
+            (s>=ALIAS_JOB && s<=JOB_TIMEOUT)?OHC_N_UNKNOWN:OHC_N_PRESENT));
+        assert(r.sample.apple_processes==(s==ABSENT?OHC_N_ABSENT:
+            (s==WRONG_DAEMON_JOB_PID || s==PARTIAL_PIDS || s==MISSING_PATH || s==PID_CHURN)?OHC_N_UNKNOWN:OHC_N_PRESENT));
+        assert(r.sample.stack_job==(s==ABSENT?OHC_N_ABSENT:
+            (s==INVALID_STATE || s==WRONG_STACK_JOB_PROGRAM)?OHC_N_UNKNOWN:OHC_N_PRESENT));
+        assert(r.sample.stack_process==(s==ABSENT?OHC_N_ABSENT:
+            (s==PARTIAL_PIDS || s==MISSING_PATH || s==PID_CHURN)?OHC_N_UNKNOWN:OHC_N_PRESENT));
+        assert(r.sample.recovery_helpers==((s==CONFLICT_SIM || s==CONFLICT_BT)?OHC_N_PRESENT:
+            (s==PARTIAL_PIDS || s==MISSING_PATH || s==PID_CHURN)?OHC_N_UNKNOWN:OHC_N_ABSENT));
+    }
+    ohc_observer_channel_close(&c);
+    int status=-1;assert(waitpid(child,&status,0)==child && WIFEXITED(status) && !WEXITSTATUS(status));
+}
+int main(void) {
+    binding.launch.generation=binding.video.generation=1;
+    binding.launch.connection=2;binding.launch.policy_epoch=3;
+    memset(binding.launch.instance,1,16);memcpy(binding.video.instance,binding.launch.instance,16);
+    memset(binding.launch.caller_token,2,32);memset(binding.launch.guard_token,3,32);
+    memset(binding.video.peer,4,32);memset(binding.video.profile,5,32);
+    for(scenario s=GOOD;s<=BAD_METADATA;s++) {
+        binding.launch.deadline=binding.video.deadline=ohc_lease_now()+2000;
+        run(s);
+    }
+    printf("SCAN_TARGET_RECOVERY_FACTS_OK=%d;OS_FIXTURE_ONLY;NO_RADIO\n",BAD_METADATA+1);
+    return 0;
+}

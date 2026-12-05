@@ -1,0 +1,42 @@
+"""Strict target compilation and optional OS-fixture-only observer socket test."""
+import argparse
+import os
+from pathlib import Path
+import shlex
+import subprocess
+import tempfile
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--cc', default=os.environ.get('CC', 'cc'), help='fixture compiler')
+    parser.add_argument('--target-cc', help='override production compiler (e.g. zig cc -target aarch64-macos.11.0)')
+    parser.add_argument('--compile-only', action='store_true', help='link but do not run the POSIX fixture')
+    args = parser.parse_args()
+    root = Path(__file__).resolve().parents[1]
+    owner = root / 'theos' / 'scan-owner'
+    strict = ['-std=c11', '-Wall', '-Wextra', '-Werror', '-pedantic']
+    target = shlex.split(args.target_cc) if args.target_cc else (
+        ['xcrun', '--sdk', 'iphoneos', 'clang', '-arch', 'arm64', '-miphoneos-version-min=15.0']
+        if os.sys.platform == 'darwin' else None)
+    collector = str(owner / 'ScanTargetRecoveryFacts.c')
+    with tempfile.TemporaryDirectory(prefix='scan-target-recovery-') as temp:
+        out = Path(temp)
+        if target:
+            subprocess.run([*target, *strict, '-c', collector, '-o', str(out / 'target.o')], check=True, timeout=90)
+            print('SCAN_TARGET_RECOVERY_DARWIN_BUILD_OK', flush=True)
+        fixture = out / 'fixture'
+        subprocess.run([
+            *shlex.split(args.cc), *strict, '-DOHC_TARGET_RECOVERY_TEST_LINK',
+            str(root / 'scripts' / 'scan-target-recovery-facts-tests.c'), collector,
+            *(str(owner / (name + '.c')) for name in (
+                'ScanRecoveryObserverChannel', 'ScanRecoveryRecord', 'ScanNativeRecoveryCandidate',
+                'ScanNativeAuthorityUnavailable', 'ScanLeaseChannel', 'ScanLeaseProtocol',
+            )), '-o', str(fixture),
+        ], check=True, timeout=120)
+        if not args.compile_only:
+            subprocess.run([str(fixture)], check=True, timeout=20)
+
+
+if __name__ == '__main__':
+    main()

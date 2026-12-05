@@ -102,24 +102,29 @@ static bool acceptResult(void *context,const ohc_video_result *result) {
             if(strong->_writer)[strong pumpReadResult];else [strong pumpResultWrite];});
         if(writer) {
             _writeSuspended=YES; _resultSuspended=NO; dispatch_resume(_resultSource);
-        } else {
-            _writeSuspended=NO; _resultSuspended=YES; dispatch_resume(_source);
-        }
+        } /* Reader remains suspended until bound; an already readable fd
+           * must not race the original binding. */
     } else if(fd>=0)close(fd);
     return self;
 }
 - (BOOL)authorized {
-    return !_closed && _bound && _fd>=0 && _authorize(_channel.binding.generation,_channel.binding.deadline) &&
-        videoNow()<_channel.binding.deadline;
+    @synchronized(self){if(_closing || _closed || !_bound || _fd<0)return NO;}
+    int64_t now=videoNow();
+    return now>=0 && now<_channel.binding.deadline &&
+        _authorize(_channel.binding.generation,_channel.binding.deadline);
 }
 - (BOOL)bindOwnerGeneration:(uint64_t)generation deadline:(int64_t)deadline
           profileCommitment:(NSData *)profileCommitment {
     if(!profileCommitment || profileCommitment.length!=32 || generation!=_channel.binding.generation ||
        deadline!=_channel.binding.deadline || memcmp(profileCommitment.bytes,_channel.binding.profile,32)) return NO;
-    _bound=YES; return YES;
+    @synchronized(self){if(_closing || _closed)return NO;if(_bound)return YES;_bound=YES;}
+    if(!_writer)dispatch_async(_queue,^{
+        if(self->_source && self->_writeSuspended){self->_writeSuspended=NO;dispatch_resume(self->_source);}
+    });
+    return YES;
 }
 - (void)revokeOwnerGeneration:(uint64_t)generation {
-    if(generation==_channel.binding.generation) { _bound=NO; [self close]; }
+    if(generation==_channel.binding.generation)[self close];
 }
 - (void)setOwnerResultHandler:(void (^)(uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,BOOL))handler {
     @synchronized(self){_ownerResult=[handler copy];}
@@ -229,7 +234,8 @@ static bool acceptResult(void *context,const ohc_video_result *result) {
     dispatch_async(_ownerQueue,^{callback(generation,transferred,decoded,enqueued,terminal);});
 }
 - (void)terminate {
-    if(_closed)return;_closed=YES;ohc_video_channel_close(&_channel);
+    @synchronized(self){if(_closed)return;_closed=YES;}
+    ohc_video_channel_close(&_channel);
     ohc_video_result_channel_close(&_resultChannel);memset(_resultBytes,0,sizeof(_resultBytes));
     /* The channel has wiped its only AU storage; release the bounded 10 MiB
      * backing allocation at terminal teardown instead of pinning it to the UI. */

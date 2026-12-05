@@ -18,6 +18,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, readonly) int maximumWidth;
 @property(nonatomic, readonly) int maximumHeight;
 @property(nonatomic, readonly) uint64_t droppedFrames;
+/* Actual enqueued presentation dimensions, including clean aperture/aspect. */
+@property(atomic, readonly) CGSize presentationSize;
 @property(nonatomic, readonly) int lastWidth;
 @property(nonatomic, readonly) int lastHeight;
 @property(nonatomic, readonly) int64_t lastPts90k;

@@ -15,6 +15,7 @@
     OSStatus _callbackStatus;
     CMTime _callbackPts;
 }
+@property(atomic, readwrite) CGSize presentationSize;
 - (void)decoded:(CVImageBufferRef _Nullable)image status:(OSStatus)status pts:(CMTime)pts;
 @end
 static void decompressed(void *context,void *source,OSStatus status,VTDecodeInfoFlags flags,
@@ -37,7 +38,7 @@ static void decompressed(void *context,void *source,OSStatus status,VTDecodeInfo
     if(@available(iOS 17.0,*))return _displayLayer.sampleBufferRenderer.status==AVQueuedSampleBufferRenderingStatusFailed;
     return _displayLayer.status==AVQueuedSampleBufferRenderingStatusFailed;
 }
-- (void)flushDisplay {[_displayLayer flushAndRemoveImage];}
+- (void)flushDisplay {self.presentationSize=CGSizeZero;[_displayLayer flushAndRemoveImage];}
 #pragma clang diagnostic pop
 - (instancetype)initWithLayer:(AVSampleBufferDisplayLayer *)layer maximumWidth:(int)width maximumHeight:(int)height {
     if(!layer || width<=0 || height<=0 || width>4096 || height>4096)return nil;
@@ -125,6 +126,7 @@ static void decompressed(void *context,void *source,OSStatus status,VTDecodeInfo
         CMVideoFormatDescriptionRef imageFormat=NULL;CMSampleBufferRef imageSample=NULL;
         status=CMVideoFormatDescriptionCreateForImageBuffer(kCFAllocatorDefault,_decodedImage,&imageFormat);
         if(status==noErr)status=CMSampleBufferCreateReadyWithImageBuffer(kCFAllocatorDefault,_decodedImage,imageFormat,&timing,&imageSample);
+        CGSize presented=imageFormat?CMVideoFormatDescriptionGetPresentationDimensions(imageFormat,true,true):CGSizeZero;
         if(imageFormat)CFRelease(imageFormat);
         if(status!=noErr) {if(imageSample)CFRelease(imageSample);break;}
         CFArrayRef attachments=CMSampleBufferGetSampleAttachmentsArray(imageSample,true);
@@ -133,7 +135,7 @@ static void decompressed(void *context,void *source,OSStatus status,VTDecodeInfo
         @try {[renderer enqueueSampleBuffer:imageSample];}
         @finally {CFRelease(imageSample);}
         if([self displayFailed])break;
-        _enqueuedFrames++;ok=YES;
+        self.presentationSize=presented;_enqueuedFrames++;ok=YES;
     } while(0);
     return ok;
     } @finally {

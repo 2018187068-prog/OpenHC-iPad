@@ -1,5 +1,6 @@
 #import <Foundation/Foundation.h>
 #import <dispatch/dispatch.h>
+#include "ScanVideoChannel.h"
 #ifdef OPENHC_RECEIVER_OWNER_SIM_FIXTURE
 #import <TargetConditionals.h>
 #if !TARGET_OS_SIMULATOR
@@ -43,5 +44,18 @@ typedef dispatch_block_t _Nullable (^OHCScanOwnerFixtureSource)(OHCScanOwnerConn
 - (void)start;
 - (void)stop;
 - (void)background;
+@end
+@interface OHCScanOwnerForeground (TrustedVideoDelivery)
+/* The existing trusted connection issuer may attach its original foreground
+ * media endpoint before delivering this client. No source is installed by
+ * this API. Distinct fd ownership transfers even on rejection. Main only. */
+- (BOOL)stageTrustedVideoDescriptor:(int)fd binding:(ohc_video_binding)binding
+    maximumWidth:(int)width maximumHeight:(int)height;
+/* One read end per client, only after its exact authenticated NETWORK frame.
+ * This is local display eligibility, never proof of Guard authorization. */
+- (int)takeVideoForGeneration:(uint64_t)generation binding:(ohc_video_binding *)binding
+    maximumWidth:(int *)width maximumHeight:(int *)height;
+/* Pump queue, no UIKit/owner callbacks. */
+- (BOOL)authorizesTakenVideoGeneration:(uint64_t)generation deadline:(int64_t)deadline;
 @end
 NS_ASSUME_NONNULL_END

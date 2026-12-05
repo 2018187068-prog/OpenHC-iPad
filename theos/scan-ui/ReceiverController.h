@@ -17,6 +17,11 @@
 - (void)refreshHotspotReadinessForTestingAtPluginPath:(NSString *)path;
 #endif
 #endif
+#if defined(OPENHC_RECEIVER_PROJECTION_CONSUMER)
+/* In controller-view coordinates; CGRectNull until a live frame is enqueued.
+ * Geometry only: not a touch opt-in or evidence of a visible frame. */
+- (CGRect)projectedVideoRect;
+#endif
 - (void)startReceiver;
 - (void)stopReceiver;
 - (void)invalidateForBackground;

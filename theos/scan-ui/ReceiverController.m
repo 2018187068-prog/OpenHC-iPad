@@ -21,6 +21,19 @@
 #import "LocalSessionCandidate.h"
 #import "LocalSessionService.h"
 #endif
+#if defined(OPENHC_RECEIVER_PROJECTION_CONSUMER)
+/* Consumer build only; the installed receiver has no trusted media delivery. */
+#if defined(OPENHC_MACH_RECEIPT_DEVICE_DIAGNOSTIC) || defined(OPENHC_LOCAL_SESSION_DEVICE_CANDIDATE) || defined(ID_PARENT_ONLY)
+#error Projection consumer is not a receipt, local-session, or inert diagnostic
+#endif
+#define OHC_RECEIVER_PROJECTION 1
+#import "../scan-owner/OHCForegroundVideoPipe.h"
+@interface OHCReceiverProjectionView : UIView
+@end
+@implementation OHCReceiverProjectionView
++ (Class)layerClass {return AVSampleBufferDisplayLayer.class;}
+@end
+#endif
 @interface OHCReceiverController ()
 @property(nonatomic, strong) UILabel *statusLabel;
 #ifndef OPENHC_LOCAL_SESSION_DEVICE_CANDIDATE
@@ -37,6 +50,13 @@
 @implementation OHCReceiverController {
     NSUInteger _attempt;
     BOOL _foreground, _accepting;
+#ifdef OHC_RECEIVER_PROJECTION
+    UIStackView *_receiverStack;
+    OHCReceiverProjectionView *_projectionView;
+    OHCAppleVideoSink *_projectionSink;
+    OHCForegroundVideoPipe *_projectionPipe;
+    int64_t _projectionDeadline;
+#endif
 #ifndef OPENHC_LOCAL_SESSION_DEVICE_CANDIDATE
     OHCScanOwnerForeground *_client;
     dispatch_block_t _cancelConnection;
@@ -394,6 +414,9 @@ static bool verifyReceiptResponder(const audit_token_t *sender, void *context) {
     UIStackView *stack=[[UIStackView alloc] initWithArrangedSubviews:views];
     stack.axis=UILayoutConstraintAxisVertical;stack.spacing=16;stack.alignment=UIStackViewAlignmentCenter;stack.translatesAutoresizingMaskIntoConstraints=NO;
     [self.view addSubview:stack];
+#ifdef OHC_RECEIVER_PROJECTION
+    _receiverStack=stack;
+#endif
     [NSLayoutConstraint activateConstraints:@[
         [stack.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
         [stack.centerYAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.centerYAnchor],
@@ -550,6 +573,59 @@ static bool verifyReceiptResponder(const audit_token_t *sender, void *context) {
 #endif
 }
 #ifndef OPENHC_LOCAL_SESSION_DEVICE_CANDIDATE
+#ifdef OHC_RECEIVER_PROJECTION
+- (void)removeProjection {
+    [_projectionPipe close];_projectionPipe=nil;_projectionSink=nil;_projectionDeadline=0;
+    if(_projectionView)[_receiverStack removeArrangedSubview:_projectionView];
+    [_projectionView removeFromSuperview];_projectionView=nil;
+}
+- (CGRect)projectedVideoRect {
+    NSAssert(NSThread.isMainThread,@"projection geometry on main");
+    if(!_projectionView.superview || _projectionView.hidden || !_foreground || !_accepting ||
+       ![_client authorizesTakenVideoGeneration:_ownerFence.generation deadline:_projectionDeadline])return CGRectNull;
+    CGSize size=_projectionSink.presentationSize;
+    if(size.width<=0 || size.height<=0 || CGRectIsEmpty(_projectionView.bounds))return CGRectNull;
+    CGRect fit=AVMakeRectWithAspectRatioInsideRect(size,_projectionView.bounds);
+    return [_projectionView convertRect:fit toView:self.view];
+}
+- (void)attachProjectionForGeneration:(uint64_t)generation attempt:(NSUInteger)attempt {
+    if(_projectionPipe || !_accepting || !_foreground || _attempt!=attempt ||
+       _ownerFence.generation!=generation || self.qrView.image || !_receiverStack)return;
+    ohc_video_binding binding={0};int width=0,height=0;
+    int fd=[_client takeVideoForGeneration:generation binding:&binding maximumWidth:&width maximumHeight:&height];
+    if(fd<0)return;
+    OHCReceiverProjectionView *view=[OHCReceiverProjectionView new];
+    view.hidden=YES;view.userInteractionEnabled=NO;view.clipsToBounds=YES;
+    view.backgroundColor=UIColor.blackColor;view.translatesAutoresizingMaskIntoConstraints=NO;
+    AVSampleBufferDisplayLayer *layer=(AVSampleBufferDisplayLayer *)view.layer;
+    layer.videoGravity=AVLayerVideoGravityResizeAspect;
+    OHCAppleVideoSink *sink=[[OHCAppleVideoSink alloc] initWithLayer:layer maximumWidth:width maximumHeight:height];
+    __weak OHCReceiverController *weak=self;
+    __weak OHCScanOwnerForeground *client=_client;
+    OHCForegroundVideoPipe *pipe=[[OHCForegroundVideoPipe alloc] initWithDescriptor:fd binding:binding writer:NO sink:sink
+        authorize:^BOOL(uint64_t g,int64_t deadline){return [client authorizesTakenVideoGeneration:g deadline:deadline];}
+        revoke:^(__unused uint64_t g){} ownerQueue:dispatch_get_main_queue()
+        result:^(uint64_t g,__unused uint64_t units,__unused uint64_t decoded,uint64_t enqueued,BOOL terminal){
+            OHCReceiverController *strong=weak;
+            if(!strong || strong->_attempt!=attempt || strong->_client!=client || !strong->_projectionPipe ||
+               strong->_ownerFence.generation!=g)return;
+            if(terminal || ![client authorizesTakenVideoGeneration:g deadline:binding.deadline]) {
+                [strong removeProjection];return;
+            }
+            if(enqueued)strong->_projectionView.hidden=NO;
+        }];
+    if(!pipe || ![pipe bindOwnerGeneration:generation deadline:binding.deadline
+                    profileCommitment:[NSData dataWithBytes:binding.profile length:sizeof(binding.profile)]]){
+        [pipe close];return;
+    }
+    _projectionView=view;_projectionSink=sink;_projectionPipe=pipe;_projectionDeadline=binding.deadline;
+    [_receiverStack insertArrangedSubview:view atIndex:_receiverStack.arrangedSubviews.count-2];
+    NSLayoutConstraint *heightLimit=[view.heightAnchor constraintEqualToConstant:280];
+    heightLimit.priority=UILayoutPriorityDefaultHigh;
+    [NSLayoutConstraint activateConstraints:@[heightLimit,[view.widthAnchor constraintEqualToAnchor:_receiverStack.widthAnchor],
+        [view.heightAnchor constraintLessThanOrEqualToAnchor:self.view.safeAreaLayoutGuide.heightAnchor multiplier:.32]]];
+}
+#endif
 - (void)adoptClient:(OHCScanOwnerForeground *)client forAttempt:(NSUInteger)attempt {
     _client=client;
     self.statusLabel.text=@"等待原 owner 的真实 FE35 双就绪…";
@@ -575,6 +651,9 @@ static bool verifyReceiptResponder(const audit_token_t *sender, void *context) {
             strong->_client.publication=nil;
             strong->_client=nil;
             [strong clearPairing];
+#ifdef OHC_RECEIVER_PROJECTION
+            [strong removeProjection];
+#endif
             ohc_owner_fence_local_end(&strong->_ownerFence,OHC_LOCAL_WITHDRAWN);
             strong.stopButton.enabled=NO;strong.startButton.enabled=NO;
             strong.statusLabel.text=generation?@"会话已撤销；等待同 generation 的独立恢复证明；Start 仍锁定":
@@ -582,6 +661,10 @@ static bool verifyReceiptResponder(const audit_token_t *sender, void *context) {
             return;
         }
         if(!generation || strong->_ownerFence.generation!=generation)return;
+#ifdef OHC_RECEIVER_PROJECTION
+        if(strong->_projectionPipe && ![strong->_client authorizesTakenVideoGeneration:generation
+                deadline:strong->_projectionDeadline])[strong removeProjection];
+#endif
         if([kind isEqualToString:@"CONTROL_CONNECTED"]) {
             NSLog(@"FE35_SCAN_PHASE phase=CONTROL_CONNECTED generation=%llu",(unsigned long long)generation);
             strong.statusLabel.text=@"FE35 控制已接入；未确认 FE36 认证";
@@ -606,7 +689,12 @@ static bool verifyReceiptResponder(const audit_token_t *sender, void *context) {
         } else {
             [strong clearPairing];
             if([kind isEqualToString:@"AUTH_HANDOFF"])strong.statusLabel.text=@"同会话认证进行中（不是认证成功）";
-            else if([kind isEqualToString:@"NETWORK_CONNECTED"])strong.statusLabel.text=@"原 lease 下 TCP 已接入；等待真实视频帧";
+            else if([kind isEqualToString:@"NETWORK_CONNECTED"]) {
+                strong.statusLabel.text=@"原 lease 下 TCP 已接入；等待真实视频帧";
+#ifdef OHC_RECEIVER_PROJECTION
+                [strong attachProjectionForGeneration:generation attempt:attempt];
+#endif
+            }
             else if([kind isEqualToString:@"FIRST_FRAME_ENQUEUED"])strong.statusLabel.text=@"首帧已解码并入显示队列；不代表设备互通验收或完整投屏服务";
             else strong.statusLabel.text=@"配对信息已撤销";
         }
@@ -631,6 +719,9 @@ static bool verifyReceiptResponder(const audit_token_t *sender, void *context) {
 #endif
 #ifndef OPENHC_LOCAL_SESSION_DEVICE_CANDIDATE
     ++_attempt;_accepting=NO;[self clearPairing];
+#ifdef OHC_RECEIVER_PROJECTION
+    [self removeProjection];
+#endif
     BOOL pending=[self cancelPendingConnection];
     OHCScanOwnerForeground *client=_client;_client=nil;client.publication=nil;[client stop];
     if(client || pending)ohc_owner_fence_local_end(&_ownerFence,OHC_LOCAL_STOP);
@@ -655,6 +746,9 @@ static bool verifyReceiptResponder(const audit_token_t *sender, void *context) {
 #endif
 #ifndef OPENHC_LOCAL_SESSION_DEVICE_CANDIDATE
     ++_attempt;_accepting=NO;[self clearPairing];
+#ifdef OHC_RECEIVER_PROJECTION
+    [self removeProjection];
+#endif
     BOOL pending=[self cancelPendingConnection];
     OHCScanOwnerForeground *client=_client;_client=nil;client.publication=nil;[client background];
     if(client || pending)ohc_owner_fence_local_end(&_ownerFence,OHC_LOCAL_BACKGROUND);
@@ -688,6 +782,9 @@ static bool verifyReceiptResponder(const audit_token_t *sender, void *context) {
     [_localSession cancel];
 #endif
 #ifndef OPENHC_LOCAL_SESSION_DEVICE_CANDIDATE
+#ifdef OHC_RECEIVER_PROJECTION
+    [_projectionPipe close];
+#endif
     if(_cancelConnection)_cancelConnection();
     _client.publication=nil;[_client stop];
 #endif

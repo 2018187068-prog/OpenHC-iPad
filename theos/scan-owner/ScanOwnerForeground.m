@@ -62,6 +62,9 @@ static BOOL frameInteger(id value) {
     NSMutableData *_input;
     BOOL _started, _invalidated;
     ohc_receiver_view _view;
+    int _videoFD, _videoWidth, _videoHeight;
+    ohc_video_binding _videoBinding;
+    BOOL _videoAssigned, _videoTaken, _videoAuthorized;
 }
 + (dispatch_block_t)connectProductionWithCompletion:(OHCScanOwnerConnectionCompletion)completion {
     NSAssert(NSThread.isMainThread,@"connection request on main");
@@ -94,12 +97,43 @@ static BOOL frameInteger(id value) {
 - (instancetype)initWithConnectedDescriptor:(int)fd {
     NSAssert(NSThread.isMainThread,@"foreground constructed on main");
     if((self=[super init])) {
-        _fd=fd; int flags=fcntl(fd,F_GETFL),one=1;
+        _videoFD=-1;_fd=fd; int flags=fcntl(fd,F_GETFL),one=1;
         if(flags<0 || fcntl(fd,F_SETFD,FD_CLOEXEC) || fcntl(fd,F_SETFL,flags|O_NONBLOCK) ||
            setsockopt(fd,SOL_SOCKET,SO_NOSIGPIPE,&one,sizeof(one))) {close(fd);_fd=-1;return nil;}
         _io=dispatch_queue_create("org.openhc.scan-foreground.io",DISPATCH_QUEUE_SERIAL);
         _input=[NSMutableData data];
     } return self;
+}
+- (void)discardPendingVideo {
+    if(_videoFD>=0){close(_videoFD);_videoFD=-1;}
+}
+- (BOOL)stageTrustedVideoDescriptor:(int)fd binding:(ohc_video_binding)binding
+    maximumWidth:(int)width maximumHeight:(int)height {
+    NSAssert(NSThread.isMainThread,@"foreground delivery on main");
+    // An aliased fd is not an independently owned descriptor.
+    if(fd<0 || (!_started && !_invalidated && fd==_fd) || fd==_videoFD)return NO;
+    int64_t now=foregroundNow();
+    if(_started || _invalidated || _videoAssigned || !binding.generation || now<0 || binding.deadline<=now ||
+       width<=0 || width>4096 || height<=0 || height>4096){close(fd);return NO;}
+    _videoAssigned=YES;_videoFD=fd;_videoBinding=binding;_videoWidth=width;_videoHeight=height;
+    return YES;
+}
+- (int)takeVideoForGeneration:(uint64_t)generation binding:(ohc_video_binding *)binding
+    maximumWidth:(int *)width maximumHeight:(int *)height {
+    NSAssert(NSThread.isMainThread,@"foreground adoption on main");
+    if(_videoFD<0 || !_view.accepting || !_view.network || generation!=_view.generation)return -1;
+    if(!_view.auth_seen){[self discardPendingVideo];return -1;}
+    int64_t now=foregroundNow();
+    if(now<0 || _videoBinding.generation!=generation || _videoBinding.deadline!=_view.deadline ||
+       _videoBinding.deadline<=now){[self discardPendingVideo];return -1;}
+    int fd=_videoFD;_videoFD=-1;*binding=_videoBinding;*width=_videoWidth;*height=_videoHeight;
+    @synchronized(self){_videoTaken=YES;_videoAuthorized=YES;}
+    return fd;
+}
+- (BOOL)authorizesTakenVideoGeneration:(uint64_t)generation deadline:(int64_t)deadline {
+    int64_t now=foregroundNow();
+    @synchronized(self){return _videoTaken && _videoAuthorized && now>=0 && now<deadline &&
+        _videoBinding.generation==generation && _videoBinding.deadline==deadline;}
 }
 - (void)clear {
     NSAssert(NSThread.isMainThread,@"foreground lifecycle on main");
@@ -110,6 +144,8 @@ static BOOL frameInteger(id value) {
     NSAssert(NSThread.isMainThread,@"foreground lifecycle on main");
     if(_invalidated)return;
     _invalidated=YES;
+    @synchronized(self){_videoAuthorized=NO;}
+    [self discardPendingVideo];
     [NSNotificationCenter.defaultCenter removeObserver:self];
     const char *command=_started?frame:NULL;
     ohc_view_stop(&_view);
@@ -152,7 +188,9 @@ static BOOL frameInteger(id value) {
     /* The original absolute owner/common deadline travels on private frames.
      * Tick on main even if the owner becomes silent. Never extend that deadline. */
     dispatch_async(dispatch_get_main_queue(),^{
-        if(self->_view.accepting && !ohc_view_tick(&self->_view,foregroundNow()))[self invalidate:"STOP\n"];
+        int64_t now=foregroundNow();
+        if(self->_videoFD>=0 && (now<0 || now>=self->_videoBinding.deadline))[self discardPendingVideo];
+        if(self->_view.accepting && !ohc_view_tick(&self->_view,now))[self invalidate:"STOP\n"];
     });
     uint8_t bytes[4096];ssize_t count=recv(_fd,bytes,sizeof(bytes),0);
     if(count==0 || (count<0 && errno!=EAGAIN && errno!=EWOULDBLOCK && errno!=EINTR)){[self fail];return;}
@@ -194,6 +232,10 @@ static BOOL frameInteger(id value) {
                 if(!self->_view.accepting)[self invalidate:"STOP\n"];
                 return;
             }
+            if(self->_videoFD>=0 && (self->_videoBinding.generation!=g ||
+               self->_videoBinding.deadline>self->_view.deadline))[self discardPendingVideo];
+            @synchronized(self){if(self->_videoTaken && self->_videoBinding.deadline!=self->_view.deadline)
+                self->_videoAuthorized=NO;}
             if(event==OHC_VIEW_STARTED) {
                 if(self.publication)self.publication(kind,g,nil,nil);
                 return;
@@ -207,6 +249,6 @@ static BOOL frameInteger(id value) {
 }
 - (void)dealloc {
     [NSNotificationCenter.defaultCenter removeObserver:self];
-    if(_timer)dispatch_source_cancel(_timer);if(_fd>=0)close(_fd);
+    if(_timer)dispatch_source_cancel(_timer);if(_fd>=0)close(_fd);if(_videoFD>=0)close(_videoFD);
 }
 @end

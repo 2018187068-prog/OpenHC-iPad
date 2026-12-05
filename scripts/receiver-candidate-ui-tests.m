@@ -3,6 +3,7 @@
 #import "../theos/scan-owner/OHCForegroundVideoPipe.h"
 #import <QuartzCore/QuartzCore.h>
 #include <stdio.h>
+#include <math.h>
 #include <stdlib.h>
 #include <sys/socket.h>
 #include <poll.h>
@@ -153,6 +154,120 @@ static void productionConnectionDenied(void) {
 - (BOOL)primeOwnerSmokeConnectionSource:(OHCScanOwnerFixtureSource)source;
 - (void)setOwnerSmokePairingDisplayed:(void (^)(uint64_t))callback;
 @end
+#ifdef OPENHC_RECEIVER_PROJECTION_CONSUMER
+static UIView *projectedSurface(UIView *view) {
+    if([view.layer isKindOfClass:AVSampleBufferDisplayLayer.class])return view;
+    for(UIView *child in view.subviews){UIView *found=projectedSurface(child);if(found)return found;}
+    return nil;
+}
+static void projectionGeometry(OHCReceiverController *c,UIView *surface,CGSize viewport) {
+    c.view.frame=(CGRect){CGPointZero,viewport};[c.view setNeedsLayout];[c.view layoutIfNeeded];
+    CGRect outer=[surface convertRect:surface.bounds toView:c.view],inner=[c projectedVideoRect];
+    CGFloat square=MIN(outer.size.width,outer.size.height); /* actual fixture AU is 32x32 */
+    R(square>0 && !CGRectIsNull(inner) && CGRectContainsRect(CGRectInset(outer,-.01,-.01),inner));
+    R(fabs(inner.size.width-square)<.01 && fabs(inner.size.height-square)<.01 &&
+      fabs(CGRectGetMidX(inner)-CGRectGetMidX(outer))<.01 && fabs(CGRectGetMidY(inner)-CGRectGetMidY(outer))<.01);
+    R(!CGRectIntersectsRect(inner,[c.statusLabel convertRect:c.statusLabel.bounds toView:c.view]));
+    R(c.qrView.hidden && !c.qrView.image && !surface.userInteractionEnabled);
+    if(outer.size.width>outer.size.height+1)R(!CGRectContainsPoint(inner,CGPointMake(CGRectGetMinX(outer)+.1,CGRectGetMidY(outer))));
+    if(outer.size.height>outer.size.width+1)R(!CGRectContainsPoint(inner,CGPointMake(CGRectGetMidX(outer),CGRectGetMinY(outer)+.1)));
+}
+static void projectionNoBytesAndEOF(int peer) {
+    awaitSocket(^BOOL{
+        uint8_t byte;ssize_t n=recv(peer,&byte,1,MSG_DONTWAIT);
+        if(n<0){R(errno==EAGAIN || errno==EWOULDBLOCK || errno==EINTR);return NO;}
+        R(n==0);return YES;
+    });
+}
+static void receiverControllerProjection(void) {
+    for(unsigned scenario=0;scenario<9;scenario++) {
+        enum {Stop,Home,ControlEOF,MediaEOF,Expiry,WrongGeneration,WrongDeadline,Late,MissingAuth};
+        int control[2],media[2];R(!socketpair(AF_UNIX,SOCK_STREAM,0,control));R(!socketpair(AF_UNIX,SOCK_STREAM,0,media));
+        int owner=control[1],video=media[1];const uint64_t generation=1400+scenario;
+        int64_t deadline=socketNow()+(scenario==Expiry?2800:10000);
+        ohc_video_binding binding={.generation=generation,.deadline=deadline};
+        binding.instance[0]=1;binding.peer[0]=2;binding.profile[0]=3;
+        if(scenario==WrongGeneration)binding.generation++;
+        if(scenario==WrongDeadline)binding.deadline--;
+        OHCScanOwnerForeground *client=[[OHCScanOwnerForeground alloc] initWithConnectedDescriptor:control[0]];
+        R(client && [client stageTrustedVideoDescriptor:media[0] binding:binding maximumWidth:64 maximumHeight:64]);
+        OHCReceiverController *c=[OHCReceiverController new];[c loadViewIfNeeded];
+        c.view.frame=CGRectMake(0,0,820,640);
+        __block OHCScanOwnerConnectionCompletion deliver=nil;
+        R([c primeOwnerSmokeConnectionSource:^dispatch_block_t(OHCScanOwnerConnectionCompletion result){deliver=[result copy];return nil;}]);
+        [c.startButton sendActionsForControlEvents:UIControlEventTouchUpInside];R(deliver);
+        if(scenario==Late) {
+            [c stopReceiver];deliver(client);deliver=nil;
+            projectionNoBytesAndEOF(owner);projectionNoBytesAndEOF(video);
+            R(!projectedSurface(c.view) && CGRectIsNull([c projectedVideoRect]));
+            close(owner);close(video);continue;
+        }
+        deliver(client);deliver=nil;
+        __block NSUInteger startLength=0;char command[6];char *bytes=command;
+        awaitSocket(^BOOL{
+            if(startLength==6)return YES;
+            ssize_t n=recv(owner,bytes+startLength,6-startLength,MSG_DONTWAIT);
+            if(n<0){R(errno==EAGAIN || errno==EWOULDBLOCK || errno==EINTR);return NO;}
+            R(n>0);startLength+=(NSUInteger)n;return startLength==6;
+        });
+        R(!memcmp(command,"START\n",6));
+        if(scenario==Stop) {
+            int late[2];R(!socketpair(AF_UNIX,SOCK_STREAM,0,late));
+            R(![client stageTrustedVideoDescriptor:late[0] binding:binding maximumWidth:64 maximumHeight:64]);
+            projectionNoBytesAndEOF(late[1]);close(late[1]);
+        }
+        socketFrame(owner,@"STARTED",generation,deadline);
+        socketFrame(owner,@"PAIRING_READY",generation,deadline);
+        awaitSocket(^BOOL{return !c.qrView.hidden;});R(!projectedSurface(c.view) && CGRectIsNull([c projectedVideoRect]));
+        socketFrame(owner,@"CLEAR_PAIRING",generation,deadline);
+        socketFrame(owner,@"CONTROL_CONNECTED",generation,deadline);
+        socketFrame(owner,@"AUTH_HANDOFF",generation,deadline);
+        if(scenario!=MissingAuth) {
+            socketFrame(owner,@"FE36_AUTHENTICATED",generation,deadline);
+            socketFrame(owner,@"NETWORK_CONNECTED",generation-1,deadline);
+            awaitSocket(^BOOL{return [c.statusLabel.text hasPrefix:@"FE36 认证已通过"];});
+            R(!projectedSurface(c.view) && CGRectIsNull([c projectedVideoRect]));
+        }
+        socketFrame(owner,@"NETWORK_CONNECTED",generation,deadline);
+        awaitSocket(^BOOL{return [c.statusLabel.text hasPrefix:@"原 lease 下 TCP 已接入"];});
+        if(scenario==WrongGeneration || scenario==WrongDeadline || scenario==MissingAuth) {
+            projectionNoBytesAndEOF(video);
+            R(!projectedSurface(c.view) && CGRectIsNull([c projectedVideoRect]));
+            [c stopReceiver];close(owner);close(video);continue;
+        }
+        UIView *surface=projectedSurface(c.view);R(surface && surface.hidden);
+        AVSampleBufferDisplayLayer *layer=(AVSampleBufferDisplayLayer *)surface.layer;
+        R(layer.superlayer && [layer.videoGravity isEqualToString:AVLayerVideoGravityResizeAspect]);
+        NSData *annex=OHCAppleVideoTestAnnexB();
+        NSMutableData *storage=[NSMutableData dataWithLength:annex.length+OHC_VIDEO_CHANNEL_HEADER];
+        ohc_video_channel sender;R(ohc_video_channel_init(&sender,&binding,storage.mutableBytes,storage.length,true,socketNow()));
+        R(ohc_video_channel_queue(&sender,annex.bytes,annex.length,90000,false,socketNow()));
+        size_t count=0;const uint8_t *frame=ohc_video_channel_pending(&sender,&count,socketNow());
+        R(frame && count==storage.length);socketSend(video,[NSData dataWithBytes:frame length:count]);
+        ohc_video_channel_close(&sender);
+        awaitSocket(^BOOL{return !surface.hidden;});
+        projectionGeometry(c,surface,CGSizeMake(820,640));
+        projectionGeometry(c,surface,CGSizeMake(425,900));
+        /* The existing ACK is still exactly one record, no touch/visible result. */
+        __block size_t ackBytes=0;
+        awaitSocket(^BOOL{
+            if(ackBytes==OHC_VIDEO_RESULT_FRAME)return YES;
+            uint8_t chunk[OHC_VIDEO_RESULT_FRAME];ssize_t n=recv(video,chunk,sizeof(chunk)-ackBytes,MSG_DONTWAIT);
+            if(n<0){R(errno==EAGAIN || errno==EWOULDBLOCK || errno==EINTR);return NO;}
+            R(n>0);ackBytes+=(size_t)n;return ackBytes==OHC_VIDEO_RESULT_FRAME;
+        });
+        if(scenario==Stop)[c stopReceiver];
+        else if(scenario==Home)[c invalidateForBackground];
+        else if(scenario==ControlEOF){close(owner);owner=-1;}
+        else if(scenario==MediaEOF)R(shutdown(video,SHUT_WR)==0);
+        else while(socketNow()<deadline)[NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.01]];
+        awaitSocket(^BOOL{return !surface.superview;});R(!layer.superlayer && CGRectIsNull([c projectedVideoRect]));
+        projectionNoBytesAndEOF(video);R(!c.startButton.enabled);
+        [c stopReceiver];if(owner>=0)close(owner);close(video);
+    }
+    puts("RECEIVER_PROJECTION_CASES_OK=9;SIMULATOR_ONLY=1;VISIBLE_FRAME_NOT_PROVEN=1");
+}
+#endif
 static void receiverControllerDeallocationLateResult(void) {
     __weak OHCReceiverController *weak=nil;
     __block OHCScanOwnerConnectionCompletion deliver=nil;
@@ -576,6 +691,9 @@ void OHCCheckReceiverCandidateUI(void) {
     [c.refreshHotspotButton sendActionsForControlEvents:UIControlEventTouchUpInside];
     R(![c.hotspotStatusLabel.text containsString:@"plugin"] && [c.hotspotStatusLabel.text containsString:@"phone reachability: UNKNOWN"]);
     R(!c.startButton.enabled && c.qrView.hidden);
+#ifdef OPENHC_RECEIVER_PROJECTION_CONSUMER
+    R(CGRectIsNull([c projectedVideoRect]));
+#endif
     [c startReceiver];
     R([c.statusLabel.text containsString:@"TRUSTED_LAUNCH_FD_CALLER_RECOVERY_UNVERIFIED"]);
     R(!c.startButton.enabled && !c.stopButton.enabled);
@@ -588,6 +706,9 @@ void OHCCheckReceiverCandidateUI(void) {
 #ifdef OPENHC_RECEIVER_OWNER_SIM_FIXTURE
     receiverControllerPendingCancellation();
     receiverControllerTermination();
+#ifdef OPENHC_RECEIVER_PROJECTION_CONSUMER
+    receiverControllerProjection();
+#endif
 #endif
     foregroundMedia(c.view.layer);
     foregroundMediaPartialIo(c.view.layer);

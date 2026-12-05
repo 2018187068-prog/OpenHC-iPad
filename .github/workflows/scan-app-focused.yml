@@ -315,11 +315,12 @@ jobs:
 
   focused-required:
     if: always()
-    needs: [focused-host, focused-apple, owner-apple, inert-apple, entry-jobs-package, local-ipad-apple, mach-receipt-apple, issuer-apple]
+    needs: [focused-host, focused-apple, owner-apple, inert-apple, entry-jobs-package, local-ipad-apple, mach-receipt-apple, issuer-apple, start-handoff-apple]
     runs-on: ubuntu-24.04
     steps:
       - name: Require both focused jobs (no full protocol claim)
         env:
+          START_HANDOFF_RESULT: ${{ needs.start-handoff-apple.result }}
           HOST_RESULT: ${{ needs.focused-host.result }}
           APPLE_RESULT: ${{ needs.focused-apple.result }}
           OWNER_RESULT: ${{ needs.owner-apple.result }}
@@ -332,7 +333,17 @@ jobs:
           VALIDATION_SCOPE: ${{ inputs.validation_scope }}
         run: |
           set -eu
-          if [ "$VALIDATION_SCOPE" = mach-receipt ]; then
+          if [ "$VALIDATION_SCOPE" = start-handoff ]; then
+            test "$START_HANDOFF_RESULT" = success
+          else
+            test "$START_HANDOFF_RESULT" = skipped
+          fi
+          if [ "$VALIDATION_SCOPE" = start-handoff ]; then
+            for result in "$HOST_RESULT" "$APPLE_RESULT" "$OWNER_RESULT" "$INERT_RESULT" \
+                          "$ISSUER_RESULT" "$MACH_RECEIPT_RESULT" "$LOCAL_IPAD_RESULT" "$ENTRY_JOBS_RESULT"; do
+              test "$result" = skipped
+            done
+          elif [ "$VALIDATION_SCOPE" = mach-receipt ]; then
             if [ "$ISSUER_PHASE" = off ]; then
               test "$MACH_RECEIPT_RESULT" = success
               test "$ISSUER_RESULT" = skipped

@@ -733,6 +733,10 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           base=theos/mach-receipt-candidate
           python3 "$base/test-issuer-ci.py"
+          xcrun --sdk macosx clang -std=c11 -Wall -Wextra -Werror "$base/test-issuer-lease.c" \
+            "$base/IssuerLease.c" theos/scan-owner/ScanLeaseChannel.c theos/scan-owner/ScanLeaseProtocol.c \
+            -o "$RUNNER_TEMP/test-issuer-lease"
+          "$RUNNER_TEMP/test-issuer-lease"
           mkdir "$RUNNER_TEMP/issuer-work"
           if [[ "$ISSUER_PHASE" == build ]]; then
             mkdir "$RUNNER_TEMP/issuer-work/artifact"
@@ -789,7 +793,7 @@ jobs:
           set -euo pipefail
           base=theos/mach-receipt-candidate
           work="$RUNNER_TEMP/issuer-work"
-          deb=com.gcbond.openhc-mach-issuer-test_0.3.0_iphoneos-arm64.deb
+          deb=com.gcbond.openhc-mach-issuer-test_0.3.1_iphoneos-arm64.deb
           bash "$base/audit-issuer-images.sh" "$work/stage" "$work/strict-audit-before-seal"
           python3 "$base/issuer-package.py" seal "$work/stage" "$work/policy-public.pem" \
             "$work/pins.bin" "$work/signature.der" "$work/$deb"

@@ -6,7 +6,7 @@
 #define OHC_ISSUER_LAUNCHER_PATH OHC_ISSUER_EXEC_DIR "launcher"
 #define OHC_ISSUER_GUARD_PATH OHC_ISSUER_EXEC_DIR "guard"
 
-enum { OHC_ISSUER_PRIVATE_FD = 3 };
+enum { OHC_ISSUER_PRIVATE_FD = 3, OHC_ISSUER_LEASE_FD = 4 };
 typedef struct {
     uint64_t nonce;
     uint64_t deadline;

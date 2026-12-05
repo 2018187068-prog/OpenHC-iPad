@@ -29,7 +29,15 @@ for rel in "$app" "$lib/issuer" "$lib/launcher" "$lib/guard"; do
     for symbol in _csops_audittoken _SecKeyCreateWithData _SecKeyVerifySignature; do
         grep -E "(^|[[:space:]])${symbol}([[:space:]]+\(weak( import)?\))?$" "$exe.imports"
     done
-    if grep -E '(^|[[:space:]])(_socket|_connect|_sendmsg|_recvmsg|_task_for_pid|_ohc_native_authority_[[:alnum:]_]+|_ohc_owner_assemble)$' "$exe.symbols"; then exit 1; fi
+    if grep -E '(^|[[:space:]])(_socket|_connect|_task_for_pid|_ohc_native_authority_[[:alnum:]_]+|_ohc_owner_assemble|_ohc_lease_adopt_original|_ohc_native_lease_step)$' "$exe.symbols"; then exit 1; fi
+    if [[ "$name" == OpenHCMachIssuerTest ]]; then
+        if grep -E '(^|[[:space:]])(_socketpair|_sendmsg|_recvmsg)$' "$exe.symbols"; then exit 1; fi
+    elif [[ "$name" == issuer ]]; then
+        grep -E '(^|[[:space:]])_socketpair$' "$exe.imports"
+        grep -E '(^|[[:space:]])_sendmsg$' "$exe.imports"
+    else
+        grep -E '(^|[[:space:]])_recvmsg$' "$exe.imports"
+    fi
     "$CANDIDATE_LDID" -h "$exe" 2>&1 | tee "$exe.signature"
     grep -F 'flags=0x2(adhoc)' "$exe.signature"
     identifier=$(sed -n 's/^Identifier=//p' "$exe.signature" | sort -u)

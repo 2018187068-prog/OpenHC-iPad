@@ -231,7 +231,7 @@ static bool verifyReceiptResponder(const audit_token_t *sender, void *context) {
                 if (receipt == OHC_RECEIPT_OBSERVED) {
                     status = ohc_rendezvous_has_right(controller->_lookupSend, MACH_PORT_TYPE_SEND) ?
 #ifdef OPENHC_MACH_ISSUER_DIAGNOSTIC
-                        @"Launcher and Guard roles consumed (diagnostic only)" : @"Lookup send right revoked";
+                        @"Owner and Guard lease endpoints checked (diagnostic only)" : @"Lookup send right revoked";
 #else
                         @"Authenticated Mach request observed (diagnostic only)" : @"Lookup send right revoked";
 #endif

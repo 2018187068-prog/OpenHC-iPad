@@ -14,17 +14,17 @@ APP = 'var/jb/Applications/OpenHCMachIssuerTest.app'
 BIN = 'var/jb/usr/libexec/openhc-mach-issuer-test'
 SHARE = 'var/jb/usr/share/openhc-mach-issuer-test'
 IMAGES = (f'{APP}/OpenHCMachIssuerTest', *(f'{BIN}/{role}' for role in ('issuer', 'launcher', 'guard')))
-ARCHIVE = f'{PACKAGE}_0.3.0_iphoneos-arm64.deb'
+ARCHIVE = f'{PACKAGE}_0.3.1_iphoneos-arm64.deb'
 
 
 def metadata():
     info = plistlib.loads((HERE / 'RendezvousApp.plist').read_bytes())
     info.update(CFBundleDisplayName='OpenHC Issuer TEST', CFBundleName='OpenHC Issuer TEST',
                 CFBundleExecutable='OpenHCMachIssuerTest', CFBundleIdentifier=PACKAGE,
-                CFBundleShortVersionString='0.3.0', CFBundleVersion='1')
+                CFBundleShortVersionString='0.3.1', CFBundleVersion='2')
     job = dict(Label=LABEL, UserName='mobile', ProgramArguments=['/' + IMAGES[1]],
                RunAtLoad=False, KeepAlive=False, MachServices={LABEL: True})
-    control = (HERE / 'RendezvousControl').read_text().replace('0.1.0', '0.3.0')
+    control = (HERE / 'RendezvousControl').read_text().replace('0.1.0', '0.3.1')
     control = control.replace('com.gcbond.openhc-mach-port-test', PACKAGE)
     control = control.replace('OpenHC Mach Port Test', 'OpenHC Mach Issuer Test')
     return {f'{APP}/Info.plist': plistlib.dumps(info), f'{SHARE}/{LABEL}.plist': plistlib.dumps(job),

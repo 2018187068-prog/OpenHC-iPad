@@ -1,4 +1,5 @@
 #include "IssuerDiagnostic.h"
+#include "IssuerLease.h"
 #include "MachReceipt.h"
 #include "ReceiptIdentity.h"
 #include "Rendezvous.h"
@@ -30,7 +31,15 @@ int ohc_issuer_child_main(ohc_issuer_entry entry) {
     if (result != OHC_RECEIPT_OBSERVED) return 74;
     uint64_t now = ohc_issuer_now();
     if (!now || now >= challenge.deadline) return 74;
-    if (entry == OHC_ISSUER_GUARD_ENTRY) return 0;
+    bool guard = entry == OHC_ISSUER_GUARD_ENTRY;
+    ohc_issuer_lease_tag lease;
+    int fd = ohc_issuer_lease_receive(OHC_ISSUER_LEASE_FD, challenge.nonce, challenge.deadline, &lease);
+    if (guard) close(OHC_ISSUER_LEASE_FD);
+    if (fd < 0) return 76;
+    bool probed = ohc_issuer_lease_probe(fd, &lease, guard);
+    close(fd);
+    if (!probed) return 76;
+    if (guard) return 0;
     execl(OHC_ISSUER_GUARD_PATH, OHC_ISSUER_GUARD_PATH, (char *)NULL);
     return 75;
 }

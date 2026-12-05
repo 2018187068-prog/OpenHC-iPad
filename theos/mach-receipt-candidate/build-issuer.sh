@@ -24,14 +24,18 @@ if [[ $# == 3 ]]; then
 fi
 "${clang[@]}" -std=c11 -c ReceiptIdentity.c -o "$out/identity.o"
 "${clang[@]}" -std=c11 -c MachReceipt.c -o "$out/client.o"
+lease=("$out/IssuerLease.o" "$out/ScanLeaseProtocol.o" "$out/ScanLeaseChannel.o")
+"${clang[@]}" -std=c11 -c IssuerLease.c -o "${lease[0]}"
+"${clang[@]}" -std=c11 -c ../scan-owner/ScanLeaseProtocol.c -o "${lease[1]}"
+"${clang[@]}" -std=c11 -c ../scan-owner/ScanLeaseChannel.c -o "${lease[2]}"
 "${clang[@]}" -fobjc-arc -DOPENHC_LOCAL_SESSION_DEVICE_CANDIDATE -DOPENHC_MACH_RECEIPT_DEVICE_DIAGNOSTIC \
     main.m ../scan-ui/ReceiverController.m "$out/identity.o" "$out/client.o" ${run_binding[@]+"${run_binding[@]}"} "${security[@]}" \
     -framework UIKit -framework Foundation -framework QuartzCore -o "$app/OpenHCMachIssuerTest"
-"${clang[@]}" -std=c11 -DOPENHC_MACH_RENDEZVOUS_RESPONDER IssuerResponder.c MachReceipt.c \
+"${clang[@]}" -std=c11 -DOPENHC_MACH_RENDEZVOUS_RESPONDER IssuerResponder.c MachReceipt.c "${lease[@]}" \
     "$out/identity.o" ${run_binding[@]+"${run_binding[@]}"} "${security[@]}" -o "$lib/issuer"
 for role in Launcher Guard; do
     case "$role" in Launcher) leaf=launcher ;; Guard) leaf=guard ;; esac
-    "${clang[@]}" -std=c11 "../scan-owner/ScanNative${role}CandidateMain.c" IssuerChild.c \
+    "${clang[@]}" -std=c11 "../scan-owner/ScanNative${role}CandidateMain.c" IssuerChild.c "${lease[@]}" \
         "$out/identity.o" "$out/client.o" ${run_binding[@]+"${run_binding[@]}"} "${security[@]}" -o "$lib/$leaf"
 done
 for image in "$app/OpenHCMachIssuerTest" "$lib/issuer" "$lib/launcher" "$lib/guard"; do

@@ -148,8 +148,19 @@ ohc_receipt_result ohc_receipt_poll(ohc_receipt_attempt *state, uint64_t current
 #endif
 
 #if !defined(OPENHC_MACH_RENDEZVOUS_IDENTITY) || defined(OPENHC_MACH_RENDEZVOUS_RESPONDER)
+#ifdef OPENHC_MACH_RECEIPT_CANCEL_DIAGNOSTIC
+bool ohc_receipt_cancel_diagnostic_delay(void) {
+    const struct timespec delay = {.tv_sec = 5};
+    return nanosleep(&delay, NULL) == 0;
+}
+#endif
+
 bool ohc_receipt_receive(mach_port_t service_receive, ohc_receipt_peer_policy sender_policy,
-    void *context) {
+    void *context
+#ifdef OPENHC_MACH_RECEIPT_CANCEL_DIAGNOSTIC
+    , ohc_cancel_evidence *evidence
+#endif
+) {
     if (!sender_policy || !holds_right(service_receive, MACH_PORT_TYPE_RECEIVE)) return false;
 
     received_message buffer = {0};
@@ -162,6 +173,18 @@ bool ohc_receipt_receive(mach_port_t service_receive, ohc_receipt_peer_policy se
         mach_msg_destroy(&request->header);
         return false;
     }
+
+#ifdef OPENHC_MACH_RECEIPT_CANCEL_DIAGNOSTIC
+    /* Pin policy and the original deadline have passed. An interrupted delay
+     * ends this request, including on responder termination. Keep the first
+     * authenticated request's evidence for the one-click field case. */
+    *evidence = OHC_CANCEL_SEND_SKIPPED;
+    if (!ohc_receipt_cancel_diagnostic_delay() || !unexpired(request->deadline_ns) ||
+        !sender_policy(&buffer.trailer.msgh_audit, context) || !unexpired(request->deadline_ns)) {
+        mach_msg_destroy(&request->header);
+        return false;
+    }
+#endif
 
     receipt_message receipt = {
         .header = {
@@ -178,6 +201,11 @@ bool ohc_receipt_receive(mach_port_t service_receive, ohc_receipt_peer_policy se
      * send errors, where Mach leaves it in the message (possibly renamed). */
     mach_msg_return_t result = mach_msg(&receipt.header, MACH_SEND_MSG | MACH_SEND_TIMEOUT,
         sizeof(receipt), 0, MACH_PORT_NULL, 0, MACH_PORT_NULL);
+#ifdef OPENHC_MACH_RECEIPT_CANCEL_DIAGNOSTIC
+    if (result == MACH_MSG_SUCCESS) *evidence = OHC_CANCEL_SEND_SUCCEEDED;
+    else if ((result & ~MACH_MSG_MASK) == MACH_SEND_INVALID_DEST) *evidence = OHC_CANCEL_SEND_INVALID_DEST;
+    else *evidence = OHC_CANCEL_SEND_FAILED;
+#endif
     switch (result & ~MACH_MSG_MASK) {
     case MACH_SEND_INVALID_DEST:
     case MACH_SEND_TIMED_OUT:

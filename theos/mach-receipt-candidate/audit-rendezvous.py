@@ -22,9 +22,10 @@ JOB_VALUE = dict(Label=LABEL, UserName='mobile', ProgramArguments=['/' + BIN],
                  RunAtLoad=False, KeepAlive=False, MachServices={LABEL: True})
 
 
-def audit(raw, identity=False):
+def audit(raw, identity=False, cancel=False):
+    identity = identity or cancel
     files = FILES | ({policy.POLICY: 0o644} if identity else {})
-    config = policy.metadata() if identity else ((HERE / 'RendezvousApp.plist').read_bytes(),
+    config = policy.metadata(cancel) if identity else ((HERE / 'RendezvousApp.plist').read_bytes(),
                                                   (HERE / 'RendezvousControl').read_bytes())
     control, data = archive.read_deb(raw)
     archive.require(data.startswith(b'\xfd7zXZ\x00'), 'DATA_NOT_XZ')
@@ -57,11 +58,13 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('deb', type=Path)
     parser.add_argument('--binary-dir', type=Path, required=True)
-    parser.add_argument('--identity', action='store_true')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--identity', action='store_true')
+    mode.add_argument('--cancel', action='store_true')
     args = parser.parse_args()
-    archive.require(args.deb.name == (policy.DEB if args.identity else f'{PACKAGE}_0.1.0_iphoneos-arm64.deb'), 'PACKAGE_FILENAME')
+    archive.require(args.deb.name == (policy.CANCEL_DEB if args.cancel else policy.DEB if args.identity else f'{PACKAGE}_0.1.0_iphoneos-arm64.deb'), 'PACKAGE_FILENAME')
     raw = args.deb.read_bytes()
-    binaries = audit(raw, args.identity)
+    binaries = audit(raw, args.identity, args.cancel)
     args.binary_dir.mkdir()
     for name, binary in binaries.items():
         (args.binary_dir / name).write_bytes(binary)

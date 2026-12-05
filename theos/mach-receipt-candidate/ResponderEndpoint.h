@@ -25,6 +25,10 @@ enum {
     OHC_RENDEZVOUS_IDENTITY_MISMATCH = 49,
     OHC_RENDEZVOUS_RECEIPT_SENT = 50,
     OHC_RENDEZVOUS_RECEIPT_NOT_SENT = 51,
+    OHC_RENDEZVOUS_DELAY_SEND_SKIPPED = 52,
+    OHC_RENDEZVOUS_DELAY_REPLY_DEST_GONE = 53,
+    OHC_RENDEZVOUS_DELAY_SEND_FAILED = 54,
+    OHC_RENDEZVOUS_DELAY_SEND_SUCCEEDED = 55,
 };
 /* Returns zero and transfers the right on success, otherwise an exit status. */
 extern int OHCCheckInRendezvousResponder(ohc_receipt_responder_endpoint *endpoint);

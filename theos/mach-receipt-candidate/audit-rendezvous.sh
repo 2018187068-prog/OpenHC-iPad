@@ -1,12 +1,12 @@
 #!/bin/bash
 set -euo pipefail
 trap 'printf "Rendezvous audit failed at line %s: %s\n" "$LINENO" "$BASH_COMMAND" >&2' ERR
-[[ $# == 2 || ( $# == 4 && "$3" == --identity && -f "$4" ) ]]
+[[ $# == 2 || ( $# == 4 && ( "$3" == --identity || "$3" == --cancel ) && -f "$4" ) ]]
 identity=0
 layout=()
 if [[ $# == 4 ]]; then
     identity=1
-    layout=(--identity)
+    layout=("$3")
 fi
 : "${CANDIDATE_LDID:?Set the absolute path to ldid-procursus}"
 [[ "$CANDIDATE_LDID" == /* && -x "$CANDIDATE_LDID" ]]
@@ -42,6 +42,9 @@ for name in OpenHCMachPortTest responder; do
         if grep -E '(^|[[:space:]])_bootstrap_look_up$' "$exe.imports"; then exit 1; fi
     fi
     if [[ "$identity" == 1 ]]; then
+        if [[ "$name" == responder && "$3" == --cancel ]]; then
+            grep -E '(^|[[:space:]])_ohc_receipt_cancel_diagnostic_delay$' "$exe.symbols"
+        elif grep -E '(^|[[:space:]])_ohc_receipt_cancel_diagnostic_delay$' "$exe.symbols"; then exit 1; fi
         for symbol in _csops_audittoken _SecKeyCreateWithData _SecKeyVerifySignature; do
             grep -E "(^|[[:space:]])${symbol}([[:space:]]+\(weak( import)?\))?$" "$exe.imports"
         done

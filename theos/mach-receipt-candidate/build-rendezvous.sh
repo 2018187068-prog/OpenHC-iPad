@@ -1,6 +1,6 @@
 #!/bin/bash
 set -euo pipefail
-[[ ( $# == 1 || ( $# == 3 && "$2" == --identity ) ) && ! -e "$1" && ! -L "$1" ]]
+[[ ( $# == 1 || ( $# == 3 && ( "$2" == --identity || "$2" == --cancel ) ) ) && ! -e "$1" && ! -L "$1" ]]
 identity=0
 if [[ $# == 3 ]]; then
     [[ "$3" == /* && -f "$3" ]]
@@ -47,10 +47,12 @@ xcrun --sdk iphoneos clang "${lnflags[@]}" -fobjc-arc \
     "${mode[@]}" main.m ../scan-ui/ReceiverController.m ${extra[@]+"${extra[@]}"} \
     -framework UIKit -framework Foundation -framework QuartzCore -o "$app/OpenHCMachPortTest"
 if [[ "$identity" == 1 ]]; then
-    xcrun --sdk iphoneos clang "${lnflags[@]}" -std=c11 "${mode[@]}" -DOPENHC_MACH_RENDEZVOUS_RESPONDER \
+    responder_mode=()
+    if [[ "$2" == --cancel ]]; then responder_mode=(-DOPENHC_MACH_RECEIPT_CANCEL_DIAGNOSTIC); fi
+    xcrun --sdk iphoneos clang "${lnflags[@]}" -std=c11 "${mode[@]}" ${responder_mode[@]+"${responder_mode[@]}"} -DOPENHC_MACH_RENDEZVOUS_RESPONDER \
         responder.c MachReceipt.c RendezvousResponder.c ReceiptIdentity.c \
         -framework Security -framework CoreFoundation -o "$libexec/responder"
-    python3 receipt_identity_policy.py metadata "$stage"
+    python3 receipt_identity_policy.py metadata "$stage" "$2"
 else
     bash build-responder.sh "$libexec/responder" --rendezvous
     cp RendezvousApp.plist "$app/Info.plist"

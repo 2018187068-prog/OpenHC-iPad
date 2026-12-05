@@ -36,7 +36,25 @@ ohc_receipt_result ohc_receipt_poll(ohc_receipt_attempt *state, uint64_t current
     bool foreground);
 void ohc_receipt_cancel(ohc_receipt_attempt *state);
 
-/* Handles at most one message without waiting. service_receive is borrowed
+#ifdef OPENHC_MACH_RECEIPT_CANCEL_DIAGNOSTIC
+#if !defined(OPENHC_MACH_RENDEZVOUS_IDENTITY) || !defined(OPENHC_MACH_RENDEZVOUS_RESPONDER)
+#error Cancellation delay requires the isolated identity responder.
+#endif
+typedef enum {
+    OHC_CANCEL_NO_MATCH,
+    OHC_CANCEL_SEND_SKIPPED,
+    OHC_CANCEL_SEND_INVALID_DEST,
+    OHC_CANCEL_SEND_FAILED,
+    OHC_CANCEL_SEND_SUCCEEDED,
+} ohc_cancel_evidence;
+#endif
+
+/* Handles at most one message. In the cancellation diagnostic a matched
+ * request incurs a fixed delay. service_receive is borrowed
  * and exclusively drained by this serial caller. True means a receipt was sent. */
 bool ohc_receipt_receive(mach_port_t service_receive, ohc_receipt_peer_policy sender_policy,
-    void *context);
+    void *context
+#ifdef OPENHC_MACH_RECEIPT_CANCEL_DIAGNOSTIC
+    , ohc_cancel_evidence *evidence
+#endif
+);

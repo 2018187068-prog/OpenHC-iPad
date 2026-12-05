@@ -62,6 +62,9 @@ int main(void) {
     int status = EX_OK;
 #ifdef OPENHC_MACH_RENDEZVOUS_IDENTITY
     bool replied = false;
+#ifdef OPENHC_MACH_RECEIPT_CANCEL_DIAGNOSTIC
+    ohc_cancel_evidence evidence = OHC_CANCEL_NO_MATCH;
+#endif
 #endif
     if (!owns_receive || !endpoint.sender_policy || !endpoint.endpoint_is_live ||
         (endpoint.context && !endpoint.release_context)) {
@@ -75,7 +78,14 @@ int main(void) {
                 status = EX_OSERR;
                 break;
             }
+#ifdef OPENHC_MACH_RECEIPT_CANCEL_DIAGNOSTIC
+            /* Keep the endpoint live for normal reply observation and cleanup.
+             * Sample only one matched request in this diagnostic run. */
+            bool sent = evidence == OHC_CANCEL_NO_MATCH &&
+                ohc_receipt_receive(endpoint.receive_right, authorize_sender, &endpoint, &evidence);
+#else
             bool sent = ohc_receipt_receive(endpoint.receive_right, authorize_sender, &endpoint);
+#endif
 #ifdef OPENHC_MACH_RENDEZVOUS_IDENTITY
             replied |= sent;
 #else
@@ -98,6 +108,15 @@ int main(void) {
 #ifdef OPENHC_MACH_RENDEZVOUS_RESPONDER
     if (status != EX_OK) return OHC_RENDEZVOUS_POST_CHECK_IN_FAILED;
 #ifdef OPENHC_MACH_RENDEZVOUS_IDENTITY
+#ifdef OPENHC_MACH_RECEIPT_CANCEL_DIAGNOSTIC
+    switch (evidence) {
+    case OHC_CANCEL_SEND_SKIPPED: return OHC_RENDEZVOUS_DELAY_SEND_SKIPPED;
+    case OHC_CANCEL_SEND_INVALID_DEST: return OHC_RENDEZVOUS_DELAY_REPLY_DEST_GONE;
+    case OHC_CANCEL_SEND_FAILED: return OHC_RENDEZVOUS_DELAY_SEND_FAILED;
+    case OHC_CANCEL_SEND_SUCCEEDED: return OHC_RENDEZVOUS_DELAY_SEND_SUCCEEDED;
+    case OHC_CANCEL_NO_MATCH: break;
+    }
+#endif
     return OHCRendezvousIdentityExitStatus(replied);
 #else
     return OHC_RENDEZVOUS_CHECK_IN_AND_CLEANUP;

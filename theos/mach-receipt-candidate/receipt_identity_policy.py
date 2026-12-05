@@ -14,6 +14,7 @@ APP = 'var/jb/Applications/OpenHCMachPortTest.app/OpenHCMachPortTest'
 RESPONDER = 'var/jb/usr/libexec/openhc-mach-port-test/responder'
 POLICY = 'var/jb/usr/share/openhc-mach-port-test/identity.policy'
 DEB = 'com.gcbond.openhc-mach-port-test_0.2.0_iphoneos-arm64.deb'
+CANCEL_DEB = DEB.replace('0.2.0', '0.2.1')
 TAG = b'OHCRCP01'
 P256_SPKI = bytes.fromhex('3059301306072a8648ce3d020106082a8648ce3d030107034200')
 
@@ -63,11 +64,14 @@ def verify(key, body, sig, expected):
                         '-signature', str(signature)], input=body, check=True, capture_output=True)
 
 
-def metadata():
+def metadata(cancel=False):
     info = plistlib.loads((HERE / 'RendezvousApp.plist').read_bytes())
     info.update(CFBundleDisplayName='OpenHC Receipt TEST', CFBundleName='OpenHC Mach Receipt Test',
                 CFBundleShortVersionString='0.2.0', CFBundleVersion='3')
-    control = (HERE / 'RendezvousControl').read_text().replace('Version: 0.1.0', 'Version: 0.2.0')
+    if cancel:
+        info.update(CFBundleDisplayName='OpenHC Cancel TEST', CFBundleShortVersionString='0.2.1', CFBundleVersion='4')
+    control = (HERE / 'RendezvousControl').read_text().replace('Version: 0.1.0',
+                                                              'Version: ' + info['CFBundleShortVersionString'])
     return plistlib.dumps(info), control.encode()
 
 
@@ -85,18 +89,25 @@ def main():
         sub = entries.add_parser(command)
         for arg in args:
             sub.add_argument(arg, type=Path)
+        if command == 'metadata':
+            group = sub.add_mutually_exclusive_group()
+            group.add_argument('--identity', action='store_true')
+            group.add_argument('--cancel', action='store_true')
     a = parser.parse_args()
     if a.command == 'header':
         point = ', '.join(hex(b) for b in public_point(a.key))
         new_file(a.output, f'static const unsigned char ohc_receipt_public_key[65] = {{ {point} }};\n'.encode())
     elif a.command == 'metadata':
-        appinfo, control = metadata()
+        appinfo, control = metadata(a.cancel)
         new_file((a.stage / APP).with_name('Info.plist'), appinfo)
         new_file(a.stage / 'DEBIAN/control', control)
     elif a.command == 'prepare':
         new_file(a.output, stage_pins(a.key, a.stage))
     elif a.command == 'seal':
-        require(a.archive.name == DEB and not os.path.lexists(a.archive), 'Expected new identity DEB path')
+        require(a.archive.name in (DEB, CANCEL_DEB) and not os.path.lexists(a.archive), 'Expected new identity DEB path')
+        expected_info, expected_control = metadata(a.archive.name == CANCEL_DEB)
+        require((a.stage / APP).with_name('Info.plist').read_bytes() == expected_info and
+                (a.stage / 'DEBIAN/control').read_bytes() == expected_control, 'Stage mode does not match archive')
         body = a.body.read_bytes()
         sig = a.signature.read_bytes()
         verify(a.key, body, sig, stage_pins(a.key, a.stage))

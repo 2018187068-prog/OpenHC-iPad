@@ -21,8 +21,8 @@ def openssl(*args):
     subprocess.run(['openssl', *map(str, args)], check=True, capture_output=True)
 
 
-def archive(identity, policy_leaf=True):
-    info, control = (policy.metadata() if identity else
+def archive(identity, policy_leaf=True, cancel=False):
+    info, control = (policy.metadata(cancel) if identity else
                      tuple((policy.HERE / f).read_bytes() for f in ('RendezvousApp.plist', 'RendezvousControl')))
     files = {f'{layout.APP}/Info.plist': info, policy.APP: b'app', policy.RESPONDER: b'responder',
              layout.JOB: (policy.HERE / 'RendezvousJob.plist').read_bytes()}
@@ -82,6 +82,15 @@ class ReceiptPolicyTest(unittest.TestCase):
                             lambda: policy.public_point(d / 'trusted.key')):
                 with self.assertRaises(ValueError):
                     invalid()
+
+    def test_cancellation_layout_is_versioned(self):
+        delay = archive(True, cancel=True)
+        self.assertEqual(set(layout.audit(delay, cancel=True)),
+                         {'OpenHCMachPortTest', 'responder', 'identity.policy'})
+        with self.assertRaises(layout.archive.InvalidArchive):
+            layout.audit(delay, identity=True)
+        with self.assertRaises(layout.archive.InvalidArchive):
+            layout.audit(archive(True), cancel=True)
 
     def test_layout_modes_are_separate(self):
         self.assertEqual(set(layout.audit(archive(False, False))), {'OpenHCMachPortTest', 'responder'})

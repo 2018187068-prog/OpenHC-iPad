@@ -1,0 +1,92 @@
+#define _POSIX_C_SOURCE 200809L
+#include "../theos/scan-owner/ScanRecoveryObserverChannel.h"
+#include "../theos/scan-owner/ScanLeaseChannel.h"
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+/* This executable never links the effect backend. */
+bool ohc_native_fixed_apply(ohc_native_authority *a,ohc_native_effect e) {(void)a;(void)e;return false;}
+ohc_native_child ohc_native_fixed_original_state(ohc_native_authority *a) {(void)a;return OHC_N_CHILD_UNKNOWN;}
+static ohc_native_binding binding;
+static uint8_t guard[16]={9};
+static int64_t clock_now(void *ctx) {(void)ctx;return ohc_lease_now();}
+static int64_t cleanup;
+static bool collect(void *ctx,uint64_t q,ohc_observer_phase phase,int64_t end,ohc_observer_reply *r) {
+    (void)ctx;
+    int64_t t=ohc_lease_now();
+    if(t<0 || t>=end)return false;
+    bool final=phase==OHC_OBSERVE_FINAL;
+    *r=(ohc_observer_reply){.sample={.binding=binding,.query=q,
+        .original=final?OHC_N_CHILD_EXITED:OHC_N_NOT_STARTED,
+        .fence=final?OHC_N_FENCE_FINALIZED:OHC_N_FENCE_PREARM,
+        .apple_jobs=OHC_N_PRESENT,.apple_processes=OHC_N_PRESENT,.apple_btserver_le_job=OHC_N_PRESENT,
+        .stack_job=OHC_N_PRESENT,.stack_process=OHC_N_PRESENT,.recovery_helpers=OHC_N_ABSENT,
+        .off=OHC_N_OFF_OBSERVED},.sampled_at=t,.cleanup_at=final?cleanup:0};
+    memcpy(r->sample.guard_incarnation,guard,16);return true;
+}
+typedef enum { GOOD, WRONG_GUARD, WRONG_BINDING, EARLY_EXIT, TRUNCATED, STALLED, REPLAY } scenario;
+static void run(scenario mode) {
+    int pair[2],ready[2];assert(!socketpair(AF_UNIX,SOCK_STREAM,0,pair) && !pipe(ready));
+    pid_t pid=fork();assert(pid>=0);
+    if(!pid) {
+        close(pair[0]);close(ready[0]);
+        if(mode==EARLY_EXIT)_exit(0);
+        if(mode==TRUNCATED) { assert(write(pair[1],"OHCO",4)==4);shutdown(pair[1],SHUT_WR);char unused[512];(void)read(pair[1],unused,sizeof(unused));_exit(0); }
+        if(mode==STALLED) { char data[512];while(read(pair[1],data,sizeof(data))>0){} _exit(0); }
+        ohc_observer_channel child={0};
+        if(mode==WRONG_GUARD)guard[0]++;
+        if(mode==WRONG_BINDING)binding.video.profile[0]++;
+        assert(ohc_observer_channel_adopt(&child,pair[1],&binding,guard));
+        bool positive=mode==GOOD || mode==REPLAY;
+        assert(ohc_observer_channel_serve(&child,ohc_lease_now()+4000,collect,NULL)==positive);
+        if(positive) {
+            const struct timespec delay={.tv_nsec=10000000};assert(!nanosleep(&delay,NULL));
+            cleanup=ohc_lease_now();assert(write(ready[1],"x",1)==1);
+            assert(ohc_observer_channel_serve(&child,ohc_lease_now()+4000,collect,NULL)==(mode==GOOD));
+        }
+        ohc_observer_channel_close(&child);_exit(0);
+    }
+    close(pair[1]);close(ready[1]);
+    ohc_observer_channel c={0};ohc_recovery_source source;
+    ohc_recovery_observer adapter={0};ohc_native_sample sample;
+    assert(ohc_observer_channel_adopt(&c,pair[0],&binding,guard));
+    assert(ohc_observer_channel_source(&c,&source));
+    assert(ohc_recovery_observer_init(&adapter,&source,&binding,guard,clock_now,NULL));
+    int64_t begin=ohc_lease_now();bool positive=mode==GOOD || mode==REPLAY;
+    assert(ohc_recovery_observer_sample(&adapter,17,OHC_OBSERVE_PREARM,&sample)==positive);
+    if(positive) {
+        assert(sample.query==17 && ohc_recovery_observer_admits(&adapter,&binding,guard,ohc_lease_now()));
+        char marker;assert(read(ready[0],&marker,1)==1 && marker=='x');
+        if(mode==GOOD) {
+            assert(ohc_recovery_observer_sample(&adapter,18,OHC_OBSERVE_FINAL,&sample));
+            assert(sample.query==18 && sample.fence==OHC_N_FENCE_FINALIZED);
+        } else {
+            ohc_observer_reply rejected;
+            assert(!source.collect(source.context,17,OHC_OBSERVE_FINAL,ohc_lease_now()+500,&rejected));
+            assert(!c.active);
+        }
+        assert(!ohc_recovery_observer_admits(&adapter,&binding,guard,ohc_lease_now()));
+    } else {
+        assert(!c.active && !ohc_recovery_observer_admits(&adapter,&binding,guard,ohc_lease_now()));
+        if(mode==STALLED) { int64_t elapsed=ohc_lease_now()-begin;assert(elapsed>=900 && elapsed<3000); }
+    }
+    ohc_observer_channel_close(&c);close(ready[0]);
+    int status=-1;assert(waitpid(pid,&status,0)==pid && WIFEXITED(status) && !WEXITSTATUS(status));
+}
+int main(void) {
+    binding.launch.generation=binding.video.generation=1;
+    binding.launch.connection=2;binding.launch.policy_epoch=3;
+    memset(binding.launch.instance,1,16);memcpy(binding.video.instance,binding.launch.instance,16);
+    memset(binding.launch.caller_token,2,32);memset(binding.launch.guard_token,3,32);
+    memset(binding.video.peer,4,32);memset(binding.video.profile,5,32);
+    for(scenario s=GOOD;s<=REPLAY;s++) {
+        binding.launch.deadline=binding.video.deadline=ohc_lease_now()+5000;
+        run(s);
+    }
+    puts("SCAN_OBSERVER_TWO_PROCESS_OK=7;SYNTHETIC_FACTS_ONLY;NO_RADIO");return 0;
+}

@@ -64,7 +64,8 @@ jobs:
           set -euo pipefail
           printf 'source_commit=%s\nrun_id=%s\nscope=start-handoff-software-no-radio\n' "$GITHUB_SHA" "$GITHUB_RUN_ID"
           python3 scripts/test-scan-handoff-adapters.py
-          for source in ScanFiniteHandoffAdapter ScanFiniteHandoffUnavailable ScanRecoveryObserverAdapter; do
+          python3 scripts/test-scan-recovery-observer-channel.py
+          for source in ScanFiniteHandoffAdapter ScanFiniteHandoffUnavailable ScanRecoveryObserverAdapter ScanRecoveryObserverChannel; do
             xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=15.0 \
               -std=c11 -Wall -Wextra -Werror -pedantic \
               -c "theos/scan-owner/$source.c" -o "$RUNNER_TEMP/$source.o"

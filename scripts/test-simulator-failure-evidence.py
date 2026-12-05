@@ -1088,7 +1088,7 @@ class CarrierPreflightContractTests(unittest.TestCase):
             shutil.copyfile(Path(__file__).with_name('check-scan-ui.sh'), root / 'scripts/check-scan-ui.sh')
             resources = root / 'theos/scan-ui/Resources'
             resources.mkdir(parents=True)
-            (resources / 'Info.plist').write_text('test-carrier-only')
+            (resources / 'Info.plist').write_text('<?xml version="1.0"?><plist version="1.0"><dict/></plist>')
             for target in ('iosArm64', 'iosSimulatorArm64'):
                 header = root / ('bridge/build/bin/' + target + '/releaseFramework/OpenHCBridge.framework/Headers/OpenHCBridge.h')
                 header.parent.mkdir(parents=True)
@@ -1100,7 +1100,7 @@ class CarrierPreflightContractTests(unittest.TestCase):
                           'if [[ "$FAIL_LINK" == 1 && "$*" == *apple-video-sink-tests.m* ]]; then exit 17; fi\n'
                           'while [[ "$#" -gt 0 ]]; do if [[ "$1" == -o ]]; then shift; touch "$1"; fi; shift; done\n',
                 'shasum': '#!/bin/bash\nprintf "HEADER_HASH_ARG:%s\\n" "$*" >> "$COMMAND_LOG"\n',
-                'python3': '#!/bin/bash\necho CPU_CHECK >> "$COMMAND_LOG"\n',
+                'python3': '#!/bin/bash\ncase "$1" in -) cat >/dev/null;; *test-scan-qr-cpu.py) echo CPU_CHECK >> "$COMMAND_LOG";; esac\n',
                 'codesign': '#!/bin/bash\necho SIGN_BOUNDARY >> "$COMMAND_LOG"\nexit 19\n',
             }
             for name, script in scripts.items():
@@ -1112,7 +1112,9 @@ class CarrierPreflightContractTests(unittest.TestCase):
                        COMMAND_LOG=log.as_posix(), FAIL_LINK=str(int(fail_link)))
             env['PATH'] = str(bin_dir) + os.pathsep + env['PATH']
             argv = [bash, (root / 'scripts/check-scan-ui.sh').as_posix()]
-            if sdk is not None:
+            if sdk == 'local-session':
+                argv += ['--local-session-app']
+            elif sdk is not None:
                 argv += ['--compile-only', sdk]
             proc = subprocess.run(argv, capture_output=True, text=True, env=env, timeout=15)
             return proc, log.read_text() if log.exists() else ''
@@ -1130,7 +1132,8 @@ class CarrierPreflightContractTests(unittest.TestCase):
                 self.assertIn('apple-video-sink-tests.m', log)
                 self.assertIn('OHCAppleVideoSink.m', log)
                 self.assertIn('Headers/OpenHCBridge.h', log)
-                for forbidden in ('simctl', 'SIGN_BOUNDARY', 'CPU_CHECK', 'make'):
+                for forbidden in ('simctl', 'SIGN_BOUNDARY', 'CPU_CHECK', 'make', 'LocalSessionService.m',
+                                  '-DOPENHC_LOCAL_SESSION_CANDIDATE'):
                     self.assertNotIn(forbidden, log)
 
     def test_carrier_link_failure_propagates_and_has_no_pass_marker(self):
@@ -1146,6 +1149,19 @@ class CarrierPreflightContractTests(unittest.TestCase):
         self.assertIn('CPU_CHECK', log)
         self.assertIn('SIGN_BOUNDARY', log)
         self.assertNotIn('RUNTIME_NOT_RUN', proc.stdout)
+        self.assertIn('LocalSessionService.m', log)
+        self.assertIn('-DOPENHC_LOCAL_SESSION_CANDIDATE', log)
+        self.assertNotIn('-DOPENHC_LOCAL_SESSION_APP', log)
+
+    def test_local_session_app_builds_with_receiver_delegate_flag(self):
+        proc, log = self.run_shell('local-session')
+        self.assertEqual(proc.returncode, 19, proc.stderr)
+        self.assertIn('ARG:iphonesimulator', log)
+        self.assertIn('LocalSessionService.m', log)
+        self.assertIn('-DOPENHC_LOCAL_SESSION_APP', log)
+        self.assertIn('SIGN_BOUNDARY', log)
+        self.assertNotIn('simctl', log)
+        self.assertNotIn('CPU_CHECK', log)
 
     def test_invalid_sdk_fails_before_commands(self):
         proc, log = self.run_shell('invalid')

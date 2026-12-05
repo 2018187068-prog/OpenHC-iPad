@@ -9,6 +9,10 @@ static NSUInteger assertions;
 extern void OHCCheckAppleVideoSink(CALayer *parent);
 extern void OHCCheckAppleHiSightControlSockets(CALayer *parent);
 extern void OHCCheckReceiverCandidateUI(void);
+#ifdef OPENHC_LOCAL_SESSION_CANDIDATE
+extern void OHCCheckLocalSessionUI(void);
+extern void OHCCheckLocalSessionBackground(void);
+#endif
 static BOOL waitingForBackground;
 @interface OHCDeferredHelperController : OHCScanDemoController
 @property(nonatomic, copy) void (^pendingHelper)(NSString *reply);
@@ -129,6 +133,9 @@ void OHCCheckScanUI(OHCScanDemoController *c) {
     c.provider.automaticReady = NO;
     absent(c);
     OHCCheckReceiverCandidateUI();
+#ifdef OPENHC_LOCAL_SESSION_CANDIDATE
+    OHCCheckLocalSessionUI();
+#endif
     qrTests();
     helperIsolationTests();
     screenshot(c, @"scan-ui-idle.png");
@@ -175,6 +182,9 @@ void OHCCheckScanUI(OHCScanDemoController *c) {
 
 void OHCCheckScanBackground(OHCScanDemoController *c) {
     if (!waitingForBackground) return;
+#ifdef OPENHC_LOCAL_SESSION_CANDIDATE
+    OHCCheckLocalSessionBackground();
+#endif
     absent(c);
     [c.provider ready]; absent(c);
     check(!c.startButton.enabled && !c.stopButton.enabled, "background cannot start or retain pairing");

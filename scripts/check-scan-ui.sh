@@ -4,9 +4,11 @@ set -euo pipefail
 repo_root="$(cd "$(dirname "$0")/.." && pwd)"
 python3 "$repo_root/scripts/test-platform-plugin-contract.py"
 mode=runtime; sdk=iphonesimulator; target=iosSimulatorArm64; minimum=-mios-simulator-version-min=15.0
-if [[ "$#" != 0 ]]; then
+if [[ "$#" == 1 && "$1" == --local-session-app ]]; then
+  mode=local-session-app
+elif [[ "$#" != 0 ]]; then
   [[ "$#" == 2 && "$1" == --compile-only && ( "$2" == iphoneos || "$2" == iphonesimulator ) ]] || {
-    echo 'usage: check-scan-ui.sh [--compile-only iphoneos|iphonesimulator]' >&2; exit 2;
+    echo 'usage: check-scan-ui.sh [--compile-only iphoneos|iphonesimulator | --local-session-app]' >&2; exit 2;
   }
   mode=compile-only; sdk="$2"
   if [[ "$sdk" == iphoneos ]]; then target=iosArm64; minimum=-miphoneos-version-min=15.0; fi
@@ -14,6 +16,7 @@ fi
 framework="$repo_root/bridge/build/bin/$target/releaseFramework/OpenHCBridge.framework"
 test_root="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/openhc-scan-ui-check"
 if [[ "$mode" == compile-only ]]; then test_root="$test_root-preflight-$sdk"; fi
+if [[ "$mode" == local-session-app ]]; then test_root="$test_root-local-session"; fi
 app="$test_root/OpenHCScanProbe.app"
 bundle_id="com.gcbond.openhc-scan-probe"
 mkdir -p "$app" "$repo_root/artifacts/scan-ui"
@@ -27,6 +30,17 @@ xcrun --sdk "$sdk" clang -arch arm64 "$minimum" -dynamiclib -fvisibility=hidden 
   -install_name @rpath/libopenhcplatformstatus.dylib -o "$plugin"
 if [[ "$mode" == runtime ]]; then mkdir -p "$app/Frameworks"; cp "$plugin" "$app/Frameworks/"; fi
 cp "$repo_root/theos/scan-ui/Resources/Info.plist" "$app/Info.plist"
+if [[ "$mode" != compile-only ]]; then
+  bundle_id=com.gcbond.openhc-local-session-candidate
+  python3 - "$app/Info.plist" "$bundle_id" <<'PYPLIST'
+import pathlib, plistlib, sys
+path = pathlib.Path(sys.argv[1])
+info = plistlib.loads(path.read_bytes())
+info.update(CFBundleIdentifier=sys.argv[2], CFBundleDisplayName='OpenHC Local Session',
+            OHCReceiverCandidateRevision='simulator-local-session')
+path.write_bytes(plistlib.dumps(info))
+PYPLIST
+fi
 for source in ScanQRBitmap vendor/qrcodegen/qrcodegen; do
   xcrun --sdk "$sdk" clang -arch arm64 "$minimum" \
     -std=c11 -O2 -Wall -Wextra -Werror -c "$repo_root/theos/scan-ui/$source.c" \
@@ -35,11 +49,16 @@ done
 xcrun --sdk "$sdk" clang -arch arm64 "$minimum" \
   -std=c11 -O2 -Wall -Wextra -Werror -DOPENHC_SCAN_OWNER_TEST \
   -c "$repo_root/theos/scan-owner/ScanOwner.c" -o "$test_root/HiSightScanOwner.o"
-receiver_fixture_flag=""
-if [[ "$mode" == runtime ]]; then receiver_fixture_flag=-DOPENHC_RECEIVER_OWNER_SIM_FIXTURE; fi
+candidate_flags=()
+candidate_sources=()
+if [[ "$mode" != compile-only ]]; then
+  candidate_flags=(-DOPENHC_RECEIVER_OWNER_SIM_FIXTURE -DOPENHC_LOCAL_SESSION_CANDIDATE)
+  candidate_sources=("$repo_root/theos/scan-ui/LocalSessionService.m" "$repo_root/scripts/local-session-ui-tests.m")
+fi
+if [[ "$mode" == local-session-app ]]; then candidate_flags+=(-DOPENHC_LOCAL_SESSION_APP); fi
 xcrun --sdk "$sdk" clang -arch arm64 "$minimum" \
   -fobjc-arc -Wall -Wextra -Werror -Wno-deprecated-declarations -Wno-sign-compare -DOPENHC_SCAN_UI_TEST -DOPENHC_SCAN_OWNER_TEST \
-  ${receiver_fixture_flag:+"$receiver_fixture_flag"} \
+  ${candidate_flags[@]+"${candidate_flags[@]}"} \
   -F"$(dirname "$framework")" -framework OpenHCBridge -framework UIKit \
   -framework Foundation -framework CoreFoundation -framework CoreImage -framework CoreGraphics -framework QuartzCore \
   -framework VideoToolbox -framework CoreMedia -framework CoreVideo -framework AVFoundation \
@@ -56,13 +75,18 @@ xcrun --sdk "$sdk" clang -arch arm64 "$minimum" \
   "$repo_root/scripts/apple-video-sink-tests.m" "$repo_root/theos/OHCAppleVideoSink.m" \
   "$repo_root/scripts/apple-hisight-control-socket-tests.m" \
   "$repo_root/theos/fe35-control-bridge.m" "$test_root/HiSightScanOwner.o" \
-  -o "$app/OpenHCScanProbe"
+  ${candidate_sources[@]+"${candidate_sources[@]}"} -o "$app/OpenHCScanProbe"
 if [[ "$mode" == compile-only ]]; then
   # Exact existing carrier and current generated framework/header; no simctl,
   # signing, app launch, VT runtime or package claim. Runtime gates stay below.
   shasum -a 256 "$framework/Headers/OpenHCBridge.h" "$app/OpenHCScanProbe"
   echo "APPLE_VIDEO_CARRIER_COMPILE_LINK_OK=$sdk;RUNTIME_NOT_RUN=1"
   echo "APPLE_HISIGHT_CONTROL_SOCKET_CARRIER_COMPILE_LINK_OK=$sdk;RUNTIME_NOT_RUN=1"
+  exit 0
+fi
+if [[ "$mode" == local-session-app ]]; then
+  codesign --force --sign - "$app"
+  echo "LOCAL_SESSION_SIMULATOR_APP=$app"
   exit 0
 fi
 codesign --force --sign - "$app/Frameworks/libopenhcplatformstatus.dylib"
@@ -157,6 +181,8 @@ fi
 cat "$stdout_log"
 cat "$stderr_log"
 
+grep -qx 'LOCAL_SESSION_UI_OK=1' "$stdout_log"
+grep -qx 'LOCAL_SESSION_UI_BACKGROUND_OK=1' "$stdout_log"
 grep -q '^RECEIVER_FOREGROUND_SOCKET_CASES_OK=3$' "$stdout_log"
 grep -q '^RECEIVER_PRODUCTION_CONNECTION_DENIED_OK=1;ASYNC=1;CANCEL_SUPPRESSES_COMPLETION=1$' "$stdout_log"
 grep -q '^RECEIVER_CONTROLLER_PENDING_CANCEL_OK=4;LATE_EOF_WITHOUT_COMMANDS=1;SIMULATOR_SOCKET_ONLY=1$' "$stdout_log"
@@ -188,6 +214,15 @@ dpkg-deb -x "$package" "$test_root/device-package"
 binary="$test_root/device-package/var/jb/Applications/OpenHCScanProbe.app/OpenHCScanProbe"
 test -f "$binary"
 lipo "$binary" -verify_arch arm64
+python3 - "$test_root/device-package/var/jb/Applications/OpenHCScanProbe.app/Info.plist" "$binary" <<'PYISOLATION'
+import pathlib, plistlib, sys
+info = plistlib.loads(pathlib.Path(sys.argv[1]).read_bytes())
+assert info['CFBundleIdentifier'] == 'com.gcbond.openhc-scan-probe'
+binary = pathlib.Path(sys.argv[2]).read_bytes()
+for marker in (b'OHCLocalSessionService', b'localSessionCandidate', b'simulator-local-session'):
+    assert marker not in binary, marker
+print('LOCAL_SESSION_PRODUCTION_PACKAGE_ISOLATED=1')
+PYISOLATION
 otool -L "$binary"
 if otool -L "$binary" | grep -E 'CoreImage|OpenGLES'; then
   echo 'Production QR generation must not link CoreImage or OpenGLES' >&2

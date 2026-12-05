@@ -548,25 +548,32 @@ jobs:
       DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
     steps:
       - uses: actions/checkout@v4
-      - name: Compile and link the isolated Mach receipt responder
+      - name: Build and audit the no-radio Mach port preflight package
         shell: bash
         run: |
           set -euo pipefail
           out="$PWD/mach-receipt-results"
           mkdir -p "$out"
-          printf 'source_commit=%s\nrun_id=%s\nrun_attempt=%s\nscope=iphoneos-responder-build-only\n' \
+          printf 'source_commit=%s\nrun_id=%s\nrun_attempt=%s\nscope=mach-port-preflight-package\n' \
             "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$out/BUILD.txt"
+          staging=$(mktemp -d "$RUNNER_TEMP/mach-port.XXXXXXXX")
+          base=theos/mach-receipt-candidate
+          name=com.gcbond.openhc-mach-port-test_0.1.0_iphoneos-arm64.deb
           {
             test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
             xcodebuild -version
             xcrun --sdk iphoneos --show-sdk-version
-            binary="$RUNNER_TEMP/openhc-mach-receipt-responder"
-            bash theos/mach-receipt-candidate/build-responder.sh "$binary"
-            xcrun lipo "$binary" -verify_arch arm64
-            xcrun vtool -show-build "$binary"
-            shasum -a 256 "$binary"
-            echo MACH_RECEIPT_IPHONEOS_RESPONDER_LINK_OK
-          } 2>&1 | tee "$out/compile.log"
+            installed=$(brew list --formula -1)
+            if grep -Fxq ldid <<< "$installed"; then brew unlink ldid; fi
+            brew install ldid-procursus dpkg
+            brew list --versions ldid-procursus dpkg
+            export CANDIDATE_LDID="$(brew --prefix ldid-procursus)/bin/ldid"
+            bash "$base/build-rendezvous.sh" "$staging/build"
+          } 2>&1 | tee "$out/build.log"
+          CANDIDATE_LDID="$(brew --prefix ldid-procursus)/bin/ldid" \
+            bash "$base/audit-rendezvous.sh" "$staging/build/$name" "$staging/audit" 2>&1 | tee "$out/audit.log"
+          cp "$staging/build/$name" "$out/$name"
+          (cd "$out" && shasum -a 256 "$name" > DEB.sha256)
       - uses: actions/upload-artifact@v4
         if: always()
         with:

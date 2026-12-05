@@ -230,12 +230,17 @@ bool ohc_target_recovery_serve(ohc_observer_channel *channel,int64_t idle_limit,
 #if defined(__APPLE__) && !defined(OHC_TARGET_RECOVERY_TEST_LINK)
 #include <errno.h>
 #include <fcntl.h>
+#if __has_include(<libproc.h>)
 #include <libproc.h>
+#define OHC_TARGET_HAS_LIBPROC 1
+#endif
 #include <mach/message.h>
 #include <poll.h>
 #include <signal.h>
 #include <spawn.h>
+#ifdef OHC_TARGET_HAS_LIBPROC
 #include <sys/proc.h>
+#endif
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -327,6 +332,7 @@ close_pipe:
     } else if(got<0 && errno==EINTR)pending_print=child;
     return false;
 }
+#ifdef OHC_TARGET_HAS_LIBPROC
 bool ohc_t_os_pids(uint32_t out[OHC_T_PID_LIMIT],size_t *count,int64_t end) {
     if(geteuid()!=0 || !within(end))return false;
     pid_t pids[OHC_T_PID_LIMIT];
@@ -420,6 +426,26 @@ bool ohc_t_os_peer(int fd,int64_t end,ohc_t_peer *out) {
     (void)fd;(void)end;(void)out;return false;
 #endif
 }
+#else
+/* Public iPhoneOS SDKs may omit the process-inspection ABI. Do not guess
+ * kernel struct layouts or connect to a listener we cannot attribute. */
+bool ohc_t_os_pids(uint32_t out[OHC_T_PID_LIMIT],size_t *count,int64_t end) {
+    (void)out;(void)end;*count=0;return false;
+}
+bool ohc_t_os_path(uint32_t pid,char out[OHC_T_PATH_BYTES],int64_t end) {
+    (void)pid;(void)out;(void)end;return false;
+}
+bool ohc_t_os_process(uint32_t pid,int64_t end,ohc_t_process *out) {
+    (void)pid;(void)end;(void)out;return false;
+}
+bool ohc_t_os_stack_path(char out[OHC_T_PATH_BYTES],int64_t end) {
+    (void)out;(void)end;return false;
+}
+int ohc_t_os_connect(uint32_t pid,int64_t end) {(void)pid;(void)end;return -1;}
+bool ohc_t_os_peer(int fd,int64_t end,ohc_t_peer *out) {
+    (void)fd;(void)end;(void)out;return false;
+}
+#endif
 bool ohc_t_os_io(int fd,void *data,size_t size,bool sending,int64_t end) {
     unsigned char *p=data;
     while(size && within(end)) {

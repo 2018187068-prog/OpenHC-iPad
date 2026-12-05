@@ -22,6 +22,9 @@ def main():
     collector = str(owner / 'ScanTargetRecoveryFacts.c')
     with tempfile.TemporaryDirectory(prefix='scan-target-recovery-') as temp:
         out = Path(temp)
+        if os.sys.platform == 'darwin':
+            subprocess.run(['xcrun', '--sdk', 'macosx', 'clang', *strict, '-c', collector,
+                            '-o', str(out / 'macos.o')], check=True, timeout=90)
         if target:
             subprocess.run([*target, *strict, '-c', collector, '-o', str(out / 'target.o')], check=True, timeout=90)
             print('SCAN_TARGET_RECOVERY_DARWIN_BUILD_OK', flush=True)

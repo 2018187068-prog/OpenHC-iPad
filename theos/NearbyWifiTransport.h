@@ -60,6 +60,7 @@ typedef BOOL (^OHCWifiBoundary)(uint64_t, int64_t, int64_t, int, const uint8_t k
 /* Read-only observation of real descriptors/state, absent from production.
  * No readiness, deadline, socket result or protocol event can be injected. */
 - (NSDictionary<NSString *, id> *)testSocketState;
+- (void)testSetSpeakerWriteBlocked:(BOOL)blocked maximumBytes:(NSUInteger)maximumBytes;
 #endif
 @end
 NS_ASSUME_NONNULL_END

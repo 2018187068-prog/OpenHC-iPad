@@ -1,7 +1,4 @@
-#import <TargetConditionals.h>
-#if !TARGET_OS_SIMULATOR || !defined(OPENHC_LOCAL_SESSION_CANDIDATE)
-#error The local session service belongs to the isolated Simulator candidate.
-#endif
+#import "LocalSessionBuild.h"
 #import <Foundation/Foundation.h>
 
 @interface OHCLocalSessionRequest : NSObject

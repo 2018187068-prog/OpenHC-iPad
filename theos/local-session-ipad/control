@@ -1,0 +1,9 @@
+Package: com.gcbond.openhc-local-session-ipad
+Name: OpenHC Local iPad (TEST ONLY)
+Version: 0.1.0
+Architecture: iphoneos-arm64
+Description: In-process UIKit session lifecycle test; no wireless or production access
+Maintainer: OpenHC-iPad validation
+Author: OpenHC-iPad validation
+Section: Development
+Depends: firmware (>= 15.0)

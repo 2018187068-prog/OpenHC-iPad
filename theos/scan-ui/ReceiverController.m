@@ -1,31 +1,37 @@
 #import "ReceiverController.h"
 #import <QuartzCore/QuartzCore.h>
+#ifndef OPENHC_LOCAL_SESSION_DEVICE_CANDIDATE
 #import "ScanQRCode.h"
 #import "../scan-owner/ScanOwnerForeground.h"
 #include "../scan-owner/ScanReceiverViewState.h"
 #include "HotspotReadiness.h"
-#ifdef OPENHC_LOCAL_SESSION_CANDIDATE
+#endif
+#if defined(OPENHC_LOCAL_SESSION_CANDIDATE) || defined(OPENHC_LOCAL_SESSION_DEVICE_CANDIDATE)
 #import "LocalSessionCandidate.h"
 #import "LocalSessionService.h"
 #endif
 @interface OHCReceiverController ()
 @property(nonatomic, strong) UILabel *statusLabel;
+#ifndef OPENHC_LOCAL_SESSION_DEVICE_CANDIDATE
 @property(nonatomic, strong) UILabel *hotspotStatusLabel;
 @property(nonatomic, strong) UIButton *refreshHotspotButton;
 @property(nonatomic, strong) UIImageView *qrView;
 @property(nonatomic, strong) UILabel *pinLabel;
-@property(nonatomic, strong) UIButton *startButton;
-@property(nonatomic, strong) UIButton *stopButton;
 - (void)refreshHotspotReadinessFromPluginPath:(const char *)path;
 - (void)adoptClient:(OHCScanOwnerForeground *)client forAttempt:(NSUInteger)attempt;
+#endif
+@property(nonatomic, strong) UIButton *startButton;
+@property(nonatomic, strong) UIButton *stopButton;
 @end
 @implementation OHCReceiverController {
-    OHCScanOwnerForeground *_client;
-    dispatch_block_t _cancelConnection;
     NSUInteger _attempt;
     BOOL _foreground, _accepting;
+#ifndef OPENHC_LOCAL_SESSION_DEVICE_CANDIDATE
+    OHCScanOwnerForeground *_client;
+    dispatch_block_t _cancelConnection;
     ohc_owner_start_fence _ownerFence;
-#ifdef OPENHC_LOCAL_SESSION_CANDIDATE
+#endif
+#if defined(OPENHC_LOCAL_SESSION_CANDIDATE) || defined(OPENHC_LOCAL_SESSION_DEVICE_CANDIDATE)
     OHCLocalSessionService *_localSession;
 #endif
 #ifdef OPENHC_RECEIVER_OWNER_SIM_FIXTURE
@@ -34,7 +40,7 @@
     void (^_fixturePairingDisplayed)(uint64_t);
 #endif
 }
-#ifdef OPENHC_LOCAL_SESSION_CANDIDATE
+#if defined(OPENHC_LOCAL_SESSION_CANDIDATE) || defined(OPENHC_LOCAL_SESSION_DEVICE_CANDIDATE)
 + (instancetype)localSessionCandidate {
     return [self localSessionCandidateWithClock:^NSTimeInterval{ return CACurrentMediaTime(); }];
 }
@@ -47,8 +53,10 @@
     ++_attempt;
     _accepting = NO;
     [_localSession cancel];
+#ifndef OPENHC_LOCAL_SESSION_DEVICE_CANDIDATE
     [self clearPairing];
-    self.startButton.enabled = _foreground;
+#endif
+    self.startButton.enabled = _foreground && _localSession!=nil;
     self.stopButton.enabled = NO;
     self.statusLabel.text = status;
 }
@@ -76,12 +84,15 @@
     });
 }
 #endif
+#ifndef OPENHC_LOCAL_SESSION_DEVICE_CANDIDATE
 - (void)clearPairing {
     self.qrView.image=nil;self.qrView.hidden=YES;
     self.pinLabel.text=nil;self.pinLabel.hidden=YES;
 }
+#endif
 - (void)viewDidLoad {
     [super viewDidLoad];
+#ifndef OPENHC_LOCAL_SESSION_DEVICE_CANDIDATE
 #ifdef OPENHC_LOCAL_SESSION_CANDIDATE
     if (!_localSession) _foreground=YES;
 #else
@@ -91,11 +102,18 @@
     /* Restart is not evidence that the previous root owner/guard is absent.
      * Keep closed while the authoritative lookup transport is unavailable. */
     ohc_owner_fence_close(&_ownerFence);
+#endif
     self.view.backgroundColor=UIColor.systemBackgroundColor;
-    UILabel *title=[UILabel new];title.text=@"OpenHC Receiver · candidate R1";
+    UILabel *title=[UILabel new];
     UILabel *limits=[UILabel new];limits.numberOfLines=0;
-    limits.text=@"生产接入：拒绝。目标启动 / 私有 FD / 调用者 / 独立恢复未验证。\nH.264 实验接线；DMSDP 服务为空，音频和触摸控制不可用。";
     self.statusLabel=[UILabel new];self.statusLabel.numberOfLines=0;
+#ifdef OPENHC_LOCAL_SESSION_DEVICE_CANDIDATE
+    title.text=@"OpenHC Local iPad · TEST ONLY";
+    limits.text=@"Local only · No wireless · 0.1.0";
+    self.statusLabel.text=@"Local session idle";
+#else
+    title.text=@"OpenHC Receiver · candidate R1";
+    limits.text=@"生产接入：拒绝。目标启动 / 私有 FD / 调用者 / 独立恢复未验证。\nH.264 实验接线；DMSDP 服务为空，音频和触摸控制不可用。";
     self.statusLabel.text=[@"Start blocked: " stringByAppendingString:OHCScanOwnerForeground.productionBlockReason];
     self.hotspotStatusLabel=[UILabel new];self.hotspotStatusLabel.numberOfLines=0;[self refreshHotspotReadiness];
     self.refreshHotspotButton=[UIButton buttonWithType:UIButtonTypeSystem];
@@ -104,11 +122,17 @@
     self.qrView=[UIImageView new];self.qrView.contentMode=UIViewContentModeCenter;
     self.qrView.layer.magnificationFilter=kCAFilterNearest;self.qrView.layer.minificationFilter=kCAFilterNearest;
     self.pinLabel=[UILabel new];self.pinLabel.font=[UIFont monospacedDigitSystemFontOfSize:28 weight:UIFontWeightMedium];
+#endif
     self.startButton=[UIButton buttonWithType:UIButtonTypeSystem];[self.startButton setTitle:@"Start Receiver" forState:UIControlStateNormal];
     [self.startButton addTarget:self action:@selector(startReceiver) forControlEvents:UIControlEventTouchUpInside];
     self.stopButton=[UIButton buttonWithType:UIButtonTypeSystem];[self.stopButton setTitle:@"Stop Receiver" forState:UIControlStateNormal];
     [self.stopButton addTarget:self action:@selector(stopReceiver) forControlEvents:UIControlEventTouchUpInside];self.stopButton.enabled=NO;
-    UIStackView *stack=[[UIStackView alloc] initWithArrangedSubviews:@[title,limits,self.statusLabel,self.hotspotStatusLabel,self.refreshHotspotButton,self.qrView,self.pinLabel,self.startButton,self.stopButton]];
+#ifdef OPENHC_LOCAL_SESSION_DEVICE_CANDIDATE
+    NSArray<UIView *> *views=@[title,limits,self.statusLabel,self.startButton,self.stopButton];
+#else
+    NSArray<UIView *> *views=@[title,limits,self.statusLabel,self.hotspotStatusLabel,self.refreshHotspotButton,self.qrView,self.pinLabel,self.startButton,self.stopButton];
+#endif
+    UIStackView *stack=[[UIStackView alloc] initWithArrangedSubviews:views];
     stack.axis=UILayoutConstraintAxisVertical;stack.spacing=16;stack.alignment=UIStackViewAlignmentCenter;stack.translatesAutoresizingMaskIntoConstraints=NO;
     [self.view addSubview:stack];
     [NSLayoutConstraint activateConstraints:@[
@@ -116,8 +140,11 @@
         [stack.centerYAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.centerYAnchor],
         [stack.widthAnchor constraintLessThanOrEqualToConstant:520],
         [stack.leadingAnchor constraintGreaterThanOrEqualToAnchor:self.view.safeAreaLayoutGuide.leadingAnchor constant:20],
-        [stack.trailingAnchor constraintLessThanOrEqualToAnchor:self.view.safeAreaLayoutGuide.trailingAnchor constant:-20],
-        [self.qrView.widthAnchor constraintEqualToConstant:280],[self.qrView.heightAnchor constraintEqualToConstant:280]]];
+        [stack.trailingAnchor constraintLessThanOrEqualToAnchor:self.view.safeAreaLayoutGuide.trailingAnchor constant:-20]]];
+#ifdef OPENHC_LOCAL_SESSION_DEVICE_CANDIDATE
+    self.startButton.enabled=_foreground && _localSession!=nil;
+#else
+    [NSLayoutConstraint activateConstraints:@[[self.qrView.widthAnchor constraintEqualToConstant:280],[self.qrView.heightAnchor constraintEqualToConstant:280]]];
     [self clearPairing];self.startButton.enabled=NO;
 #ifdef OPENHC_LOCAL_SESSION_CANDIDATE
     if (_localSession) {
@@ -135,7 +162,9 @@
         /* No client/UI value can assert restoration or an idle root owner. */
         (void)unavailable;self.startButton.enabled=NO;
     }];
+#endif
 }
+#ifndef OPENHC_LOCAL_SESSION_DEVICE_CANDIDATE
 #ifdef OPENHC_RECEIVER_OWNER_SIM_FIXTURE
 /* Seed only the first Start in the separately linked Simulator app.
  * Neither this source nor this fence reset is in the installed receiver. */
@@ -209,17 +238,19 @@
         snapshot.phone_connectability==OHC_PLATFORM_VALUE_AVAILABLE?@"AVAILABLE":
             snapshot.phone_connectability==OHC_PLATFORM_VALUE_UNAVAILABLE?@"UNAVAILABLE":@"UNKNOWN"];
 }
+#endif
 - (void)startReceiver {
     NSAssert(NSThread.isMainThread,@"receiver on main");
 #ifdef OPENHC_RECEIVER_OWNER_SIM_FIXTURE
     ++_fixtureStartEntries; /* Observe entry before any Start rejection. */
 #endif
-#ifdef OPENHC_LOCAL_SESSION_CANDIDATE
+#if defined(OPENHC_LOCAL_SESSION_CANDIDATE) || defined(OPENHC_LOCAL_SESSION_DEVICE_CANDIDATE)
     if (_localSession) {
         [self startLocalSession];
         return;
     }
 #endif
+#ifndef OPENHC_LOCAL_SESSION_DEVICE_CANDIDATE
     if(!_foreground || _accepting || !ohc_owner_start_allowed(&_ownerFence))return;
     [self clearPairing];NSUInteger attempt=++_attempt;
     /* Fence before requesting the handoff. Neither denial nor cancellation
@@ -253,7 +284,9 @@
     }
 #endif
     _cancelConnection=[OHCScanOwnerForeground connectProductionWithCompletion:completion];
+#endif
 }
+#ifndef OPENHC_LOCAL_SESSION_DEVICE_CANDIDATE
 - (void)adoptClient:(OHCScanOwnerForeground *)client forAttempt:(NSUInteger)attempt {
     _client=client;
     self.statusLabel.text=@"等待原 owner 的真实 FE35 双就绪…";
@@ -309,14 +342,16 @@
     if(cancel)cancel();
     return cancel!=nil;
 }
+#endif
 - (void)stopReceiver {
     NSAssert(NSThread.isMainThread,@"receiver on main");
-#ifdef OPENHC_LOCAL_SESSION_CANDIDATE
+#if defined(OPENHC_LOCAL_SESSION_CANDIDATE) || defined(OPENHC_LOCAL_SESSION_DEVICE_CANDIDATE)
     if (_localSession) {
         [self endLocalSessionWithStatus:@"Local session stopped"];
         return;
     }
 #endif
+#ifndef OPENHC_LOCAL_SESSION_DEVICE_CANDIDATE
     ++_attempt;_accepting=NO;[self clearPairing];
     BOOL pending=[self cancelPendingConnection];
     OHCScanOwnerForeground *client=_client;_client=nil;client.publication=nil;[client stop];
@@ -324,16 +359,21 @@
     self.statusLabel.text=client?@"已请求停止；等待独立恢复证明，Start 仍锁定":
         pending?@"已取消授权连接；原 owner 状态未知，Start 仍锁定":@"未发送停止；原 owner 状态未知，Start 仍锁定";
     self.startButton.enabled=_foreground && ohc_owner_start_allowed(&_ownerFence);self.stopButton.enabled=NO;
+#endif
 }
 - (void)invalidateForBackground {
-    _foreground=NO;self.refreshHotspotButton.enabled=NO;
-#ifdef OPENHC_LOCAL_SESSION_CANDIDATE
+    _foreground=NO;
+#ifndef OPENHC_LOCAL_SESSION_DEVICE_CANDIDATE
+    self.refreshHotspotButton.enabled=NO;
+#endif
+#if defined(OPENHC_LOCAL_SESSION_CANDIDATE) || defined(OPENHC_LOCAL_SESSION_DEVICE_CANDIDATE)
     if (_localSession) {
         [_localSession setForeground:NO];
         [self endLocalSessionWithStatus:@"Local session ended in background"];
         return;
     }
 #endif
+#ifndef OPENHC_LOCAL_SESSION_DEVICE_CANDIDATE
     ++_attempt;_accepting=NO;[self clearPairing];
     BOOL pending=[self cancelPendingConnection];
     OHCScanOwnerForeground *client=_client;_client=nil;client.publication=nil;[client background];
@@ -341,30 +381,35 @@
     self.statusLabel.text=client?@"后台：配对已撤销；等待独立恢复证明，Start 保持锁定":
         pending?@"后台：已取消授权连接；原 owner 状态未知，Start 保持锁定":@"后台；原 owner 状态未知，Start 保持锁定";
     self.startButton.enabled=NO;self.stopButton.enabled=NO;
+#endif
 }
 - (void)resumeForeground {
     _foreground=YES;
-#ifdef OPENHC_LOCAL_SESSION_CANDIDATE
+#if defined(OPENHC_LOCAL_SESSION_CANDIDATE) || defined(OPENHC_LOCAL_SESSION_DEVICE_CANDIDATE)
     if (_localSession) {
         [_localSession setForeground:YES];
         self.startButton.enabled = !_accepting;
         return;
     }
 #endif
+#ifndef OPENHC_LOCAL_SESSION_DEVICE_CANDIDATE
     self.refreshHotspotButton.enabled=YES;[self refreshHotspotReadiness];self.startButton.enabled=!_accepting && ohc_owner_start_allowed(&_ownerFence);
+#endif
 }
 - (void)dealloc {
-#ifdef OPENHC_LOCAL_SESSION_CANDIDATE
+#if defined(OPENHC_LOCAL_SESSION_CANDIDATE) || defined(OPENHC_LOCAL_SESSION_DEVICE_CANDIDATE)
     [_localSession cancel];
 #endif
+#ifndef OPENHC_LOCAL_SESSION_DEVICE_CANDIDATE
     if(_cancelConnection)_cancelConnection();
     _client.publication=nil;[_client stop];
+#endif
 }
 @end
 @implementation OHCReceiverDelegate
 - (BOOL)application:(UIApplication *)app didFinishLaunchingWithOptions:(NSDictionary *)options {
     (void)app;(void)options;self.window=[[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
-#ifdef OPENHC_LOCAL_SESSION_CANDIDATE
+#if defined(OPENHC_LOCAL_SESSION_CANDIDATE) || defined(OPENHC_LOCAL_SESSION_DEVICE_CANDIDATE)
     self.controller = [OHCReceiverController localSessionCandidate];
 #else
     self.controller=[OHCReceiverController new];

@@ -9,6 +9,10 @@
 #if defined(OPENHC_MACH_RECEIPT_DEVICE_DIAGNOSTIC)
 #import "../mach-receipt-candidate/ReceiverMachReceipt.h"
 #include <time.h>
+#ifdef OPENHC_MACH_RENDEZVOUS_PREFLIGHT
+#include "Rendezvous.h"
+#include <unistd.h>
+#endif
 #elif defined(OPENHC_LOCAL_SESSION_CANDIDATE) || defined(OPENHC_LOCAL_SESSION_DEVICE_CANDIDATE)
 #import "LocalSessionCandidate.h"
 #import "LocalSessionService.h"
@@ -35,11 +39,16 @@
     ohc_owner_start_fence _ownerFence;
 #endif
 #if defined(OPENHC_MACH_RECEIPT_DEVICE_DIAGNOSTIC)
+    dispatch_source_t _receiptPoll;
+#ifdef OPENHC_MACH_RENDEZVOUS_PREFLIGHT
+    mach_port_t _lookupSend;
+    BOOL _lookupInFlight;
+#else
     ohc_receipt_attempt _receipt;
     mach_port_t _receiptEndpoint;
     OHCReceiptResponderPolicy _receiptPolicy;
-    dispatch_source_t _receiptPoll;
     BOOL _receiptEndpointAssigned;
+#endif
 #elif defined(OPENHC_LOCAL_SESSION_CANDIDATE) || defined(OPENHC_LOCAL_SESSION_DEVICE_CANDIDATE)
     OHCLocalSessionService *_localSession;
 #endif
@@ -57,6 +66,7 @@ static uint64_t receiptDeadline(void) {
     return ((uint64_t)now.tv_sec + 10) * NSEC_PER_SEC + (uint64_t)now.tv_nsec;
 }
 
+#ifndef OPENHC_MACH_RENDEZVOUS_PREFLIGHT
 static bool verifyReceiptResponder(const audit_token_t *sender, void *context) {
     OHCReceiptResponderPolicy policy = (__bridge OHCReceiptResponderPolicy)context;
     return policy(sender);
@@ -71,10 +81,17 @@ static bool verifyReceiptResponder(const audit_token_t *sender, void *context) {
     return YES;
 }
 
+#endif
+
 - (void)releaseReceiptAttempt {
     if (_receiptPoll) dispatch_source_cancel(_receiptPoll);
     _receiptPoll = nil;
+#ifdef OPENHC_MACH_RENDEZVOUS_PREFLIGHT
+    if (MACH_PORT_VALID(_lookupSend)) mach_port_deallocate(mach_task_self(), _lookupSend);
+    _lookupSend = MACH_PORT_NULL;
+#else
     ohc_receipt_cancel(&_receipt);
+#endif
 }
 
 - (void)finishReceiptWithStatus:(NSString *)status {
@@ -86,6 +103,7 @@ static bool verifyReceiptResponder(const audit_token_t *sender, void *context) {
     self.stopButton.enabled = NO;
 }
 
+#ifndef OPENHC_MACH_RENDEZVOUS_PREFLIGHT
 - (void)releaseReceiptEndpoint {
     if (MACH_PORT_VALID(_receiptEndpoint)) mach_port_deallocate(mach_task_self(), _receiptEndpoint);
     _receiptEndpoint = MACH_PORT_NULL;
@@ -99,6 +117,79 @@ static bool verifyReceiptResponder(const audit_token_t *sender, void *context) {
     [self releaseReceiptEndpoint];
 }
 
+#endif
+
+#ifdef OPENHC_MACH_RENDEZVOUS_PREFLIGHT
+- (void)startMachReceipt {
+    if (!_foreground || _accepting) return;
+    if (_lookupInFlight) {
+        self.statusLabel.text = @"Previous lookup still returning";
+        return;
+    }
+    if (!MACH_PORT_VALID(bootstrap_port)) {
+        [self finishReceiptWithStatus:@"Bootstrap port unavailable"];
+        return;
+    }
+    NSUInteger attempt = ++_attempt;
+    uint64_t deadline = receiptDeadline();
+    if (getuid() != 501 || geteuid() != 501 || !deadline) {
+        [self finishReceiptWithStatus:@"Lookup unavailable for this process"];
+        return;
+    }
+    _accepting = YES;
+    self.startButton.enabled = NO;
+    self.stopButton.enabled = YES;
+    self.statusLabel.text = @"Looking up Mach service";
+    __weak OHCReceiverController *weak = self;
+    _lookupInFlight = YES;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        mach_port_t port = MACH_PORT_NULL;
+        kern_return_t result = bootstrap_look_up(bootstrap_port, OHC_RENDEZVOUS_LABEL, &port);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            OHCReceiverController *controller = weak;
+            if (controller) controller->_lookupInFlight = NO;
+            if (!controller || controller->_attempt != attempt || !controller->_foreground || !controller->_accepting) {
+                if (MACH_PORT_VALID(port)) mach_port_deallocate(mach_task_self(), port);
+                return;
+            }
+            struct timespec now;
+            controller->_lookupSend = port;
+            if (clock_gettime(CLOCK_MONOTONIC, &now) != 0 ||
+                (uint64_t)now.tv_sec * NSEC_PER_SEC + (uint64_t)now.tv_nsec >= deadline) {
+                [controller finishReceiptWithStatus:@"Lookup window expired"];
+                return;
+            }
+            if (result != KERN_SUCCESS || !ohc_rendezvous_has_right(port, MACH_PORT_TYPE_SEND)) {
+                [controller finishReceiptWithStatus:[NSString stringWithFormat:@"Lookup failed (kr=%d, uid=501)", result]];
+                return;
+            }
+            controller.statusLabel.text = @"Lookup returned a send right (uid=501)";
+        });
+    });
+    _receiptPoll = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+    if (!_receiptPoll) {
+        [self finishReceiptWithStatus:@"Lookup monitoring unavailable"];
+        return;
+    }
+    dispatch_source_set_timer(_receiptPoll, dispatch_time(DISPATCH_TIME_NOW, 0), 100 * NSEC_PER_MSEC,
+                              10 * NSEC_PER_MSEC);
+    dispatch_source_set_event_handler(_receiptPoll, ^{
+        OHCReceiverController *controller = weak;
+        if (!controller || controller->_attempt != attempt || !controller->_foreground || !controller->_accepting)
+            return;
+        struct timespec now;
+        if (MACH_PORT_VALID(controller->_lookupSend) &&
+            !ohc_rendezvous_has_right(controller->_lookupSend, MACH_PORT_TYPE_SEND)) {
+            [controller finishReceiptWithStatus:@"Lookup send right revoked"];
+        } else if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) {
+            [controller finishReceiptWithStatus:@"Lookup clock unavailable"];
+        } else if ((uint64_t)now.tv_sec * NSEC_PER_SEC + (uint64_t)now.tv_nsec >= deadline) {
+            [controller finishReceiptWithStatus:@"Lookup window expired"];
+        }
+    });
+    dispatch_resume(_receiptPoll);
+}
+#else
 - (void)startMachReceipt {
     if (!_foreground || _accepting) return;
     NSUInteger attempt = ++_attempt;
@@ -140,6 +231,7 @@ static bool verifyReceiptResponder(const audit_token_t *sender, void *context) {
     });
     dispatch_resume(_receiptPoll);
 }
+#endif
 #elif defined(OPENHC_LOCAL_SESSION_CANDIDATE) || defined(OPENHC_LOCAL_SESSION_DEVICE_CANDIDATE)
 + (instancetype)localSessionCandidate {
     return [self localSessionCandidateWithClock:^NSTimeInterval{ return CACurrentMediaTime(); }];
@@ -208,9 +300,15 @@ static bool verifyReceiptResponder(const audit_token_t *sender, void *context) {
     UILabel *limits=[UILabel new];limits.numberOfLines=0;
     self.statusLabel=[UILabel new];self.statusLabel.numberOfLines=0;
 #if defined(OPENHC_MACH_RECEIPT_DEVICE_DIAGNOSTIC)
+#ifdef OPENHC_MACH_RENDEZVOUS_PREFLIGHT
+    title.text=@"OpenHC Mach Port Test";
+    limits.text=@"Named service lookup";
+    self.statusLabel.text=@"Lookup idle";
+#else
     title.text=@"OpenHC Mach Receipt";
     limits.text=@"Diagnostic only";
     self.statusLabel.text=@"Mach receipt idle";
+#endif
 #elif defined(OPENHC_LOCAL_SESSION_DEVICE_CANDIDATE)
     title.text=@"OpenHC Local iPad · TEST ONLY";
     limits.text=@"Local only · No wireless · 0.1.0";
@@ -513,7 +611,9 @@ static bool verifyReceiptResponder(const audit_token_t *sender, void *context) {
 - (void)dealloc {
 #if defined(OPENHC_MACH_RECEIPT_DEVICE_DIAGNOSTIC)
     [self releaseReceiptAttempt];
+#ifndef OPENHC_MACH_RENDEZVOUS_PREFLIGHT
     [self releaseReceiptEndpoint];
+#endif
 #elif defined(OPENHC_LOCAL_SESSION_CANDIDATE) || defined(OPENHC_LOCAL_SESSION_DEVICE_CANDIDATE)
     [_localSession cancel];
 #endif

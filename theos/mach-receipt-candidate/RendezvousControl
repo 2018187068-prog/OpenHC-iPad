@@ -1,0 +1,8 @@
+Package: com.gcbond.openhc-mach-port-test
+Name: OpenHC Mach Port Test
+Version: 0.1.0
+Architecture: iphoneos-arm64
+Description: OpenHC named Mach service diagnostics
+Maintainer: OpenHC-iPad validation
+Section: Development
+Depends: firmware (>= 15.0)

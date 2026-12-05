@@ -151,6 +151,15 @@ def check_source():
         assert b'OHCConfigureReceiptEndpoint(self.controller)' in bound
         pp(file, [define, diagnostic, *sim], ok=False)
         pp(file, [define, diagnostic, *device, '-DOPENHC_RECEIVER_OWNER_SIM_FIXTURE'], ok=False)
+        preflight = '-DOPENHC_MACH_RENDEZVOUS_PREFLIGHT'
+        preflight_source = ROOT/'theos/mach-receipt-candidate'
+        lookup = pp(file, [define, diagnostic, preflight, '-I', str(preflight_source), *device])
+        for required in (b'bootstrap_look_up(bootstrap_port', b'controller->_attempt != attempt',
+                         b'mach_port_deallocate(mach_task_self(), port)', b'Lookup send right revoked'):
+            assert required in lookup, required
+        for forbidden in (b'ohc_receipt_begin(&_receipt', b'ohc_receipt_poll(&controller->_receipt',
+                          b'Mach request observed', b'connectProductionWithCompletion'):
+            assert forbidden not in lookup, forbidden
         header = source/'LocalSessionBuild.h'
         pp(header, ['-DOPENHC_LOCAL_SESSION_CANDIDATE', *sim])
         for flags in ([], [define, *sim], [define, '-DTARGET_OS_IOS=1'],

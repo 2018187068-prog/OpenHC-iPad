@@ -8,6 +8,10 @@
 #error Mach receipt UIKit binding requires its isolated arm64 iOS diagnostic build.
 #endif
 
+#if defined(OPENHC_MACH_RENDEZVOUS_PREFLIGHT) && defined(OPENHC_MACH_RECEIPT_PLATFORM_BINDING)
+#error Port lookup diagnostics cannot link a receipt policy provider.
+#endif
+
 #import "../scan-ui/ReceiverController.h"
 #include "MachReceipt.h"
 

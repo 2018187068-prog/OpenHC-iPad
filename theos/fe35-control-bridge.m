@@ -190,6 +190,10 @@ int fe35_scan_notify(void *context, int64_t generation, const char *kind,
     int32_t _speakerTicket;
     int64_t _speakerListener;
     BOOL _speakerSetupTaken, _speakerCleanupFailed;
+#ifdef OPENHC_SCAN_UI_TEST
+    BOOL _testSpeakerBlockWrites;
+    size_t _testSpeakerWriteLimit;
+#endif
     uint8_t _speakerWire[512];
     size_t _speakerOffset, _speakerSize;
 }
@@ -237,6 +241,9 @@ static fe35_bridge_batch wifiTcpStep(void *p,int fd,const uint8_t *bytes,size_t 
         @"closed":@(_receiverSockets.closed), @"mediaCleanupFailed":@(_mediaCleanupFailed),
         @"speakerOffset":@(_speakerOffset), @"speakerSize":@(_speakerSize)};
     [_stateLock unlock];return out;
+}
+- (void)testSetSpeakerWriteBlocked:(BOOL)blocked maximumBytes:(NSUInteger)maximumBytes {
+    [_stateLock lock];_testSpeakerBlockWrites=blocked;_testSpeakerWriteLimit=(size_t)maximumBytes;[_stateLock unlock];
 }
 #endif
 - (instancetype)initWithNetwork:(id<OHCNearbyNetwork>)network
@@ -318,8 +325,12 @@ static fe35_bridge_batch wifiTcpStep(void *p,int fd,const uint8_t *bytes,size_t 
 - (BOOL)writeSpeakerSetup:(int64_t)now {
     if(!_speakerTicket)return YES;
     int32_t ticket=_speakerTicket;
+    if(_speakerSetupTaken && !_speakerSize) return ohc_receiver_flush(&_receiverSockets,2);
     if(!_speakerSetupTaken) {
-        if(_receiverSockets.at[1]!=_receiverSockets.count[1])return YES;
+        if(_receiverSockets.at[1]!=_receiverSockets.count[1]) {
+            if(!ohc_receiver_flush(&_receiverSockets,2))return NO;
+            if(_receiverSockets.at[1]!=_receiverSockets.count[1])return YES;
+        }
         int32_t port=0;int64_t listener=0;
         if(![_speakerProvider claimSpeakerListenerGeneration:_generation connection:1 deadline:_deadline
                 ticket:ticket port:&port handle:&listener]) {
@@ -339,20 +350,30 @@ static fe35_bridge_batch wifiTcpStep(void *p,int fd,const uint8_t *bytes,size_t 
             if(events.count!=1 || ![setup.kind isEqualToString:@"SPEAKER_SETUP"] || setup.channel!=2 ||
                setup.byteCount!=ticket || frame.size<=0 || (size_t)frame.size>sizeof(_speakerWire))return NO;
             for(int32_t i=0;i<frame.size;i++)_speakerWire[i]=(uint8_t)[frame getIndex:i];
-            if(!ohc_receiver_queue(&_receiverSockets,2,_speakerWire,(size_t)frame.size))return NO;
             _speakerSize=(size_t)frame.size;_speakerSetupTaken=YES;
-        } @finally { wipeKotlinBytes(frame);memset(_speakerWire,0,sizeof(_speakerWire)); }
+        } @finally { wipeKotlinBytes(frame); }
     }
-    if(!_speakerSize)return YES; // SETUP fully flushed; retain listener until common revokes ticket.
+    if(!_speakerSize) {
+        // Completed ticket no longer owns the control writer; keep ordinary
+        // DMSDP responses live while the common lifecycle awaits its reply.
+        return ohc_receiver_flush(&_receiverSockets,2);
+    }
     NSArray<OHCBFe35ControlBridgeEvent *> *permit=[_tcpControl reportSpeakerSetupWriteGeneration:_generation
         connection:1 ticket:ticket complete:NO nowMillis:now];
     if(permit.count!=1 || ![permit.firstObject.kind isEqualToString:@"SPEAKER_WRITE_ALLOWED"] ||
        permit.firstObject.byteCount!=ticket) {
         return [self receiverEvents:permit now:now]!=nil && !_speakerTicket;
     }
-    size_t written=0;
-    if(!ohc_receiver_flush_count_limit(&_receiverSockets,2,_speakerSize,&written) || written>_speakerSize)return NO;
-    _speakerOffset+=written;_speakerSize-=written;
+    size_t amount=MIN(_speakerSize,(size_t)128);
+#ifdef OPENHC_SCAN_UI_TEST
+    if(_testSpeakerBlockWrites)return YES; // deterministic simulated EAGAIN, test target only
+    if(_testSpeakerWriteLimit && amount>_testSpeakerWriteLimit)amount=_testSpeakerWriteLimit;
+#endif
+    ssize_t n=send(_receiverSockets.connection[1],_speakerWire+_speakerOffset,amount,0);
+    if(n<0 && (errno==EINTR || errno==EAGAIN || errno==EWOULDBLOCK))return YES;
+    if(n<=0)return NO;
+    memset(_speakerWire+_speakerOffset,0,(size_t)n);
+    _speakerOffset+=(size_t)n;_speakerSize-=(size_t)n;
     if(_speakerSize)return YES;
     _speakerOffset=0;
     NSArray *completed=[_tcpControl reportSpeakerSetupWriteGeneration:_generation connection:1
@@ -525,13 +546,16 @@ static fe35_bridge_batch wifiTcpStep(void *p,int fd,const uint8_t *bytes,size_t 
                 if(!events)return nil;[out addObjectsFromArray:events];
                 if(receiverTerminal(events))return out;
             }
-            if(endpoint==2 && _speakerTicket) {
-                if(![self writeSpeakerSetup:now])return nil;
+            // Preserve ordinary endpoint-2 response ordering before claiming SETUP,
+            // but never advance its private frame until inbound control is drained.
+            if(endpoint==2) {
+                if(!_speakerSetupTaken && !ohc_receiver_flush(&_receiverSockets,2))return nil;
             } else if(endpoint!=5 && !ohc_receiver_flush(&_receiverSockets,endpoint))return nil;
             int i=endpoint-1,socketFD=_receiverSockets.connection[i];
             if(socketFD<0 || !_receiverSockets.connected[i])continue;
             uint8_t bytes[4096];ssize_t n=recv(socketFD,bytes,sizeof(bytes),0);
             if(n<0 && (errno==EAGAIN || errno==EWOULDBLOCK || errno==EINTR)) {
+                if(errno!=EINTR && endpoint==2 && _speakerTicket && ![self writeSpeakerSetup:now])return nil;
                 if(endpoint==5 && errno!=EINTR && ![self writeStagedTouch:now]) {
                     _touchFailed=YES;[self retireTouch];return nil;
                 }

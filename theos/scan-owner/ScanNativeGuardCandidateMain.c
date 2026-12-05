@@ -1,3 +1,7 @@
+#ifdef OPENHC_MACH_ISSUER_DIAGNOSTIC
+#include "IssuerDiagnostic.h"
+int main(void) { return ohc_issuer_child_main(OHC_ISSUER_GUARD_ENTRY); }
+#else
 #include "ScanNativeRecoveryCandidate.h"
 #include "ScanRecoveryJournal.h"
 #include "ScanNativeLease.h"
@@ -90,3 +94,4 @@ int main(int argc,char **argv) {
 #endif
     fputs("NATIVE_GUARD_CANDIDATE_AUTHORITY_UNAVAILABLE_DENIED\n",stderr);return 78;
 }
+#endif

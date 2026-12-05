@@ -155,6 +155,10 @@ bool ohc_receipt_cancel_diagnostic_delay(void) {
 }
 #endif
 
+#if defined(OPENHC_MACH_ISSUER_DIAGNOSTIC)
+bool ohc_receipt_receive_gated(mach_port_t service_receive, ohc_receipt_gate gate, void *context) {
+    if (!gate || !holds_right(service_receive, MACH_PORT_TYPE_RECEIVE)) return false;
+#else
 bool ohc_receipt_receive(mach_port_t service_receive, ohc_receipt_peer_policy sender_policy,
     void *context
 #ifdef OPENHC_MACH_RECEIPT_CANCEL_DIAGNOSTIC
@@ -162,13 +166,20 @@ bool ohc_receipt_receive(mach_port_t service_receive, ohc_receipt_peer_policy se
 #endif
 ) {
     if (!sender_policy || !holds_right(service_receive, MACH_PORT_TYPE_RECEIVE)) return false;
+#endif
 
     received_message buffer = {0};
     if (receive_one(service_receive, &buffer) != MACH_MSG_SUCCESS) return false;
     receipt_message *request = &buffer.message;
     if (!matches(&buffer, service_receive, request_id, MACH_MSG_TYPE_PORT_SEND_ONCE, MACH_MSG_TYPE_PORT_SEND) ||
         !MACH_PORT_VALID(request->header.msgh_remote_port) || !request->attempt ||
-        !unexpired(request->deadline_ns) || !sender_policy(&buffer.trailer.msgh_audit, context) ||
+        !unexpired(request->deadline_ns) ||
+#ifdef OPENHC_MACH_ISSUER_DIAGNOSTIC
+        !gate(&buffer.trailer.msgh_audit, request->header.msgh_remote_port,
+            request->attempt, request->deadline_ns, context) ||
+#else
+        !sender_policy(&buffer.trailer.msgh_audit, context) ||
+#endif
         !unexpired(request->deadline_ns)) {
         mach_msg_destroy(&request->header);
         return false;

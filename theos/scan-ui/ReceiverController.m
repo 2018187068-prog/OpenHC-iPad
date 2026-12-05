@@ -230,7 +230,11 @@ static bool verifyReceiptResponder(const audit_token_t *sender, void *context) {
                 NSString *status = @"Mach receipt denied";
                 if (receipt == OHC_RECEIPT_OBSERVED) {
                     status = ohc_rendezvous_has_right(controller->_lookupSend, MACH_PORT_TYPE_SEND) ?
+#ifdef OPENHC_MACH_ISSUER_DIAGNOSTIC
+                        @"Launcher and Guard roles consumed (diagnostic only)" : @"Lookup send right revoked";
+#else
                         @"Authenticated Mach request observed (diagnostic only)" : @"Lookup send right revoked";
+#endif
                 } else if (controller->_namedIdentity.last == OHC_IDENTITY_SPI_DENIED)
                     status = @"Mach receipt denied: identity query unavailable or denied";
                 else if (controller->_namedIdentity.last == OHC_IDENTITY_MISMATCH)

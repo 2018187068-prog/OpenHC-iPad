@@ -1,0 +1,46 @@
+# UIKit Start to fixed launcher and Guard on 19H422
+
+OpenHC Issuer TEST `0.3.0` reuses the UIKit Start action and the ten-second monotonic attempt. The independent `mobile` issuer checks the kernel audit trailer against the signed App pin. It retains the original attempt on the outer Mach request and holds its send-once reply. It gives the fixed launcher an anonymous pipe containing one challenge per role. The launcher consumes its role and execs the fixed Guard entry in the same direct child. Both entrypoints contact the issuer over the named Mach transport and must present the private challenge, the original deadline and the audit token for the expected signed role and direct child. The child authenticates each response against the issuer pin. Each role is consumed once, in order. The transaction rejects subsequent messages after observing expiry, loss of the original reply right, sender death or issuer shutdown. UIKit also drops a final response that loses its lifecycle race. A cancellation after a role has already been consumed cannot undo that observation.
+
+Exit `60` requires both role consumptions, the Guard diagnostic entry's successful exit, and the final Mach send. The App displays `Launcher and Guard roles consumed (diagnostic only)` after authenticating that reply. Both entrypoints select their diagnostic branch at build time. They provide no native authority object, effect, original owner FD, recovery sample or ARMED result.
+
+## Apple build and archive
+
+Use the reviewed Apple toolchain and a fresh offline P-256 policy key. Set `OUT` to a new absolute directory, `PUB` to the reviewed public PEM and `SIG` to the returned detached DER signature.
+
+```bash
+export CANDIDATE_LDID="$(brew --prefix ldid-procursus)/bin/ldid"
+base=theos/mach-receipt-candidate
+bash "$base/build-issuer.sh" "$OUT" "$PUB"
+```
+
+Review the final signed app, issuer, launcher and guard in `OUT/stage` in that order. Check iOS arm64 with minimum 15.0, verify each signature independently and check empty entitlements. Record each signed image SHA-256 and CDHash and the public-key fingerprint. Compare the CDHashes to the role order in `pins.bin`. The offline custodian signs the reviewed `pins.bin` using `openssl dgst -sha256 -sign OFFLINE_PRIVATE_KEY.pem -out signature.der pins.bin`.
+
+```bash
+deb="$OUT/com.gcbond.openhc-mach-issuer-test_0.3.0_iphoneos-arm64.deb"
+python3 "$base/issuer-package.py" seal "$OUT/stage" "$PUB" "$OUT/pins.bin" "$SIG" "$deb"
+mkdir "$OUT/audit"
+dpkg-deb -R "$deb" "$OUT/audit"
+python3 "$base/issuer-package.py" audit-stage "$OUT/audit" "$PUB"
+shasum -a 256 "$deb"
+```
+
+## Target acceptance
+
+Use the existing managed system-domain diagnostic window procedure with this candidate's distinct label `com.gcbond.openhc.mach-issuer-test`. The existing watcher is specific to the receipt label. Use the issuer plist from `/var/jb/usr/share/openhc-mach-issuer-test` with the same independent 90-second watchdog procedure. Observe the one job and its cleanup. Before Start, confirm the previous diagnostic windows are absent, the candidate's four images and policy match the reviewed archive, and its issuer is running as `mobile`. Use a fresh window for each case. Operators can identify the first uncompleted stage through the launchd last-exit status.
+
+| Exit | Observation |
+| --- | --- |
+| 45 | No eligible App request reached the issue step |
+| 60 | Both roles consumed and the final send succeeded |
+| 61 | No fixed launcher was spawned |
+| 62 | Spawn succeeded, launcher role unconsumed |
+| 63 | Launcher role consumed, Guard role unconsumed |
+| 64 | Expiry, cancellation or issuer shutdown observed during handoff |
+| 65 | Launcher reached the fixed Guard exec call and that call returned an error |
+| 66 | Guard role consumed with an incomplete final handoff, or final Mach send failed |
+| 67–69 | Identity/setup, signed pin load or named receive right failed |
+
+For the positive result require the actual UIKit text and exit `60` from the same window. In separate windows check same-UID independently signed wrong-role controls against the original policy. A different launcher image must stop at `62`, and a different Guard image must stop at `63` if the target permits that image to exec. If target exec rejects the image first, retain the exact stage as a separate result. An immediate Stop, Home or forced exit only exercises a mid-flight rejection if the recorded timing places cancellation or exit before the applicable consumption. Record the actual UI, event order and exit code. Keep direct-child exit evidence and bootout confirmation, then remove only this candidate package and its temporary observation resources.
+
+The host transaction test exercises ordered consumption, replay, role mismatch, expiry and a latched liveness failure. The Apple SDK link and 19H422 acceptance remain separate, including the rootless fixed spawn and exec path, live token-based `csops` for each new role and reply-right revocation as observed by the independent issuer.

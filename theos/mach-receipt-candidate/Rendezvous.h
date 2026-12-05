@@ -2,7 +2,11 @@
 #include <mach/mach.h>
 #include <stdbool.h>
 
+#ifdef OPENHC_MACH_ISSUER_DIAGNOSTIC
+#define OHC_RENDEZVOUS_LABEL "com.gcbond.openhc.mach-issuer-test"
+#else
 #define OHC_RENDEZVOUS_LABEL "com.gcbond.openhc.mach-receipt-preflight"
+#endif
 
 /* Apple launchd ABI. The iPhoneOS SDK exports both functions without
  * installing servers/bootstrap.h. Link the fixed symbols via libSystem. */

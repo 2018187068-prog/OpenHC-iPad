@@ -1,19 +1,25 @@
 #include "OwnerSessionReply.h"
+#include "Rendezvous.h"
 #include <assert.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <poll.h>
 #include <signal.h>
+#include <spawn.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
-/* Inert fixture only: a forked client and its original unreaped parent pin
+/* Inert fixture only: a freshly spawned client and its original unreaped parent pin
  * one another by full kernel audit token. The two role endpoints are created
- * after fork, so the client can acquire them only through the Mach reply. */
+ * after spawn, so the client can acquire them only through the Mach reply. */
+extern char **environ;
+enum { PROBE_ID = 0x4f484300 };
 enum mode { GRANT, DENY, WRONG_ISSUER, WRONG_GUARD, CANCEL, EXPIRE, WRONG_ATTEMPT,
     WRONG_REPLY_ATTEMPT, WRONG_REPLY_DEADLINE, BACKGROUND, RECEIPT, RECEIPT_AS_OWNER,
     WRONG_SENDER, MALFORMED };
@@ -135,30 +141,59 @@ static mach_port_t malformed_request(mach_port_t service) {
         0, MACH_PORT_NULL, 0, MACH_PORT_NULL));
     return reply;
 }
-static void child(fixture *f, int ready, int finish) {
-    mach_port_array_t ports = NULL;
-    mach_msg_type_number_t count = 0;
-    assert(!mach_ports_lookup(mach_task_self(), &ports, &count) && count >= 1 && MACH_PORT_VALID(ports[0]));
-    mach_port_t service = ports[0];
-    fprintf(stderr, "Mach fixture mode=%s child=%d inherited-service=%u registered-slots=%u\n",
-        names[f->mode], (int)getpid(), service, count);
-    for (mach_msg_type_number_t i = 1; i < count; ++i)
-        if (MACH_PORT_VALID(ports[i])) assert(!mach_port_deallocate(mach_task_self(), ports[i]));
-    assert(!vm_deallocate(mach_task_self(), (vm_address_t)ports, count * sizeof(*ports)));
-    assert(!mach_ports_register(mach_task_self(), NULL, 0));
+static void send_probe(mach_port_t service) {
+    mach_msg_header_t probe = {
+        .msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND, 0),
+        .msgh_size = sizeof(probe), .msgh_remote_port = service, .msgh_id = PROBE_ID,
+    };
+    mach_msg_return_t kr = mach_msg(&probe, MACH_SEND_MSG | MACH_SEND_TIMEOUT,
+        sizeof(probe), 0, MACH_PORT_NULL, 0, MACH_PORT_NULL);
+    fprintf(stderr, "Mach bootstrap probe send child=%d service=%u result=%#x\n",
+        (int)getpid(), service, (unsigned)kr);
+    assert(kr == MACH_MSG_SUCCESS);
+}
+static void receive_probe(mach_port_t service, pid_t pid, const audit_token_t *expected) {
+    struct {
+        mach_msg_header_t header;
+        mach_msg_audit_trailer_t audit;
+    } probe = {0};
+    mach_msg_return_t kr = mach_msg(&probe.header, MACH_RCV_MSG | MACH_RCV_TIMEOUT |
+        MACH_RCV_TRAILER_TYPE(MACH_MSG_TRAILER_FORMAT_0) | MACH_RCV_TRAILER_ELEMENTS(MACH_RCV_TRAILER_AUDIT),
+        0, sizeof(probe), service, 1000, MACH_PORT_NULL);
+    bool matched = !memcmp(probe.audit.msgh_audit.val, expected->val, sizeof(expected->val));
+    fprintf(stderr, "Mach bootstrap probe receive service=%u result=%#x id=%#x bits=%#x size=%u local=%u audit=%u/%u expected-pid=%d observed-pid=%u token-match=%d\n",
+        service, (unsigned)kr, (unsigned)probe.header.msgh_id, probe.header.msgh_bits,
+        probe.header.msgh_size, probe.header.msgh_local_port, probe.audit.msgh_trailer_type,
+        probe.audit.msgh_trailer_size, (int)pid, probe.audit.msgh_audit.val[5], matched);
+    assert(kr == MACH_MSG_SUCCESS && probe.header.msgh_id == PROBE_ID);
+    assert(probe.header.msgh_size == sizeof(probe.header) &&
+        probe.header.msgh_bits == MACH_MSGH_BITS(0, MACH_MSG_TYPE_PORT_SEND));
+    assert(probe.header.msgh_local_port == service && !probe.header.msgh_remote_port && !probe.header.msgh_voucher_port);
+    assert(probe.audit.msgh_trailer_type == MACH_MSG_TRAILER_FORMAT_0 &&
+        probe.audit.msgh_trailer_size == sizeof(probe.audit) && matched);
+}
+static _Noreturn void child(fixture *f, const char *name, int ready, int finish) {
+    mach_port_t service = MACH_PORT_NULL;
+    kern_return_t kr = bootstrap_look_up(bootstrap_port, name, &service);
+    fprintf(stderr, "Mach bootstrap lookup mode=%s child=%d service=%u result=%#x name=%s\n",
+        names[f->mode], (int)getpid(), service, (unsigned)kr, name);
+    assert(kr == KERN_SUCCESS && ohc_rendezvous_has_right(service, MACH_PORT_TYPE_SEND));
     f->peer = f->mode == WRONG_ISSUER ? getpid() : getppid();
-    ohc_owner_attempt state = {0};
+    read_step(ready, &f->expected, sizeof(f->expected), f, "await parent audit token");
+    assert(f->expected.val[5] == (uint32_t)getppid());
     audit_token_t token = self_token();
+    send_probe(service);
+    assert(write(finish, &token, sizeof(token)) == sizeof(token));
+    read_step(ready, &f->deadline, sizeof(f->deadline), f, "await verified Mach bootstrap");
+    ohc_owner_attempt state = {0};
     mach_port_t malformed_reply = MACH_PORT_NULL;
     if (f->mode == MALFORMED) malformed_reply = malformed_request(service);
     else if (diagnostic_mode(f->mode)) {
         assert(ohc_receipt_begin(&state.request, service, attempt, f->deadline, true, audit_peer, f));
         if (f->mode == RECEIPT_AS_OWNER) state.admits = admits;
     } else assert(ohc_owner_begin(&state, service, attempt, f->deadline, true, audit_peer, admits, f));
-    /* The pipe carries only synchronization and the fixture's independent pin.
-     * This write happens after mach_msg returns, so the parent can inspect a
-     * queue that should already hold exactly one request. */
-    assert(write(finish, &token, sizeof(token)) == sizeof(token));
+    /* Let the parent inspect the queue after the send returns. */
+    assert(write(finish, "S", 1) == 1);
     ohc_owner_session out = OHC_OWNER_SESSION_EMPTY;
     char signal_byte;
     read_step(ready, &signal_byte, 1, f, "await server response");
@@ -224,23 +259,40 @@ finished:
     assert(!mach_port_deallocate(mach_task_self(), service));
     _exit(0);
 }
-static void run(mach_port_t service, enum mode mode) {
+static void run(char *executable, char *name, mach_port_t service, enum mode mode) {
     int ready[2], finish[2];
     assert(!pipe(ready) && !pipe(finish));
-    fixture f = {.mode = mode, .expected = self_token(),
-        .deadline = now() + UINT64_C(5000000000), .ends = {-1, -1}};
-    pid_t pid = fork();
-    assert(pid >= 0);
-    if (!pid) {
-        close(ready[1]); close(finish[0]);
-        child(&f, ready[0], finish[1]);
-    }
-    close(ready[0]); close(finish[1]);
+    fixture f = {.mode = mode, .expected = self_token(), .ends = {-1, -1}};
+    char mode_arg[16], ready_arg[16], finish_arg[16];
+    snprintf(mode_arg, sizeof(mode_arg), "%d", mode);
+    snprintf(ready_arg, sizeof(ready_arg), "%d", ready[0]);
+    snprintf(finish_arg, sizeof(finish_arg), "%d", finish[1]);
+    char *const args[] = {executable, "--child", name, mode_arg, ready_arg, finish_arg, NULL};
+    posix_spawn_file_actions_t actions;
+    assert(!posix_spawn_file_actions_init(&actions));
+    assert(!posix_spawn_file_actions_addclose(&actions, ready[1]));
+    assert(!posix_spawn_file_actions_addclose(&actions, finish[0]));
+    pid_t pid;
+    int error = posix_spawn(&pid, executable, &actions, NULL, args, environ);
+    assert(!posix_spawn_file_actions_destroy(&actions));
+    if (error) fprintf(stderr, "Mach fixture spawn failed (%s)\n", strerror(error));
+    assert(!error);
+    close(ready[0]);
+    close(finish[1]);
     f.peer = mode == WRONG_SENDER ? getpid() : pid;
+    assert(write(ready[1], &f.expected, sizeof(f.expected)) == sizeof(f.expected));
     audit_token_t child_token;
-    read_step(finish[0], &child_token, sizeof(child_token), &f, "await child send");
+    read_step(finish[0], &child_token, sizeof(child_token), &f, "await child bootstrap probe");
     assert(child_token.val[5] == (uint32_t)pid && child_token.val[7]);
+    /* A successful send and a valid local port name do not establish delivery.
+     * Require the probe from this child on the exact service receive right. */
+    receive_probe(service, pid, &child_token);
     if (mode != WRONG_SENDER) f.expected = child_token;
+    f.deadline = now() + UINT64_C(5000000000);
+    assert(write(ready[1], &f.deadline, sizeof(f.deadline)) == sizeof(f.deadline));
+    char byte;
+    read_step(finish[0], &byte, 1, &f, "await child request send");
+    assert(byte == 'S');
     unsigned before = queued(service, &f);
     bool diagnostic = ohc_receipt_receive_with_owner(service, diagnostic_gate, owner_gate,
         mode == DENY ? NULL : grant, &f);
@@ -259,7 +311,6 @@ static void run(mach_port_t service, enum mode mode) {
     assert(f.owner_calls == (unsigned)(mode != MALFORMED && !diagnostic_mode(mode)));
     if (mode != MALFORMED) assert(!memcmp(f.observed.val, child_token.val, sizeof(child_token.val)));
     assert(write(ready[1], "R", 1) == 1);
-    char byte;
     if (mode == GRANT) {
         read_step(finish[0], &byte, 1, &f, "await replay request");
         assert(byte == 'P' && queued(service, &f) == 1);
@@ -289,16 +340,31 @@ static void run(mach_port_t service, enum mode mode) {
     assert(waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0);
     fprintf(stderr, "PASS Mach owner-session %s\n", names[mode]);
 }
-int main(void) {
+static long parse_arg(const char *arg, long max) {
+    char *end;
+    long value = strtol(arg, &end, 10);
+    assert(end != arg && !*end && value >= 0 && value <= max);
+    return value;
+}
+int main(int argc, char **argv) {
     setvbuf(stderr, NULL, _IONBF, 0);
+    if (argc == 6 && !strcmp(argv[1], "--child")) {
+        fixture f = {.mode = (enum mode)parse_arg(argv[3], MALFORMED)};
+        child(&f, argv[2], (int)parse_arg(argv[4], INT_MAX), (int)parse_arg(argv[5], INT_MAX));
+    }
+    assert(argc == 1);
     alarm(40);
+    /* Launchd supplies the receive and send rights to their respective tasks.
+     * The client receives only the service label as text across exec. */
+    char name[96];
+    snprintf(name, sizeof(name), "com.gcbond.openhc.fixture.mach-reply.%d.%08x",
+        (int)getpid(), arc4random());
     mach_port_t service = MACH_PORT_NULL;
-    assert(!mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &service));
-    assert(!mach_port_insert_right(mach_task_self(), service, service, MACH_MSG_TYPE_MAKE_SEND));
-    assert(!mach_ports_register(mach_task_self(), &service, 1));
-    for (enum mode mode = GRANT; mode <= MALFORMED; ++mode) run(service, mode);
-    assert(!mach_ports_register(mach_task_self(), NULL, 0));
-    assert(!mach_port_deallocate(mach_task_self(), service));
+    kern_return_t kr = bootstrap_check_in(bootstrap_port, name, &service);
+    fprintf(stderr, "Mach bootstrap check-in parent=%d service=%u result=%#x name=%s\n",
+        (int)getpid(), service, (unsigned)kr, name);
+    assert(kr == KERN_SUCCESS && ohc_rendezvous_has_right(service, MACH_PORT_TYPE_RECEIVE));
+    for (enum mode mode = GRANT; mode <= MALFORMED; ++mode) run(argv[0], name, service, mode);
     assert(!mach_port_mod_refs(mach_task_self(), service, MACH_PORT_RIGHT_RECEIVE, -1));
     return 0;
 }

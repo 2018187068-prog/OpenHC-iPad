@@ -1,5 +1,6 @@
 #!/bin/bash
 set -euo pipefail
+trap 'printf "Rendezvous audit failed at line %s: %s\n" "$LINENO" "$BASH_COMMAND" >&2' ERR
 [[ $# == 2 ]]
 : "${CANDIDATE_LDID:?Set the absolute path to ldid-procursus}"
 [[ "$CANDIDATE_LDID" == /* && -x "$CANDIDATE_LDID" ]]
@@ -21,12 +22,12 @@ for name in OpenHCMachPortTest responder; do
     xcrun nm -u "$exe" > "$exe.imports"
     xcrun nm "$exe" > "$exe.symbols"
     if [[ "$name" == OpenHCMachPortTest ]]; then
-        grep -E ' _bootstrap_look_up$' "$exe.imports"
-        if grep -E ' _bootstrap_check_in$| _mach_msg$|_ohc_receipt_begin|_ohc_receipt_poll' "$exe.symbols"; then exit 1; fi
+        grep -E '(^|[[:space:]])_bootstrap_look_up$' "$exe.imports"
+        if grep -E '(^|[[:space:]])(_bootstrap_check_in|_mach_msg|_ohc_receipt_begin|_ohc_receipt_poll)$' "$exe.symbols"; then exit 1; fi
     else
-        grep -E ' _bootstrap_check_in$' "$exe.imports"
-        grep -E ' _ohc_receipt_receive$' "$exe.symbols"
-        if grep -E ' _bootstrap_look_up$' "$exe.imports"; then exit 1; fi
+        grep -E '(^|[[:space:]])_bootstrap_check_in$' "$exe.imports"
+        grep -E '(^|[[:space:]])_ohc_receipt_receive$' "$exe.symbols"
+        if grep -E '(^|[[:space:]])_bootstrap_look_up$' "$exe.imports"; then exit 1; fi
     fi
     "$CANDIDATE_LDID" -h "$exe" 2>&1 | tee "$exe.signature"
     grep -F 'flags=0x2(adhoc)' "$exe.signature"

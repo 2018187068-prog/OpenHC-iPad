@@ -47,6 +47,8 @@ static bool overrideClock, guardReadiness;
 static int64_t clockValue;
 static time_t clockOffset;
 static int takenLease=-1;
+static pid_t inertGuard=-1;
+static int guardObserverPeer=-1;
 static void set_clock(int64_t value) {clockValue=value;overrideClock=true;}
 static int fixture_clock_gettime(clockid_t clock,struct timespec *t) {
     if(overrideClock || (expireAtIntent && recoveryJournal && recoveryJournal->last.intent==expireAtIntent)) {
@@ -94,11 +96,14 @@ static int fixture_spawn(pid_t *p,const char *path,const posix_spawn_file_action
     const posix_spawnattr_t *attr,char *const args[],char *const env[]) {
     if(!strcmp(path,"/var/jb/usr/libexec/openhc-owner-candidate/openhc-native-guard")) {
         /* The separate fixed-spawn test checks the real Guard ABI. This state
-         * machine fixture uses a reaped inert child and explicit synthetic READY. */
-        char *const inertArgs[]={"/usr/bin/true",NULL};
-        int result=posix_spawn(p,inertArgs[0],f,attr,inertArgs,env);
-        int status=0;
-        CHECK(!result && waitpid(*p,&status,0)==*p && WIFEXITED(status) && !WEXITSTATUS(status));
+         * machine fixture uses an inert peer and explicit synthetic READY.
+         * Keep the inherited original lease peer alive through Owner spawn. */
+        char *const inertArgs[]={(char *)self,"--inert-guard",NULL};
+        int result=posix_spawn(p,self,f,attr,inertArgs,env);
+        CHECK(!result && inertGuard<0);
+        inertGuard=*p;
+        char ready=0;
+        CHECK(receive_byte(guardObserverPeer,&ready,now()+3000) && ready=='G');
         return 0;
     }
     bool owner=!strcmp(path,"/var/jb/usr/libexec/openhc-owner-candidate/openhc-scan-owner");
@@ -186,6 +191,14 @@ static void check_intent(int directory,uint64_t sequence,ohc_native_effect effec
 }
 int main(int argc,char **argv) {
     alarm(15);
+    if(argc==2 && !strcmp(argv[1],"--inert-guard")) {
+        const int fd=OHC_GUARD_OBSERVER_FD;
+        if(!ohc_private_connected_stream(fd) || !ohc_private_connected_stream(OHC_GUARD_LEASE_FD))return 89;
+        struct pollfd p={.fd=fd,.events=POLLIN};
+        char byte;
+        if(send(fd,"G",1,0)!=1 || poll(&p,1,12000)!=1 || read(fd,&byte,1)!=0)return 90;
+        return 0;
+    }
     if(argc==2 && !strcmp(argv[1],"--inert-child")) {
         if(!ohc_private_connected_stream(3) || !ohc_private_connected_stream(4) || !ohc_private_connected_stream(5))return 81;
         if((fcntl(3,F_GETFD)&FD_CLOEXEC) || (fcntl(4,F_GETFD)&FD_CLOEXEC) || (fcntl(5,F_GETFD)&FD_CLOEXEC))return 84;
@@ -234,6 +247,8 @@ int main(int argc,char **argv) {
     CHECK(ohc_native_fixed_attach_recovery(&issuer,&journal));
     ohc_native_candidate candidate={0};
     CHECK(!socketpair(AF_UNIX,SOCK_STREAM,0,observer));
+    guardObserverPeer=observer[0];
+    CHECK(!fcntl(guardObserverPeer,F_SETFD,FD_CLOEXEC));
     ohc_start_role_pin pin={.attempt=1,.binding=issuer.binding};
     memcpy(pin.guard,incarnation,16);
     ohc_lease_channel owner={.fd=ohc_native_authority_lease_descriptor(&issuer,true,now()),
@@ -346,7 +361,12 @@ reopen:;
     CHECK(reopened==(!strcmp(argv[1],"restore")?OHC_R_FINALIZED:OHC_R_OUTSTANDING));
     CHECK(!journal.writable && ohc_native_bindings_equal(&saved.binding,&journal.last.binding));
     ohc_recovery_journal_close(&journal);ohc_private_descriptors_destroy(pairs);
-    ohc_start_role_issuer_destroy(guardRoles);guardRoles=NULL;close(observer[0]);
+    ohc_start_role_issuer_destroy(guardRoles);guardRoles=NULL;
+    CHECK(!close(guardObserverPeer));
+    if(inertGuard>0) {
+        int status=0;
+        CHECK(waitpid(inertGuard,&status,0)==inertGuard && WIFEXITED(status) && !WEXITSTATUS(status));
+    }
     if(foregroundControl>=0)close(foregroundControl);
     if(foreground>=0)close(foreground);
     CHECK(!unlinkat(directory,"recovery.journal",0));CHECK(!unlinkat(directory,"recovery.lock",0));

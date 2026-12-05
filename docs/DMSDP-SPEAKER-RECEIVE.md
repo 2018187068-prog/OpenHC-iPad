@@ -76,8 +76,50 @@ SETUP the accepted handle is empty. `SPEAKER_REJECT` clears only the candidate
 passed to the call. `SPEAKER_CLOSE` releases the ticket, including its listener,
 accepted socket, unsent SETUP bytes and playback queue. Whole-owner Stop and
 control teardown also release these resources through the owner's teardown.
-The owner must drop unsent SETUP bytes after revocation and avoid resuming a
-partially emitted DMSDP frame as though it were a clean control stream.
+The owner may discard an authorized SETUP if zero bytes reached endpoint 2.
+If revocation or timeout interrupts a partially written frame, the owner must
+stop endpoint 2 writes and enter its framing-failure teardown for that control
+connection. Sending subsequent messages or retrying the tail would violate
+framing. This case requires owner-level handling even if the speaker ticket has
+already ended.
+
+## iOS playback outlet
+
+`OHCAppleSpeakerSink` takes a generation at construction and a monotonically
+increasing ticket for each admitted data session within that generation. The
+caller keeps the `SpeakerFrame` byte range valid until `offerGeneration:` returns.
+The sink copies into a fixed FIFO for each `(lane, route)` following the
+independent media and navigation player model in upstream `AudioOutput` at
+`8132399`. For PCM16 the sink converts interleaved LE or BE samples to planar
+Float32. For AAC it checks one MPEG-4 AAC-LC ADTS raw block with the configured
+sample rate and channel count, strips the header and decodes with AudioToolbox
+`AudioConverter`. The engine mixes one `AVAudioPlayerNode` per active lane.
+The outlet supports mono or stereo and rates from 8 to 96 kHz within its
+explicit PCM/ADTS format bounds.
+
+- Four lane/route keys per ticket, including ended keys to prevent reopening.
+- Four waiting packets per lane, each up to 8,192 bytes. Fixed queue payload
+  storage totals 131,072 bytes. An offer beyond a lane/key limit drops the
+  newest packet. A stale generation, ticket, ended lane, format change or
+  malformed packet is rejected.
+- One scheduled PCM buffer per lane. Each holds at most 2,048 sample frames,
+  with up to two Float32 samples per frame. Scheduled payload storage totals
+  at most 65,536 bytes across four lanes. AAC-LC produces 1,024 frames. Each
+  player reserves up to 8,192 extra bytes for converter input and one decode
+  uses 8,192 bytes of stack scratch. These bounds cover app payload storage.
+  CoreAudio and AVAudioEngine own their internal memory and rendering latency.
+
+Call `pump` once per bounded owner turn from the same serialized context that
+calls offer, EOF and Stop. This slice uses one outstanding buffer per lane and
+can underrun when that turn is delayed. A render completion marks a private
+receipt. It never queues work or mutates the sink from the render callback.
+The next pump checks the current lane's receipt and serial. A decode failure
+ends the affected lane. Engine configuration invalidation closes the sink on
+the next owner call to pump, begin or offer. A lane EOF or revoke discards its
+pending data and stops its player. Ticket EOF or revoke discards all ticket
+lanes and resets the engine. Owner Stop calls idempotent `close`, following the
+existing `OHCAppleVideoSink` owner cleanup pattern. Samples already rendered
+into system output can remain audible for the system's output latency.
 
 ## iOS integration gap
 
@@ -91,13 +133,37 @@ partially emitted DMSDP frame as though it were a clean control stream.
 - `driveReceiver:now:` needs the ticket-specific SETUP write and completion
   calls, and a bounded read, EOF and revoke path for the audio endpoint. These
   calls belong to the existing owner, alongside the endpoint 2 control stream
-  and separate from endpoints 1–5. The adapter must preserve the framing of
-  endpoint 2 on partial SETUP failure and retire the audio resources at Stop.
-- The frame sink copies borrowed bytes into bounded queues scoped to the owner
-  generation, data session and lane or route. The iOS playback adapter still
-  needs PCM scheduling, AAC decoding, AVAudioSession or AVAudioEngine playback,
-  and queue revocation. Default discovery continues to omit `speaker1` and
-  multi-bus capability pending native admission, playback and teardown.
+  and separate from endpoints 1–5. The adapter must implement the endpoint 2
+  partial-SETUP framing-failure teardown above before production use.
+- After socket admission, the existing owner's `SpeakerFrame` callback can
+  pass its exact borrowed slice, format, route and lane to `OHCAppleSpeakerSink`
+  under the same generation/ticket. The owner supplies the platform audio
+  session policy, starts a ticket when admitted, pumps the sink in its
+  bounded I/O turn, and closes it on Stop. Default discovery continues to omit
+  `speaker1` and multi-bus capability pending native admission and end-to-end
+  iPad playback and teardown validation.
 
-Host checks run with `gradle :bridge:jvmTest --tests '*NearbyReceiverLifecycleTest'
---tests '*SpeakerReceiveTest'` and `gradle :bridge:jvmTest`.
+## Verification
+
+The C fixture exercises the production queue, PCM conversion, ADTS header
+admission and lifetime bookkeeping using synthetic input.
+
+```sh
+cc -std=c11 -Wall -Wextra -Werror scripts/speaker-playback-queue-tests.c -o /tmp/speaker-playback-queue-tests
+/tmp/speaker-playback-queue-tests
+```
+
+On a Mac with a booted iOS Simulator, the standalone fixture builds and invokes
+Apple's AAC converter and AVAudioEngine offline renderer. It expects copied
+PCM to render, verifies the AAC lane survives decode, and exercises lane end,
+ticket end, engine invalidation and repeated Stop. It prints result markers and
+retains launch stdout and stderr at the supplied artifact directory. Physical
+iPad output and audio-session behavior require separate device validation.
+
+```sh
+bash scripts/check-apple-speaker-sink.sh "$SIMULATOR_UDID" /tmp/openhc-speaker-apple
+```
+
+The existing protocol regressions use `gradle :bridge:jvmTest --tests
+'*NearbyReceiverLifecycleTest' --tests '*SpeakerReceiveTest'`. The full JVM
+suite uses `gradle :bridge:jvmTest`.

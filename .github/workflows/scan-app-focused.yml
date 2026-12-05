@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       validation_scope:
-        description: App, owner, inert diagnostics, entry-job packaging, standalone iPad candidate, or Mach receipt responder build
+        description: App, owner, inert diagnostics, entry-job packaging, standalone iPad candidate, Mach receipt responder build, or Start handoff adapters
         required: true
         type: choice
         default: app
@@ -15,6 +15,7 @@ on:
           - entry-jobs
           - local-ipad
           - mach-receipt
+          - start-handoff
       identity_policy_signature:
         description: DER policy signature (base64), only for the pinned identity sealing run
         required: false
@@ -46,6 +47,29 @@ permissions:
   actions: read
 
 jobs:
+  start-handoff-apple:
+    if: inputs.validation_scope == 'start-handoff'
+    runs-on: macos-15
+    timeout-minutes: 10
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Test adapters on Darwin and compile iPad arm64 objects
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf 'source_commit=%s\nrun_id=%s\nscope=start-handoff-software-no-radio\n' "$GITHUB_SHA" "$GITHUB_RUN_ID"
+          python3 scripts/test-scan-handoff-adapters.py
+          for source in ScanFiniteHandoffAdapter ScanFiniteHandoffUnavailable ScanRecoveryObserverAdapter; do
+            xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=15.0 \
+              -std=c11 -Wall -Wextra -Werror -pedantic \
+              -c "theos/scan-owner/$source.c" -o "$RUNNER_TEMP/$source.o"
+          done
+
   focused-host:
     if: inputs.validation_scope == 'app' || inputs.validation_scope == 'owner'
     runs-on: ubuntu-24.04

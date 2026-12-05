@@ -394,6 +394,7 @@ int main(int argc,char **argv) {
     owner_offer offer={.attempt=pins.attempt,.nonce=c.trust.nonce,.deadline=deadline,
         .role=mode==BAD_CUSTODY?99:TEST_OWNER_ROLE};
     int transferred[]={control[1],media[1],original[1]};
+    int lease_transfer_anchor=-1;
 #ifdef OHC_LIVE_GUARD_MACH_DRIVER
     ohc_native_authority launcher={.directory=directory,.pin={.attempt=pins.attempt,.binding=pins.binding}};
     memcpy(launcher.pin.guard,pins.guard_incarnation,16);
@@ -405,6 +406,8 @@ int main(int argc,char **argv) {
         ohc_start_owner_roles owner=ohc_start_role_take_owner(issuer,&launcher,&launcher.pin);
         assert(owner.lease>=0 && owner.media>=0 && owner.control>=0);
         transferred[0]=owner.control;transferred[1]=owner.media;transferred[2]=owner.lease;
+        lease_transfer_anchor=fcntl(owner.lease,F_DUPFD_CLOEXEC,20);
+        assert(lease_transfer_anchor>=20);
         assert(!close(control[0]) && !close(media[0]));
         control[0]=media[0]=c.media=-1;
     }
@@ -457,6 +460,7 @@ int main(int argc,char **argv) {
 #ifdef OHC_LIVE_GUARD_MACH_DRIVER
         if(mode==FOREGROUND_MACH) {
             ohc_owner_session session=take_mach(&launcher,issuer,&c.foreground);
+            assert(!close(lease_transfer_anchor));lease_transfer_anchor=-1;
             control[0]=session.control;media[0]=c.media=session.media;
             continue;
         }
@@ -467,6 +471,7 @@ int main(int argc,char **argv) {
         } else assert(write(c.media,"S",1)==1);
     }
     ohc_observer_channel_close(&channel);
+    assert(lease_transfer_anchor<0);
     int status;
     assert(waitpid(guard,&status,0)==guard && WIFEXITED(status));
     if(mode==NO_CUSTODY)assert(!close(original[1]));

@@ -73,7 +73,7 @@ jobs:
           bash theos/mach-receipt-candidate/test-owner-session-reply.sh
           python3 theos/mach-receipt-candidate/test-owner-session-grant.py
           python3 scripts/test-receiver-native-transaction.py
-          xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=15.0 -std=c11 -Wall -Wextra -Werror -pedantic -c theos/mach-receipt-candidate/OwnerSessionGrant.c -o "$RUNNER_TEMP/OwnerSessionGrant.o"
+          xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=15.0 -std=c11 -Wall -Wextra -Werror -pedantic -DOPENHC_MACH_RENDEZVOUS_IDENTITY -DOPENHC_MACH_ISSUER_DIAGNOSTIC -DOPENHC_MACH_OWNER_SESSION -c theos/mach-receipt-candidate/OwnerSessionGrant.c -o "$RUNNER_TEMP/OwnerSessionGrant.o"
           for source in ScanFiniteHandoffAdapter ScanFiniteHandoffUnavailable ScanRecoveryObserverAdapter ScanRecoveryObserverChannel ScanStartRoleIssuer ScanNativeFixedCandidate ScanNativeGuardCandidateMain; do
             xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=15.0 \
               -std=c11 -Wall -Wextra -Werror -pedantic \

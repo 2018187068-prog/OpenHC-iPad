@@ -6,7 +6,10 @@
 #include "../scan-owner/ScanReceiverViewState.h"
 #include "HotspotReadiness.h"
 #endif
-#if defined(OPENHC_LOCAL_SESSION_CANDIDATE) || defined(OPENHC_LOCAL_SESSION_DEVICE_CANDIDATE)
+#if defined(OPENHC_MACH_RECEIPT_DEVICE_DIAGNOSTIC)
+#import "../mach-receipt-candidate/ReceiverMachReceipt.h"
+#include <time.h>
+#elif defined(OPENHC_LOCAL_SESSION_CANDIDATE) || defined(OPENHC_LOCAL_SESSION_DEVICE_CANDIDATE)
 #import "LocalSessionCandidate.h"
 #import "LocalSessionService.h"
 #endif
@@ -31,7 +34,13 @@
     dispatch_block_t _cancelConnection;
     ohc_owner_start_fence _ownerFence;
 #endif
-#if defined(OPENHC_LOCAL_SESSION_CANDIDATE) || defined(OPENHC_LOCAL_SESSION_DEVICE_CANDIDATE)
+#if defined(OPENHC_MACH_RECEIPT_DEVICE_DIAGNOSTIC)
+    ohc_receipt_attempt _receipt;
+    mach_port_t _receiptEndpoint;
+    OHCReceiptResponderPolicy _receiptPolicy;
+    dispatch_source_t _receiptPoll;
+    BOOL _receiptEndpointAssigned;
+#elif defined(OPENHC_LOCAL_SESSION_CANDIDATE) || defined(OPENHC_LOCAL_SESSION_DEVICE_CANDIDATE)
     OHCLocalSessionService *_localSession;
 #endif
 #ifdef OPENHC_RECEIVER_OWNER_SIM_FIXTURE
@@ -40,7 +49,98 @@
     void (^_fixturePairingDisplayed)(uint64_t);
 #endif
 }
-#if defined(OPENHC_LOCAL_SESSION_CANDIDATE) || defined(OPENHC_LOCAL_SESSION_DEVICE_CANDIDATE)
+#if defined(OPENHC_MACH_RECEIPT_DEVICE_DIAGNOSTIC)
+static uint64_t receiptDeadline(void) {
+    struct timespec now;
+    if (clock_gettime(CLOCK_MONOTONIC, &now) || now.tv_sec < 0 ||
+        (uint64_t)now.tv_sec > UINT64_MAX / NSEC_PER_SEC - 11) return 0;
+    return ((uint64_t)now.tv_sec + 10) * NSEC_PER_SEC + (uint64_t)now.tv_nsec;
+}
+
+static bool verifyReceiptResponder(const audit_token_t *sender, void *context) {
+    OHCReceiptResponderPolicy policy = (__bridge OHCReceiptResponderPolicy)context;
+    return policy(sender);
+}
+
+- (BOOL)bindReceiptEndpoint:(mach_port_t)endpoint responderPolicy:(OHCReceiptResponderPolicy)policy {
+    if (!NSThread.isMainThread || _receiptEndpointAssigned || !MACH_PORT_VALID(endpoint) || !policy ||
+        mach_port_mod_refs(mach_task_self(), endpoint, MACH_PORT_RIGHT_SEND, 1) != KERN_SUCCESS) return NO;
+    _receiptEndpointAssigned = YES;
+    _receiptEndpoint = endpoint;
+    _receiptPolicy = [policy copy];
+    return YES;
+}
+
+- (void)releaseReceiptAttempt {
+    if (_receiptPoll) dispatch_source_cancel(_receiptPoll);
+    _receiptPoll = nil;
+    ohc_receipt_cancel(&_receipt);
+}
+
+- (void)finishReceiptWithStatus:(NSString *)status {
+    ++_attempt;
+    _accepting = NO;
+    [self releaseReceiptAttempt];
+    self.statusLabel.text = status;
+    self.startButton.enabled = _foreground;
+    self.stopButton.enabled = NO;
+}
+
+- (void)releaseReceiptEndpoint {
+    if (MACH_PORT_VALID(_receiptEndpoint)) mach_port_deallocate(mach_task_self(), _receiptEndpoint);
+    _receiptEndpoint = MACH_PORT_NULL;
+    _receiptPolicy = nil;
+}
+
+- (void)revokeReceiptEndpoint {
+    NSAssert(NSThread.isMainThread, @"receipt lifecycle on main");
+    [self finishReceiptWithStatus:@"Mach receipt endpoint withdrawn"];
+    _receiptEndpointAssigned = YES;
+    [self releaseReceiptEndpoint];
+}
+
+- (void)startMachReceipt {
+    if (!_foreground || _accepting) return;
+    NSUInteger attempt = ++_attempt;
+    uint64_t deadline = receiptDeadline();
+    if (!_receiptPolicy || !ohc_receipt_begin(&_receipt, _receiptEndpoint, attempt, deadline,
+            _foreground, verifyReceiptResponder, (__bridge void *)_receiptPolicy)) {
+        [self finishReceiptWithStatus:@"Mach receipt denied"];
+        return;
+    }
+
+    _accepting = YES;
+    self.startButton.enabled = NO;
+    self.stopButton.enabled = YES;
+    self.statusLabel.text = @"Waiting for Mach receipt…";
+    _receiptPoll = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+    if (!_receiptPoll) {
+        [self finishReceiptWithStatus:@"Mach receipt denied"];
+        return;
+    }
+    dispatch_source_set_timer(_receiptPoll, dispatch_time(DISPATCH_TIME_NOW, 0), 50 * NSEC_PER_MSEC,
+                              5 * NSEC_PER_MSEC);
+    __weak OHCReceiverController *weak = self;
+    dispatch_source_set_event_handler(_receiptPoll, ^{
+        OHCReceiverController *controller = weak;
+        if (!controller || controller->_attempt != attempt || !controller->_foreground || !controller->_accepting)
+            return;
+        mach_port_type_t endpointType = 0;
+        if (mach_port_type(mach_task_self(), controller->_receiptEndpoint, &endpointType) != KERN_SUCCESS ||
+            !(endpointType & MACH_PORT_TYPE_SEND)) {
+            [controller revokeReceiptEndpoint];
+            return;
+        }
+        ohc_receipt_result result = ohc_receipt_poll(&controller->_receipt, controller->_attempt,
+                                                      controller->_foreground);
+        if (result != OHC_RECEIPT_PENDING) {
+            [controller finishReceiptWithStatus:result == OHC_RECEIPT_OBSERVED ?
+                @"Mach request observed" : @"Mach receipt denied"];
+        }
+    });
+    dispatch_resume(_receiptPoll);
+}
+#elif defined(OPENHC_LOCAL_SESSION_CANDIDATE) || defined(OPENHC_LOCAL_SESSION_DEVICE_CANDIDATE)
 + (instancetype)localSessionCandidate {
     return [self localSessionCandidateWithClock:^NSTimeInterval{ return CACurrentMediaTime(); }];
 }
@@ -107,7 +207,11 @@
     UILabel *title=[UILabel new];
     UILabel *limits=[UILabel new];limits.numberOfLines=0;
     self.statusLabel=[UILabel new];self.statusLabel.numberOfLines=0;
-#ifdef OPENHC_LOCAL_SESSION_DEVICE_CANDIDATE
+#if defined(OPENHC_MACH_RECEIPT_DEVICE_DIAGNOSTIC)
+    title.text=@"OpenHC Mach Receipt";
+    limits.text=@"Diagnostic only";
+    self.statusLabel.text=@"Mach receipt idle";
+#elif defined(OPENHC_LOCAL_SESSION_DEVICE_CANDIDATE)
     title.text=@"OpenHC Local iPad · TEST ONLY";
     limits.text=@"Local only · No wireless · 0.1.0";
     self.statusLabel.text=@"Local session idle";
@@ -141,7 +245,9 @@
         [stack.widthAnchor constraintLessThanOrEqualToConstant:520],
         [stack.leadingAnchor constraintGreaterThanOrEqualToAnchor:self.view.safeAreaLayoutGuide.leadingAnchor constant:20],
         [stack.trailingAnchor constraintLessThanOrEqualToAnchor:self.view.safeAreaLayoutGuide.trailingAnchor constant:-20]]];
-#ifdef OPENHC_LOCAL_SESSION_DEVICE_CANDIDATE
+#if defined(OPENHC_MACH_RECEIPT_DEVICE_DIAGNOSTIC)
+    self.startButton.enabled=_foreground;
+#elif defined(OPENHC_LOCAL_SESSION_DEVICE_CANDIDATE)
     self.startButton.enabled=_foreground && _localSession!=nil;
 #else
     [NSLayoutConstraint activateConstraints:@[[self.qrView.widthAnchor constraintEqualToConstant:280],[self.qrView.heightAnchor constraintEqualToConstant:280]]];
@@ -244,7 +350,9 @@
 #ifdef OPENHC_RECEIVER_OWNER_SIM_FIXTURE
     ++_fixtureStartEntries; /* Observe entry before any Start rejection. */
 #endif
-#if defined(OPENHC_LOCAL_SESSION_CANDIDATE) || defined(OPENHC_LOCAL_SESSION_DEVICE_CANDIDATE)
+#if defined(OPENHC_MACH_RECEIPT_DEVICE_DIAGNOSTIC)
+    [self startMachReceipt];
+#elif defined(OPENHC_LOCAL_SESSION_CANDIDATE) || defined(OPENHC_LOCAL_SESSION_DEVICE_CANDIDATE)
     if (_localSession) {
         [self startLocalSession];
         return;
@@ -345,7 +453,9 @@
 #endif
 - (void)stopReceiver {
     NSAssert(NSThread.isMainThread,@"receiver on main");
-#if defined(OPENHC_LOCAL_SESSION_CANDIDATE) || defined(OPENHC_LOCAL_SESSION_DEVICE_CANDIDATE)
+#if defined(OPENHC_MACH_RECEIPT_DEVICE_DIAGNOSTIC)
+    [self finishReceiptWithStatus:@"Mach receipt stopped"];
+#elif defined(OPENHC_LOCAL_SESSION_CANDIDATE) || defined(OPENHC_LOCAL_SESSION_DEVICE_CANDIDATE)
     if (_localSession) {
         [self endLocalSessionWithStatus:@"Local session stopped"];
         return;
@@ -366,7 +476,9 @@
 #ifndef OPENHC_LOCAL_SESSION_DEVICE_CANDIDATE
     self.refreshHotspotButton.enabled=NO;
 #endif
-#if defined(OPENHC_LOCAL_SESSION_CANDIDATE) || defined(OPENHC_LOCAL_SESSION_DEVICE_CANDIDATE)
+#if defined(OPENHC_MACH_RECEIPT_DEVICE_DIAGNOSTIC)
+    [self finishReceiptWithStatus:@"Mach receipt cancelled in background"];
+#elif defined(OPENHC_LOCAL_SESSION_CANDIDATE) || defined(OPENHC_LOCAL_SESSION_DEVICE_CANDIDATE)
     if (_localSession) {
         [_localSession setForeground:NO];
         [self endLocalSessionWithStatus:@"Local session ended in background"];
@@ -385,7 +497,9 @@
 }
 - (void)resumeForeground {
     _foreground=YES;
-#if defined(OPENHC_LOCAL_SESSION_CANDIDATE) || defined(OPENHC_LOCAL_SESSION_DEVICE_CANDIDATE)
+#if defined(OPENHC_MACH_RECEIPT_DEVICE_DIAGNOSTIC)
+    self.startButton.enabled = !_accepting;
+#elif defined(OPENHC_LOCAL_SESSION_CANDIDATE) || defined(OPENHC_LOCAL_SESSION_DEVICE_CANDIDATE)
     if (_localSession) {
         [_localSession setForeground:YES];
         self.startButton.enabled = !_accepting;
@@ -397,7 +511,10 @@
 #endif
 }
 - (void)dealloc {
-#if defined(OPENHC_LOCAL_SESSION_CANDIDATE) || defined(OPENHC_LOCAL_SESSION_DEVICE_CANDIDATE)
+#if defined(OPENHC_MACH_RECEIPT_DEVICE_DIAGNOSTIC)
+    [self releaseReceiptAttempt];
+    [self releaseReceiptEndpoint];
+#elif defined(OPENHC_LOCAL_SESSION_CANDIDATE) || defined(OPENHC_LOCAL_SESSION_DEVICE_CANDIDATE)
     [_localSession cancel];
 #endif
 #ifndef OPENHC_LOCAL_SESSION_DEVICE_CANDIDATE
@@ -409,7 +526,12 @@
 @implementation OHCReceiverDelegate
 - (BOOL)application:(UIApplication *)app didFinishLaunchingWithOptions:(NSDictionary *)options {
     (void)app;(void)options;self.window=[[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
-#if defined(OPENHC_LOCAL_SESSION_CANDIDATE) || defined(OPENHC_LOCAL_SESSION_DEVICE_CANDIDATE)
+#if defined(OPENHC_MACH_RECEIPT_DEVICE_DIAGNOSTIC)
+    self.controller = [OHCReceiverController new];
+#ifdef OPENHC_MACH_RECEIPT_PLATFORM_BINDING
+    OHCConfigureReceiptEndpoint(self.controller);
+#endif
+#elif defined(OPENHC_LOCAL_SESSION_CANDIDATE) || defined(OPENHC_LOCAL_SESSION_DEVICE_CANDIDATE)
     self.controller = [OHCReceiverController localSessionCandidate];
 #else
     self.controller=[OHCReceiverController new];

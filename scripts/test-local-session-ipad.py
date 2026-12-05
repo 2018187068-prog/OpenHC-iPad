@@ -108,7 +108,8 @@ def check_source():
     cc = ['zig', 'cc'] if shutil.which('zig') else ['clang']
     with tempfile.TemporaryDirectory(prefix='openhc-ipad-preprocess-') as tmp:
         stub = Path(tmp)
-        for header in ('UIKit/UIKit.h', 'QuartzCore/QuartzCore.h', 'Foundation/Foundation.h', 'TargetConditionals.h'):
+        for header in ('UIKit/UIKit.h', 'QuartzCore/QuartzCore.h', 'Foundation/Foundation.h',
+                       'TargetConditionals.h', 'mach/mach.h'):
             path = stub/header
             path.parent.mkdir(exist_ok=True)
             path.touch()
@@ -133,6 +134,23 @@ def check_source():
         delegate = controller.split(b'@implementation OHCReceiverDelegate', 1)[1]
         assert b'[OHCReceiverController localSessionCandidate]' in delegate
         assert b'startReceiver' not in delegate and b'startLocalSession' not in delegate
+        diagnostic = '-DOPENHC_MACH_RECEIPT_DEVICE_DIAGNOSTIC'
+        binding = '-DOPENHC_MACH_RECEIPT_PLATFORM_BINDING'
+        file = source/'ReceiverController.m'
+        receipt = pp(file, [define, diagnostic, *device])
+        for allowed in (b'action:@selector(startReceiver)', b'[self startMachReceipt]',
+                        b'ohc_receipt_begin(&_receipt', b'ohc_receipt_poll(&controller->_receipt',
+                        b'ohc_receipt_cancel(&_receipt', b'[controller revokeReceiptEndpoint]',
+                        b'controller->_attempt != attempt', b'Mach receipt denied'):
+            assert allowed in receipt, allowed
+        for forbidden in (b'OHCScanOwnerForeground', b'OHCLocalSessionService',
+                          b'ohc_platform_status_read_from_path', b'OHCConfigureReceiptEndpoint'):
+            assert forbidden not in receipt, forbidden
+        assert b'ohc_receipt_begin' not in controller
+        bound = pp(file, [define, diagnostic, binding, *device])
+        assert b'OHCConfigureReceiptEndpoint(self.controller)' in bound
+        pp(file, [define, diagnostic, *sim], ok=False)
+        pp(file, [define, diagnostic, *device, '-DOPENHC_RECEIVER_OWNER_SIM_FIXTURE'], ok=False)
         header = source/'LocalSessionBuild.h'
         pp(header, ['-DOPENHC_LOCAL_SESSION_CANDIDATE', *sim])
         for flags in ([], [define, *sim], [define, '-DTARGET_OS_IOS=1'],

@@ -11,7 +11,7 @@ xcrun --sdk iphoneos clang -isysroot "$sdk" -target arm64-apple-ios15.0 \
   -o "${TMPDIR:-/tmp}/openhc-mach-receipt-arm64.o"
 ```
 
-The object is standalone and has no app or service target. The request and
+The object can be built by itself. The request and
 response carry only an attempt number and its original absolute
 `CLOCK_MONOTONIC` deadline in nanoseconds. Both accept only exact inline
 frames with kernel audit trailers. The responder returns a single observation
@@ -56,3 +56,56 @@ attempt. Exercise a saturated request queue and endpoint withdrawal to verify
 send failure returns without blocking and releases the attempt's reply right.
 The object build checks types and ABI layout. Apple SDK compilation and
 kernel runtime tests are pending.
+
+## UIKit diagnostic build
+
+On an Apple build host from the repository root:
+
+```bash
+out=$(mktemp -d)
+bash theos/mach-receipt-candidate/build-ui.sh "$out/OpenHCMachReceipt.app"
+xcrun vtool -show-build "$out/OpenHCMachReceipt.app/OpenHCMachReceipt"
+xcrun otool -L "$out/OpenHCMachReceipt.app/OpenHCMachReceipt"
+```
+
+The isolated link target uses the shared `OHCReceiverController` button actions
+and `OHCReceiverDelegate` lifecycle. The build produces a separate diagnostic
+bundle with ID `com.gcbond.openhc-mach-receipt-diagnostic`. The App opens at
+`Mach receipt idle`. With no endpoint configured, tapping Start shows
+`Mach receipt denied` and leaves Stop disabled. With a live endpoint the action
+starts one attempt and captures its ten-second monotonic deadline. Polling on
+main checks the attempt and active state before it reads the reply. A verified
+reply produces one `Mach request observed` status for that attempt. Stop, loss
+of active state, deallocation and endpoint revocation release its reply right.
+
+### Platform injection and withdrawal
+
+The build accepts an optional second argument naming a reviewed Objective-C
+translation unit. That unit implements `OHCConfigureReceiptEndpoint` from
+`ReceiverMachReceipt.h`. The delegate calls it on main at controller creation.
+The platform adapter supplies the trusted send right and the responder
+identity policy to `bindReceiptEndpoint:responderPolicy:`. The controller
+retains one send reference and the policy block. The platform releases its own
+reference separately. The controller takes one binding per lifetime and rejects
+further bindings after revocation. Deliver withdrawal on main through
+`revokeReceiptEndpoint` before retiring the policy or ending the binding. Pending
+polls also check for loss of the send right. The policy must remain bounded and
+validate the exact responder incarnation throughout each check. A policy must
+not reenter the controller or run a nested main run loop.
+
+### Independent responder review
+
+On 19H422, `launchctl print user/501` and `launchctl print gui/501` both returned
+non-success. This records the two query outcomes. The deployment review still
+needs a proven way to give this SpringBoard process a trusted Mach send right
+and an independent responder the paired receive right.
+
+An independent, temporary responder can be prepared for source review around
+`ohc_receipt_receive`. Its platform-supplied inputs are a dedicated receive
+right and an authoritative sender policy. Its serial scheduler drains requests
+while the reviewed endpoint is live. Shutdown stops dispatching, drops the
+receive right, and notifies the UI binding on main. Registration and identity
+configuration remain deployment decisions. A positive run requires the actual
+SpringBoard Start and a distinct responder process with verified identities
+in both directions. Exercise absent endpoint, same-UID spoof, withdrawn endpoint,
+and delayed response across Stop or Home before recording acceptance.

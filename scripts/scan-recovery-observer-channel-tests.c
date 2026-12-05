@@ -78,6 +78,62 @@ static void run(scenario mode) {
     ohc_observer_channel_close(&c);close(ready[0]);
     int status=-1;assert(waitpid(pid,&status,0)==pid && WIFEXITED(status) && !WEXITSTATUS(status));
 }
+typedef struct {
+    int64_t now, expected_limit;
+    unsigned calls;
+    bool expire_during_collect, child_exited;
+} foreground_fixture;
+static int64_t fixture_now(void *context) {return ((foreground_fixture *)context)->now;}
+static bool fixture_matches(void *context,const ohc_native_binding *b,const uint8_t *g) {
+    return context && ohc_native_bindings_equal(b,&binding) && !memcmp(g,guard,16);
+}
+static bool fixture_collect(void *context,uint64_t q,ohc_observer_phase p,int64_t end,ohc_observer_reply *out) {
+    foreground_fixture *f=context;
+    assert(p!=OHC_OBSERVE_FINAL && end==f->expected_limit);
+    bool prearm=p==OHC_OBSERVE_PREARM;
+    *out=(ohc_observer_reply){.sample={.binding=binding,.query=q,
+        .fence=prearm?OHC_N_FENCE_PREARM:OHC_N_FENCE_ARMED,
+        .original=prearm?OHC_N_NOT_STARTED:f->child_exited?OHC_N_CHILD_EXITED:OHC_N_CHILD_RUNNING,
+        .apple_jobs=OHC_N_PRESENT,.apple_processes=OHC_N_PRESENT,.apple_btserver_le_job=OHC_N_PRESENT,
+        .stack_job=OHC_N_PRESENT,.stack_process=OHC_N_PRESENT,
+        .recovery_helpers=OHC_N_ABSENT,.off=OHC_N_OFF_OBSERVED},.sampled_at=f->now};
+    memcpy(out->sample.guard_incarnation,guard,16);
+    ++f->calls;
+    if(f->expire_during_collect)f->now=end;
+    return true;
+}
+static void foreground_cases(void) {
+    for(unsigned test=0;test<5;++test) {
+        const int64_t start=100,window_end=start+OHC_OBSERVER_WINDOW_MS;
+        int64_t deadline=(test==1 || test==3)?window_end+500:start+50;
+        int64_t limit=deadline<window_end?deadline:window_end;
+        binding.launch.deadline=binding.video.deadline=deadline;
+        foreground_fixture f={.now=start,.expected_limit=limit};
+        ohc_recovery_source source={&f,fixture_matches,fixture_collect};
+        ohc_recovery_observer observer={0};ohc_native_sample observed;
+        assert(ohc_recovery_observer_init(&observer,&source,&binding,guard,fixture_now,&f));
+        assert(ohc_recovery_observer_sample(&observer,1,OHC_OBSERVE_PREARM,&observed));
+        f.now=limit-1;
+        if(test==2)f.expire_during_collect=true;
+        if(test==3)f.now=limit;
+        if(test==4)f.child_exited=true;
+        assert(ohc_recovery_observer_sample_foreground(&observer,2,&observed)==(test<2));
+        if(test<2)assert(observed.query==2 && observed.original==OHC_N_CHILD_RUNNING);
+        else assert(!observed.query);
+        assert(f.calls==(test==3?1u:2u));
+        if(test==2)assert(observer.failed);
+        if(test==3) {
+            /* Stale foreground admission must not burn the independent
+             * recovery query, even after the original Start has expired. */
+            assert(!observer.failed && observer.last_query==1);
+            f.now=deadline+1;f.expected_limit=f.now+OHC_OBSERVER_WINDOW_MS;
+            f.child_exited=true;
+            assert(ohc_recovery_observer_sample(&observer,2,OHC_OBSERVE_RUNNING,&observed));
+            assert(observed.original==OHC_N_CHILD_EXITED);
+        }
+    }
+    puts("SCAN_OBSERVER_FOREGROUND_BOUNDS_OK=5;SYNTHETIC_FACTS_ONLY;NO_RADIO");
+}
 int main(void) {
     binding.launch.generation=binding.video.generation=1;
     binding.launch.connection=2;binding.launch.policy_epoch=3;
@@ -88,5 +144,6 @@ int main(void) {
         binding.launch.deadline=binding.video.deadline=ohc_lease_now()+5000;
         run(s);
     }
+    foreground_cases();
     puts("SCAN_OBSERVER_TWO_PROCESS_OK=7;SYNTHETIC_FACTS_ONLY;NO_RADIO");return 0;
 }

@@ -49,6 +49,12 @@ bool ohc_recovery_observer_init(ohc_recovery_observer *, const ohc_recovery_sour
  * Guard still owns all effect, original-child wait, and finalize decisions. */
 bool ohc_recovery_observer_sample(ohc_recovery_observer *, uint64_t query,
     ohc_observer_phase, ohc_native_sample *);
+/* Fresh RUNNING observation for a future Guard-to-launcher handoff. Bounds
+ * collection by the original Start deadline and PREARM freshness window;
+ * does not authorize delivery, recovery, or FE35 readiness. The caller must
+ * separately establish persisted ACTIVE and the direct child's wait relation. */
+bool ohc_recovery_observer_sample_foreground(ohc_recovery_observer *, uint64_t query,
+    ohc_native_sample *);
 bool ohc_recovery_observer_admits(const ohc_recovery_observer *, const ohc_native_binding *,
     const uint8_t guard[16], int64_t now);
 /* Fixed link until a genuine independent target observer exists. */

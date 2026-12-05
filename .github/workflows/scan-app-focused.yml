@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       validation_scope:
-        description: App-only reuse, owner software validation, inert diagnostics, or pinned entry-job packaging review
+        description: App, owner, inert diagnostics, entry-job packaging, or standalone iPad candidate
         required: true
         type: choice
         default: app
@@ -13,6 +13,7 @@ on:
           - owner
           - inert
           - entry-jobs
+          - local-ipad
 
 permissions:
   contents: read
@@ -20,7 +21,7 @@ permissions:
 
 jobs:
   focused-host:
-    if: inputs.validation_scope != 'inert' && inputs.validation_scope != 'entry-jobs'
+    if: inputs.validation_scope == 'app' || inputs.validation_scope == 'owner'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -264,7 +265,7 @@ jobs:
 
   focused-required:
     if: always()
-    needs: [focused-host, focused-apple, owner-apple, inert-apple, entry-jobs-package]
+    needs: [focused-host, focused-apple, owner-apple, inert-apple, entry-jobs-package, local-ipad-apple]
     runs-on: ubuntu-24.04
     steps:
       - name: Require both focused jobs (no full protocol claim)
@@ -273,11 +274,19 @@ jobs:
           APPLE_RESULT: ${{ needs.focused-apple.result }}
           OWNER_RESULT: ${{ needs.owner-apple.result }}
           INERT_RESULT: ${{ needs.inert-apple.result }}
+          LOCAL_IPAD_RESULT: ${{ needs.local-ipad-apple.result }}
           ENTRY_JOBS_RESULT: ${{ needs.entry-jobs-package.result }}
           VALIDATION_SCOPE: ${{ inputs.validation_scope }}
         run: |
           set -eu
-          if [ "$VALIDATION_SCOPE" = entry-jobs ]; then
+          if [ "$VALIDATION_SCOPE" = local-ipad ]; then
+            test "$LOCAL_IPAD_RESULT" = success
+            test "$HOST_RESULT" = skipped
+            test "$APPLE_RESULT" = skipped
+            test "$OWNER_RESULT" = skipped
+            test "$INERT_RESULT" = skipped
+            test "$ENTRY_JOBS_RESULT" = skipped
+          elif [ "$VALIDATION_SCOPE" = entry-jobs ]; then
             test "$ENTRY_JOBS_RESULT" = success
             test "$HOST_RESULT" = skipped
             test "$APPLE_RESULT" = skipped
@@ -468,4 +477,52 @@ jobs:
         with:
           name: no-radio-entry-jobs-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: artifacts/no-radio-entry-jobs/
+          if-no-files-found: error
+
+  local-ipad-apple:
+    if: inputs.validation_scope == 'local-ipad'
+    runs-on: macos-15
+    timeout-minutes: 25
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and audit the no-radio iPad candidate (no install)
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$PWD/local-ipad-results"
+          mkdir -p "$out"
+          printf 'source_commit=%s\nrun_id=%s\nrun_attempt=%s\nscope=local-ipad-no-device-claim\n' \
+            "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$out/BUILD.txt"
+          staging=$(mktemp -d "$RUNNER_TEMP/local-ipad.XXXXXXXX")
+          {
+            test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+            xcodebuild -version
+            xcrun --sdk iphoneos --show-sdk-version
+            python3 scripts/test-local-session-ipad.py
+            installed=$(brew list --formula -1)
+            if grep -Fxq ldid <<< "$installed"; then brew unlink ldid; fi
+            brew install ldid-procursus dpkg
+            brew list --versions ldid-procursus dpkg
+            export CANDIDATE_LDID="$(brew --prefix ldid-procursus)/bin/ldid"
+            test -x "$CANDIDATE_LDID"
+            theos="$RUNNER_TEMP/theos"
+            git clone --depth 1 --recursive https://github.com/theos/theos.git "$theos"
+            printf 'theos_commit=%s\n' "$(git -C "$theos" rev-parse HEAD)"
+            make -C theos/local-session-ipad package FINALPACKAGE=1 THEOS="$theos" \
+              THEOS_PACKAGE_DIR="$staging" \
+              TARGET_CODESIGN="$CANDIDATE_LDID" TARGET_CODESIGN_FLAGS='-S -Cadhoc'
+          } 2>&1 | tee "$out/build.log"
+          name=com.gcbond.openhc-local-session-ipad_0.1.0_iphoneos-arm64.deb
+          packages=("$staging/"*.deb)
+          [[ ${#packages[@]} == 1 && "${packages[0]}" == "$staging/$name" && -f "$staging/$name" ]]
+          bash scripts/check-local-session-ipad-apple.sh "$staging/$name" 2>&1 | tee "$out/audit.log"
+          cp "$staging/$name" "$out/$name"
+          (cd "$out" && shasum -a 256 "$name" > DEB.sha256)
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: scan-local-ipad-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: local-ipad-results/
           if-no-files-found: error

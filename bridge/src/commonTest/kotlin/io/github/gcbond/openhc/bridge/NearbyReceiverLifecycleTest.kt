@@ -420,6 +420,10 @@ class NearbyReceiverLifecycleTest {
     }
     @Test fun optedInTouchUsesOriginalAuthenticatedRemoteWriteAndGestureOrder() {
         val s=playing(HiSightVideoConsumer{true},touch=true,negotiated=true)
+        assertTrue(s.touchReady(7,9,7))
+        assertFalse(s.touchReady(8,9,7))
+        assertFalse(s.touchReady(7,10,7))
+        assertTrue(s.touchReady(7,9,7)) // readiness checks never advance or revoke the binding
         fun touch(action:Int,x:Double,y:Double):ByteArray {
             val event=s.touch(7,9,action,x,y,7).single()
             assertEquals("HISIGHT_WRITE",event.kind);assertEquals(5,event.channel)
@@ -443,16 +447,21 @@ class NearbyReceiverLifecycleTest {
     @Test fun touchRequiresSelectionAndNeverExtendsOriginalDeadline() {
         for((allow,selected) in listOf(false to false,false to true,true to false)) {
             val s=playing(HiSightVideoConsumer{true},touch=allow,negotiated=selected)
+            assertFalse(s.touchReady(7,9,7))
             assertTrue(s.touch(7,9,0,0.5,0.5,7).isEmpty());s.close()
             assertEquals("TCP_REJECTED",s.touch(7,9,0,0.5,0.5,8).single().kind)
         }
         val s=playing(HiSightVideoConsumer{true},touch=true,negotiated=true)
+        assertTrue(s.touchReady(7,9,49999))
+        assertFalse(s.touchReady(7,9,50000))
         assertEquals("HISIGHT_WRITE",s.touch(7,9,0,0.5,0.5,49999).single().kind)
+        assertFalse(s.touchReady(7,9,49998))
         assertEquals("TCP_REJECTED",s.touch(7,9,1,0.5,0.5,50000).single().kind)
         assertFalse(s.hasPrivateKey)
         val ended=playing(HiSightVideoConsumer{true},touch=true,negotiated=true)
         assertEquals("HISIGHT_WRITE",ended.touch(7,9,0,0.5,0.5,7).single().kind)
         assertEquals("TCP_DISCONNECT",ended.endpointClosed(7,9,5,8).last().kind)
+        assertFalse(ended.touchReady(7,9,9))
         assertEquals("TCP_REJECTED",ended.touch(7,9,1,0.5,0.5,9).single().kind)
         assertFalse(ended.hasPrivateKey)
     }

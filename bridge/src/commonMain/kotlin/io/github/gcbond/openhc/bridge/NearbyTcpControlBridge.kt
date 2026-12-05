@@ -124,6 +124,12 @@ class NearbyTcpControlBridge(deviceIdText: String, rootKey: ByteArray, constA: B
         catch (_: Exception) { (expired + receiver.speaker.revoke(ticket) + rejected).map(::Fe35ControlBridgeEvent) }
     }
 
+    /** Read-only readiness for the native owner. Never extends the deadline. */
+    fun touchReady(generation: Long, connection: Long, nowMillis: Long): Boolean = lock.withLock {
+        started && !closed && generation==this.generation && connection==this.connection &&
+            nowMillis>=last && nowMillis<deadline && hisight?.touchReady()==true
+    }
+
     /** Existing authenticated owner may submit normalized single-finger DOWN(0),
      * UP(1), MOVE(2). No new grant: same invoke fences and HISIGHT_WRITE output.
      * Future UIKit handoff: bind normalized video-rect events to the original

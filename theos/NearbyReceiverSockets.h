@@ -88,6 +88,11 @@ static inline bool ohc_receiver_flush(ohc_receiver_sockets *s,int endpoint) {
     if(s->at[i]==s->count[i]) s->at[i]=s->count[i]=0;
     return true;
 }
+/* Ordered, non-replayable output (UIBC): unlike the streaming channels, a
+ * blocked or short send is terminal. The caller must retire the endpoint. */
+static inline bool ohc_receiver_flush_once_complete(ohc_receiver_sockets *s,int endpoint) {
+    return ohc_receiver_flush(s,endpoint) && s->at[endpoint-1]==s->count[endpoint-1];
+}
 static inline bool ohc_receiver_close(ohc_receiver_sockets *s) {
     s->closed=true;
     for(int i=4;i>=0;i--) {

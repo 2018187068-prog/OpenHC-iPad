@@ -9,6 +9,7 @@
 #include "NearbyWifiListener.h"
 #include "NearbyReceiverSockets.h"
 #include <arpa/inet.h>
+#include <math.h>
 #include <sys/socket.h>
 #include <fcntl.h>
 
@@ -181,10 +182,15 @@ int fe35_scan_notify(void *context, int64_t generation, const char *kind,
     BOOL _receiverConfigured, _receiverInitialized;
     void (^_closeMediaSink)(void);
     BOOL _mediaCleanupFailed;
+    BOOL _touchAllowed, _touchPending, _touchFailed;
+    int32_t _touchAction;
+    int64_t _touchNow;
+    double _touchX, _touchY;
 }
 - (fe35_bridge_batch)step:(enum fe35_wifi_io)event bridge:(fe35_bridge_handle)bridge
     now:(int64_t)now descriptor:(int)fd listener:(int *)listener peer:(uint32_t *)peer;
 - (fe35_bridge_batch)tcpStep:(int)fd bytes:(const uint8_t *)bytes size:(size_t)size now:(int64_t)now;
+- (void)retireTouch;
 - (NSArray<OHCBFe35ControlBridgeEvent *> *)receiverEvents:(NSArray<OHCBFe35ControlBridgeEvent *> *)events now:(int64_t)now;
 - (NSArray<OHCBFe35ControlBridgeEvent *> *)driveReceiver:(int)fd now:(int64_t)now;
 @end
@@ -270,8 +276,45 @@ static fe35_bridge_batch wifiTcpStep(void *p,int fd,const uint8_t *bytes,size_t 
     if(!config || !consumer || !closeSink || !_tcpControl || _generation || _tcpStarted || _cancelled || _closeMediaSink)return NO;
     @try {
         if(![_tcpControl configureHiSightConfig:config consumer:consumer])return NO;
-        _closeMediaSink=[closeSink copy];return YES;
+        _closeMediaSink=[closeSink copy];_touchAllowed=config.touchInput;return YES;
     } @catch(__unused NSException *e) {return NO;}
+}
+- (BOOL)stageTouchGeneration:(int64_t)generation deadline:(int64_t)deadline
+    action:(int32_t)action x:(double)x y:(double)y now:(int64_t)now {
+    if(action<0 || action>2 || !isfinite(x) || !isfinite(y) || x<0 || x>1 || y<0 || y>1)return NO;
+    [_stateLock lock];
+    @try {
+        if(_cancelled || !_touchAllowed || !_tcpStarted || !_keyTaken ||
+           !_receiverSockets.connected[4] || _receiverSockets.connection[4]<0 || generation!=_generation || deadline!=_deadline || now<0 || now>=_deadline ||
+           ![_tcpControl touchReadyGeneration:generation connection:1 nowMillis:now])return NO;
+        if(_touchPending) {
+            /* Abort on the serial turn; submission never calls a sink or
+             * owner close callback under this lock. */
+            _touchFailed=YES;[self retireTouch];return NO;
+        }
+        _touchPending=YES;_touchAction=action;_touchNow=now;_touchX=x;_touchY=y;return YES;
+    } @catch(__unused NSException *e) { _touchFailed=YES;[self retireTouch];return NO; }
+    @finally { [_stateLock unlock]; }
+}
+/* Called with _stateLock held. Never retain an unsent touch suffix. */
+- (void)retireTouch {
+    _touchAllowed=_touchPending=NO;
+    if(_receiverSockets.at[4]!=_receiverSockets.count[4])
+        memset(_receiverSockets.pending[4],0,_receiverSockets.count[4]);
+    _receiverSockets.at[4]=_receiverSockets.count[4]=0;
+}
+/* Called only on the authorized endpoint-5 turn with _stateLock held and
+ * after checking for readable input/EOF. Queue exactly one packet; a short or
+ * blocked write is fatal rather than leaving a gesture suffix for another turn. */
+- (BOOL)writeStagedTouch:(int64_t)now {
+    if(!_touchPending)return YES;
+    _touchPending=NO;
+    if(now<_touchNow || now>=_deadline || !_touchAllowed ||
+       _receiverSockets.count[4]!=_receiverSockets.at[4])return NO;
+    NSArray<OHCBFe35ControlBridgeEvent *> *events=[_tcpControl touchGeneration:_generation connection:1
+        action:_touchAction x:_touchX y:_touchY nowMillis:now];
+    if(events.count!=1 || ![events[0].kind isEqualToString:@"HISIGHT_WRITE"] || events[0].channel!=5)return NO;
+    return [self receiverEvents:events now:now] && ohc_receiver_flush_once_complete(&_receiverSockets,5);
 }
 - (fe35_wifi_transport)binding {
     return (fe35_wifi_transport){(__bridge void *)self,wifiStep,wifiCancel,_tcpControl?wifiTcpStep:NULL};
@@ -279,11 +322,15 @@ static fe35_bridge_batch wifiTcpStep(void *p,int fd,const uint8_t *bytes,size_t 
 - (fe35_bridge_batch)tcpStep:(int)fd bytes:(const uint8_t *)bytes size:(size_t)size now:(int64_t)now {
     @autoreleasepool {
     BOOL eof=!bytes && size==SIZE_MAX;
-    if(!_tcpControl || fd<0 || (!eof && (size>65536 || (!bytes && size))) || !_accept(self,fd,now)) return NULL;
+    if(!_tcpControl || fd<0 || (!eof && (size>65536 || (!bytes && size))) || !_accept(self,fd,now)) {
+        [_stateLock lock];[self retireTouch];[_stateLock unlock];return NULL;
+    }
     NSMutableArray<OHCBFe35ControlBridgeEvent *> *result=[NSMutableArray array];
+    BOOL drive=NO;
     [_stateLock lock];
     @try {
-        if(_cancelled || !_keyStored || now<0 || now>=_deadline) return NULL;
+        if(_cancelled || _touchFailed || !_keyStored || now<0 || now>=_deadline) return NULL;
+        if(eof) [self retireTouch];
         NSArray<OHCBFe35ControlBridgeEvent *> *events=nil;
         if(!_tcpStarted) {
             if(bytes || size || _keyTaken) return NULL;
@@ -314,10 +361,15 @@ static fe35_bridge_batch wifiTcpStep(void *p,int fd,const uint8_t *bytes,size_t 
         NSArray *processed=[self receiverEvents:events now:now];
         if(!processed) return NULL;[result addObjectsFromArray:processed];
         if(receiverTerminal(processed))return retainEvents(result);
+        drive=YES;
     } @catch(__unused NSException *e) { return NULL; }
-    @finally { [_stateLock unlock]; }
+    @finally { if(!drive)[self retireTouch];[_stateLock unlock]; }
     NSArray *more=[self driveReceiver:fd now:now];
-    if(!more)return NULL;[result addObjectsFromArray:more];return retainEvents(result);
+    if(!more || receiverTerminal(more)) {
+        [_stateLock lock];[self retireTouch];[_stateLock unlock];
+        if(!more)return NULL;
+    }
+    [result addObjectsFromArray:more];return retainEvents(result);
     }
 }
 /* Called with _stateLock, after original-owner admission. No callback obtains
@@ -364,7 +416,7 @@ static fe35_bridge_batch wifiTcpStep(void *p,int fd,const uint8_t *bytes,size_t 
         if(!_accept(self,fd,now))return nil;
         [_stateLock lock];
         @try {
-            if(_cancelled || now>=_deadline)return nil;
+            if(_cancelled || _touchFailed || now>=_deadline)return nil;
             int accepted=endpoint<=2?ohc_receiver_accept(&_receiverSockets,endpoint):ohc_receiver_finish_connect(&_receiverSockets,endpoint);
             if(accepted<0)return nil;
             if(accepted) {
@@ -373,16 +425,22 @@ static fe35_bridge_batch wifiTcpStep(void *p,int fd,const uint8_t *bytes,size_t 
                 if(!events)return nil;[out addObjectsFromArray:events];
                 if(receiverTerminal(events))return out;
             }
-            if(!ohc_receiver_flush(&_receiverSockets,endpoint))return nil;
+            if(endpoint!=5 && !ohc_receiver_flush(&_receiverSockets,endpoint))return nil;
             int i=endpoint-1,socketFD=_receiverSockets.connection[i];
             if(socketFD<0 || !_receiverSockets.connected[i])continue;
             uint8_t bytes[4096];ssize_t n=recv(socketFD,bytes,sizeof(bytes),0);
-            if(n<0 && (errno==EAGAIN || errno==EWOULDBLOCK || errno==EINTR))continue;
+            if(n<0 && (errno==EAGAIN || errno==EWOULDBLOCK || errno==EINTR)) {
+                if(endpoint==5 && errno!=EINTR && ![self writeStagedTouch:now]) {
+                    _touchFailed=YES;[self retireTouch];return nil;
+                }
+                continue;
+            }
             if(n<0)return nil;
             NSArray *events=nil;
             if(!n) {
                 // All queued output must settle before allowing session EOF.
                 if(_receiverSockets.count[i]!=_receiverSockets.at[i])return nil;
+                [self retireTouch];
                 if(!ohc_receiver_close_fd(&_receiverSockets,&_receiverSockets.connection[i]))return nil;
                 events=[_tcpControl endpointClosedGeneration:_generation connection:1 endpoint:endpoint nowMillis:now];
             } else {
@@ -449,7 +507,7 @@ static fe35_bridge_batch wifiTcpStep(void *p,int fd,const uint8_t *bytes,size_t 
 - (void)revoke {
     [_stateLock lock];
     @try {
-        _cancelled=YES;wipeSessionKey(_key);
+        _cancelled=YES;[self retireTouch];wipeSessionKey(_key);
         @try { [_tcpControl close]; } @catch(__unused NSException *e) { _mediaCleanupFailed=YES; }
         if(_closeMediaSink) {
             void (^close)(void)=_closeMediaSink;_closeMediaSink=nil;

@@ -34,6 +34,11 @@ typedef BOOL (^OHCWifiBoundary)(uint64_t, int64_t, int64_t, int, const uint8_t k
  * owner revocation. No production caller/default profile is supplied. */
 - (BOOL)enableHiSight:(OHCBHiSightConfig *)config consumer:(id<OHCBHiSightVideoConsumer>)consumer
     closeSink:(void (^)(void))closeSink;
+/* Internal original-owner submission only, on its serialized executor. One
+ * pending sample (DOWN=0/UP=1/MOVE=2); YES means staged, not sent. The original
+ * authorized TCP worker alone consumes it; never retry a rejected sample. */
+- (BOOL)stageTouchGeneration:(int64_t)generation deadline:(int64_t)deadline
+    action:(int32_t)action x:(double)x y:(double)y now:(int64_t)now;
 - (BOOL)deliverTo:(OHCWifiBoundary)sink owner:(uint64_t)owner descriptor:(int)fd;
 - (fe35_wifi_transport)binding;
 - (void)revoke;

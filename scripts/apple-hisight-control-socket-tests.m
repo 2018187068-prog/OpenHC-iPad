@@ -102,7 +102,7 @@ static void closedFD(int fd){if(fd<0)return;errno=0;T(fcntl(fd,F_GETFD)==-1 && e
 @public ohc_owner owner;ohc_owner_connection command;ohc_owner_peer peer;
     fe35_wifi_transport binding;int mainFD,mainPeer,sessionPeer,dmsPeer,controlPeer,videoPeer,remotePeer;
     int controlListener,videoListener,remoteListener;BOOL mainEOF,done,cleanupOK;
-    int64_t now;unsigned sinkCloses;BOOL throwClose;int capabilitySize;
+    int64_t now;unsigned sinkCloses;BOOL throwClose,touchOptIn,touchSelected;int capabilitySize;
 }
 @property(nonatomic,strong) OHCNearbyWifiTransport *transport;
 @property(nonatomic,strong) IHNetwork *network;
@@ -177,8 +177,8 @@ static NSString *readDMS(IHRun *r){const uint8_t *p;NSData *head=readN(r,r->dmsP
 static int acceptPeer(IHRun *r,int server){double end=wall()+3;for(;;){[r pump];struct sockaddr_in p={0};socklen_t n=sizeof(p);int fd=accept(server,(struct sockaddr *)&p,&n);if(fd>=0){T(n==sizeof(p) && p.sin_family==AF_INET && p.sin_addr.s_addr==htonl(INADDR_LOOPBACK));nonblock(fd);return fd;}T(errno==EAGAIN || errno==EWOULDBLOCK || errno==EINTR);T(wall()<end);struct pollfd poller={server,POLLIN,0};T(poll(&poller,1,1)>=0);}}
 static void ack(NSString *s,int seq){NSString *prefix=@"RTSP/1.0 200 OK\r\nDate: ";NSString *suffix=[NSString stringWithFormat:@"\r\nCseq: %d\r\n\r\n",seq];T([s hasPrefix:prefix] && [s hasSuffix:suffix]);NSString *date=[s substringWithRange:NSMakeRange(prefix.length,s.length-prefix.length-suffix.length)];NSRegularExpression *regex=[NSRegularExpression regularExpressionWithPattern:@"^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} (AM|PM) (Sun|Mon|Tue|Wed|Thu|Fri|Sat)$" options:0 error:NULL];T([regex numberOfMatchesInString:date options:0 range:NSMakeRange(0,date.length)]==1);}
 static void noAccept(int server){struct sockaddr_in a;socklen_t n=sizeof(a);int fd=accept(server,(struct sockaddr *)&a,&n);T(fd<0 && (errno==EAGAIN || errno==EWOULDBLOCK));}
-static IHRun *begin(CALayer *parent,BOOL throwing,int size){
-    IHRun *r=[IHRun new];r->mainFD=r->mainPeer=r->sessionPeer=r->dmsPeer=r->controlPeer=r->videoPeer=r->remotePeer=-1;r->controlListener=r->videoListener=r->remoteListener=-1;r->now=20;r->throwClose=throwing;r->capabilitySize=size;r.events=[NSMutableArray array];
+static IHRun *beginProfile(CALayer *parent,BOOL throwing,int size,BOOL touchOptIn,BOOL touchSelected){
+    IHRun *r=[IHRun new];r->mainFD=r->mainPeer=r->sessionPeer=r->dmsPeer=r->controlPeer=r->videoPeer=r->remotePeer=-1;r->controlListener=r->videoListener=r->remoteListener=-1;r->now=20;r->throwClose=throwing;r->touchOptIn=touchOptIn;r->touchSelected=touchSelected;r->capabilitySize=size;r.events=[NSMutableArray array];
     r->peer=(ohc_owner_peer){.connection=17,.endpoint_device=1,.endpoint_inode=2,.policy_epoch=3,.kernel_verified=true,.endpoint_verified=true};r->peer.token[0]=7;
     ohc_owner_init(&r->owner,ownerEffect,(__bridge void *)r);r->owner.test_admit=admitSynthetic;T(ohc_owner_open(&r->command,&r->peer));
     T(ohc_owner_feed(&r->owner,&r->command,&r->peer,"START\n",6,10));ohc_owner_guard_ready(&r->owner,1,true,11);ohc_owner_working(&r->owner,1,true,12);
@@ -191,7 +191,7 @@ static IHRun *begin(CALayer *parent,BOOL throwing,int size){
     OHCBScanReceiverConfig *config=[[OHCBScanReceiverConfig alloc] initWithHost:host bluetoothAddress:@"A0:B1:C2:D3:E4:F5" supportsUsb:NO lifetimeMillis:240000];
     T([r.transport enableLiveControl:&input receiverConfig:config]);
     AVSampleBufferDisplayLayer *layer=[AVSampleBufferDisplayLayer new];layer.frame=CGRectMake(0,0,32,32);[parent addSublayer:layer];r.sink=[[IHSink alloc] initWithLayer:layer maximumWidth:size maximumHeight:size];T(r.sink!=nil);
-    OHCBHiSightConfig *hi=[[OHCBHiSightConfig alloc] initWithScreenWidth:size screenHeight:size videoWidth:size videoHeight:size fps:30 dpi:160 gop:nil bitrate:nil touchInput:NO keyInput:NO mediaKeyInput:NO textInput:NO deviceType:4];
+    OHCBHiSightConfig *hi=[[OHCBHiSightConfig alloc] initWithScreenWidth:size screenHeight:size videoWidth:size videoHeight:size fps:30 dpi:160 gop:nil bitrate:nil touchInput:touchOptIn keyInput:NO mediaKeyInput:NO textInput:NO deviceType:4];
     T([r.transport enableHiSight:hi consumer:r.sink closeSink:^{IHRun *s=weak;T(s!=nil);s->sinkCloses++;[s.sink close];if(s->throwClose)[NSException raise:@"SyntheticCloseFailure" format:@"after real sink close"];}]);
     T([r.transport handoffGeneration:1 deadline:r->owner.deadline]);uint8_t key[16];for(int i=0;i<16;i++)key[i]=i;T([r.transport storeKey:key]);memset(key,0,16);r->binding=[r.transport binding];T(r->binding.tcp_step!=NULL);
     [r pump];(void)readNearby(r);(void)readNearby(r);
@@ -211,6 +211,8 @@ static IHRun *begin(CALayer *parent,BOOL throwing,int size){
 static void announcePort(IHRun *r,int port){
     NSMutableData *payload=[NSMutableData data];ea(payload,101);ea(payload,port);NSMutableData *record=[NSMutableData dataWithBytes:(uint8_t[]){0x24,0,0,0,5,0xff,0xff,0xff,0xff} length:9];byte(record,payload.length>>8);byte(record,payload.length&255);[record appendData:payload];sendAll(r->dmsPeer,dmsFrame(seal(record),YES));
 }
+static IHRun *begin(CALayer *parent,BOOL throwing,int size){return beginProfile(parent,throwing,size,NO,NO);}
+static NSString *const touchCaps=@"his_uibc_capability: input_category_list=GENERIC;generic_cap_list=left_point_down, left_point_up, left_move;\r\n";
 static void negotiate(IHRun *r){
     r->controlListener=listener();announcePort(r,portOf(r->controlListener));r->controlPeer=acceptPeer(r,r->controlListener);
     /* Literal pinned-reference byte oracles, not production template calls. */
@@ -220,9 +222,12 @@ static void negotiate(IHRun *r){
     sendHS(r,request(@"ANNOUNCE",10,body),NO);ack(readHS(r,NO),10);
     sendHS(r,request(@"GET_PARAMETER",11,@"his_version\r\nhis_video_formats\r\nhis_audio_codecs\r\nhis_uibc_capability\r\n"),YES);
     NSString *capabilities=[NSString stringWithFormat:@"his_version: 1.1\r\nhis_video_formats: codecs 1;fps 30;dpi 160;scr-w %d;scr-h %d;width %d;height %d\r\n",r->capabilitySize,r->capabilitySize,r->capabilitySize,r->capabilitySize];
+    if(r->touchOptIn)capabilities=[capabilities stringByAppendingString:touchCaps];
     NSString *expected=[NSString stringWithFormat:@"RTSP/1.0 200 OK\r\nCseq: 11\r\nContent-Type: text/parameters\r\nContent-Length: %lu\r\n\r\n%@",(unsigned long)ascii(capabilities).length,capabilities];T([readHS(r,YES) isEqualToString:expected]);
     int selected=r->capabilitySize==16?16:32;
-    sendHS(r,request(@"SET_PARAMETER",12,[NSString stringWithFormat:@"his_video_formats: codecs 1;width %d;height %d;fps 30\r\n",selected,selected]),YES);ack(readHS(r,YES),12);
+    NSString *selection=[NSString stringWithFormat:@"his_video_formats: codecs 1;width %d;height %d;fps 30\r\n",selected,selected];
+    if(r->touchSelected)selection=[selection stringByAppendingString:touchCaps];
+    sendHS(r,request(@"SET_PARAMETER",12,selection),YES);ack(readHS(r,YES),12);
     sendHS(r,request(@"SET_PARAMETER",13,@"his_trigger_method: SETUP\r\n"),YES);ack(readHS(r,YES),13);
     T([readHS(r,YES) isEqualToString:@"SETUP * RTSP/1.0\r\nCSeq: 2\r\nTransport: RTP/AVP/UDP;unicast;client_port=0\r\n\r\n"]);
     T(!r->done);
@@ -275,5 +280,39 @@ void OHCCheckAppleHiSightControlSockets(CALayer *parent){
     batch=[OHCAppleVideoTestPacket(annex,1) mutableCopy];[batch appendData:OHCAppleVideoTestPacket(annex,2)];sendAll(r->videoPeer,batch);T(batch.length<=4096);queued(r,4,batch.length);ended(r,@"NATIVE_REJECTED");T(r.sink.calls==1 && r.sink.decodedFrames==1 && r.sink.enqueuedFrames==1 && r->owner.cancelled);decodeEnqueue++;fin(r,r->controlPeer);releasePeers(r);
     caseName="throwing-close-sticky-failure-closes-network";r=begin(parent,YES,64);play(r,NO);decoded(r,annex);[r stop:"STOP\n"];T(!r->cleanupOK && r->sinkCloses==1);fin(r,r->controlPeer);releasePeers(r);
     caseName="real-sink-bitstream-dimension-rejection";r=begin(parent,NO,16);play(r,NO);sendAll(r->videoPeer,OHCAppleVideoTestPacket(annex,1));T([readHS(r,YES) isEqualToString:@"TEARDOWN  RTSP/1.0\r\nCSeq: 4\r\n\r\n"]);ended(r,@"TCP_REJECTED");T(r.sink.calls==1 && r.sink.failed && !r.sink.decodedFrames && !r.sink.enqueuedFrames);fin(r,r->controlPeer);releasePeers(r);
-    T(cases==13 && decodeEnqueue==4);printf("HISIGHT_APPLE_CONTROL_SOCKET_ASSERTIONS_OK=%u\nHISIGHT_APPLE_CONTROL_SOCKET_CASES_OK=%u\nHISIGHT_APPLE_CONTROL_SOCKET_DECODE_ENQUEUE_OK=%u\n",assertions,cases,decodeEnqueue);fflush(stdout);
+    caseName="touch-same-owner-wire-order";r=beginProfile(parent,NO,64,YES,YES);play(r,YES);
+    T(![r.transport stageTouchGeneration:2 deadline:r->owner.deadline action:0 x:.25 y:.5 now:r->now]);
+    T(![r.transport stageTouchGeneration:1 deadline:r->owner.deadline+1 action:0 x:.25 y:.5 now:r->now]);
+    const int actions[]={0,2,1};
+    for(int i=0;i<3;i++){
+        T([r.transport stageTouchGeneration:1 deadline:r->owner.deadline action:actions[i] x:.25*(i+1) y:.5 now:r->now]);
+        NSData *wire=readN(r,r->remotePeer,36);T(!memcmp(wire.bytes,(uint8_t[]){0,0,0,36},4));
+        NSData *plain=openSeal([wire subdataWithRange:NSMakeRange(4,32)]);
+        const uint8_t expected[]={255,255,255,255,255,255,(uint8_t)actions[i],0,7,1,0,0,(uint8_t)(8*(i+1)),0,16,0};
+        T(plain.length==sizeof(expected) && !memcmp(plain.bytes,expected,sizeof(expected)));
+    }
+    [r stop:"STOP\n"];releasePeers(r);
+    const char *touchCases[]={"touch-default-off","touch-not-selected","touch-staged-stop","touch-staged-expiry","touch-staged-eof","touch-write-error-no-retry","touch-overflow-no-synchronous-close"};
+    for(int i=0;i<7;i++){
+        caseName=touchCases[i];r=beginProfile(parent,NO,64,i!=0,i>=2);play(r,YES);
+        T([r.transport stageTouchGeneration:1 deadline:r->owner.deadline action:0 x:.25 y:.5 now:r->now]==(i>=2));
+        if(i<=2)[r stop:"STOP\n"];
+        else if(i==3){r->now=r->owner.deadline;[r pump];T(r->done && r->owner.cancelled);}
+        else if(i==4){
+            int fd=[[r.transport testSocketState][@"endpoints"][4][@"fd"] intValue];
+            T(fd>=0 && shutdown(r->remotePeer,SHUT_WR)==0);
+            struct pollfd ready={fd,POLLIN,0};T(poll(&ready,1,3000)>0 && (ready.revents&POLLIN));
+            T([readHS(r,YES) isEqualToString:@"TEARDOWN  RTSP/1.0\r\nCSeq: 4\r\n\r\n"]);
+            ended(r,@"TCP_DISCONNECT");
+        } else if(i==5){
+            int fd=[[r.transport testSocketState][@"endpoints"][4][@"fd"] intValue];
+            T(fd>=0 && shutdown(fd,SHUT_WR)==0);ended(r,@"NATIVE_REJECTED");
+        } else {
+            T(![r.transport stageTouchGeneration:1 deadline:r->owner.deadline action:1 x:.25 y:.5 now:r->now]);
+            T(!r->done && r->sinkCloses==0);ended(r,@"NATIVE_REJECTED");
+        }
+        T(![r.transport stageTouchGeneration:1 deadline:r->owner.deadline action:0 x:.25 y:.5 now:r->now]);
+        releasePeers(r);
+    }
+    T(cases==21 && decodeEnqueue==4);printf("HISIGHT_APPLE_CONTROL_SOCKET_ASSERTIONS_OK=%u\nHISIGHT_APPLE_CONTROL_SOCKET_CASES_OK=%u\nHISIGHT_APPLE_CONTROL_SOCKET_DECODE_ENQUEUE_OK=%u\n",assertions,cases,decodeEnqueue);fflush(stdout);
 }

@@ -193,10 +193,10 @@ grep -q '^RECEIVER_FOREGROUND_DEADLINE_REVOKE_OK=1;SAME_GENERATION=1;NO_READ_AFT
 grep -q '^RECEIVER_FOREGROUND_PUMP_BACKPRESSURE_OK=1;ONE_SLOT_REJECTED=1;EOF=1;NO_BUFFER_RETAINED=1$' "$stdout_log"
 grep -Eq '^RECEIVER_FOREGROUND_SOCKET_ASSERTIONS_OK=[1-9][0-9]*$' "$stdout_log"
 grep -q '^HISIGHT_APPLE_ACTUAL_DECODE_ENQUEUE_OK=1$' "$stdout_log"
-grep -q '^HISIGHT_APPLE_CONTROL_SOCKET_CASES_OK=13$' "$stdout_log"
+grep -q '^HISIGHT_APPLE_CONTROL_SOCKET_CASES_OK=21$' "$stdout_log"
 grep -Eq '^HISIGHT_APPLE_CONTROL_SOCKET_ASSERTIONS_OK=[1-9][0-9]*$' "$stdout_log"
 grep -q '^HISIGHT_APPLE_CONTROL_SOCKET_DECODE_ENQUEUE_OK=4$' "$stdout_log"
-test "$(grep -c '^HISIGHT_APPLE_CONTROL_SOCKET_CASE_OK=' "$stdout_log")" = 13
+test "$(grep -c '^HISIGHT_APPLE_CONTROL_SOCKET_CASE_OK=' "$stdout_log")" = 21
 test "$(cat "$data_dir/Documents/scan-ui-result")" = PASS
 cp "$data_dir/Documents/scan-ui-"*.png "$repo_root/artifacts/scan-ui/"
 cp "$stdout_log" "$stderr_log" "$repo_root/artifacts/scan-ui/"

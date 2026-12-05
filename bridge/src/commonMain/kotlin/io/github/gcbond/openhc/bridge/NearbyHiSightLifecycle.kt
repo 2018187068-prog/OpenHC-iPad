@@ -157,10 +157,12 @@ internal class NearbyHiSightLifecycle(
      * use the negotiated video dimensions, not an advertised maximum.
      * A caller must deliver each output in order on the existing remote-control
      * stream and close on write failure; it must never retry a gesture packet. */
+    fun touchReady():Boolean = active && config.touchInput && remoteOpen && playAccepted &&
+        setup?.inputEvents?.containsAll(Capabilities.TOUCH_EVENTS)==true
+
     fun touch(action:Int,x:Double,y:Double):List<Fe35SessionEvent> {
-        val media=setup?:return emptyList()
-        if(!active || !config.touchInput || !remoteOpen || !playAccepted ||
-            !media.inputEvents.containsAll(Capabilities.TOUCH_EVENTS))return emptyList()
+        if(!touchReady())return emptyList()
+        val media=checkNotNull(setup)
         if(!x.isFinite() || !y.isFinite() || x !in 0.0..1.0 || y !in 0.0..1.0 ||
             action !in 0..2 || (if(action==0)touchHeld else !touchHeld))return emptyList()
         val width=media.selection.width;val height=media.selection.height

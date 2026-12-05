@@ -3,6 +3,7 @@
 #define _DARWIN_C_SOURCE
 #endif
 #include "../theos/scan-owner/ScanStartRoleIssuer.h"
+#include "../theos/mach-receipt-candidate/IssuerLease.h"
 #include "../theos/scan-owner/ScanRecoveryObserverChannel.h"
 #include "../theos/scan-owner/ScanRecoveryJournal.h"
 #include "../theos/scan-owner/ScanOwnerConfigurationGate.h"
@@ -21,14 +22,16 @@
 
 /* Private ABI of the separately linked inert fixture. None of these test
  * descriptors, synthetic facts or native effect substitutes are in the package. */
-enum { TRUST=9, STORAGE=10, OWNER_LEASE=11, TEST_MEDIA=12 };
+enum { TRUST=9, STORAGE=10, OWNER_TRANSFER=11, TEST_OWNER_ROLE=1 };
 enum { EOF_STOP, FRAME_STOP, NO_PREARM, BAD_OBSERVER, OLD_FINAL, NO_FINAL,
     BAD_ATTEMPT, NO_CUSTODY, BAD_CUSTODY, BAD_CONFIG, OLD_JOURNAL };
 typedef struct {
     ohc_guard_provision_pins pins;
     struct stat endpoints[2];
     unsigned mode;
+    uint64_t nonce;
 } trust_record;
+typedef struct { uint64_t attempt, nonce; int64_t deadline; uint64_t role; } owner_offer;
 typedef struct { uint64_t generation; int64_t deadline; unsigned mode; } owner_config;
 #if defined(OHC_LIVE_GUARD_OWNER) || defined(OHC_LIVE_GUARD_PROVIDER)
 static bool read_all(int fd,void *buf,size_t count) {
@@ -72,23 +75,6 @@ int main(void) {
     for(;;)pause();
 }
 #else
-static int transfer_media(int socket,int fd) {
-    union { struct cmsghdr align; char data[CMSG_SPACE(sizeof(int))]; } control={0};
-    char byte='M';struct iovec io={.iov_base=&byte,.iov_len=1};
-    struct msghdr msg={.msg_iov=&io,.msg_iovlen=1,.msg_control=control.data,.msg_controllen=sizeof(control.data)};
-#ifdef OHC_LIVE_GUARD_PROVIDER
-    struct cmsghdr *c=CMSG_FIRSTHDR(&msg);
-    c->cmsg_len=CMSG_LEN(sizeof(fd));c->cmsg_level=SOL_SOCKET;c->cmsg_type=SCM_RIGHTS;
-    memcpy(CMSG_DATA(c),&fd,sizeof(fd));
-    return sendmsg(socket,&msg,0)==1?0:-1;
-#else
-    if(recvmsg(socket,&msg,0)!=1 || byte!='M' || (msg.msg_flags&MSG_CTRUNC))return -1;
-    struct cmsghdr *c=CMSG_FIRSTHDR(&msg);
-    if(!c || c->cmsg_level!=SOL_SOCKET || c->cmsg_type!=SCM_RIGHTS || c->cmsg_len!=CMSG_LEN(sizeof(fd)))return -1;
-    memcpy(&fd,CMSG_DATA(c),sizeof(fd));
-    return fd;
-#endif
-}
 #ifdef OHC_LIVE_GUARD_PROVIDER
 struct ohc_native_authority { trust_record trust; int log; ohc_start_role_issuer *issuer; };
 static ohc_native_authority fixture;
@@ -105,7 +91,7 @@ ohc_native_authority *ohc_native_authority_provision_guard(const ohc_guard_provi
     if(!ohc_guard_provision_pins_valid(g,ohc_lease_now()) || p->attempt!=g->attempt ||
        !ohc_native_bindings_equal(&p->binding,&g->binding) || memcmp(p->guard_incarnation,g->guard_incarnation,16) ||
        !same_endpoint(l,&grant.endpoints[0]) || !same_endpoint(o,&grant.endpoints[1]))return NULL;
-    for(int fd=STORAGE;fd<=TEST_MEDIA;fd++)assert(fcntl(fd,F_SETFD,FD_CLOEXEC)==0);
+    for(int fd=STORAGE;fd<=OWNER_TRANSFER;fd++)assert(fcntl(fd,F_SETFD,FD_CLOEXEC)==0);
     fixture=(ohc_native_authority){.trust=grant,.log=openat(STORAGE,"trace",O_WRONLY|O_APPEND|O_CLOEXEC)};
     assert(fixture.log>=0);
     issued=true;
@@ -135,21 +121,21 @@ bool ohc_native_authority_sample(ohc_native_authority *a,uint64_t q,ohc_native_s
 }
 ohc_start_role_issuer *ohc_native_authority_start_roles(ohc_native_authority *a,ohc_start_role_pin *p) {
     assert(a==&fixture && issued && !a->issuer);
-    if(a->trust.mode==NO_CUSTODY)return NULL;
     *p=(ohc_start_role_pin){.attempt=a->trust.pins.attempt,.binding=a->trust.pins.binding};
     memcpy(p->guard,a->trust.pins.guard_incarnation,16);
-    if(a->trust.mode==BAD_CUSTODY)++p->attempt;
-    ohc_lease_channel original={.fd=OWNER_LEASE,.generation=p->binding.launch.generation,
-        .deadline=p->binding.launch.deadline};
-    a->issuer=ohc_start_role_issuer_create(a,p,&original);
-    assert(a->issuer);
-    ohc_start_foreground_roles foreground=ohc_start_role_take_foreground(a->issuer,a,p);
-    assert(foreground.control>=0 && foreground.media>=0);
-    owner_config config={.generation=p->binding.launch.generation,.deadline=p->binding.launch.deadline,.mode=a->trust.mode};
-    assert(write(foreground.control,&config,sizeof(config))==(ssize_t)sizeof(config));
-    assert(transfer_media(TEST_MEDIA,foreground.media)==0);
-    assert(close(foreground.control)==0 && close(foreground.media)==0);
-    /* Test has no persistent owner apart from the one-shot local issuer. */
+    owner_offer offer={0};
+    int roles[3];
+    bool received=ohc_issuer_rights_receive(OWNER_TRANSFER,&offer,sizeof(offer),roles,3);
+    assert(close(OWNER_TRANSFER)==0); /* No second offer for this exec. */
+    if(!received)return NULL;
+    if(offer.attempt!=p->attempt || offer.nonce!=a->trust.nonce ||
+       offer.deadline!=p->binding.launch.deadline || offer.role!=TEST_OWNER_ROLE) {
+        for(unsigned i=0;i<3;i++)assert(close(roles[i])==0);
+        return NULL;
+    }
+    ohc_start_owner_roles original={.control=roles[0],.media=roles[1],.lease=roles[2]};
+    a->issuer=ohc_start_role_issuer_import_owner(a,p,&original);
+    assert(original.control<0 && original.media<0 && original.lease<0);
     return a->issuer;
 }
 #else
@@ -158,7 +144,7 @@ static void pause_ms(long ms) {
 }
 typedef struct {
     trust_record trust;
-    int log, transport, media, directory;
+    int log, media, directory;
     unsigned prearm, running, final;
     bool active, stop_denied;
     uint64_t last_query;
@@ -211,7 +197,6 @@ static bool collect(void *context,uint64_t q,ohc_observer_phase phase,int64_t en
         default:break;
     }
     if(started) {
-        if(c->media<0) {c->media=transfer_media(c->transport,-1);assert(c->media>=0);}
         char m;
         ssize_t got=recv(c->media,&m,1,MSG_DONTWAIT);
         r->sample.original=OHC_N_CHILD_RUNNING;
@@ -267,8 +252,19 @@ int main(int argc,char **argv) {
             .policy_epoch=5,.connection=6,.deadline=deadline},
             .video={.instance={1},.peer={7},.profile={8},.generation=4,.deadline=deadline}},.guard_incarnation={9}};
     ohc_guard_provision_pins pins=c.trust.pins;
-    int original[2],observer[2],pin_fd[2],trust_fd[2],transport[2];
-    pair(original,false);pair(observer,false);pair(transport,false);pair(pin_fd,true);pair(trust_fd,true);
+    int original[2],observer[2],pin_fd[2],trust_fd[2],transport[2],control[2],media[2];
+    pair(original,false);pair(observer,false);pair(control,false);pair(media,false);
+    pair(pin_fd,true);pair(trust_fd,true);
+    assert(ohc_issuer_socket_pair(SOCK_DGRAM,transport));
+    c.media=media[0];c.trust.nonce=UINT64_C(0x5a8c03df35764eb1);
+    owner_config config={.generation=pins.binding.launch.generation,.deadline=deadline,.mode=mode};
+    assert(write(control[0],&config,sizeof(config))==(ssize_t)sizeof(config));
+    owner_offer offer={.attempt=pins.attempt,.nonce=c.trust.nonce,.deadline=deadline,
+        .role=mode==BAD_CUSTODY?99:TEST_OWNER_ROLE};
+    int transferred[]={control[1],media[1],original[1]};
+    if(mode!=NO_CUSTODY)assert(ohc_issuer_rights_send(transport[1],&offer,sizeof(offer),transferred,3));
+    assert(!close(control[1]) && !close(media[1]));
+    if(mode!=NO_CUSTODY)assert(!close(original[1]));
     assert(!fstat(original[0],&c.trust.endpoints[0]) && !fstat(observer[0],&c.trust.endpoints[1]));
     if(mode==BAD_ATTEMPT)++pins.attempt;
     if(mode==OLD_JOURNAL) {
@@ -281,14 +277,14 @@ int main(int argc,char **argv) {
     posix_spawn_file_actions_t actions;assert(!posix_spawn_file_actions_init(&actions));
     int sources[]={map(&actions,observer[0],OHC_GUARD_OBSERVER_FD),map(&actions,original[0],OHC_GUARD_LEASE_FD),
         map(&actions,pin_fd[0],OHC_GUARD_PINS_FD),map(&actions,trust_fd[0],TRUST),
-        map(&actions,directory,STORAGE),map(&actions,original[1],OWNER_LEASE),map(&actions,transport[0],TEST_MEDIA)};
+        map(&actions,directory,STORAGE),map(&actions,transport[0],OWNER_TRANSFER)};
     char *const args[]={argv[1],NULL},*const env[]={NULL};
     pid_t guard;
     assert(posix_spawn(&guard,args[0],&actions,NULL,args,env)==0);
     assert(!posix_spawn_file_actions_destroy(&actions));
     for(size_t i=0;i<sizeof(sources)/sizeof(*sources);++i)assert(close(sources[i])==0);
-    assert(!close(observer[0]) && !close(original[0]) && !close(original[1]) && !close(transport[0]));
-    assert(!close(pin_fd[0]) && !close(trust_fd[0]));c.transport=transport[1];
+    assert(!close(observer[0]) && !close(original[0]) && !close(transport[0]));
+    assert(!close(pin_fd[0]) && !close(trust_fd[0]));
     ohc_observer_channel channel={0};
     if(mode==BAD_OBSERVER)++pins.binding.launch.connection;
     assert(ohc_observer_channel_adopt(&channel,observer[1],&pins.binding,pins.guard_incarnation));
@@ -296,11 +292,18 @@ int main(int argc,char **argv) {
     ohc_observer_channel_close(&channel);
     int status;
     assert(waitpid(guard,&status,0)==guard && WIFEXITED(status));
+    if(mode==NO_CUSTODY)assert(!close(original[1]));
+    assert(!close(control[0]) && !close(media[0]) && !close(transport[1]));
     bool restored=mode==EOF_STOP || mode==FRAME_STOP;
     int exit_code=restored?0:(mode==BAD_ATTEMPT || mode==BAD_CONFIG)?78:79;
-    if(WEXITSTATUS(status)!=exit_code)fprintf(stderr,"%s exit=%d, expected=%d\n",argv[3],WEXITSTATUS(status),exit_code);
-    assert(WEXITSTATUS(status)==exit_code);
     unsigned char effects[32];ssize_t n=pread(c.log,effects,sizeof(effects),0);
+    if(WEXITSTATUS(status)!=exit_code) {
+        fprintf(stderr,"%s exit=%d expected=%d prearm=%u running=%u final=%u active=%d effects=",
+            argv[3],WEXITSTATUS(status),exit_code,c.prearm,c.running,c.final,c.active);
+        for(ssize_t i=0;i<n;i++)fprintf(stderr," %u",effects[i]);
+        fputc('\n',stderr);
+    }
+    assert(WEXITSTATUS(status)==exit_code);
     if(restored || mode==OLD_FINAL || mode==NO_FINAL) {
         const unsigned char expected[]={OHC_N_ARM,OHC_N_UNLOAD_DAEMON,OHC_N_UNLOAD_TOOL,OHC_N_UNLOAD_STACK,
             OHC_N_LOAD_STACK,OHC_N_START_ORIGINAL,OHC_N_REVOKE,OHC_N_UNLOAD_STACK,OHC_N_LOAD_TOOL,

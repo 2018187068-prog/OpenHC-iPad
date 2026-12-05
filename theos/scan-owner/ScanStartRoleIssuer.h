@@ -39,6 +39,12 @@ void ohc_start_guard_roles_close(ohc_start_guard_roles *);
  * launcher must keep authority live and must not recreate a spent attempt. */
 ohc_start_role_issuer *ohc_start_role_issuer_create(ohc_native_authority *,
     const ohc_start_role_pin *,ohc_lease_channel *original_owner_lease);
+/* Guard-local import after the sealed provider has authenticated the original
+ * issuer and matched the one-shot offer to this transaction. Consumes the
+ * three cited roles on every outcome; never creates sockets, a lease, or
+ * foreground custody. This function does not authenticate the transport. */
+ohc_start_role_issuer *ohc_start_role_issuer_import_owner(ohc_native_authority *,
+    const ohc_start_role_pin *,ohc_start_owner_roles *);
 /* Each bundle transfers atomically and at most once, in either order. All
  * fields are -1 on denial. Owner sources are suitable for the fixed 3/4/5
  * file actions; foreground gets only the opposite control/media ends. The

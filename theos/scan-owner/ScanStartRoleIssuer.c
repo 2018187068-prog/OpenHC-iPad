@@ -189,6 +189,39 @@ ohc_start_role_issuer *ohc_start_role_issuer_create_with_guard(ohc_native_author
     return create(authority,pin,original,
         (ohc_start_guard_roles){.lease=guard_lease,.observer=observer,.pins_fd=-1},true);
 }
+ohc_start_role_issuer *ohc_start_role_issuer_import_owner(ohc_native_authority *authority,
+    const ohc_start_role_pin *pin,ohc_start_owner_roles *transfer) {
+    if(!transfer)return NULL;
+    ohc_start_owner_roles owner=*transfer;
+    *transfer=no_owner;
+    if(owner.media==owner.control)owner.media=-1;
+    if(owner.lease==owner.control || owner.lease==owner.media)owner.lease=-1;
+    ohc_start_role_issuer *issuer=NULL;
+    int directory=-1;
+    uint8_t guard[16]={0};
+    if(!authority || !pin || !ohc_private_connected_stream(owner.control) ||
+       !ohc_private_connected_stream(owner.media) || !ohc_private_connected_stream(owner.lease))goto deny;
+    ohc_guard_provision_pins pins={.version=OHC_GUARD_PROVISION_VERSION,.size=sizeof(pins),
+        .attempt=pin->attempt,.binding=pin->binding};
+    memcpy(pins.guard_incarnation,pin->guard,sizeof(pin->guard));
+    if(!ohc_guard_provision_pins_valid(&pins,ohc_lease_now()) ||
+       !ohc_native_authority_recovery(authority,&directory,guard) || directory<0 ||
+       memcmp(guard,pin->guard,sizeof(guard)))goto deny;
+    issuer=malloc(sizeof(*issuer));
+    if(!issuer)goto deny;
+    *issuer=(ohc_start_role_issuer){.authority=authority,.pin=*pin,.recovery_directory=directory,
+        .references=1,.owner=owner,.foreground=no_foreground,.guard=no_guard};
+    if(!ohc_start_role_issuer_refresh(issuer) || !prepare(&issuer->owner.control,8,true) ||
+       !prepare(&issuer->owner.media,8,true) || !prepare(&issuer->owner.lease,8,true) ||
+       !ohc_start_role_issuer_refresh(issuer)) {
+        ohc_start_role_issuer_destroy(issuer);
+        return NULL;
+    }
+    return issuer;
+deny:
+    close_owned(&owner.control);close_owned(&owner.media);close_owned(&owner.lease);
+    return NULL;
+}
 static bool same_attempt(ohc_start_role_issuer *issuer,ohc_native_authority *authority,
     const ohc_start_role_pin *pin) {
     if(!ohc_start_role_issuer_refresh(issuer) || authority!=issuer->authority || !pin ||

@@ -11,6 +11,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 OWNER = ROOT / 'theos' / 'scan-owner'
 FIXTURE = ROOT / 'scripts' / 'scan-live-guard-tests.c'
+RIGHTS = ROOT / 'theos' / 'mach-receipt-candidate' / 'IssuerLease.c'
 CORE = ('ScanNativeRecoveryCandidate', 'ScanStartRoleIssuer', 'ScanRecoveryJournal',
         'ScanRecoveryRecord', 'ScanPrivateDescriptors', 'ScanLeaseChannel', 'ScanLeaseProtocol',
         'ScanRecoveryObserverChannel', 'ScanRecoveryObserverAdapter')
@@ -30,6 +31,8 @@ def main():
 
     def compile_to(target, names, flags=()):
         sources = [str(OWNER / f'{name}.c') for name in names]
+        if target.name != 'owner':
+            sources.append(str(RIGHTS))
         subprocess.run(cc + list(flags) + sources + [str(FIXTURE), '-o', str(target)],
                        cwd=ROOT, timeout=120, check=True)
 

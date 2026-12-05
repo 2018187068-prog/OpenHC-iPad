@@ -58,6 +58,10 @@ ohc_start_foreground_roles ohc_start_role_take_foreground(ohc_start_role_issuer 
  * Revoke immediately closes all untaken FDs, never acts on transferred FDs;
  * launcher/Guard remain responsible for stopping work already handed off. */
 bool ohc_start_role_issuer_refresh(ohc_start_role_issuer *);
+/* Compare the exact retained pin without invoking authority or taking a role.
+ * A revoked issuer is never pinned; safe to check after provider teardown. */
+bool ohc_start_role_issuer_pinned(const ohc_start_role_issuer *,
+    const ohc_native_authority *,const ohc_start_role_pin *);
 void ohc_start_role_issuer_revoke(ohc_start_role_issuer *);
 /* A retained pin prevents dangling storage, not revocation. Provider
  * destruction revokes and drops its reference; a launcher with a retained

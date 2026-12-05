@@ -71,7 +71,9 @@ jobs:
           python3 scripts/scan-live-guard-tests.py
           python3 scripts/test-scan-target-recovery-facts.py
           bash theos/mach-receipt-candidate/test-owner-session-reply.sh
+          python3 theos/mach-receipt-candidate/test-owner-session-grant.py
           python3 scripts/test-receiver-native-transaction.py
+          xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=15.0 -std=c11 -Wall -Wextra -Werror -pedantic -c theos/mach-receipt-candidate/OwnerSessionGrant.c -o "$RUNNER_TEMP/OwnerSessionGrant.o"
           for source in ScanFiniteHandoffAdapter ScanFiniteHandoffUnavailable ScanRecoveryObserverAdapter ScanRecoveryObserverChannel ScanStartRoleIssuer ScanNativeFixedCandidate ScanNativeGuardCandidateMain; do
             xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=15.0 \
               -std=c11 -Wall -Wextra -Werror -pedantic \

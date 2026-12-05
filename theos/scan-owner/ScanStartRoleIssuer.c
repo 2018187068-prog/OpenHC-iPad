@@ -222,11 +222,15 @@ deny:
     close_owned(&owner.control);close_owned(&owner.media);close_owned(&owner.lease);
     return NULL;
 }
+bool ohc_start_role_issuer_pinned(const ohc_start_role_issuer *issuer,
+    const ohc_native_authority *authority,const ohc_start_role_pin *pin) {
+    return issuer && !issuer->revoked && authority==issuer->authority && pin &&
+        pin->attempt==issuer->pin.attempt && !memcmp(pin->guard,issuer->pin.guard,sizeof(pin->guard)) &&
+        ohc_native_bindings_equal(&pin->binding,&issuer->pin.binding);
+}
 static bool same_attempt(ohc_start_role_issuer *issuer,ohc_native_authority *authority,
     const ohc_start_role_pin *pin) {
-    if(!ohc_start_role_issuer_refresh(issuer) || authority!=issuer->authority || !pin ||
-       pin->attempt!=issuer->pin.attempt || memcmp(pin->guard,issuer->pin.guard,sizeof(pin->guard)) ||
-       !ohc_native_bindings_equal(&pin->binding,&issuer->pin.binding))return false;
+    if(!ohc_start_role_issuer_refresh(issuer) || !ohc_start_role_issuer_pinned(issuer,authority,pin))return false;
     if(time_valid(issuer))return true;
     ohc_start_role_issuer_revoke(issuer);
     return false;

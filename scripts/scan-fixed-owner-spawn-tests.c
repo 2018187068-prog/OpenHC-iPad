@@ -1,0 +1,258 @@
+#if defined(__linux__) && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
+#include <assert.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <spawn.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+/* The real posix_spawn and the real file actions are used in every mode.
+ * Faults are injected only at the last Owner dup2 setup boundary. */
+#ifndef OHC_FIXED_TEST_DENY
+static int inspect_dup2(posix_spawn_file_actions_t *,int,int);
+static int inspect_clock(clockid_t,struct timespec *);
+#define posix_spawn_file_actions_adddup2 inspect_dup2
+#define clock_gettime inspect_clock
+#endif
+#include "../theos/scan-owner/ScanNativeFixedCandidate.c"
+#undef posix_spawn_file_actions_adddup2
+#undef clock_gettime
+
+#ifdef OHC_FIXED_TEST_DENY
+int main(void) {
+    assert(!ohc_native_authority_acquire());
+    unsigned char dummy=0;
+    ohc_native_authority *unissued=(void *)&dummy;
+    assert(!ohc_native_fixed_launch_guard(unissued));
+    assert(!ohc_native_fixed_apply(unissued,OHC_N_START_ORIGINAL));
+    assert(waitpid(-1,NULL,WNOHANG)<0 && errno==ECHILD);
+    puts("PASS unavailable provider (no child)");
+    return 0;
+}
+#else
+struct ohc_native_authority {
+    ohc_start_role_pin pin;
+    ohc_start_role_issuer *issuer;
+    int directory;
+};
+static ohc_native_authority authority;
+static unsigned lookups,owner_grants;
+static int observer=-1,sources[9];
+static pid_t guard_pid=-1;
+static bool ready_query,armed,apple=true,stack=true,expire_in_setup,setup_fails,shift_clock;
+static const char *mode;
+static bool is(const char *test) {return !strcmp(mode,test);}
+static bool should_spawn(void) {return is("success") || is("untaken-revoke");}
+static unsigned fd_count(void) {
+    unsigned n=0;
+    for(int fd=3;fd<256;fd++)if(fcntl(fd,F_GETFD)>=0)n++;
+    return n;
+}
+static int inspect_dup2(posix_spawn_file_actions_t *f,int from,int to) {
+    assert(to>=3 && to<=8 && from>to && fcntl(from,F_GETFD)==FD_CLOEXEC);
+    assert(sources[to]==-1);sources[to]=from;
+    if(to==5 && setup_fails)return EINVAL;
+    if(to==5 && expire_in_setup)shift_clock=true;
+    return posix_spawn_file_actions_adddup2(f,from,to);
+}
+static int inspect_clock(clockid_t c,struct timespec *t) {
+    if(!shift_clock)return clock_gettime(c,t);
+    int64_t deadline=authority.pin.binding.launch.deadline;
+    *t=(struct timespec){.tv_sec=deadline/1000,.tv_nsec=(deadline%1000)*1000000};
+    return 0;
+}
+static void read_all(int fd,void *bytes,size_t size) {
+    char *out=bytes;
+    while(size) {
+        struct pollfd p={.fd=fd,.events=POLLIN};
+        assert(poll(&p,1,5000)==1);
+        ssize_t n=read(fd,out,size);
+        assert(n>0);out+=n;size-=(size_t)n;
+    }
+}
+static void tag(int fd,char value) {
+    char got;
+    read_all(fd,&got,1);assert(got==value);
+}
+static void eof(int fd) {
+    struct pollfd p={.fd=fd,.events=POLLIN};
+    char byte;
+    assert(poll(&p,1,5000)==1 && read(fd,&byte,1)==0);
+}
+static void put(int fd,char value) {assert(send(fd,&value,1,0)==1);}
+static void assert_sources_closed(int first,int last) {
+    for(int fd=first;fd<=last;fd++)assert(sources[fd]>=0 && fcntl(sources[fd],F_GETFD)<0 && errno==EBADF);
+}
+bool ohc_native_authority_binding(ohc_native_authority *a,ohc_native_binding *b) {
+    if(a!=&authority)return false;
+    *b=a->pin.binding;return true;
+}
+bool ohc_native_authority_recovery(ohc_native_authority *a,int *d,uint8_t guard[16]) {
+    if(a!=&authority)return false;
+    *d=a->directory;memcpy(guard,a->pin.guard,16);return true;
+}
+ohc_start_role_issuer *ohc_native_authority_start_roles(ohc_native_authority *a,ohc_start_role_pin *p) {
+    assert(a==&authority && ++lookups==1);
+    *p=a->pin;
+    if(is("wrong-attempt"))p->attempt++;
+    return a->issuer;
+}
+bool ohc_native_authority_effect(ohc_native_authority *a,ohc_native_effect e) {
+    assert(a==&authority);
+    switch(e) {
+    case OHC_N_ARM:armed=true;return true;
+    case OHC_N_UNLOAD_DAEMON:apple=false;return true;
+    case OHC_N_UNLOAD_TOOL:return true;
+    case OHC_N_UNLOAD_STACK:stack=false;return true;
+    case OHC_N_LOAD_STACK:stack=true;return true;
+    case OHC_N_START_ORIGINAL:assert(++owner_grants==1);return true;
+    case OHC_N_REVOKE:return true;
+    default:assert(!"unexpected fixture effect");return false;
+    }
+}
+bool ohc_native_authority_sample(ohc_native_authority *a,uint64_t q,ohc_native_sample *s) {
+    assert(a==&authority);
+    *s=(ohc_native_sample){.binding=a->pin.binding,.query=q,
+        .original=ready_query?OHC_N_NOT_STARTED:ohc_native_fixed_original_state(a),
+        .fence=armed||ready_query?OHC_N_FENCE_ARMED:OHC_N_FENCE_PREARM,
+        .apple_jobs=apple?OHC_N_PRESENT:OHC_N_ABSENT,.apple_processes=apple?OHC_N_PRESENT:OHC_N_ABSENT,
+        .apple_btserver_le_job=apple?OHC_N_PRESENT:OHC_N_ABSENT,
+        .stack_job=stack?OHC_N_PRESENT:OHC_N_ABSENT,.stack_process=stack?OHC_N_PRESENT:OHC_N_ABSENT,
+        .off=OHC_N_OFF_OBSERVED,.recovery_helpers=OHC_N_ABSENT};
+    memcpy(s->guard_incarnation,a->pin.guard,16);
+    if(ready_query) {
+        assert(q==1);
+        read_all(observer,&guard_pid,sizeof(guard_pid));assert(guard_pid>0);
+        if(is("not-ready"))s->fence=OHC_N_FENCE_PREARM;
+    }
+    return true;
+}
+/* No legacy Owner-descriptor or lease provider is linked: any use by the
+ * fixed backend would fail the fixture link. */
+static void pair(int ends[2]) {
+    assert(socketpair(AF_UNIX,SOCK_STREAM,0,ends)==0);
+    for(int i=0;i<2;i++)assert(fcntl(ends[i],F_SETFD,FD_CLOEXEC)==0);
+}
+static void reap(pid_t pid,int code) {
+    int status;
+    assert(pid>0 && waitpid(pid,&status,0)==pid && WIFEXITED(status) && WEXITSTATUS(status)==code);
+}
+int main(int argc,char **argv) {
+    assert(argc==2);mode=argv[1];alarm(20);umask(077);
+    for(size_t i=0;i<sizeof(sources)/sizeof(sources[0]);i++)sources[i]=-1;
+    char path[]="/tmp/ohc-fixed-owner-XXXXXX";
+    assert(mkdtemp(path));
+    int64_t deadline=now()+(is("expired")?2500:12000);
+    authority=(ohc_native_authority){.directory=open(path,O_RDONLY|O_CLOEXEC),.pin={.attempt=19,.guard={9},.binding={
+        .launch={.instance={1},.caller_token={2},.guard_token={3},.generation=4,
+            .policy_epoch=5,.connection=6,.deadline=deadline},
+        .video={.instance={1},.peer={7},.profile={8},.generation=4,.deadline=deadline}}}};
+    assert(authority.directory>=0);
+    ohc_recovery_journal journal;
+    assert(ohc_recovery_journal_open(&journal,authority.directory,&authority.pin.binding,authority.pin.guard)==OHC_R_FRESH);
+    assert(ohc_native_fixed_attach_recovery(&authority,&journal));
+    int lease_pair[2],observer_pair[2];pair(lease_pair);pair(observer_pair);observer=observer_pair[0];
+    ohc_lease_channel lease={.fd=lease_pair[0],.generation=4,.deadline=deadline};
+    authority.issuer=ohc_start_role_issuer_create_with_guard(&authority,&authority.pin,&lease,lease_pair[1],observer_pair[1]);
+    assert(authority.issuer && lease.fd<0);
+    ohc_start_foreground_roles foreground={-1,-1};
+    if(!should_spawn()) {
+        foreground=ohc_start_role_take_foreground(authority.issuer,&authority,&authority.pin);
+        assert(foreground.control>=0 && foreground.media>=0);
+    }
+    if(is("cancel-before-guard")) {
+        assert(ohc_native_fixed_apply(&authority,OHC_N_REVOKE));
+        /* The unclaimed issuer still belongs to the provider, not the fixed
+         * executor, which must not look it up after cancellation. */
+        assert(!ohc_native_fixed_launch_guard(&authority) && !lookups);
+        ohc_start_role_issuer_revoke(authority.issuer);
+    } else {
+        ready_query=true;
+        assert(ohc_native_fixed_launch_guard(&authority)==(!is("not-ready") && !is("wrong-attempt") && !is("guard-spawn-failure")));
+        ready_query=false;
+        assert(!ohc_native_fixed_launch_guard(&authority) && lookups==1);
+        if(guard_pid>0 || is("guard-spawn-failure"))assert_sources_closed(6,8);
+    }
+    if(is("not-ready") || is("wrong-attempt") || is("cancel-before-guard") || is("guard-spawn-failure")) {
+        assert(!ohc_native_fixed_apply(&authority,OHC_N_START_ORIGINAL) && !owner_grants);
+    } else {
+        ohc_native_candidate candidate={0};
+        assert(ohc_native_begin(&candidate,&authority,&authority.pin.binding,authority.pin.guard,now));
+        assert(ohc_native_fixed_checkpoint(&authority,&candidate));
+        for(int i=0;i<2;i++) {
+            assert(ohc_native_tick(&candidate,now()));
+            assert(ohc_native_fixed_checkpoint(&authority,&candidate));
+        }
+        assert(candidate.state==OHC_N_START);
+        if(is("cancel")) {
+            assert(ohc_native_stop(&candidate,4));
+            assert(!ohc_native_fixed_apply(&authority,OHC_N_START_ORIGINAL) && !owner_grants);
+        } else if(is("expired")) {
+            while(now()<deadline)assert(poll(NULL,0,5)==0);
+            assert(!ohc_native_fixed_apply(&authority,OHC_N_START_ORIGINAL) && !owner_grants);
+        } else {
+            if(is("issuer-lost")) {
+                ohc_start_role_issuer_destroy(authority.issuer);authority.issuer=NULL;
+            }
+            if(is("binding"))authority.pin.binding.launch.connection++;
+            expire_in_setup=is("setup-deadline");setup_fails=is("setup-failure");
+            bool started=(is("issuer-lost") || is("binding"))?
+                ohc_native_fixed_apply(&authority,OHC_N_START_ORIGINAL):ohc_native_tick(&candidate,now());
+            assert(started==should_spawn());
+            if(should_spawn() || is("spawn-failure") || expire_in_setup || setup_fails) {
+                assert(owner_grants==1);
+                assert_sources_closed(3,5);
+            } else assert(!owner_grants);
+            assert(!ohc_native_fixed_apply(&authority,OHC_N_START_ORIGINAL));
+            if(started) {
+                assert(candidate.state==OHC_N_ACTIVE && journal.last.child==OHC_R_RUNNING);
+                tag(observer,'L');
+                pid_t owner_pid=originalChild;
+                assert(owner_pid>0 && owner_pid!=guard_pid);
+                if(is("success")) {
+                    /* Untaken foreground survives the successful spawn handoff. */
+                    foreground=ohc_start_role_take_foreground(authority.issuer,&authority,&authority.pin);
+                    assert(foreground.control>=0 && foreground.media>=0);
+                    pid_t actual=-1;read_all(foreground.control,&actual,sizeof(actual));
+                    assert(actual==owner_pid);
+                    tag(foreground.control,'C');tag(foreground.media,'M');
+                    put(foreground.control,'c');put(foreground.media,'m');tag(foreground.control,'R');
+                }
+                pid_t unrelated=fork();assert(unrelated>=0);
+                if(!unrelated)_exit(42);
+                unsigned before=fd_count();
+                assert(ohc_native_stop(&candidate,4));
+                assert(fd_count()+(is("untaken-revoke")?2u:0u)==before);
+                int64_t stop=now()+3000;
+                while(ohc_native_fixed_original_state(&authority)==OHC_N_CHILD_RUNNING && now()<stop)
+                    assert(poll(NULL,0,5)==0);
+                assert(ohc_native_fixed_original_state(&authority)==OHC_N_CHILD_EXITED && journal.last.child==OHC_R_EXITED);
+                assert(waitpid(owner_pid,NULL,WNOHANG)<0 && errno==ECHILD);
+                assert(waitpid(guard_pid,NULL,WNOHANG)==0);
+                reap(unrelated,42);
+                assert(!ohc_native_fixed_apply(&authority,OHC_N_START_ORIGINAL) && owner_grants==1);
+            } else if(owner_grants)assert(journal.last.child==OHC_R_SPAWN_INTENT);
+        }
+    }
+    if(foreground.control>=0) {eof(foreground.control);eof(foreground.media);}
+    if(guard_pid>0) {tag(observer,'E');put(observer,'Q');reap(guard_pid,0);}
+    else eof(observer);
+    assert(waitpid(-1,NULL,WNOHANG)<0 && errno==ECHILD);
+    close(observer);close(foreground.control);close(foreground.media);
+    ohc_start_role_issuer_destroy(authority.issuer);
+    ohc_recovery_journal_close(&journal);
+    assert(!unlinkat(authority.directory,"recovery.journal",0) && !unlinkat(authority.directory,"recovery.lock",0));
+    assert(!close(authority.directory) && !rmdir(path));
+    printf("PASS fixed Owner %s (synthetic authority; real POSIX process and FD paths)\n",mode);
+    return 0;
+}
+#endif

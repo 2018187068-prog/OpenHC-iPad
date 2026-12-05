@@ -20,8 +20,10 @@
 #include <time.h>
 static int fixture_clock_gettime(clockid_t,struct timespec *);
 static int fixture_spawn_addopen(posix_spawn_file_actions_t *,int,const char *,int,mode_t);
+static int fixture_dup2(posix_spawn_file_actions_t *,int,int);
 static int fixture_spawn(pid_t *,const char *,const posix_spawn_file_actions_t *,
     const posix_spawnattr_t *,char *const [],char *const []);
+#define posix_spawn_file_actions_adddup2 fixture_dup2
 #define posix_spawn fixture_spawn
 #define clock_gettime fixture_clock_gettime
 #define posix_spawn_file_actions_addopen fixture_spawn_addopen
@@ -29,6 +31,7 @@ static int fixture_spawn(pid_t *,const char *,const posix_spawn_file_actions_t *
 #undef posix_spawn_file_actions_addopen
 #undef clock_gettime
 #undef posix_spawn
+#undef posix_spawn_file_actions_adddup2
 struct ohc_native_authority {ohc_native_binding binding;int control,media;};
 static struct ohc_native_authority issuer;
 static const uint8_t incarnation[16]={7};
@@ -40,7 +43,7 @@ static bool failSpawn,daemonPresent=true,toolPresent=true,stackPresent=true,fina
 static unsigned assertions,commands,spawns,effectCalls[OHC_N_EFFECT_COUNT];
 static unsigned expireAtIntent;
 static bool missingOff,expireAfterReleaseGrant,expireAfterLease,rollbackAfterLease,expireGuardSetup;
-static bool overrideClock;
+static bool overrideClock, guardReadiness;
 static int64_t clockValue;
 static time_t clockOffset;
 static int takenLease=-1;
@@ -57,6 +60,17 @@ static int fixture_clock_gettime(clockid_t clock,struct timespec *t) {
 static int fixture_spawn_addopen(posix_spawn_file_actions_t *actions,int fd,const char *path,int flags,mode_t mode) {
     int result=posix_spawn_file_actions_addopen(actions,fd,path,flags,mode);
     if(!result && fd==2 && expireGuardSetup)set_clock(issuer.binding.launch.deadline);
+    return result;
+}
+static int fixture_dup2(posix_spawn_file_actions_t *actions,int fd,int target) {
+    int result=posix_spawn_file_actions_adddup2(actions,fd,target);
+    if(!result && target==3)issuer.control=fd;
+    if(!result && target==4)issuer.media=fd;
+    if(!result && target==5) {
+        takenLease=fd;
+        if(expireAfterLease)set_clock(issuer.binding.launch.deadline);
+        if(rollbackAfterLease)set_clock(0);
+    }
     return result;
 }
 #define CHECK(v) do {if(!(v)) {fprintf(stderr,"native line=%d errno=%d\n",__LINE__,errno);abort();}assertions++;} while(0)
@@ -78,6 +92,15 @@ static bool receive_byte(int fd,char *value,int64_t deadline) {
 }
 static int fixture_spawn(pid_t *p,const char *path,const posix_spawn_file_actions_t *f,
     const posix_spawnattr_t *attr,char *const args[],char *const env[]) {
+    if(!strcmp(path,"/var/jb/usr/libexec/openhc-owner-candidate/openhc-native-guard")) {
+        /* The separate fixed-spawn test checks the real Guard ABI. This state
+         * machine fixture uses a reaped inert child and explicit synthetic READY. */
+        char *const inertArgs[]={"/usr/bin/true",NULL};
+        int result=posix_spawn(p,inertArgs[0],f,attr,inertArgs,env);
+        int status=0;
+        CHECK(!result && waitpid(*p,&status,0)==*p && WIFEXITED(status) && !WEXITSTATUS(status));
+        return 0;
+    }
     bool owner=!strcmp(path,"/var/jb/usr/libexec/openhc-owner-candidate/openhc-scan-owner");
     if(owner) {
         CHECK(args[1]==NULL);spawns++;
@@ -144,7 +167,7 @@ bool ohc_native_authority_sample(ohc_native_authority *a,uint64_t q,ohc_native_s
     if(a!=&issuer)return false;
     *s=(ohc_native_sample){.binding=a->binding,.query=q,
         .original=ohc_native_fixed_original_state(a),
-        .fence=finalized?OHC_N_FENCE_FINALIZED:armed?OHC_N_FENCE_ARMED:OHC_N_FENCE_PREARM,
+        .fence=finalized?OHC_N_FENCE_FINALIZED:(armed || guardReadiness)?OHC_N_FENCE_ARMED:OHC_N_FENCE_PREARM,
         .apple_jobs=daemonPresent&&toolPresent?OHC_N_PRESENT:OHC_N_ABSENT,
         .apple_processes=daemonPresent&&toolPresent?OHC_N_PRESENT:OHC_N_ABSENT,
         .apple_btserver_le_job=daemonPresent?OHC_N_PRESENT:OHC_N_ABSENT,
@@ -203,32 +226,33 @@ int main(int argc,char **argv) {
     CHECK(fcntl(expectedPartialControl,F_GETFD)<0 && errno==EBADF);
     ohc_private_descriptors_destroy(partialPairs);close(partialPeer);close(consumedMedia);
     pairs=ohc_private_descriptors_create(&issuer,start);CHECK(pairs!=NULL);
-    int foregroundControl=ohc_private_descriptors_take(pairs,&issuer,OHC_P_FOREGROUND_CONTROL,now());
-    int foreground=ohc_private_descriptors_take(pairs,&issuer,OHC_P_FOREGROUND_MEDIA,now());
-    CHECK(foregroundControl>4 && foreground>4);
+    int foregroundControl=-1, foreground=-1, observer[2];
     char directoryPath[]="/tmp/ohc-native-fixed-inert-XXXXXX";CHECK(mkdtemp(directoryPath)!=NULL);
     CHECK(!chmod(directoryPath,0700));int directory=open(directoryPath,O_RDONLY|O_DIRECTORY|O_CLOEXEC);CHECK(directory>=0);
     ohc_recovery_journal journal;
     CHECK(ohc_recovery_journal_open(&journal,directory,b,incarnation)==OHC_R_FRESH);
     CHECK(ohc_native_fixed_attach_recovery(&issuer,&journal));
     ohc_native_candidate candidate={0};
+    CHECK(!socketpair(AF_UNIX,SOCK_STREAM,0,observer));
+    ohc_start_role_pin pin={.attempt=1,.binding=issuer.binding};
+    memcpy(pin.guard,incarnation,16);
+    ohc_lease_channel owner={.fd=ohc_native_authority_lease_descriptor(&issuer,true,now()),
+        .generation=b->launch.generation,.deadline=b->launch.deadline};
+    int guardLease=ohc_native_authority_lease_descriptor(&issuer,false,now());
+    guardRoles=ohc_start_role_issuer_create_with_guard(&issuer,&pin,&owner,guardLease,observer[1]);
+    CHECK(guardRoles);
     if(!strcmp(argv[1],"launcher-spawn-expiry")) {
-        int observer[2];CHECK(!socketpair(AF_UNIX,SOCK_STREAM,0,observer));
-        ohc_start_role_pin pin={.attempt=1,.binding=issuer.binding};
-        memcpy(pin.guard,incarnation,16);
-        ohc_lease_channel owner={.fd=ohc_native_authority_lease_descriptor(&issuer,true,now()),
-            .generation=b->launch.generation,.deadline=b->launch.deadline};
-        int guardLease=ohc_native_authority_lease_descriptor(&issuer,false,now());
-        guardRoles=ohc_start_role_issuer_create_with_guard(&issuer,&pin,&owner,guardLease,observer[1]);
-        CHECK(guardRoles);
         expireGuardSetup=true;
-        /* The only fixture_spawn paths are fixed service/Owner. Any Guard
-         * spawn (even followed by READY denial) would fail this fixture. */
         CHECK(!ohc_native_fixed_launch_guard(&issuer) && overrideClock);
-        ohc_start_role_issuer_destroy(guardRoles);guardRoles=NULL;close(observer[0]);
         CHECK(!commands && !spawns && !effectCalls[OHC_N_ARM] && journal.last.sequence==1);
         goto reopen;
     }
+    guardReadiness=true;
+    CHECK(ohc_native_fixed_launch_guard(&issuer));
+    guardReadiness=false;
+    ohc_start_foreground_roles f=ohc_start_role_take_foreground(guardRoles,&issuer,&pin);
+    foregroundControl=f.control;foreground=f.media;
+    CHECK(foregroundControl>4 && foreground>4);
     missingOff=!strcmp(argv[1],"prearm-missing-off");
     if(!strcmp(argv[1],"arm-intent-expiry"))expireAtIntent=OHC_N_ARM+1;
     bool began=ohc_native_begin(&candidate,&issuer,&journal.last.binding,journal.last.guard_incarnation,now);
@@ -284,9 +308,7 @@ int main(int argc,char **argv) {
     }
     if(!failSpawn) {
         CHECK(candidate.state==OHC_N_ACTIVE && spawns==1);
-        int againControl=-1,againMedia=-1;
-        CHECK(!ohc_native_authority_owner_descriptors(&issuer,now(),&againControl,&againMedia));
-        CHECK(againControl==-1 && againMedia==-1);
+        CHECK(ohc_start_role_take_owner(guardRoles,&issuer,&pin).lease==-1);
         int64_t handshake=now();CHECK(handshake>=0);
         char ready=0;CHECK(receive_byte(foreground,&ready,handshake+3000) && ready=='W');
         CHECK(send(foregroundControl,"C",1,0)==1);
@@ -324,7 +346,9 @@ reopen:;
     CHECK(reopened==(!strcmp(argv[1],"restore")?OHC_R_FINALIZED:OHC_R_OUTSTANDING));
     CHECK(!journal.writable && ohc_native_bindings_equal(&saved.binding,&journal.last.binding));
     ohc_recovery_journal_close(&journal);ohc_private_descriptors_destroy(pairs);
-    close(foregroundControl);close(foreground);
+    ohc_start_role_issuer_destroy(guardRoles);guardRoles=NULL;close(observer[0]);
+    if(foregroundControl>=0)close(foregroundControl);
+    if(foreground>=0)close(foreground);
     CHECK(!unlinkat(directory,"recovery.journal",0));CHECK(!unlinkat(directory,"recovery.lock",0));
     close(directory);CHECK(!rmdir(directoryPath));
     printf("NATIVE_FIXED_TRANSACTION=%s;ASSERTIONS=%u;REAL_EXEC_WAIT_FD_JOURNAL;SYNTHETIC_SERVICE_OBSERVERS\n",argv[1],assertions);

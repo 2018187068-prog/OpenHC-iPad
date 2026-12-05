@@ -18,6 +18,7 @@ struct ohc_start_role_issuer {
     int64_t last_now;
     int recovery_directory;
     bool revoked;
+    unsigned references;
     ohc_start_owner_roles owner;
     ohc_start_foreground_roles foreground;
     ohc_start_guard_roles guard;
@@ -49,9 +50,20 @@ void ohc_start_role_issuer_revoke(ohc_start_role_issuer *issuer) {
     close_owned(&issuer->foreground.media);
     ohc_start_guard_roles_close(&issuer->guard);
 }
+bool ohc_start_role_issuer_retain(ohc_start_role_issuer *issuer) {
+    if(!issuer || issuer->revoked || issuer->references==UINT_MAX)return false;
+    issuer->references++;
+    return true;
+}
+void ohc_start_role_issuer_release(ohc_start_role_issuer *issuer) {
+    if(issuer && !--issuer->references) {
+        ohc_start_role_issuer_revoke(issuer);
+        free(issuer);
+    }
+}
 void ohc_start_role_issuer_destroy(ohc_start_role_issuer *issuer) {
     ohc_start_role_issuer_revoke(issuer);
-    free(issuer);
+    ohc_start_role_issuer_release(issuer);
 }
 static bool time_valid(ohc_start_role_issuer *issuer) {
     const int64_t now=ohc_lease_now(),deadline=issuer->pin.binding.launch.deadline;
@@ -70,7 +82,7 @@ static bool authority_current(const ohc_start_role_issuer *issuer) {
 }
 bool ohc_start_role_issuer_refresh(ohc_start_role_issuer *issuer) {
     if(!issuer || issuer->revoked)return false;
-    if(time_valid(issuer) && authority_current(issuer) && time_valid(issuer))return true;
+    if(time_valid(issuer) && authority_current(issuer) && !issuer->revoked && time_valid(issuer))return true;
     ohc_start_role_issuer_revoke(issuer);
     return false;
 }
@@ -150,7 +162,7 @@ static ohc_start_role_issuer *create(ohc_native_authority *authority,const ohc_s
     ohc_start_role_issuer *issuer=malloc(sizeof(*issuer));
     if(!issuer)goto deny;
     *issuer=(ohc_start_role_issuer){.authority=authority,.pin=*pin,.recovery_directory=directory,
-        .owner=no_owner,.foreground=no_foreground,.guard=guard};
+        .references=1,.owner=no_owner,.foreground=no_foreground,.guard=guard};
     issuer->owner.lease=lease.fd;
     if(!ohc_start_role_issuer_refresh(issuer) || !prepare(&issuer->owner.lease,8,true) ||
        !control_or_media_pair(&issuer->owner.control,&issuer->foreground.control) ||

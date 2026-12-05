@@ -7,14 +7,24 @@
  * from installed broker/guard/Makefile. No shell, argv/env/path/PID/UID input.
  * The sealed issuer must reauthorize the exact binding and phase before EACH
  * effect, using its own monotonic deadline. Recovery never extends work. */
-static const char *const unloadDaemon[]={"/var/jb/usr/bin/launchctl","unload","/System/Library/LaunchDaemons/com.apple.bluetoothd.plist",NULL};
-static const char *const unloadTool[]={"/var/jb/usr/bin/launchctl","unload","/System/Library/LaunchDaemons/com.apple.BlueTool.plist",NULL};
-static const char *const unloadStack[]={"/var/jb/usr/bin/launchctl","unload","/var/jb/Library/LaunchDaemons/ch.ringwald.BTstack.plist",NULL};
-static const char *const loadStack[]={"/var/jb/usr/bin/launchctl","load","/var/jb/Library/LaunchDaemons/ch.ringwald.BTstack.plist",NULL};
-static const char *const loadTool[]={"/var/jb/usr/bin/launchctl","load","/System/Library/LaunchDaemons/com.apple.BlueTool.plist",NULL};
-static const char *const loadDaemon[]={"/var/jb/usr/bin/launchctl","load","/System/Library/LaunchDaemons/com.apple.bluetoothd.plist",NULL};
-static const char *const original[]={"/var/jb/usr/libexec/openhc-owner-candidate/openhc-scan-owner",NULL};
-static const char *const guard[]={"/var/jb/usr/libexec/openhc-owner-candidate/openhc-native-guard",NULL};
+/* Executable substitutions exist only in the standalone POSIX test build.
+ * No install target defines this switch; no runtime path override exists. */
+#ifdef OHC_FIXED_POSIX_FIXTURE
+#define FIXED_SERVICE "/usr/bin/true"
+#define FIXED_OWNER OHC_FIXED_FIXTURE_OWNER
+#define FIXED_GUARD OHC_FIXED_FIXTURE_GUARD
+#else
+#define FIXED_SERVICE "/var/jb/usr/bin/launchctl"
+#define FIXED_OWNER "/var/jb/usr/libexec/openhc-owner-candidate/openhc-scan-owner"
+#define FIXED_GUARD "/var/jb/usr/libexec/openhc-owner-candidate/openhc-native-guard"
+#endif
+static const char *const unloadDaemon[]={FIXED_SERVICE,"unload","/System/Library/LaunchDaemons/com.apple.bluetoothd.plist",NULL};
+static const char *const unloadTool[]={FIXED_SERVICE,"unload","/System/Library/LaunchDaemons/com.apple.BlueTool.plist",NULL};
+static const char *const unloadStack[]={FIXED_SERVICE,"unload","/var/jb/Library/LaunchDaemons/ch.ringwald.BTstack.plist",NULL};
+static const char *const loadStack[]={FIXED_SERVICE,"load","/var/jb/Library/LaunchDaemons/ch.ringwald.BTstack.plist",NULL};
+static const char *const loadTool[]={FIXED_SERVICE,"load","/System/Library/LaunchDaemons/com.apple.BlueTool.plist",NULL};
+static const char *const loadDaemon[]={FIXED_SERVICE,"load","/System/Library/LaunchDaemons/com.apple.bluetoothd.plist",NULL};
+static const char *const original[]={FIXED_OWNER,NULL};
 const char *const *ohc_native_fixed_argv(ohc_native_effect e) {
     switch(e) {
         case OHC_N_UNLOAD_DAEMON:return unloadDaemon;case OHC_N_UNLOAD_TOOL:return unloadTool;
@@ -36,12 +46,31 @@ const char *const *ohc_native_fixed_argv(ohc_native_effect e) {
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+static const char *const guard[]={FIXED_GUARD,NULL};
 static pid_t originalChild=-1;
 static ohc_native_authority *originalAuthority;
 static ohc_native_child originalState=OHC_N_NOT_STARTED;
 static ohc_recovery_journal *recoveryJournal;
 static ohc_native_authority *recoveryAuthority;
 static int64_t revokeAt=-1;
+/* One serial executor, one original transaction. Neither role loss nor
+ * cancellation clears the attempted/authority latch or reacquires roles. */
+static ohc_native_authority *startAuthority;
+static ohc_start_role_issuer *startIssuer;
+static ohc_start_role_pin startPin;
+static bool guardReady,ownerAttempted,startCancelled;
+static void drop_start_roles(void) {
+    guardReady=false;
+    ohc_start_role_issuer *issuer=startIssuer;
+    startIssuer=NULL;
+    ohc_start_role_issuer_revoke(issuer);
+    ohc_start_role_issuer_release(issuer);
+}
+static bool start_roles_live(void) {
+    if(startIssuer && ohc_start_role_issuer_refresh(startIssuer))return true;
+    drop_start_roles();
+    return false;
+}
 static bool checkpoint(ohc_recovery_record r) {
     if(!recoveryJournal || recoveryJournal->last.sequence==UINT64_MAX)return false;
     r.sequence=recoveryJournal->last.sequence+1;
@@ -49,7 +78,8 @@ static bool checkpoint(ohc_recovery_record r) {
 }
 bool ohc_native_fixed_attach_recovery(ohc_native_authority *a,ohc_recovery_journal *j) {
     ohc_native_binding b;
-    if(!a || !j || recoveryJournal || originalAuthority || !j->writable || j->failed ||
+    if(!a || !j || recoveryJournal || originalAuthority || (startAuthority && a!=startAuthority) ||
+       !j->writable || j->failed ||
        j->last.sequence!=1 || j->last.state!=OHC_N_NEW ||
        !ohc_native_authority_binding(a,&b) || !ohc_native_bindings_equal(&b,&j->last.binding))return false;
     recoveryJournal=j;recoveryAuthority=a;return true;
@@ -73,21 +103,14 @@ static bool refresh_spawn_time(int64_t *checkedAt,int64_t deadline) {
     if(t<0 || t<*checkedAt || (deadline && t>=deadline))return false;
     *checkedAt=t;return true;
 }
-static bool spawnFixed(ohc_native_authority *a,const char *const *args,bool descriptors,pid_t *child,
+static bool spawnFixed(const char *const *args,const ohc_start_owner_roles *owner,pid_t *child,
     int64_t *checkedAt,int64_t deadline,const ohc_start_guard_roles *guard_roles) {
-    posix_spawn_file_actions_t f;posix_spawnattr_t attr;int control=-1,media=-1,lease=-1;
+    posix_spawn_file_actions_t f;posix_spawnattr_t attr;
     bool actionsReady=false,attrReady=false,ok=true;
-    if(!a || !args || !args[0] || !child)return false;
-    if(descriptors) {
-        bool taken=refresh_spawn_time(checkedAt,deadline) &&
-            ohc_native_authority_owner_descriptors(a,*checkedAt,&control,&media);
-        if(!taken) {control=-1;media=-1;ok=false;}
-        if(ok)ok=refresh_spawn_time(checkedAt,deadline);
-        if(ok)lease=ohc_native_authority_lease_descriptor(a,true,*checkedAt);
-        if(ok && (control<=5 || media<=5 || lease<=5 || control==media || control==lease || media==lease ||
-           !ohc_private_connected_stream(control) || !ohc_private_connected_stream(media) ||
-           !ohc_private_connected_stream(lease)))ok=false;
-    }
+    if(owner && (owner->control<=5 || owner->media<=5 || owner->lease<=5 ||
+        owner->control==owner->media || owner->control==owner->lease || owner->media==owner->lease ||
+        !ohc_private_connected_stream(owner->control) || !ohc_private_connected_stream(owner->media) ||
+        !ohc_private_connected_stream(owner->lease)))ok=false;
     if(!ok)goto cleanup;
     if(posix_spawn_file_actions_init(&f)) {ok=false;goto cleanup;}
     actionsReady=true;
@@ -102,29 +125,24 @@ static bool spawnFixed(ohc_native_authority *a,const char *const *args,bool desc
     if(ok)ok=!posix_spawnattr_setflags(&attr,flags) &&
         !posix_spawnattr_setsigdefault(&attr,&defaults) && !posix_spawnattr_setsigmask(&attr,&mask);
     for(int fd=0;fd<3;fd++)if(posix_spawn_file_actions_addopen(&f,fd,"/dev/null",fd?O_WRONLY:O_RDONLY,0))ok=false;
-    if(descriptors && (posix_spawn_file_actions_adddup2(&f,control,3) ||
-                       posix_spawn_file_actions_adddup2(&f,media,4) ||
-                       posix_spawn_file_actions_adddup2(&f,lease,5)))ok=false;
+    if(owner && (posix_spawn_file_actions_adddup2(&f,owner->control,3) ||
+                 posix_spawn_file_actions_adddup2(&f,owner->media,4) ||
+                 posix_spawn_file_actions_adddup2(&f,owner->lease,5)))ok=false;
     if(guard_roles && (posix_spawn_file_actions_adddup2(&f,guard_roles->observer,OHC_GUARD_OBSERVER_FD) ||
                        posix_spawn_file_actions_adddup2(&f,guard_roles->lease,OHC_GUARD_LEASE_FD) ||
                        posix_spawn_file_actions_adddup2(&f,guard_roles->pins_fd,OHC_GUARD_PINS_FD)))ok=false;
     char *const env[]={"PATH=/var/jb/usr/bin:/var/jb/bin:/usr/bin:/bin:/usr/sbin:/sbin",NULL};
-    if(ok)ok=refresh_spawn_time(checkedAt,deadline) &&
+    if(ok)ok=(!owner || start_roles_live()) && refresh_spawn_time(checkedAt,deadline) &&
         posix_spawn(child,args[0],&f,&attr,(char *const *)args,env)==0;
 cleanup:
     if(attrReady)posix_spawnattr_destroy(&attr);
     if(actionsReady)posix_spawn_file_actions_destroy(&f);
-    /* take() transferred these source endpoints to this function. dup2 makes
-     * child fd3/fd4/fd5; close the parent copies on every setup/spawn outcome. */
-    if(control>=0)close(control);
-    if(media>=0 && media!=control)close(media);
-    if(lease>=0 && lease!=control && lease!=media)close(lease);
     return ok;
 }
-static bool command(ohc_native_authority *a,const char *const *args,int64_t checkedAt,int64_t deadline) {
+static bool command(const char *const *args,int64_t checkedAt,int64_t deadline) {
     if(!refresh_spawn_time(&checkedAt,deadline))return false;
     pid_t child=-1;bool killed=false;int64_t begin=checkedAt;
-    if(!spawnFixed(a,args,false,&child,&checkedAt,deadline,NULL))return false;
+    if(!spawnFixed(args,NULL,&child,&checkedAt,deadline,NULL))return false;
     for(;;) {
         int status=0;pid_t r=waitpid(child,&status,WNOHANG);
         if(r==child)return !killed&&WIFEXITED(status)&&WEXITSTATUS(status)==0;
@@ -139,11 +157,12 @@ static bool command(ohc_native_authority *a,const char *const *args,int64_t chec
     }
 }
 ohc_native_child ohc_native_fixed_original_state(ohc_native_authority *a) {
+    if(a && a==startAuthority && guardReady)(void)start_roles_live();
     if(!a || (originalAuthority && originalAuthority!=a))return OHC_N_CHILD_UNKNOWN;
     if(originalChild>0) {
         int status;pid_t r=waitpid(originalChild,&status,WNOHANG);
         if(r==originalChild) {
-            originalState=OHC_N_CHILD_EXITED;originalChild=-1;
+            originalState=OHC_N_CHILD_EXITED;originalChild=-1;drop_start_roles();
             if(!recoveryJournal)originalState=OHC_N_CHILD_UNKNOWN;
             else {
                 ohc_recovery_record record=recoveryJournal->last;record.child=OHC_R_EXITED;
@@ -153,7 +172,7 @@ ohc_native_child ohc_native_fixed_original_state(ohc_native_authority *a) {
         else if(r<0 && errno!=EINTR) {
             /* Lost wait ownership can never leave a later kill(saved_pid)
              * path. Preserve UNKNOWN and the durable fence, discard the PID. */
-            originalState=OHC_N_CHILD_UNKNOWN;originalChild=-1;
+            originalState=OHC_N_CHILD_UNKNOWN;originalChild=-1;drop_start_roles();
         }
         else if(revokeAt>=0) {
             int64_t t=now();
@@ -164,6 +183,7 @@ ohc_native_child ohc_native_fixed_original_state(ohc_native_authority *a) {
 }
 bool ohc_native_fixed_quiesce(ohc_native_authority *a) {
     if(!a || a!=recoveryAuthority)return false;
+    startCancelled=true;drop_start_roles();
     if(originalChild<=0)return originalState==OHC_N_NOT_STARTED || originalState==OHC_N_CHILD_EXITED;
     /* No effects or recovery receipt here. Even a failed journal must not
      * prevent cancellation of a child we still own by the wait relation. */
@@ -188,30 +208,44 @@ bool ohc_native_fixed_quiesce(ohc_native_authority *a) {
     return false;
 }
 bool ohc_native_fixed_apply(ohc_native_authority *a,ohc_native_effect e) {
-    if(!a || e<0 || e>=OHC_N_EFFECT_COUNT || a!=recoveryAuthority || !recoveryJournal ||
-       !recoveryJournal->writable || recoveryJournal->failed)return false;
+    if(!a || e<0 || e>=OHC_N_EFFECT_COUNT || a!=recoveryAuthority || !recoveryJournal)return false;
+    if(e==OHC_N_REVOKE) {
+        /* Close pending roles even when storage or authority is gone. */
+        startCancelled=true;drop_start_roles();
+    }
+    if(!recoveryJournal->writable || recoveryJournal->failed)goto denied;
+    if(e==OHC_N_START_ORIGINAL) {
+        if(startCancelled || ownerAttempted || originalAuthority || originalState!=OHC_N_NOT_STARTED ||
+           a!=startAuthority || !guardReady)return false;
+        ownerAttempted=true;
+        if(recoveryJournal->last.revoked || recoveryJournal->last.state!=OHC_N_START ||
+           recoveryJournal->last.child!=OHC_R_NOT_STARTED || recoveryJournal->last.intent ||
+           !ohc_native_bindings_equal(&startPin.binding,&recoveryJournal->last.binding) ||
+           memcmp(startPin.guard,recoveryJournal->last.guard_incarnation,sizeof(startPin.guard)) ||
+           !start_roles_live()) {drop_start_roles();return false;}
+    }
     ohc_native_binding binding;
     if(!ohc_native_authority_binding(a,&binding) ||
-       !ohc_native_bindings_equal(&binding,&recoveryJournal->last.binding))return false;
-    int64_t t=now();if(t<0)return false;
+       !ohc_native_bindings_equal(&binding,&recoveryJournal->last.binding))goto denied;
+    int64_t t=now();if(t<0)goto denied;
     /* The caller's tick time cannot extend native work. Recovery alone may
      * continue after original expiry; original execution must already exit. */
     bool workBudget=e!=OHC_N_REVOKE && e!=OHC_N_FINALIZE && originalState!=OHC_N_CHILD_EXITED;
-    if(workBudget && (binding.launch.deadline<=t || binding.launch.deadline-t>OHC_LEASE_MAX_MS))return false;
+    if(workBudget && (binding.launch.deadline<=t || binding.launch.deadline-t>OHC_LEASE_MAX_MS))goto denied;
     if((e==OHC_N_LOAD_TOOL || e==OHC_N_LOAD_DAEMON || e==OHC_N_FINALIZE) &&
-       ohc_native_fixed_original_state(a)!=OHC_N_CHILD_EXITED)return false;
+       ohc_native_fixed_original_state(a)!=OHC_N_CHILD_EXITED)goto denied;
     ohc_recovery_record record=recoveryJournal->last;record.intent=(unsigned)e+1;
     if(e==OHC_N_REVOKE)record.revoked=true;
     if(e==OHC_N_START_ORIGINAL)record.child=OHC_R_SPAWN_INTENT;
     /* A failed/torn write can never precede an effect. Persist spawn intent
      * before posix_spawn, leaving restart fenced even in the return window. */
-    if(!checkpoint(record))return false;
+    if(!checkpoint(record))goto denied;
     /* fsync can outlast the original deadline. Keep the persisted intent on
      * denial; the guard checkpoints UNRESOLVED rather than replaying it.
      * The existing post-exit recovery/revoke/finalize permissions are unchanged. */
     int64_t workDeadline=workBudget?binding.launch.deadline:0;
-    if(workBudget && !refresh_spawn_time(&t,workDeadline))return false;
-    if(!ohc_native_authority_effect(a,e))return false;
+    if(workBudget && !refresh_spawn_time(&t,workDeadline))goto denied;
+    if(!ohc_native_authority_effect(a,e))goto denied;
     bool ok=false;
     if(e==OHC_N_ARM || e==OHC_N_FINALIZE)ok=true;
     else if(e==OHC_N_REVOKE) {
@@ -222,44 +256,68 @@ bool ohc_native_fixed_apply(ohc_native_authority *a,ohc_native_effect e) {
         } else ok=originalState==OHC_N_NOT_STARTED || originalState==OHC_N_CHILD_EXITED;
     }
     else if(e==OHC_N_START_ORIGINAL) {
-        if(originalState!=OHC_N_NOT_STARTED || originalAuthority)return false;
+        ohc_start_owner_roles owner=ohc_start_role_take_owner(startIssuer,a,&startPin);
+        if(owner.lease<0)goto denied;
         originalAuthority=a;
-        if(!spawnFixed(a,original,true,&originalChild,&t,workDeadline,NULL)) {
-            originalState=OHC_N_CHILD_UNKNOWN;return false;
-        }
+        pid_t child=-1;
+        bool spawned=spawnFixed(original,&owner,&child,&t,workDeadline,NULL);
+        /* take_owner transferred all three sources. Even setup failure or a
+         * deadline crossed during setup leaves no parent copy behind. */
+        (void)close(owner.control);(void)close(owner.media);(void)close(owner.lease);
+        if(!spawned) {originalState=OHC_N_CHILD_UNKNOWN;goto denied;}
+        originalChild=child;
         originalState=OHC_N_CHILD_RUNNING;record.child=OHC_R_RUNNING;ok=true;
     } else {
-        const char *const *args=ohc_native_fixed_argv(e);ok=args && command(a,args,t,workDeadline);
+        const char *const *args=ohc_native_fixed_argv(e);ok=args && command(args,t,workDeadline);
     }
     if(!ok)return false;
-    record.intent=0;return checkpoint(record);
+    record.intent=0;
+    bool persisted=checkpoint(record);
+    /* Successful handoff leaves untaken foreground roles live until revoke,
+     * original exit or expiry; closing them now would disconnect the Owner. */
+    if(e==OHC_N_START_ORIGINAL && (!persisted || !start_roles_live() || !refresh_spawn_time(&t,workDeadline))) {
+        /* If exec or the RUNNING checkpoint overran, never expose success.
+         * Quiesce only the returned direct child, never a saved/peer PID. */
+        (void)ohc_native_fixed_quiesce(a);
+        return false;
+    }
+    return persisted;
+denied:
+    if(e==OHC_N_START_ORIGINAL)drop_start_roles();
+    return false;
 }
 bool ohc_native_fixed_launch_guard(ohc_native_authority *a) {
-    /* A separate process, owning the original child, can survive launcher/UI
-     * exit. Not a launchd installation or a claim of crash/reboot persistence. */
-    static bool launched;pid_t child=-1;
+    /* Ready must come from the separate Guard actor. The serial executor
+     * retains local Owner custody and its own later direct wait relation. */
+    pid_t child=-1;
     ohc_native_binding binding;int directory=-1;uint8_t incarnation[16]={0};
-    if(launched || !a || !ohc_native_authority_binding(a,&binding) ||
+    if(startAuthority || startCancelled || !a || (recoveryAuthority && a!=recoveryAuthority) ||
+       !ohc_native_authority_binding(a,&binding) ||
        !ohc_native_authority_recovery(a,&directory,incarnation) ||
        !ohc_guard_incarnation_valid(incarnation))return false;
     int64_t t=now();if(t<0 || binding.launch.deadline<=t || binding.launch.deadline-t>OHC_LEASE_MAX_MS)return false;
-    ohc_start_role_pin pin={0};
-    ohc_start_role_issuer *issuer=ohc_native_authority_start_roles(a,&pin);
-    if(!issuer || !ohc_native_bindings_equal(&pin.binding,&binding) ||
-       memcmp(pin.guard,incarnation,sizeof(incarnation)))return false;
-    ohc_start_guard_roles roles=ohc_start_role_take_guard(issuer,a,&pin);
-    if(roles.pins_fd<0)return false;
-    launched=true;
-    bool spawned=spawnFixed(a,guard,false,&child,&t,roles.pins.binding.launch.deadline,&roles);
+    startAuthority=a;
+    ohc_start_role_issuer *issuer=ohc_native_authority_start_roles(a,&startPin);
+    if(!ohc_start_role_issuer_retain(issuer))return false;
+    startIssuer=issuer;
+    if(!ohc_native_bindings_equal(&startPin.binding,&binding) ||
+       memcmp(startPin.guard,incarnation,sizeof(incarnation)))goto denied;
+    ohc_start_guard_roles roles=ohc_start_role_take_guard(startIssuer,a,&startPin);
+    if(roles.pins_fd<0)goto denied;
+    bool spawned=spawnFixed(guard,NULL,&child,&t,roles.pins.binding.launch.deadline,&roles);
     ohc_start_guard_roles_close(&roles);
-    if(!spawned)return false;
+    if(!spawned)goto denied;
     /* Spawn success is not an armed guard receipt. The sealed issuer must
      * query that exact independent incarnation over its own private channel.
      * A missing ready result remains unresolved, never an IDLE/retry grant. */
     ohc_native_sample ready={0};
-    return ohc_native_authority_sample(a,1,&ready) &&
+    guardReady=ohc_native_authority_sample(a,1,&ready) &&
         ohc_native_sample_matches(&ready,&binding,incarnation,1) && ready.fence==OHC_N_FENCE_ARMED &&
-        ready.original==OHC_N_NOT_STARTED && refresh_spawn_time(&t,binding.launch.deadline);
+        ready.original==OHC_N_NOT_STARTED && start_roles_live() && refresh_spawn_time(&t,binding.launch.deadline);
+    if(guardReady)return true;
+denied:
+    drop_start_roles();
+    return false;
 }
 #else
 bool ohc_native_fixed_attach_recovery(ohc_native_authority *a,ohc_recovery_journal *j) {(void)a;(void)j;return false;}
@@ -267,5 +325,5 @@ bool ohc_native_fixed_checkpoint(ohc_native_authority *a,const ohc_native_candid
 bool ohc_native_fixed_quiesce(ohc_native_authority *a) {(void)a;return false;}
 ohc_native_child ohc_native_fixed_original_state(ohc_native_authority *a) {(void)a;return OHC_N_CHILD_UNKNOWN;}
 bool ohc_native_fixed_apply(ohc_native_authority *a,ohc_native_effect e) {(void)a;(void)e;return false;}
-bool ohc_native_fixed_launch_guard(ohc_native_authority *a) {(void)a;(void)guard;return false;}
+bool ohc_native_fixed_launch_guard(ohc_native_authority *a) {(void)a;return false;}
 #endif

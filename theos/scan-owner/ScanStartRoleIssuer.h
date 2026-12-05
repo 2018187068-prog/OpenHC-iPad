@@ -24,7 +24,8 @@ typedef struct {
  * and the channel to a separate collector, pre-pinned at that actor. */
 ohc_start_role_issuer *ohc_start_role_issuer_create_with_guard(ohc_native_authority *,
     const ohc_start_role_pin *,ohc_lease_channel *original_owner_lease,int guard_lease,int observer);
-/* The private authority link retains issuer custody for the original attempt. */
+/* Returns a borrowed issuer for the original attempt. The serial launcher
+ * retains that exact instance before invoking any other authority hook. */
 ohc_start_role_issuer *ohc_native_authority_start_roles(ohc_native_authority *,ohc_start_role_pin *);
 /* All three sources are CLOEXEC, above fd 8, and transferred at most once. */
 ohc_start_guard_roles ohc_start_role_take_guard(ohc_start_role_issuer *,
@@ -52,5 +53,10 @@ ohc_start_foreground_roles ohc_start_role_take_foreground(ohc_start_role_issuer 
  * launcher/Guard remain responsible for stopping work already handed off. */
 bool ohc_start_role_issuer_refresh(ohc_start_role_issuer *);
 void ohc_start_role_issuer_revoke(ohc_start_role_issuer *);
+/* A retained pin prevents dangling storage, not revocation. Provider
+ * destruction revokes and drops its reference; a launcher with a retained
+ * pin then observes denial without looking up a replacement. Serial only. */
+bool ohc_start_role_issuer_retain(ohc_start_role_issuer *);
+void ohc_start_role_issuer_release(ohc_start_role_issuer *);
 void ohc_start_role_issuer_destroy(ohc_start_role_issuer *);
 #endif

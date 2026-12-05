@@ -67,6 +67,8 @@ jobs:
           python3 scripts/test-scan-recovery-observer-channel.py
           python3 scripts/test-scan-start-role-issuer.py
           python3 scripts/scan-start-guard-spawn-tests.py
+          python3 scripts/scan-fixed-owner-spawn-tests.py
+          python3 scripts/test-receiver-native-transaction.py
           for source in ScanFiniteHandoffAdapter ScanFiniteHandoffUnavailable ScanRecoveryObserverAdapter ScanRecoveryObserverChannel ScanStartRoleIssuer ScanNativeFixedCandidate ScanNativeGuardCandidateMain; do
             xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=15.0 \
               -std=c11 -Wall -Wextra -Werror -pedantic \

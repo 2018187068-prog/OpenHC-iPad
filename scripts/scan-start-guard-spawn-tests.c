@@ -167,7 +167,7 @@ static void expect_denied_arm(int lease) {
 }
 static unsigned transfer_fds(void) {
     unsigned count=0;
-    for(int fd=OHC_GUARD_PINS_FD+1;fd<256;fd++)if(fcntl(fd,F_GETFD)>=0)count++;
+    for(int fd=3;fd<256;fd++)if(fcntl(fd,F_GETFD)>=0)count++;
     return count;
 }
 static void spawn_case(const char *mode) {
@@ -185,7 +185,8 @@ static void spawn_case(const char *mode) {
     if(!fail_spawn)arm_frame(owner.lease,wrong_lease);
     unsigned before=transfer_fds();
     assert(!ohc_native_fixed_launch_guard(&fixture));
-    assert(transfer_fds()+3==before);
+    /* Failed readiness revokes the three transferred sources and both untaken foreground ends. */
+    assert(transfer_fds()+5==before);
     assert(spawn_calls==1 && sample_calls==(fail_spawn?0u:1u));
     denied(ohc_start_role_take_guard(fixture.roles,&fixture,&fixture.pin));
     if(fail_spawn)assert(spawned<0);

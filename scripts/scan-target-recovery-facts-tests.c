@@ -131,12 +131,13 @@ static const uint8_t guard[16]={9};
 static void run(scenario s) {
     mode=s;
     int pair[2];assert(!socketpair(AF_UNIX,SOCK_STREAM,0,pair));
-    pid_t child=fork();assert(child>=0);
     bool reply=s!=BAD_METADATA && s!=EXPIRED_SAMPLE;
     ohc_observer_phase phase=s==PREARM?OHC_OBSERVE_PREARM:s==FINAL?OHC_OBSERVE_FINAL:OHC_OBSERVE_RUNNING;
     ohc_native_child original=s==PREARM?OHC_N_NOT_STARTED:OHC_N_CHILD_EXITED;
     ohc_native_fence fence=s==PREARM?OHC_N_FENCE_PREARM:s==FINAL?OHC_N_FENCE_FINALIZED:OHC_N_FENCE_ARMED;
+    /* Both processes must use the same original cleanup timestamp. */
     int64_t cleanup=s==FINAL?ohc_lease_now():0;
+    pid_t child=fork();assert(child>=0);
     if(!child) {
         close(pair[0]);ohc_observer_channel c={0};
         assert(ohc_observer_channel_adopt(&c,pair[1],&binding,guard));

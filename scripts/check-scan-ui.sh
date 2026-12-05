@@ -64,7 +64,7 @@ xcrun --sdk "$sdk" clang -arch arm64 "$minimum" \
   -framework VideoToolbox -framework CoreMedia -framework CoreVideo -framework AVFoundation \
   "$repo_root/theos/scan-ui/main.m" "$repo_root/theos/scan-ui/ScanDemo.m" \
   -DOPENHC_SCAN_UI_TEST -DOPENHC_RECEIVER_PROJECTION_CONSUMER -I"$repo_root/theos/platform-status-plugin" \
-  "$repo_root/theos/scan-ui/ReceiverController.m" "$repo_root/theos/scan-ui/HotspotReadiness.c" "$repo_root/theos/scan-owner/ScanOwnerForeground.m" \
+  "$repo_root/theos/scan-ui/ReceiverController.m" "$repo_root/theos/scan-ui/OHCProjectionSurface.m" "$repo_root/theos/scan-ui/HotspotReadiness.c" "$repo_root/theos/scan-owner/ScanOwnerForeground.m" \
   "$repo_root/theos/platform-status-plugin/PlatformStatusCore.c" \
   "$repo_root/theos/scan-owner/OHCForegroundVideoPipe.m" "$repo_root/theos/scan-owner/ScanVideoChannel.c" \
   "$repo_root/scripts/receiver-candidate-ui-tests.m" \
@@ -188,6 +188,7 @@ grep -q '^RECEIVER_PRODUCTION_CONNECTION_DENIED_OK=1;ASYNC=1;CANCEL_SUPPRESSES_C
 grep -q '^RECEIVER_CONTROLLER_PENDING_CANCEL_OK=4;LATE_EOF_WITHOUT_COMMANDS=1;SIMULATOR_SOCKET_ONLY=1$' "$stdout_log"
 grep -q '^RECEIVER_CONTROLLER_TERMINATION_OK=3;SIMULATOR_SOCKET_ONLY=1$' "$stdout_log"
 grep -qx 'RECEIVER_PROJECTION_CASES_OK=9;SIMULATOR_ONLY=1;VISIBLE_FRAME_NOT_PROVEN=1' "$stdout_log"
+grep -qx 'RECEIVER_PROJECTION_INPUT_RESPONDER_OK=1;SIMULATOR_CALLBACKS_ONLY=1;NO_INPUT_AUTHORITY=1' "$stdout_log"
 grep -q '^RECEIVER_FOREGROUND_PRIVATE_AU_CASES_OK=2;EXPECTED_DECODE_ENQUEUE=1;VISIBLE_FRAME_NOT_PROVEN$' "$stdout_log"
 grep -q '^RECEIVER_FOREGROUND_PARTIAL_IO_OK=1;SHORT_WRITE=1;WRITE_READY_RESUMED=1;SHORT_READ=1;FRAMING=1;MOCK_RECEIPT_ACK=1;NO_BUFFER_RETAINED=1;DECODE_NOT_CLAIMED=1$' "$stdout_log"
 grep -q '^RECEIVER_FOREGROUND_DEADLINE_REVOKE_OK=1;SAME_GENERATION=1;NO_READ_AFTER_EXPIRY=1;NO_BUFFER_RETAINED=1$' "$stdout_log"

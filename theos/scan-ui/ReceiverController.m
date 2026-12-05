@@ -28,11 +28,6 @@
 #endif
 #define OHC_RECEIVER_PROJECTION 1
 #import "../scan-owner/OHCForegroundVideoPipe.h"
-@interface OHCReceiverProjectionView : UIView
-@end
-@implementation OHCReceiverProjectionView
-+ (Class)layerClass {return AVSampleBufferDisplayLayer.class;}
-@end
 #endif
 @interface OHCReceiverController ()
 @property(nonatomic, strong) UILabel *statusLabel;
@@ -52,7 +47,7 @@
     BOOL _foreground, _accepting;
 #ifdef OHC_RECEIVER_PROJECTION
     UIStackView *_receiverStack;
-    OHCReceiverProjectionView *_projectionView;
+    OHCProjectionSurface *_projectionView;
     OHCAppleVideoSink *_projectionSink;
     OHCForegroundVideoPipe *_projectionPipe;
     int64_t _projectionDeadline;
@@ -575,9 +570,11 @@ static bool verifyReceiptResponder(const audit_token_t *sender, void *context) {
 #ifndef OPENHC_LOCAL_SESSION_DEVICE_CANDIDATE
 #ifdef OHC_RECEIVER_PROJECTION
 - (void)removeProjection {
-    [_projectionPipe close];_projectionPipe=nil;_projectionSink=nil;_projectionDeadline=0;
-    if(_projectionView)[_receiverStack removeArrangedSubview:_projectionView];
-    [_projectionView removeFromSuperview];_projectionView=nil;
+    OHCProjectionSurface *surface=_projectionView;
+    OHCForegroundVideoPipe *pipe=_projectionPipe;
+    _projectionView=nil;_projectionPipe=nil;_projectionSink=nil;_projectionDeadline=0;
+    if(surface)[_receiverStack removeArrangedSubview:surface];
+    [surface removeFromSuperview];[surface revokeInput];[pipe close];
 }
 - (CGRect)projectedVideoRect {
     NSAssert(NSThread.isMainThread,@"projection geometry on main");
@@ -588,13 +585,40 @@ static bool verifyReceiptResponder(const audit_token_t *sender, void *context) {
     CGRect fit=AVMakeRectWithAspectRatioInsideRect(size,_projectionView.bounds);
     return [_projectionView convertRect:fit toView:self.view];
 }
+- (BOOL)bindProjectionInputForClient:(OHCScanOwnerForeground *)client generation:(uint64_t)generation
+    deadline:(int64_t)deadline ready:(OHCProjectionInputReady)ready
+    submit:(OHCProjectionInputSubmit)submit revoke:(dispatch_block_t)revoke {
+    NSAssert(NSThread.isMainThread,@"projection input on main");
+    if(!client || client!=_client || !generation || generation!=_ownerFence.generation ||
+       deadline!=_projectionDeadline || CGRectIsNull([self projectedVideoRect]) || !ready)return NO;
+    NSUInteger attempt=_attempt;
+    __weak OHCReceiverController *weak=self;
+    __weak OHCScanOwnerForeground *originalClient=client;
+    return [_projectionView bindInputWithRect:^CGRect{
+        OHCReceiverController *strong=weak;
+        if(!strong)return CGRectNull;
+        CGRect rect=[strong projectedVideoRect];
+        return CGRectIsNull(rect)?CGRectNull:[strong->_projectionView convertRect:rect fromView:strong.view];
+    } ready:^BOOL{
+        OHCReceiverController *strong=weak;
+        return strong && originalClient && originalClient==strong->_client && strong->_attempt==attempt &&
+            strong->_ownerFence.generation==generation && strong->_projectionDeadline==deadline &&
+            !CGRectIsNull([strong projectedVideoRect]) && ready();
+    } submit:submit revoke:revoke];
+}
+- (void)revokeProjectionInputForClient:(OHCScanOwnerForeground *)client generation:(uint64_t)generation
+    deadline:(int64_t)deadline {
+    NSAssert(NSThread.isMainThread,@"projection input on main");
+    if(client && client==_client && generation==_ownerFence.generation && deadline==_projectionDeadline)
+        [_projectionView revokeInput];
+}
 - (void)attachProjectionForGeneration:(uint64_t)generation attempt:(NSUInteger)attempt {
     if(_projectionPipe || !_accepting || !_foreground || _attempt!=attempt ||
        _ownerFence.generation!=generation || self.qrView.image || !_receiverStack)return;
     ohc_video_binding binding={0};int width=0,height=0;
     int fd=[_client takeVideoForGeneration:generation binding:&binding maximumWidth:&width maximumHeight:&height];
     if(fd<0)return;
-    OHCReceiverProjectionView *view=[OHCReceiverProjectionView new];
+    OHCProjectionSurface *view=[[OHCProjectionSurface alloc] initWithFrame:CGRectZero];
     view.hidden=YES;view.userInteractionEnabled=NO;view.clipsToBounds=YES;
     view.backgroundColor=UIColor.blackColor;view.translatesAutoresizingMaskIntoConstraints=NO;
     AVSampleBufferDisplayLayer *layer=(AVSampleBufferDisplayLayer *)view.layer;
@@ -783,6 +807,7 @@ static bool verifyReceiptResponder(const audit_token_t *sender, void *context) {
 #endif
 #ifndef OPENHC_LOCAL_SESSION_DEVICE_CANDIDATE
 #ifdef OHC_RECEIVER_PROJECTION
+    [_projectionView revokeInput];
     [_projectionPipe close];
 #endif
     if(_cancelConnection)_cancelConnection();

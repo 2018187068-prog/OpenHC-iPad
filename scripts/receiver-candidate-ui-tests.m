@@ -155,6 +155,88 @@ static void productionConnectionDenied(void) {
 - (void)setOwnerSmokePairingDisplayed:(void (^)(uint64_t))callback;
 @end
 #ifdef OPENHC_RECEIVER_PROJECTION_CONSUMER
+/* Send controlled locations through the actual UIView responder overrides;
+ * no private UITouch construction, injected OS events, or owner credentials. */
+@interface OHCProjectionTestPoint : NSObject
+@property(nonatomic) CGPoint point;
+- (CGPoint)locationInView:(UIView *)view;
+@end
+@implementation OHCProjectionTestPoint
+- (CGPoint)locationInView:(UIView *)view {(void)view;return self.point;}
+@end
+static void projectionResponderInput(void) {
+    UIWindow *window=[[UIWindow alloc] initWithFrame:CGRectMake(0,0,320,220)];
+    UIViewController *root=[UIViewController new];window.rootViewController=root;
+    [root loadViewIfNeeded];window.hidden=NO;
+    OHCProjectionSurface *surface=[[OHCProjectionSurface alloc] initWithFrame:CGRectMake(0,0,300,200)];
+    [root.view addSubview:surface];R(surface.window==window && !surface.userInteractionEnabled);
+    __block BOOL available=YES;
+    __block unsigned revoked=0;
+    __block void (^finish)(BOOL)=nil;
+    NSMutableArray<NSNumber *> *actions=[NSMutableArray array];
+    NSMutableArray<NSValue *> *points=[NSMutableArray array];
+    R([surface bindInputWithRect:^CGRect{return CGRectMake(50,0,200,200);}
+        ready:^BOOL{return available;}
+        submit:^(int32_t action,double x,double y,void (^complete)(BOOL)){
+            R(!finish);finish=[complete copy];[actions addObject:@(action)];
+            [points addObject:[NSValue valueWithCGPoint:CGPointMake(x,y)]];
+        } revoke:^{revoked++;}]);
+    R([surface hitTest:CGPointMake(49,100) withEvent:nil]==nil);
+    R([surface hitTest:CGPointMake(250,100) withEvent:nil]==nil);
+    R([surface hitTest:CGPointMake(100,100) withEvent:nil]==surface);
+    OHCProjectionTestPoint *finger=[OHCProjectionTestPoint new];
+    NSSet<UITouch *> *gesture=(NSSet *)[NSSet setWithObject:finger];
+    finger.point=CGPointMake(49,80);[surface touchesBegan:gesture withEvent:nil];R(!actions.count);
+    finger.point=CGPointMake(100,80);[surface touchesBegan:gesture withEvent:nil];
+    R([actions isEqual:@[@0]] && CGPointEqualToPoint(points[0].CGPointValue,CGPointMake(.25,.4)));
+    finger.point=CGPointMake(120,100);[surface touchesMoved:gesture withEvent:nil];
+    finger.point=CGPointMake(150,100);[surface touchesMoved:gesture withEvent:nil];
+    finger.point=CGPointMake(200,150);[surface touchesEnded:gesture withEvent:nil];
+    R(actions.count==1 && ![surface hitTest:CGPointMake(100,100) withEvent:nil]);
+    void (^done)(BOOL)=finish;finish=nil;done(YES);
+    awaitSocket(^BOOL{return actions.count==2;});
+    R([actions[1] isEqual:@2] && CGPointEqualToPoint(points[1].CGPointValue,CGPointMake(.5,.5)));
+    done=finish;finish=nil;done(YES);
+    awaitSocket(^BOOL{return actions.count==3;});
+    R([actions[2] isEqual:@1] && CGPointEqualToPoint(points[2].CGPointValue,CGPointMake(.75,.75)));
+    done=finish;finish=nil;done(YES);
+    awaitSocket(^BOOL{return [surface hitTest:CGPointMake(100,100) withEvent:nil]==surface;});
+    // A tap also reserves UP while DOWN owns the downstream slot.
+    [surface touchesBegan:gesture withEvent:nil];[surface touchesEnded:gesture withEvent:nil];
+    R(actions.count==4 && [actions.lastObject isEqual:@0]);
+    done=finish;finish=nil;done(YES);
+    awaitSocket(^BOOL{return actions.count==5;});R([actions.lastObject isEqual:@1]);
+    done=finish;finish=nil;done(YES);
+    awaitSocket(^BOOL{return [surface hitTest:CGPointMake(100,100) withEvent:nil]==surface;});
+    // One in-flight DOWN plus pending UP: a timed-out/withdrawn grant cannot drain UP.
+    [surface touchesBegan:gesture withEvent:nil];[surface touchesEnded:gesture withEvent:nil];
+    R(actions.count==6 && [actions.lastObject isEqual:@0]);
+    available=NO;done=finish;finish=nil;done(YES);
+    awaitSocket(^BOOL{return revoked==1;});R(!surface.userInteractionEnabled && actions.count==6);
+    [surface revokeInput];R(revoked==1);
+    [surface touchesBegan:gesture withEvent:nil];R(actions.count==6);
+    // Cancellation, real submit failure, second finger, and crossing into a bar.
+    for(unsigned scenario=0;scenario<4;scenario++) {
+        OHCProjectionSurface *other=[[OHCProjectionSurface alloc] initWithFrame:surface.frame];
+        [root.view addSubview:other];__block unsigned stops=0,sent=0;
+        R([other bindInputWithRect:^CGRect{return CGRectMake(50,0,200,200);} ready:^BOOL{return YES;}
+            submit:^(int32_t action,double x,double y,void (^complete)(BOOL)){
+                R(action==0 && x==.25 && y==.5 && !finish);sent++;finish=[complete copy];
+            } revoke:^{stops++;}]);
+        finger.point=CGPointMake(100,100);[other touchesBegan:gesture withEvent:nil];
+        R(sent==1 && finish);
+        done=finish;finish=nil;
+        if(scenario==0)[other touchesCancelled:gesture withEvent:nil];
+        else if(scenario==1)done(NO);
+        else if(scenario==2)[other touchesBegan:(NSSet *)[NSSet setWithObject:[OHCProjectionTestPoint new]] withEvent:nil];
+        else {finger.point=CGPointMake(49,100);[other touchesMoved:gesture withEvent:nil];}
+        if(scenario!=1)done(YES); // late success cannot revive a revoked grant
+        awaitSocket(^BOOL{return stops==1;});R(sent==1 && !other.userInteractionEnabled);
+        [other removeFromSuperview];
+    }
+    window.hidden=YES;
+    puts("RECEIVER_PROJECTION_INPUT_RESPONDER_OK=1;SIMULATOR_CALLBACKS_ONLY=1;NO_INPUT_AUTHORITY=1");
+}
 static UIView *projectedSurface(UIView *view) {
     if([view.layer isKindOfClass:AVSampleBufferDisplayLayer.class])return view;
     for(UIView *child in view.subviews){UIView *found=projectedSurface(child);if(found)return found;}
@@ -248,6 +330,12 @@ static void receiverControllerProjection(void) {
         awaitSocket(^BOOL{return !surface.hidden;});
         projectionGeometry(c,surface,CGSizeMake(820,640));
         projectionGeometry(c,surface,CGSizeMake(425,900));
+        for(int bad=0;bad<3;bad++) {
+            R(![c bindProjectionInputForClient:bad==0?nil:client generation:generation+(bad==1)
+                deadline:deadline+(bad==2) ready:^BOOL{R(NO);return NO;}
+                submit:^(int32_t a,double x,double y,void (^complete)(BOOL)){(void)a;(void)x;(void)y;(void)complete;R(NO);}
+                revoke:^{R(NO);}]);
+        }
         /* The existing ACK is still exactly one record, no touch/visible result. */
         __block size_t ackBytes=0;
         awaitSocket(^BOOL{
@@ -708,6 +796,7 @@ void OHCCheckReceiverCandidateUI(void) {
     receiverControllerTermination();
 #ifdef OPENHC_RECEIVER_PROJECTION_CONSUMER
     receiverControllerProjection();
+    projectionResponderInput();
 #endif
 #endif
     foregroundMedia(c.view.layer);

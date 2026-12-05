@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       validation_scope:
-        description: App, owner, inert diagnostics, entry-job packaging, standalone iPad candidate, or Mach receipt compile
+        description: App, owner, inert diagnostics, entry-job packaging, standalone iPad candidate, or UIKit Mach receipt build
         required: true
         type: choice
         default: app
@@ -548,27 +548,26 @@ jobs:
       DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
     steps:
       - uses: actions/checkout@v4
-      - name: Compile the isolated Mach receipt object for iPhoneOS
+      - name: Compile and link the isolated UIKit Mach receipt app
         shell: bash
         run: |
           set -euo pipefail
           out="$PWD/mach-receipt-results"
           mkdir -p "$out"
-          printf 'source_commit=%s\nrun_id=%s\nrun_attempt=%s\nscope=iphoneos-object-compile-only\n' \
+          printf 'source_commit=%s\nrun_id=%s\nrun_attempt=%s\nscope=iphoneos-uikit-build-only\n' \
             "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$out/BUILD.txt"
           {
             test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
             xcodebuild -version
-            sdk=$(xcrun --sdk iphoneos --show-sdk-path)
             xcrun --sdk iphoneos --show-sdk-version
-            object="$RUNNER_TEMP/openhc-mach-receipt-arm64.o"
-            xcrun --sdk iphoneos clang -isysroot "$sdk" -target arm64-apple-ios15.0 \
-              -std=c11 -Wall -Wextra -Werror -c theos/mach-receipt-candidate/MachReceipt.c \
-              -o "$object"
-            xcrun lipo "$object" -verify_arch arm64
-            xcrun vtool -show-build "$object"
-            shasum -a 256 "$object"
-            echo MACH_RECEIPT_IPHONEOS_COMPILE_OK
+            app="$RUNNER_TEMP/OpenHCMachReceipt.app"
+            bash theos/mach-receipt-candidate/build-ui.sh "$app"
+            binary="$app/OpenHCMachReceipt"
+            xcrun lipo "$binary" -verify_arch arm64
+            xcrun vtool -show-build "$binary"
+            test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$app/Info.plist")" = OpenHCMachReceipt
+            shasum -a 256 "$binary" "$app/Info.plist"
+            echo MACH_RECEIPT_IPHONEOS_UIKIT_LINK_OK
           } 2>&1 | tee "$out/compile.log"
       - uses: actions/upload-artifact@v4
         if: always()

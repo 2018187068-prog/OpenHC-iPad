@@ -17,7 +17,7 @@ CORE = ('ScanNativeRecoveryCandidate', 'ScanStartRoleIssuer', 'ScanRecoveryJourn
         'ScanRecoveryObserverChannel', 'ScanRecoveryObserverAdapter')
 CASES = ('lease-eof', 'lease-stop', 'missing-prearm', 'wrong-observer-binding', 'stale-final',
          'missing-final', 'wrong-attempt', 'missing-custody', 'wrong-custody', 'wrong-config',
-         'old-journal')
+         'old-journal', 'foreground-cancel', 'foreground-wrong-pin')
 
 
 def main():
@@ -45,9 +45,11 @@ def main():
                             'ScanRecoveryRecord', 'ScanRecoveryJournal', 'ScanLeaseChannel',
                             'ScanLeaseProtocol', 'ScanNativeRecoveryCandidate',
                             'ScanNativeFixedCandidate', 'ScanNativeAuthorityUnavailable',
-                            'ScanStartRoleIssuer', 'ScanPrivateDescriptors'))
-        compile_to(guard, CORE + ('ScanNativeGuardCandidateMain', 'ScanNativeFixedCandidate', 'ScanNativeLease'),
+                            'ScanStartRoleIssuer', 'ScanPrivateDescriptors', 'ScanGuardForegroundHandoff'))
+        compile_to(guard, CORE + ('ScanNativeGuardCandidateMain', 'ScanNativeFixedCandidate', 'ScanNativeLease',
+                                  'ScanGuardForegroundHandoff'),
                    ['-DOHC_GUARD_SPAWN_TEST', '-DOHC_FIXED_POSIX_FIXTURE', '-DOHC_LIVE_GUARD_PROVIDER',
+                    '-DOHC_GUARD_FOREGROUND_FIXTURE',
                     '-DOHC_FIXED_FIXTURE_GUARD=' + json.dumps(guard.as_posix()),
                     '-DOHC_FIXED_FIXTURE_OWNER=' + json.dumps(owner.as_posix())])
         print('Actual Guard entry and separately linked inert lifecycle fixture built', flush=True)

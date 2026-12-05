@@ -23,6 +23,18 @@ int main(void) { return ohc_issuer_child_main(OHC_ISSUER_GUARD_ENTRY); }
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#ifdef OHC_GUARD_FOREGROUND_FIXTURE
+#include "ScanGuardForegroundHandoff.h"
+/* This symbol exists only in the separately linked inert fixture. */
+int ohc_guard_fixture_foreground(ohc_native_authority *,ohc_guard_foreground_pin *);
+static bool foreground_peer_live(int fd) {
+    uint8_t unexpected;
+    return recv(fd,&unexpected,1,MSG_DONTWAIT|MSG_PEEK)<0 && (errno==EAGAIN || errno==EWOULDBLOCK);
+}
+static void close_foreground(int *fd) {
+    if(*fd>=0) {(void)close(*fd);*fd=-1;}
+}
+#endif
 
 static bool read_pins(ohc_guard_provision_pins *pins) {
     const int fd=OHC_GUARD_PINS_FD;
@@ -131,6 +143,12 @@ static int run_guard(ohc_native_authority *a,const ohc_guard_provision_pins *pin
     ohc_recovery_open_result opened=ohc_recovery_journal_open(&journal,directory,&binding,incarnation);
     ohc_native_candidate s={0};
     bool attached=false;
+#ifdef OHC_GUARD_FOREGROUND_FIXTURE
+    ohc_guard_foreground_pin foreground_pin={0};
+    int foreground=ohc_guard_fixture_foreground(a,&foreground_pin);
+    bool published=false,foreground_failed=false;
+    if(foreground>=0 && !ohc_guard_foreground_prepare(foreground))goto end;
+#endif
     if(opened!=OHC_R_FRESH || !(attached=ohc_native_fixed_attach_recovery(a,&journal)) ||
        !ohc_native_fixed_pin_guard(a,pins)) {
         fputs("NATIVE_GUARD_DURABLE_OWNER_RETAINED_DENIED\n",stderr);goto end;
@@ -145,8 +163,15 @@ static int run_guard(ohc_native_authority *a,const ohc_guard_provision_pins *pin
     while(s.state!=OHC_N_RESTORED && s.state!=OHC_N_UNRESOLVED) {
         int64_t now=ohc_lease_now();
         if(s.state==OHC_N_ACTIVE && owner_started<0)owner_started=now;
-        if(s.state>=OHC_N_WAIT_EXIT || now<0 || now>=binding.launch.deadline ||
+        bool cancelled=false;
+#ifdef OHC_GUARD_FOREGROUND_FIXTURE
+        cancelled=foreground_failed || (foreground>=0 && !foreground_peer_live(foreground));
+#endif
+        if(cancelled || s.state>=OHC_N_WAIT_EXIT || now<0 || now>=binding.launch.deadline ||
            lease_stop(pins,&channel,s.state,owner_started,now)) {
+#ifdef OHC_GUARD_FOREGROUND_FIXTURE
+            close_foreground(&foreground);
+#endif
             if(*lease_open) {(void)close(OHC_GUARD_LEASE_FD);*lease_open=false;}
             if(s.state<OHC_N_WAIT_EXIT) {
                 (void)ohc_native_stop(&s,binding.launch.generation);
@@ -159,11 +184,26 @@ static int run_guard(ohc_native_authority *a,const ohc_guard_provision_pins *pin
             (void)ohc_native_stop(&s,binding.launch.generation);s.state=OHC_N_UNRESOLVED;
         } else (void)ohc_native_tick(&s,now);
         if(!ohc_native_fixed_checkpoint(a,&s)) {s.state=OHC_N_UNRESOLVED;break;}
+#ifdef OHC_GUARD_FOREGROUND_FIXTURE
+        if(foreground>=0 && s.state>=OHC_N_WAIT_EXIT)close_foreground(&foreground);
+        if(foreground>=0 && !published && s.state==OHC_N_ACTIVE && channel.armed) {
+            ohc_native_sample fresh;
+            published=s.query!=UINT64_MAX &&
+                ohc_recovery_observer_sample_foreground(observer,++s.query,&fresh) &&
+                foreground_peer_live(foreground) &&
+                !lease_stop(pins,&channel,s.state,owner_started,ohc_lease_now()) &&
+                ohc_guard_foreground_publish(foreground,&foreground_pin,&s,&journal,&fresh);
+            if(!published) {foreground_failed=true;close_foreground(&foreground);}
+        }
+#endif
         if(s.state!=OHC_N_RESTORED && s.state!=OHC_N_UNRESOLVED) {
             struct timespec pause={0,20000000};(void)nanosleep(&pause,NULL);
         }
     }
 end:
+#ifdef OHC_GUARD_FOREGROUND_FIXTURE
+    close_foreground(&foreground);
+#endif
     if(attached && s.state!=OHC_N_RESTORED)(void)ohc_native_fixed_quiesce(a);
     ohc_recovery_journal_close(&journal);
     return s.state==OHC_N_RESTORED?0:79;

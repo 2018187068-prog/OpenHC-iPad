@@ -7,9 +7,11 @@
 #include "../theos/scan-owner/ScanRecoveryObserverChannel.h"
 #include "../theos/scan-owner/ScanRecoveryJournal.h"
 #include "../theos/scan-owner/ScanOwnerConfigurationGate.h"
+#include "../theos/scan-owner/ScanGuardForegroundHandoff.h"
 #include <assert.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <signal.h>
 #include <spawn.h>
 #include <stdio.h>
@@ -22,12 +24,13 @@
 
 /* Private ABI of the separately linked inert fixture. None of these test
  * descriptors, synthetic facts or native effect substitutes are in the package. */
-enum { TRUST=9, STORAGE=10, OWNER_TRANSFER=11, TEST_OWNER_ROLE=1 };
+enum { TRUST=9, STORAGE=10, OWNER_TRANSFER=11, FOREGROUND=12, TEST_OWNER_ROLE=1 };
 enum { EOF_STOP, FRAME_STOP, NO_PREARM, BAD_OBSERVER, OLD_FINAL, NO_FINAL,
-    BAD_ATTEMPT, NO_CUSTODY, BAD_CUSTODY, BAD_CONFIG, OLD_JOURNAL };
+    BAD_ATTEMPT, NO_CUSTODY, BAD_CUSTODY, BAD_CONFIG, OLD_JOURNAL, FOREGROUND_CANCEL, FOREGROUND_WRONG_PIN };
 typedef struct {
     ohc_guard_provision_pins pins;
-    struct stat endpoints[2];
+    struct stat endpoints[3];
+    uint64_t foreground_deadline_ns;
     unsigned mode;
     uint64_t nonce;
 } trust_record;
@@ -97,6 +100,12 @@ ohc_native_authority *ohc_native_authority_provision_guard(const ohc_guard_provi
     issued=true;
     return &fixture;
 }
+int ohc_guard_fixture_foreground(ohc_native_authority *a,ohc_guard_foreground_pin *pin) {
+    if(!issued || a!=&fixture || !a->trust.foreground_deadline_ns ||
+       !same_endpoint(FOREGROUND,&a->trust.endpoints[2]))return -1;
+    *pin=(ohc_guard_foreground_pin){.guard=a->trust.pins,.deadline_ns=a->trust.foreground_deadline_ns};
+    return FOREGROUND;
+}
 bool ohc_native_authority_binding(ohc_native_authority *a,ohc_native_binding *b) {
     if(!issued || a!=&fixture)return false;
     *b=a->trust.pins.binding;return true;
@@ -146,7 +155,8 @@ typedef struct {
     trust_record trust;
     int log, media, directory;
     unsigned prearm, running, final;
-    bool active, stop_denied;
+    bool active, stop_denied, stop_sent;
+    ohc_guard_foreground_receiver foreground;
     uint64_t last_query;
     int64_t cleanup_at, stop_requested_at, revoked_at;
 } observer_fixture;
@@ -203,7 +213,9 @@ static bool collect(void *context,uint64_t q,ohc_observer_phase phase,int64_t en
         if(got==1 && m=='A') {
             assert(!c->active && !revoked);c->active=true;
             c->stop_requested_at=ohc_lease_now();
-            assert(write(c->media,"S",1)==1);
+            if(!c->trust.foreground_deadline_ns) {
+                assert(write(c->media,"S",1)==1);c->stop_sent=true;
+            }
         } else if(got==1) {
             assert(m=='D' && c->active && revoked);c->stop_denied=true;
         } else if(!got) {
@@ -236,9 +248,10 @@ static void pair(int p[2],bool pipe_pair) {
 }
 int main(int argc,char **argv) {
     const char *cases[]={"lease-eof","lease-stop","missing-prearm","wrong-observer-binding","stale-final",
-        "missing-final","wrong-attempt","missing-custody","wrong-custody","wrong-config","old-journal"};
+        "missing-final","wrong-attempt","missing-custody","wrong-custody","wrong-config","old-journal",
+        "foreground-cancel","foreground-wrong-pin"};
     assert(argc==4);
-    observer_fixture c={.media=-1};
+    observer_fixture c={.media=-1,.foreground={.fd=-1}};
     assert(signal(SIGPIPE,SIG_IGN)!=SIG_ERR);
     unsigned mode=0;
     while(mode<sizeof(cases)/sizeof(*cases) && strcmp(cases[mode],argv[3]))mode++;
@@ -255,6 +268,15 @@ int main(int argc,char **argv) {
     int original[2],observer[2],pin_fd[2],trust_fd[2],transport[2],control[2],media[2];
     pair(original,false);pair(observer,false);pair(control,false);pair(media,false);
     pair(pin_fd,true);pair(trust_fd,true);
+    int admission[2]={-1,-1};
+    if(mode==EOF_STOP || mode==FRAME_STOP || mode==FOREGROUND_CANCEL || mode==FOREGROUND_WRONG_PIN) {
+        pair(admission,false);
+        assert(!fstat(admission[0],&c.trust.endpoints[2]));
+        c.trust.foreground_deadline_ns=(uint64_t)deadline*1000000+1234;
+        c.foreground=(ohc_guard_foreground_receiver){.fd=admission[1],.pin={.guard=pins,
+            .deadline_ns=c.trust.foreground_deadline_ns+(mode==FOREGROUND_WRONG_PIN)}};
+        assert(ohc_guard_foreground_prepare(c.foreground.fd));
+    }
     assert(ohc_issuer_socket_pair(SOCK_DGRAM,transport));
     c.media=media[0];c.trust.nonce=UINT64_C(0x5a8c03df35764eb1);
     owner_config config={.generation=pins.binding.launch.generation,.deadline=deadline,.mode=mode};
@@ -278,23 +300,44 @@ int main(int argc,char **argv) {
     int sources[]={map(&actions,observer[0],OHC_GUARD_OBSERVER_FD),map(&actions,original[0],OHC_GUARD_LEASE_FD),
         map(&actions,pin_fd[0],OHC_GUARD_PINS_FD),map(&actions,trust_fd[0],TRUST),
         map(&actions,directory,STORAGE),map(&actions,transport[0],OWNER_TRANSFER)};
+    int admission_source=admission[0]>=0?map(&actions,admission[0],FOREGROUND):-1;
     char *const args[]={argv[1],NULL},*const env[]={NULL};
     pid_t guard;
     assert(posix_spawn(&guard,args[0],&actions,NULL,args,env)==0);
     assert(!posix_spawn_file_actions_destroy(&actions));
     for(size_t i=0;i<sizeof(sources)/sizeof(*sources);++i)assert(close(sources[i])==0);
+    if(admission_source>=0)assert(!close(admission_source) && !close(admission[0]));
     assert(!close(observer[0]) && !close(original[0]) && !close(transport[0]));
     assert(!close(pin_fd[0]) && !close(trust_fd[0]));
     ohc_observer_channel channel={0};
     if(mode==BAD_OBSERVER)++pins.binding.launch.connection;
     assert(ohc_observer_channel_adopt(&channel,observer[1],&pins.binding,pins.guard_incarnation));
-    while(ohc_observer_channel_serve(&channel,deadline,collect,&c)) {}
+    while(ohc_observer_channel_serve(&channel,deadline,collect,&c)) {
+        if(c.foreground.fd<0 || !c.active || c.stop_sent)continue;
+        struct pollfd input={.fd=c.foreground.fd,.events=POLLIN};
+        if(poll(&input,1,0)!=1)continue;
+        assert(c.active);
+        audit_checkpoint(&c,OHC_N_ACTIVE,OHC_R_RUNNING);
+        bool admitted=ohc_guard_foreground_receive(&c.foreground);
+        assert(admitted==(mode!=FOREGROUND_WRONG_PIN));
+        assert(!ohc_guard_foreground_receive(&c.foreground));
+        assert(ohc_guard_foreground_live(&c.foreground)==admitted);
+        c.stop_sent=true;
+        if(mode==FOREGROUND_CANCEL || mode==FOREGROUND_WRONG_PIN) {
+            assert(!close(c.foreground.fd));c.foreground.fd=-1;
+        } else assert(write(c.media,"S",1)==1);
+    }
     ohc_observer_channel_close(&channel);
     int status;
     assert(waitpid(guard,&status,0)==guard && WIFEXITED(status));
     if(mode==NO_CUSTODY)assert(!close(original[1]));
     assert(!close(control[0]) && !close(media[0]) && !close(transport[1]));
-    bool restored=mode==EOF_STOP || mode==FRAME_STOP;
+    if(c.foreground.fd>=0) {
+        assert(c.stop_sent && c.foreground.accepted && !ohc_guard_foreground_live(&c.foreground));
+        assert(!close(c.foreground.fd));
+    }
+    bool restored=mode==EOF_STOP || mode==FRAME_STOP || mode==FOREGROUND_CANCEL || mode==FOREGROUND_WRONG_PIN;
+    if(c.trust.foreground_deadline_ns)assert(c.stop_sent && c.foreground.attempted);
     int exit_code=restored?0:(mode==BAD_ATTEMPT || mode==BAD_CONFIG)?78:79;
     unsigned char effects[32];ssize_t n=pread(c.log,effects,sizeof(effects),0);
     if(WEXITSTATUS(status)!=exit_code) {

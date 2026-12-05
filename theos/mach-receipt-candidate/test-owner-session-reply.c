@@ -3,6 +3,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
+#include <stdio.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
@@ -49,6 +50,8 @@ static bool gate(const audit_token_t *token, mach_port_t reply, uint64_t a, uint
     mach_port_type_t type = 0;
     bool ok = !f->called && audit_peer(token, ctx) && a == attempt && d == f->deadline &&
         !mach_port_type(mach_task_self(), reply, &type) && (type & MACH_PORT_TYPE_SEND_ONCE);
+    if (!ok) fprintf(stderr, "Mach gate rejected mode=%d expected-pid=%d observed-pid=%u expected-uid=%u observed-uid=%u attempt-match=%d deadline-match=%d right=%#x\n",
+        f->mode, (int)f->peer, token->val[5], (unsigned)geteuid(), token->val[1], a==attempt, d==f->deadline, type);
     if (ok && (f->mode == RECEIPT || f->mode == DENY)) f->called = true;
     return ok;
 }
@@ -133,6 +136,7 @@ static void run(mach_port_t service, enum mode mode) {
             mode == DENY ? NULL : grant, &f);
         if (!f.called) pause_poll();
     }
+    if (!f.called || diagnostic != (mode == RECEIPT)) fprintf(stderr,"Mach fixture mode=%d expected-peer=%d accepted=%d diagnostic=%d\n", mode, (int)f.peer, f.called, diagnostic);
     assert(f.called && diagnostic == (mode == RECEIPT));
     assert(write(ready[1], "R", 1) == 1);
     char byte;

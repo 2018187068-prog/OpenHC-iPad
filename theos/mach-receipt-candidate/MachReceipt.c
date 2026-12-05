@@ -6,6 +6,9 @@
 #include <TargetConditionals.h>
 #include <stddef.h>
 #include <time.h>
+#ifdef OPENHC_MACH_OWNER_FIXTURE
+#include <stdio.h>
+#endif
 
 #if !defined(OPENHC_MACH_OWNER_FIXTURE) && (!TARGET_OS_IOS || TARGET_OS_SIMULATOR || TARGET_OS_MACCATALYST || !defined(__arm64__))
 #error Mach receipt candidate is for an arm64 iOS device compile only.
@@ -186,8 +189,21 @@ bool ohc_receipt_receive(mach_port_t service_receive, ohc_receipt_peer_policy se
 #endif
 
     received_message buffer = {0};
-    if (receive_one(service_receive, &buffer) != MACH_MSG_SUCCESS) return false;
+    mach_msg_return_t received = receive_one(service_receive, &buffer);
+    if (received != MACH_MSG_SUCCESS) {
+#ifdef OPENHC_MACH_OWNER_FIXTURE
+        if (received != MACH_RCV_TIMED_OUT) fprintf(stderr, "Mach request receive error=%#x\n", (unsigned)received);
+#endif
+        return false;
+    }
     receipt_message *request = &buffer.message;
+#ifdef OPENHC_MACH_OWNER_FIXTURE
+    fprintf(stderr, "Mach request id=%#x bits=%#x size=%u remote=%u local=%u service=%u voucher=%u audit=%u/%u expected=%zu pid=%u uid=%u live=%d\n",
+        (unsigned)request->header.msgh_id, request->header.msgh_bits, request->header.msgh_size,
+        request->header.msgh_remote_port, request->header.msgh_local_port, service_receive,
+        request->header.msgh_voucher_port, buffer.trailer.msgh_trailer_type, buffer.trailer.msgh_trailer_size,
+        sizeof(buffer.trailer), buffer.trailer.msgh_audit.val[5], buffer.trailer.msgh_audit.val[1], unexpired(request->deadline_ns));
+#endif
 #if defined(OPENHC_MACH_OWNER_SESSION) && defined(OPENHC_MACH_ISSUER_DIAGNOSTIC)
     if (request->header.msgh_id == OHC_OWNER_REQUEST_ID) {
         mach_port_t reply = request->header.msgh_remote_port;

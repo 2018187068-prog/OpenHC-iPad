@@ -9,7 +9,7 @@ import io.github.gcbond.openhc.core.nearby.nearbySecureRandomBytes
 /** Internal child of the original NearbyTcpControlBridge. No lease, address,
  * timer, raw-key export or service admission. Endpoints 3/4/5 share the actual
  * business20 peer; URI/Session text is never a connection destination.
- * Pinned HiSightReceiver + ReceiverSession, H264/no-input subset. */
+ * Pinned HiSightReceiver + ReceiverSession, H264 and opt-in single-finger subset. */
 internal class NearbyHiSightLifecycle(
     private val config:HiSightConfig,
     private val consumer:HiSightVideoConsumer,
@@ -33,6 +33,7 @@ internal class NearbyHiSightLifecycle(
     private var playRequested=false
     private var playAccepted=false
     private var ended=false
+    private var touchHeld=false
     val active:Boolean get()=port!=0 && !ended && !failed
 
     fun begin(value:Int,sessionKey:ByteArray):List<Fe35SessionEvent> {
@@ -151,6 +152,32 @@ internal class NearbyHiSightLifecycle(
             else->error("HISIGHT_METHOD_UNSUPPORTED") // fixed reference has no DESCRIBE
         }
     }
+    /** Reference 8132399 UIBC single-point snapshot. Coordinates are normalized
+     * to the displayed video (not the full window) by the authorized caller;
+     * use the negotiated video dimensions, not an advertised maximum.
+     * A caller must deliver each output in order on the existing remote-control
+     * stream and close on write failure; it must never retry a gesture packet. */
+    fun touch(action:Int,x:Double,y:Double):List<Fe35SessionEvent> {
+        val media=setup?:return emptyList()
+        if(!active || !config.touchInput || !remoteOpen || !playAccepted ||
+            !media.inputEvents.containsAll(Capabilities.TOUCH_EVENTS))return emptyList()
+        if(!x.isFinite() || !y.isFinite() || x !in 0.0..1.0 || y !in 0.0..1.0 ||
+            action !in 0..2 || (if(action==0)touchHeld else !touchHeld))return emptyList()
+        val width=media.selection.width;val height=media.selection.height
+        if(width !in 1..65535 || height !in 1..65535)return emptyList()
+        val px=(x*width).toInt().coerceAtMost(width-1)
+        val py=(y*height).toInt().coerceAtMost(height-1)
+        // Generic category, one point (id 0), one zero padding byte.
+        val plain=ByteArray(16)
+        for(i in 0 until 6)plain[i]=0xff.toByte()
+        plain[6]=action.toByte();plain[8]=7;plain[9]=1
+        plain[11]=(px ushr 8).toByte();plain[12]=px.toByte()
+        plain[13]=(py ushr 8).toByte();plain[14]=py.toByte()
+        val sealed=try {seal(plain)} finally {plain.fill(0)}
+        val packet=try {byteArrayOf(0,0,0,36)+sealed} finally {sealed.fill(0)}
+        touchHeld=action!=1
+        return listOf(Fe35SessionEvent("HISIGHT_WRITE",frame=packet,channel=5))
+    }
     private fun maybePlay():List<Fe35SessionEvent> {
         val s=checkNotNull(setup)
         if(!videoOpen || (s.remoteControlPort!=-1 && !remoteOpen) || playRequested || !controlOpen)return emptyList()
@@ -190,7 +217,7 @@ internal class NearbyHiSightLifecycle(
     }
     /** Cancellation has no lease to send TEARDOWN; close local state synchronously. */
     fun close() {
-        ended=true;video?.close();video=null;key?.fill(0);key=null;pending.clear();decoder.close()
+        ended=true;touchHeld=false;video?.close();video=null;key?.fill(0);key=null;pending.clear();decoder.close()
         carryOver.forEach{it.frame?.fill(0)};carryOver.clear()
     }
 }

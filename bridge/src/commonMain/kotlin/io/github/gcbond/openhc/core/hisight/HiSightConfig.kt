@@ -23,7 +23,7 @@ class HiSightConfig(
     val gop: Int? = null,
     /** 码率；null 表示不声明。 */
     val bitrate: Int? = null,
-    /** 触摸（单指和 1～10 指多点共用同一组能力）。 */
+    /** 触摸（本移植仅发送单指）。 */
     val touchInput: Boolean = false,
     /** 物理按键（安卓键码）。手机还必须在 `his_device_type` 里选回 `source_device_type 7`。 */
     val keyInput: Boolean = false,
@@ -44,8 +44,9 @@ class HiSightConfig(
     val deviceType: Int = 4,
 ) {
     init {
-        // This port has no UIBC encoder. Never advertise an unimplemented input.
-        require(!touchInput && !keyInput && !mediaKeyInput && !textInput) { "HISIGHT_INPUT_UNSUPPORTED" }
+        // Single-finger input only, opt-in. Other UIBC categories remain disabled.
+        require(!keyInput && !mediaKeyInput && !textInput) { "HISIGHT_INPUT_UNSUPPORTED" }
+        require(!touchInput || (videoWidth in 1..65535 && videoHeight in 1..65535))
         for ((name, value) in listOf(
             "screenWidth" to screenWidth, "screenHeight" to screenHeight,
             "videoWidth" to videoWidth, "videoHeight" to videoHeight, "fps" to fps, "dpi" to dpi,

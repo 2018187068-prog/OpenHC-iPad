@@ -92,7 +92,7 @@ class NearbyHiSightLifecycleTest {
         }
     }
     @Test fun declaredDecoderBoundsAndH264AreNotSilentlyExpanded() {
-        assertFails{HiSightConfig(1,1,1,1,1,1,touchInput=true)}
+        assertFails{HiSightConfig(1,1,1,1,1,1,keyInput=true)}
         for(formats in listOf("codecs 2;width 32;height 32;fps 30","codecs 1;width 4096;height 2160;fps 60")) {
             val s=hs();announce(s)
             assertFails {

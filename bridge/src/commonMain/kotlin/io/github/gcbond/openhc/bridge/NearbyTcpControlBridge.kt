@@ -124,6 +124,17 @@ class NearbyTcpControlBridge(deviceIdText: String, rootKey: ByteArray, constA: B
         catch (_: Exception) { (expired + receiver.speaker.revoke(ticket) + rejected).map(::Fe35ControlBridgeEvent) }
     }
 
+    /** Existing authenticated owner may submit normalized single-finger DOWN(0),
+     * UP(1), MOVE(2). No new grant: same invoke fences and HISIGHT_WRITE output.
+     * Future UIKit handoff: bind normalized video-rect events to the original
+     * private foreground channel, then drain them on OHCNearbyWifiTransport's
+     * already-authorized driveReceiver turn. Route results through receiverEvents
+     * and the existing bounded endpoint-5 queue/flush; close on failure, never
+     * retry the gesture. No UIKit caller or touch-enabled deployment profile. */
+    fun touch(generation: Long, connection: Long, action: Int, x: Double, y: Double,
+              nowMillis: Long): List<Fe35ControlBridgeEvent> =
+        invoke(generation, connection, nowMillis) { hisight?.touch(action,x,y).orEmpty() }
+
     fun controlClosed(generation: Long, connection: Long, nowMillis: Long): List<Fe35ControlBridgeEvent> =
         invoke(generation, connection, nowMillis) { detach() }
 

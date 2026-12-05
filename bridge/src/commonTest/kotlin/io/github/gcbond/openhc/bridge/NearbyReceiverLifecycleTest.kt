@@ -20,9 +20,9 @@ class NearbyReceiverLifecycleTest {
     private fun bridge(configured:Boolean=false,media:Boolean=false,
                        consumer:HiSightVideoConsumer=HiSightVideoConsumer{true},
                        display:NearbyReceiverDisplayBinding?=null,
-                       speaker:SpeakerEndpointConfig?=null):NearbyTcpControlBridge {
+                       speaker:SpeakerEndpointConfig?=null, touch:Boolean=false):NearbyTcpControlBridge {
         val s=NearbyTcpControlBridge("SYNTHETIC",root,a,b)
-        if(media || display!=null)assertTrue(s.configureHiSight(display?.profile ?: io.github.gcbond.openhc.core.hisight.HiSightConfig(1280,720,1280,720,30,160),display?.consumer ?: consumer))
+        if(media || display!=null)assertTrue(s.configureHiSight(display?.profile ?: io.github.gcbond.openhc.core.hisight.HiSightConfig(1280,720,1280,720,30,160,touchInput=touch),display?.consumer ?: consumer))
         if(configured)assertTrue(s.configureReceiver(deviceConfig(display=display)))
         if(speaker!=null) assertTrue(s.configureSpeaker(speaker))
         s.start(7,9,50000,1,key)
@@ -43,8 +43,8 @@ class NearbyReceiverLifecycleTest {
     private fun setup(configured:Boolean=false,media:Boolean=false,
                       consumer:HiSightVideoConsumer=HiSightVideoConsumer{true},
                       display:NearbyReceiverDisplayBinding?=null,
-                      speaker:SpeakerEndpointConfig?=null):NearbyTcpControlBridge {
-        val s=bridge(configured,media,consumer,display,speaker);assertEquals("DMSDP_LISTEN",s.feed(7,9,request(),3).single().kind)
+                      speaker:SpeakerEndpointConfig?=null, touch:Boolean=false):NearbyTcpControlBridge {
+        val s=bridge(configured,media,consumer,display,speaker,touch);assertEquals("DMSDP_LISTEN",s.feed(7,9,request(),3).single().kind)
         s.listenerReady(7,9,1,1234,3);s.endpointConnected(7,9,1,3)
         assertEquals(2,s.endpointData(7,9,1,negotiation(),3).single().channel)
         s.listenerReady(7,9,2,2345,3);return s
@@ -53,7 +53,7 @@ class NearbyReceiverLifecycleTest {
     private fun deviceReady(configured:Boolean=true,media:Boolean=false,
                             consumer:HiSightVideoConsumer=HiSightVideoConsumer{true},
                             display:NearbyReceiverDisplayBinding?=null,
-                            speaker:SpeakerEndpointConfig?=null)=setup(configured,media,consumer,display,speaker).also{
+                            speaker:SpeakerEndpointConfig?=null, touch:Boolean=false)=setup(configured,media,consumer,display,speaker,touch).also{
         it.endpointConnected(7,9,2,3);it.endpointData(7,9,2,select(),4)
     }
     private fun cipherFeed(s:NearbyTcpControlBridge,bytes:ByteArray):List<Fe35ControlBridgeEvent> {
@@ -375,8 +375,9 @@ class NearbyReceiverLifecycleTest {
         assertFalse(s.hasPrivateKey)
         assertEquals("TCP_REJECTED",s.endpointConnected(7,9,4,9).single().kind)
     }
-    private fun playing(consumer:HiSightVideoConsumer, speaker: SpeakerEndpointConfig? = null):NearbyTcpControlBridge {
-        val s=deviceReady(media=true,consumer=consumer,speaker=speaker)
+    private fun playing(consumer:HiSightVideoConsumer, speaker: SpeakerEndpointConfig? = null,
+                        touch:Boolean=false, negotiated:Boolean=false):NearbyTcpControlBridge {
+        val s=deviceReady(media=true,consumer=consumer,speaker=speaker,touch=touch)
         cipherFeed(s,NearbyDeviceRecords.encode(5,-1,Ea.encode(101)+Ea.encode(7236)))
         s.endpointConnected(7,9,3,5)
         val control=io.github.gcbond.openhc.core.hisight.control.ControlFraming
@@ -387,12 +388,24 @@ class NearbyReceiverLifecycleTest {
             return s.endpointData(7,9,3,control.encode(raw),6)
         }
         send(io.github.gcbond.openhc.core.hisight.control.RtspTemplates.ANNOUNCE.replace("CSeq: 1","CSeq: 10"),false)
+        if(negotiated) {
+            val selection="his_video_formats: codecs 1;width 640;height 360;fps 30"+crlf+
+                "his_uibc_capability: input_category_list=GENERIC;generic_cap_list=left_point_down, left_point_up, left_move;"+crlf
+            send(listOf("SET_PARAMETER * RTSP/1.0","CSeq: 12","Content-Type: text/parameters",
+                "Content-Length: "+selection.length,"","").joinToString(crlf)+selection)
+        }
         val body="his_trigger_method: SETUP"+crlf
         send(listOf("SET_PARAMETER * RTSP/1.0","CSeq: 11","Content-Type: text/parameters",
             "Content-Length: "+body.length,"","").joinToString(crlf)+body)
         assertEquals(listOf("HISIGHT_NEGOTIATED","HISIGHT_CONNECT"),send(listOf("RTSP/1.0 200 OK","CSeq: 2",
-            "Transport: RTP/AVP/TCP;server_port=8000","","").joinToString(crlf)).map{it.kind})
-        assertEquals("HISIGHT_WRITE",s.endpointConnected(7,9,4,6).single().kind)
+            "Transport: RTP/AVP/TCP;server_port=8000"+(if(touch || negotiated)";remotectl_port=8001" else ""),"","").joinToString(crlf)).map{it.kind})
+        assertTrue(s.touch(7,9,0,0.5,0.5,6).isEmpty())
+        val afterVideo=s.endpointConnected(7,9,4,6).single()
+        if(touch || negotiated) {
+            assertEquals("HISIGHT_CONNECT",afterVideo.kind);assertEquals(5,afterVideo.channel)
+            assertEquals("HISIGHT_WRITE",s.endpointConnected(7,9,5,6).single().kind)
+        } else assertEquals("HISIGHT_WRITE",afterVideo.kind)
+        assertTrue(s.touch(7,9,0,0.5,0.5,6).isEmpty()) /* not PLAY acknowledged */
         assertEquals("HISIGHT_PLAY_ACCEPTED",send(listOf("RTSP/1.0 200 OK","CSeq: 3","","").joinToString(crlf)).single().kind)
         return s
     }
@@ -404,6 +417,44 @@ class NearbyReceiverLifecycleTest {
             .bytes(byteArrayOf(0,0,1,0xe0.toByte(),0,0,0x84.toByte(),0x80.toByte(),5,0x21,0,5,0xbf.toByte(),0x21))
             .bytes(iv).bytes(cipher).toByteArray()
         return ByteWriter().u32Be(packet.size.toLong()).bytes(packet).toByteArray()
+    }
+    @Test fun optedInTouchUsesOriginalAuthenticatedRemoteWriteAndGestureOrder() {
+        val s=playing(HiSightVideoConsumer{true},touch=true,negotiated=true)
+        fun touch(action:Int,x:Double,y:Double):ByteArray {
+            val event=s.touch(7,9,action,x,y,7).single()
+            assertEquals("HISIGHT_WRITE",event.kind);assertEquals(5,event.channel)
+            val wire=assertNotNull(event.frame)
+            assertEquals(36,wire.size);assertContentEquals(byteArrayOf(0,0,0,36),wire.copyOf(4))
+            val body=assertNotNull(invoke(14,key=key,a=wire.copyOfRange(4,20),c=wire.copyOfRange(20,36),size=16))
+            assertContentEquals(ByteArray(6){0xff.toByte()},body.copyOf(6))
+            return body.copyOfRange(6,16)
+        }
+        assertTrue(s.touch(7,9,2,0.5,0.5,7).isEmpty())
+        assertContentEquals(byteArrayOf(0,0,7,1,0,1,64,0,90,0),touch(0,0.5,0.25))
+        assertTrue(s.touch(7,9,0,0.5,0.5,7).isEmpty())
+        assertContentEquals(byteArrayOf(1,0,7,1,0,1,64,0,90,0),touch(1,0.5,0.25))
+        touch(0,0.0,0.0);assertTrue(s.touch(7,9,2,Double.NaN,0.5,7).isEmpty())
+        assertContentEquals(byteArrayOf(2,0,7,1,0,2,127,1,103,0),touch(2,1.0,1.0))
+        touch(1,1.0,1.0)
+        assertTrue(s.touch(7,9,1,1.0,1.0,7).isEmpty())
+        assertEquals("TCP_REJECTED",s.touch(8,9,0,0.5,0.5,8).single().kind)
+        assertFalse(s.hasPrivateKey)
+    }
+    @Test fun touchRequiresSelectionAndNeverExtendsOriginalDeadline() {
+        for((allow,selected) in listOf(false to false,false to true,true to false)) {
+            val s=playing(HiSightVideoConsumer{true},touch=allow,negotiated=selected)
+            assertTrue(s.touch(7,9,0,0.5,0.5,7).isEmpty());s.close()
+            assertEquals("TCP_REJECTED",s.touch(7,9,0,0.5,0.5,8).single().kind)
+        }
+        val s=playing(HiSightVideoConsumer{true},touch=true,negotiated=true)
+        assertEquals("HISIGHT_WRITE",s.touch(7,9,0,0.5,0.5,49999).single().kind)
+        assertEquals("TCP_REJECTED",s.touch(7,9,1,0.5,0.5,50000).single().kind)
+        assertFalse(s.hasPrivateKey)
+        val ended=playing(HiSightVideoConsumer{true},touch=true,negotiated=true)
+        assertEquals("HISIGHT_WRITE",ended.touch(7,9,0,0.5,0.5,7).single().kind)
+        assertEquals("TCP_DISCONNECT",ended.endpointClosed(7,9,5,8).last().kind)
+        assertEquals("TCP_REJECTED",ended.touch(7,9,1,0.5,0.5,9).single().kind)
+        assertFalse(ended.hasPrivateKey)
     }
     @Test fun originalAbsoluteDeadlineStillRevokesAfterPlayBeforeNextConsumer() {
         var calls=0

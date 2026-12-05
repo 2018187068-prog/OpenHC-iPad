@@ -56,8 +56,8 @@ service routing required here. The platform and target acceptance gaps in
 - Darwin: `python3 theos/mach-receipt-candidate/test-owner-session-grant.py`
   exercises the actual receive gate, encoder, decode and both original endpoints;
   it also covers an encoded denial without a take, a replay on a fresh reply
-  port, cancellation with queued fileports, and forced invalid-destination
-  after take inside the real encoder.
+  port, cancellation with queued fileports, and receive-right destruction
+  after take inside the real encoder (both peers must see EOF even if Mach reports send success).
   The service is local and the test obtains its sender pin in a separate Mach
   exchange before any Start.
 - Other POSIX hosts: the same command runs the callback tests independently of

@@ -115,10 +115,18 @@ static bool lease_stop(const ohc_guard_provision_pins *pins,ohc_lease_guard *cha
     int ready=poll(&p,1,0),timeout;
     if(ready<=0)return ready<0;
     ohc_lease_frame frame;
-    if(!lease_timeout(pins,&timeout) || !ohc_lease_read(fd,&frame,timeout))return true;
+    if(!lease_timeout(pins,&timeout) || !ohc_lease_read(fd,&frame,timeout)) {
+#ifdef OHC_GUARD_FOREGROUND_FIXTURE
+        fprintf(stderr,"fixture lease read failed errno=%d events=%d\n",errno,p.revents);
+#endif
+        return true;
+    }
     bool stop=false;
     bool accepted=ohc_native_lease_step(channel,&pins->binding,state,&frame,ohc_lease_now(),&stop);
     frame.op=accepted?OHC_L_OK:OHC_L_DENIED;frame.flags=0;frame.status=0;
+#ifdef OHC_GUARD_FOREGROUND_FIXTURE
+    fprintf(stderr,"fixture lease reply=%u seq=%llu accepted=%d stop=%d\n",frame.op,(unsigned long long)frame.sequence,accepted,stop);
+#endif
     if(!lease_timeout(pins,&timeout) || !ohc_lease_write(fd,&frame,timeout))return true;
     return stop;
 }

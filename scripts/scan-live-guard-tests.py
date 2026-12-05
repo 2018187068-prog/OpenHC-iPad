@@ -40,7 +40,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix='ohc-live-guard-') as name:
         temp = Path(name)
         guard, owner, driver = (temp / n for n in ('guard', 'owner', 'driver'))
-        compile_to(owner, ('ScanLeaseChannel', 'ScanLeaseProtocol'), ['-DOHC_LIVE_GUARD_OWNER'])
+        compile_to(owner, ('ScanLeaseChannel', 'ScanLeaseProtocol'), ['-DOHC_LIVE_GUARD_OWNER', '-DOPENHC_SCAN_OWNER_PROCESS_TEST'])
         driver_core = ('ScanRecoveryObserverChannel', 'ScanRecoveryObserverAdapter',
                        'ScanRecoveryRecord', 'ScanRecoveryJournal', 'ScanLeaseChannel',
                        'ScanLeaseProtocol', 'ScanNativeRecoveryCandidate', 'ScanStartRoleIssuer',

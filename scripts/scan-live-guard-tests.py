@@ -73,7 +73,7 @@ def main():
         if args.compile_only:
             print('POSIX runtime not executed (compile-only)')
         else:
-            cases = CASES + (('foreground-mach',) if mach else ())
+            cases = (('foreground-mach',) if mach else ()) + CASES
             for case in cases:
                 storage = temp / case
                 storage.mkdir(mode=0o700)

@@ -95,9 +95,25 @@ static void launch(void) {
         } else assert(queries==1 && stop_count==1 && s.binding.deadline==1000);
         ohc_launch_dispose(&s);assert(s.status==OHC_LAUNCH_FENCED);
     }
+    /* A fully populated but untrustworthy final observation cannot unlock
+     * another Start, including after closing the observation channel. */
+    const unsigned rejected_final[]={4,5,21}; /* source lost, stale query, wrong incarnation */
+    for(size_t i=0;i<sizeof(rejected_final)/sizeof(*rejected_final);i++) {
+        reset();ohc_launch_init(&s);
+        assert(ohc_launch_begin(&s,3,10));
+        ohc_launch_stop(&s);
+        complete=true;mode=rejected_final[i];
+        assert(!ohc_launch_refresh(&s,1001));
+        assert(s.status==OHC_LAUNCH_FENCED && queries==1 && stop_count==1);
+        assert(!ohc_launch_begin(&s,3,1002));
+        ohc_launch_dispose(&s);
+        assert(s.status==OHC_LAUNCH_FENCED && !s.actor);
+        assert(!ohc_launch_begin(&s,3,1003));
+        assert(arm_count==1 && start_count==1 && queries==1 && s.binding.deadline==1000);
+    }
     reset();mode=19;ohc_launch_init(&s);assert(!ohc_launch_begin(&s,3,10));
     assert(s.status==OHC_LAUNCH_FENCED && !s.actor && !queries && !arm_count && !start_count);
-    puts("RECEIVER_LAUNCH_CANDIDATE_CASES_OK=28;INERT_BACKEND;PRODUCTION_ADMISSION=DENIED");
+    puts("RECEIVER_LAUNCH_CANDIDATE_CASES_OK=31;INERT_BACKEND;PRODUCTION_ADMISSION=DENIED");
 }
 static const uint8_t au[]={0,0,0,1,0x65,0x11,0x22,0x33};
 static unsigned units;

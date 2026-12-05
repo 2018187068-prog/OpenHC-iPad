@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       validation_scope:
-        description: App, owner, inert diagnostics, entry-job packaging, standalone iPad candidate, or UIKit Mach receipt build
+        description: App, owner, inert diagnostics, entry-job packaging, standalone iPad candidate, or Mach receipt responder build
         required: true
         type: choice
         default: app
@@ -548,26 +548,24 @@ jobs:
       DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
     steps:
       - uses: actions/checkout@v4
-      - name: Compile and link the isolated UIKit Mach receipt app
+      - name: Compile and link the isolated Mach receipt responder
         shell: bash
         run: |
           set -euo pipefail
           out="$PWD/mach-receipt-results"
           mkdir -p "$out"
-          printf 'source_commit=%s\nrun_id=%s\nrun_attempt=%s\nscope=iphoneos-uikit-build-only\n' \
+          printf 'source_commit=%s\nrun_id=%s\nrun_attempt=%s\nscope=iphoneos-responder-build-only\n' \
             "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$out/BUILD.txt"
           {
             test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
             xcodebuild -version
             xcrun --sdk iphoneos --show-sdk-version
-            app="$RUNNER_TEMP/OpenHCMachReceipt.app"
-            bash theos/mach-receipt-candidate/build-ui.sh "$app"
-            binary="$app/OpenHCMachReceipt"
+            binary="$RUNNER_TEMP/openhc-mach-receipt-responder"
+            bash theos/mach-receipt-candidate/build-responder.sh "$binary"
             xcrun lipo "$binary" -verify_arch arm64
             xcrun vtool -show-build "$binary"
-            test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$app/Info.plist")" = OpenHCMachReceipt
-            shasum -a 256 "$binary" "$app/Info.plist"
-            echo MACH_RECEIPT_IPHONEOS_UIKIT_LINK_OK
+            shasum -a 256 "$binary"
+            echo MACH_RECEIPT_IPHONEOS_RESPONDER_LINK_OK
           } 2>&1 | tee "$out/compile.log"
       - uses: actions/upload-artifact@v4
         if: always()

@@ -28,6 +28,16 @@ internal class NearbyReceiverLifecycle(private val key: () -> ByteArray,
     private var sequence = 2
     private var devices:NearbyReceiverDeviceMessages?=null
     private var controlClosed=false
+    val speaker = NearbySpeakerLifecycle()
+
+    fun usesControlPort(candidate: Int) = port == candidate
+
+    fun speakerSetup(generation: Long, connection: Long, ticket: Int, now: Long): List<Fe35SessionEvent> =
+        if (!encrypted || controlClosed) emptyList() else speaker.setup(generation, connection, ticket, now) { sequence++ }
+            .map { event ->
+                if (event.kind != "SPEAKER_SETUP") event else
+                    Fe35SessionEvent(event.kind, frame = seal(checkNotNull(event.frame)), channel = 2, byteCount = ticket)
+            }
     fun configure(config:NearbyReceiverDeviceConfig) {check(devices==null);devices=NearbyReceiverDeviceMessages(config)}
 
     fun connected(endpoint: Int): List<Fe35SessionEvent> {
@@ -44,7 +54,7 @@ internal class NearbyReceiverLifecycle(private val key: () -> ByteArray,
         return result
     }
 
-    fun feed(endpoint: Int, bytes: ByteArray, now: Long): List<Fe35SessionEvent> {
+    fun feed(endpoint: Int, bytes: ByteArray, generation: Long, connection: Long, now: Long): List<Fe35SessionEvent> {
         require(bytes.isNotEmpty() && bytes.size <= 65536)
         if (endpoint == 1) {
             check(sessionConnected && !sessionClosed)
@@ -86,14 +96,14 @@ internal class NearbyReceiverLifecycle(private val key: () -> ByteArray,
                 val iv = raw.copyOfRange(0,16); val cipher = raw.copyOfRange(16,raw.size)
                 try { ctr(iv,cipher) } finally { iv.fill(0);cipher.fill(0);raw.fill(0) }
             } else raw
-            val events=try { message(payload, now) } finally { payload.fill(0) }
+            val events=try { message(payload, generation, connection, now) } finally { payload.fill(0) }
             out+=events
             if(events.any{terminal(it.kind)})break
         }
         return out
     }
 
-    private fun message(bytes: ByteArray, now: Long): List<Fe35SessionEvent> {
+    private fun message(bytes: ByteArray, generation: Long, connection: Long, now: Long): List<Fe35SessionEvent> {
         if (encrypted && bytes.firstOrNull() == 0x24.toByte()) return records(bytes)
         require(bytes.all { it.toInt() in 0..127 })
         val text = bytes.decodeToString()
@@ -107,9 +117,17 @@ internal class NearbyReceiverLifecycle(private val key: () -> ByteArray,
         }
         val body = bytes.size - split - 4
         val declared = headers["content-length"]
-        require(declared == null || (declared.isNotEmpty() && declared.all { it in '0'..'9' } && declared.toIntOrNull() == body))
-        require(body == 0)
+        val validLength = declared?.let { it.isNotEmpty() && it.all { c -> c in '0'..'9' } && it.toIntOrNull() == body }
+            ?: (body == 0)
         val first = lines.first()
+        if (encrypted) {
+            speaker.message(first, headers, text.substring(split + 4), validLength, generation, connection, now)?.let { events ->
+                return events.map { event ->
+                    if (event.kind == "SPEAKER_REPLY") write(2, seal(checkNotNull(event.frame))) else event
+                }
+            }
+        }
+        require(body == 0 && validLength)
         if (first.startsWith("DMSDP/1.0 ") && !encrypted) return emptyList()
         val cseq = headers["cseq"] ?: error("DMSDP_CSEQ")
         require(cseq.isNotEmpty() && cseq.all { it in '0'..'9' } && cseq.length <= 10)
@@ -160,19 +178,21 @@ internal class NearbyReceiverLifecycle(private val key: () -> ByteArray,
     }
 
     fun tick(now: Long): List<Fe35SessionEvent> {
-        if (!encrypted || controlClosed || now < keepAliveAt) return emptyList()
+        val audio = speaker.tick(now)
+        if (!encrypted || controlClosed || now < keepAliveAt) return audio
         if (alive) { misses = 0; alive = false } else check(++misses < 10)
         keepAliveAt = now + 1000
-        if (!heard) return emptyList()
+        if (!heard) return audio
         val text = "GET_PARAMETER * DMSDP/1.0\r\nCSeq: ${sequence++}\r\n\r\n".encodeToByteArray()
-        return listOf(write(2,seal(text)))
+        return audio + write(2,seal(text))
     }
 
-    fun closed(endpoint: Int,hiSightActive:Boolean=false) {
+    fun closed(endpoint: Int,hiSightActive:Boolean=false): List<Fe35SessionEvent> {
         if (endpoint == 1) { check(sessionConnected && !sessionClosed && session.size == 0 && port != 0);sessionClosed = true }
-        else {check(endpoint==2 && hiSightActive && !controlClosed && control.size==0);controlClosed=true}
+        else {check(endpoint==2 && hiSightActive && !controlClosed && control.size==0);controlClosed=true;return speaker.end()}
+        return emptyList()
     }
-    fun close() { session.array.fill(0); control.array.fill(0);session.clear();control.clear();devices?.close();devices=null }
+    fun close() { speaker.close();session.array.fill(0); control.array.fill(0);session.clear();control.clear();devices?.close();devices=null }
     private fun terminal(kind:String)=kind in setOf("DMSDP_CONFIG_REQUIRED","DMSDP_HISIGHT_REQUIRED","DMSDP_CAPABILITY_REQUIRED")
     private fun seal(bytes:ByteArray):ByteArray {
         val iv=nearbySecureRandomBytes(16);var cipher:ByteArray?=null;var payload:ByteArray?=null

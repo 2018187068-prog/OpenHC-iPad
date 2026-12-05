@@ -76,12 +76,54 @@ class NearbyTcpControlBridge(deviceIdText: String, rootKey: ByteArray, constA: B
     fun endpointConnected(generation: Long, connection: Long, endpoint: Int, nowMillis: Long): List<Fe35ControlBridgeEvent> =
         invoke(generation, connection, nowMillis) { check(listenerPort > 0); if(endpoint>=3) checkNotNull(hisight).connected(endpoint) else receiver.connected(endpoint) }
     fun endpointData(generation: Long, connection: Long, endpoint: Int, data: ByteArray, nowMillis: Long): List<Fe35ControlBridgeEvent> =
-        invoke(generation, connection, nowMillis) { if(endpoint>=3)checkNotNull(hisight).feed(endpoint,data) else receiver.feed(endpoint,data,nowMillis) }
+        invoke(generation, connection, nowMillis) { if(endpoint>=3)checkNotNull(hisight).feed(endpoint,data) else receiver.feed(endpoint, data, generation, connection, nowMillis) }
     fun endpointClosed(generation: Long, connection: Long, endpoint: Int, nowMillis: Long): List<Fe35ControlBridgeEvent> =
         invoke(generation, connection, nowMillis) {
             if(endpoint>=3)checkNotNull(hisight).closed(endpoint)
-            else {receiver.closed(endpoint,hisight?.active==true);emptyList()}
+            else receiver.closed(endpoint,hisight?.active==true)
         }
+    // Internal owner contract. The iOS transport lacks an authenticated speaker
+    // FD handoff and has no caller for this configuration or endpoint API.
+    internal fun configureSpeaker(config: SpeakerEndpointConfig): Boolean = lock.withLock {
+        !started && !closed && receiver.speaker.configure(config)
+    }
+
+    internal fun speakerListenerReady(g: Long, c: Long, ticket: Int, port: Int, listener: Long, now: Long) =
+        speakerEvent(g, c, ticket, now) {
+            if (port == listenerPort || receiver.usesControlPort(port))
+                receiver.speaker.ready(g, c, ticket, 0, listener, now)
+            else receiver.speaker.ready(g, c, ticket, port, listener, now)
+        }
+
+    // Consume at the actual authorized control write turn. Never queue a ready notification as bytes.
+    internal fun takeSpeakerSetup(g: Long, c: Long, ticket: Int, now: Long) =
+        speakerEvent(g, c, ticket, now) { receiver.speakerSetup(g, c, ticket, now) }
+
+    internal fun speakerSetupWrite(g: Long, c: Long, ticket: Int, complete: Boolean, now: Long) =
+        speakerEvent(g, c, ticket, now) { receiver.speaker.setupWrite(g, c, ticket, complete, now) }
+
+    internal fun speakerAccepted(g: Long, c: Long, ticket: Int, listener: Long, accepted: Long, now: Long) =
+        speakerEvent(g, c, ticket, now) { receiver.speaker.accept(g, c, ticket, listener, accepted) { checkNotNull(key) } }
+
+    internal fun speakerData(g: Long, c: Long, ticket: Int, accepted: Long, data: ByteArray, now: Long) =
+        speakerEvent(g, c, ticket, now) { receiver.speaker.data(g, c, ticket, accepted, data) }
+
+    internal fun speakerEof(g: Long, c: Long, ticket: Int, accepted: Long, now: Long) =
+        speakerEvent(g, c, ticket, now) { receiver.speaker.eof(ticket, accepted) }
+
+    internal fun revokeSpeaker(g: Long, c: Long, ticket: Int, now: Long) =
+        speakerEvent(g, c, ticket, now) { receiver.speaker.revoke(ticket) }
+
+    private fun speakerEvent(g: Long, c: Long, ticket: Int, now: Long, op: () -> List<Fe35SessionEvent>) = lock.withLock {
+        val rejected = Fe35SessionEvent("SPEAKER_REJECT", byteCount = ticket)
+        if (!started || closed || g != generation || c != connection || now < last || now >= deadline)
+            return@withLock listOf(Fe35ControlBridgeEvent(rejected))
+        last = now
+        val expired = receiver.speaker.tick(now)
+        try { (expired + op()).map(::Fe35ControlBridgeEvent) }
+        catch (_: Exception) { (expired + receiver.speaker.revoke(ticket) + rejected).map(::Fe35ControlBridgeEvent) }
+    }
+
     fun controlClosed(generation: Long, connection: Long, nowMillis: Long): List<Fe35ControlBridgeEvent> =
         invoke(generation, connection, nowMillis) { detach() }
 
@@ -108,7 +150,8 @@ class NearbyTcpControlBridge(deviceIdText: String, rootKey: ByteArray, constA: B
             return@withLock finish("TCP_REJECTED")
         last = now
         try {
-            val events = op().flatMap {
+            val expired = receiver.speaker.tick(now)
+            val events = (expired + op()).flatMap {
                 if (it.kind == "TCP_DISCONNECT" && listenerPort > 0) detach() else listOf(it)
             }
             if (events.any { it.kind in setOf("INPUT_DISCARDED", "OUT_OF_ORDER", "HANDSHAKE_TIMED_OUT") })
@@ -117,7 +160,8 @@ class NearbyTcpControlBridge(deviceIdText: String, rootKey: ByteArray, constA: B
                     "DMSDP_CONFIG_REQUIRED","DMSDP_HISIGHT_REQUIRED","HISIGHT_ENDED") }
             // Replies stay ordered, but a terminal batch cannot authorize a
             // deferred media connection from an earlier coalesced message.
-            val result = events.filterNot { terminal && it.kind=="HISIGHT_CONNECT" }.map {
+            val result = events.filterNot { terminal && it.kind in setOf("HISIGHT_CONNECT", "SPEAKER_LISTEN") ||
+                it.kind == "SPEAKER_LISTEN" && events.any { later -> later.kind == "SPEAKER_CLOSE" && later.byteCount == it.byteCount } }.map {
                 Fe35ControlBridgeEvent(if(it.kind=="HISIGHT_ENDED") Fe35SessionEvent("TCP_DISCONNECT") else it)
             }
             if (terminal) finish("TCP_CLOSED")

@@ -6,6 +6,7 @@ import io.github.gcbond.openhc.core.common.codec.Crc16Arc
 import io.github.gcbond.openhc.core.common.codec.Ea
 import io.github.gcbond.openhc.core.common.identity.HostIdentity
 import io.github.gcbond.openhc.core.nearby.*
+import io.github.gcbond.openhc.core.dmsdp.audio.*
 import kotlinx.serialization.json.*
 import kotlin.test.*
 
@@ -18,10 +19,12 @@ class NearbyReceiverLifecycleTest {
         HostIdentity("A1B2C3","D4","Synthetic","Synthetic"),id,"A0:B1:C2:D3:E4:F5","127.0.0.1","127.0.0.1",display)
     private fun bridge(configured:Boolean=false,media:Boolean=false,
                        consumer:HiSightVideoConsumer=HiSightVideoConsumer{true},
-                       display:NearbyReceiverDisplayBinding?=null):NearbyTcpControlBridge {
+                       display:NearbyReceiverDisplayBinding?=null,
+                       speaker:SpeakerEndpointConfig?=null):NearbyTcpControlBridge {
         val s=NearbyTcpControlBridge("SYNTHETIC",root,a,b)
         if(media || display!=null)assertTrue(s.configureHiSight(display?.profile ?: io.github.gcbond.openhc.core.hisight.HiSightConfig(1280,720,1280,720,30,160),display?.consumer ?: consumer))
         if(configured)assertTrue(s.configureReceiver(deviceConfig(display=display)))
+        if(speaker!=null) assertTrue(s.configureSpeaker(speaker))
         s.start(7,9,50000,1,key)
         s.feed(7,9,encrypted(0,ByteWriter().tlv(2,byteArrayOf(2)).tlv(4,byteArrayOf(0x53))
             .tlv(6,byteArrayOf(1)).toByteArray()),2)
@@ -39,8 +42,9 @@ class NearbyReceiverLifecycleTest {
     private fun frame(data:ByteArray):ByteArray=byteArrayOf(0,(data.size ushr 8).toByte(),data.size.toByte())+data
     private fun setup(configured:Boolean=false,media:Boolean=false,
                       consumer:HiSightVideoConsumer=HiSightVideoConsumer{true},
-                      display:NearbyReceiverDisplayBinding?=null):NearbyTcpControlBridge {
-        val s=bridge(configured,media,consumer,display);assertEquals("DMSDP_LISTEN",s.feed(7,9,request(),3).single().kind)
+                      display:NearbyReceiverDisplayBinding?=null,
+                      speaker:SpeakerEndpointConfig?=null):NearbyTcpControlBridge {
+        val s=bridge(configured,media,consumer,display,speaker);assertEquals("DMSDP_LISTEN",s.feed(7,9,request(),3).single().kind)
         s.listenerReady(7,9,1,1234,3);s.endpointConnected(7,9,1,3)
         assertEquals(2,s.endpointData(7,9,1,negotiation(),3).single().channel)
         s.listenerReady(7,9,2,2345,3);return s
@@ -48,7 +52,8 @@ class NearbyReceiverLifecycleTest {
     private fun select(udp:String="0")=frame("SET_PARAMETER * DMSDP/1.0\r\nCSeq: 2\r\nCryptoVer: 1\r\nCryptoSwitch: 222\r\nCryptoAlg: aes128-ctr\r\nUdpKA: $udp\r\n\r\n".encodeToByteArray())
     private fun deviceReady(configured:Boolean=true,media:Boolean=false,
                             consumer:HiSightVideoConsumer=HiSightVideoConsumer{true},
-                            display:NearbyReceiverDisplayBinding?=null)=setup(configured,media,consumer,display).also{
+                            display:NearbyReceiverDisplayBinding?=null,
+                            speaker:SpeakerEndpointConfig?=null)=setup(configured,media,consumer,display,speaker).also{
         it.endpointConnected(7,9,2,3);it.endpointData(7,9,2,select(),4)
     }
     private fun cipherFeed(s:NearbyTcpControlBridge,bytes:ByteArray):List<Fe35ControlBridgeEvent> {
@@ -370,8 +375,8 @@ class NearbyReceiverLifecycleTest {
         assertFalse(s.hasPrivateKey)
         assertEquals("TCP_REJECTED",s.endpointConnected(7,9,4,9).single().kind)
     }
-    private fun playing(consumer:HiSightVideoConsumer):NearbyTcpControlBridge {
-        val s=deviceReady(media=true,consumer=consumer)
+    private fun playing(consumer:HiSightVideoConsumer, speaker: SpeakerEndpointConfig? = null):NearbyTcpControlBridge {
+        val s=deviceReady(media=true,consumer=consumer,speaker=speaker)
         cipherFeed(s,NearbyDeviceRecords.encode(5,-1,Ea.encode(101)+Ea.encode(7236)))
         s.endpointConnected(7,9,3,5)
         val control=io.github.gcbond.openhc.core.hisight.control.ControlFraming
@@ -417,4 +422,185 @@ class NearbyReceiverLifecycleTest {
         assertEquals("TCP_REJECTED",s.endpointData(7,9,4,wire,8).single().kind)
         assertEquals(1,calls)
     }
+    private fun speakerConfig(authority: SpeakerSocketAuthority, sink: (SpeakerFrame) -> Unit = {}) =
+        SpeakerEndpointConfig(SpeakerReceiveProfile(FrameKind.LENGTH32, SpeakerCodec.PCM16,
+            SpeakerPayload.BARE, 48_000, 2, true), authority, sink)
+
+    private fun speakerTrigger(id: Int = 314, method: String = "OPTIONS", rate: Int = 48000): ByteArray {
+        val body = "msdp_trigger_method: $method\r\n"
+        return ("SET_PARAMETER * DMSDP/1.0\r\nCSeq: 21\r\nServiceID: speaker1\r\nServiceType: 3\r\n" +
+            "DataSessionID: $id\r\nSimple: 1\r\nParaAudio: SampleRate=$rate;Format=16;ChannelNum=2;Codec=0\r\n" +
+            "Content-Length: ${body.length}\r\n\r\n$body").encodeToByteArray()
+    }
+
+    private fun speakerReply(seq: Int, status: String = "200 OK", headers: String = "") =
+        "DMSDP/1.0 $status\r\nCSeq: $seq\r\n$headers\r\n".encodeToByteArray()
+
+    private fun openDmsdp(event: Fe35ControlBridgeEvent): String {
+        val raw = assertNotNull(event.frame)
+        assertEquals(0xab, raw[0].toInt() and 255)
+        return assertNotNull(invoke(14, key = key, a = raw.copyOfRange(3, 19),
+            c = raw.copyOfRange(19, raw.size), size = raw.size - 19)).decodeToString()
+    }
+
+    private fun startSpeaker(s: NearbyTcpControlBridge, now: Long = 5, complete: Boolean = true): Int {
+        val trigger = s.endpointData(7, 9, 2, cipherFrame(speakerTrigger()), now)
+        assertEquals(listOf("DMSDP_WRITE", "SPEAKER_LISTEN"), trigger.map { it.kind })
+        assertTrue(openDmsdp(trigger.first()).contains("DataSessionID: 314\r\nCSeq: 21"))
+        val ticket = trigger.last().byteCount
+        assertTrue(s.takeSpeakerSetup(7, 9, ticket, now).isEmpty())
+        assertEquals("SPEAKER_SETUP_READY", s.speakerListenerReady(7, 9, ticket, 3456, 101, now).single().kind)
+        val setup = s.takeSpeakerSetup(7, 9, ticket, now).single()
+        assertEquals("SPEAKER_SETUP", setup.kind)
+        assertEquals(2, setup.channel)
+        assertEquals(ticket, setup.byteCount)
+        assertTrue(openDmsdp(setup).contains("CSeq: 2\r\n"))
+        assertTrue(openDmsdp(setup).endsWith("TCP: 1\r\nCodec: 0\r\nTransport: RTP/AVP/UDP;unicast;client_port=3456--1\r\n\r\n"))
+        if (complete) assertTrue(s.speakerSetupWrite(7, 9, ticket, complete = true, now = now).isEmpty())
+        return ticket
+    }
+
+    private fun speakerPcm(bus: Int) = byteArrayOf(0, 0, 0, 16, 0x80.toByte(), 96, 0, 1,
+        0, 0, 0, 0, 0, 0, 3, (232 + bus).toByte(), 0, 1, 0, 2)
+
+    @Test fun speakerNeedsExplicitMatchedProfileAndListenerAuthority() {
+        val missing = deviceReady()
+        assertTrue(cipherFeed(missing, speakerTrigger()).isEmpty())
+        assertTrue(missing.hasPrivateKey)
+        missing.close()
+        val denied = deviceReady(speaker = speakerConfig({ false }))
+        assertTrue(cipherFeed(denied, speakerTrigger(rate = 44100)).isEmpty())
+        assertTrue(cipherFeed(denied, speakerTrigger()).isEmpty())
+        assertTrue(denied.takeSpeakerSetup(7, 9, 1, 5).isEmpty())
+        denied.close()
+        val granted = deviceReady(speaker = speakerConfig({ it.listener == null }))
+        assertEquals("SPEAKER_LISTEN", cipherFeed(granted, speakerTrigger()).last().kind)
+        assertEquals(listOf("SPEAKER_CLOSE", "SPEAKER_REJECT"),
+            granted.speakerListenerReady(7, 9, 1, 3456, 101, 5).map { it.kind })
+        assertTrue(granted.takeSpeakerSetup(7, 9, 1, 5).isEmpty())
+        assertTrue(granted.hasPrivateKey)
+        granted.close()
+        val reserved = deviceReady(speaker = speakerConfig({ true }))
+        for ((ticket, port) in listOf(1 to 1234, 2 to 2345)) {
+            assertEquals(ticket, cipherFeed(reserved, speakerTrigger()).last().byteCount)
+            assertEquals(listOf("SPEAKER_CLOSE", "SPEAKER_REJECT"),
+                reserved.speakerListenerReady(7, 9, ticket, port, 101, 5).map { it.kind })
+            assertTrue(reserved.takeSpeakerSetup(7, 9, ticket, 5).isEmpty())
+        }
+        reserved.close()
+    }
+
+    @Test fun speakerRequiresMatchingReplyAndSameOwnerSocketBeforeDelivering() {
+        val routes = mutableListOf<AudioRoute>()
+        val consumed = mutableListOf<ByteArray>()
+        val s = deviceReady(speaker = speakerConfig({ b ->
+            b.generation == 7L && b.controlConnection == 9L && b.ticket == 1 &&
+                b.dataSessionId == "314" && b.listener == 101L && b.port == 3456 && b.accepted in listOf(null, 102L) ||
+                b.generation == 7L && b.controlConnection == 9L && b.ticket == 1 && b.dataSessionId == "314" &&
+                b.listener == null && b.port == null && b.accepted == null
+        }) { frame ->
+            routes += frame.route
+            consumed += frame.data.copyOfRange(frame.offset, frame.offset + frame.length)
+        })
+        val ticket = startSpeaker(s, complete = false)
+        assertEquals(listOf("DMSDP_WRITE"), cipherFeed(s, speakerTrigger()).map { it.kind })
+        assertTrue(s.takeSpeakerSetup(7, 9, ticket, 5).isEmpty())
+        fun rejects(g: Long = 7, listener: Long = 101, accepted: Long = 102) =
+            assertEquals("SPEAKER_REJECT", s.speakerAccepted(g, 9, ticket, listener, accepted, 5).single().kind)
+        rejects()
+        assertTrue(cipherFeed(s, speakerReply(2)).isEmpty())
+        rejects()
+        assertEquals("SPEAKER_WRITE_ALLOWED", s.speakerSetupWrite(7, 9, ticket, complete = false, now = 5).single().kind)
+        assertTrue(s.speakerSetupWrite(7, 9, ticket, complete = true, now = 5).isEmpty())
+        assertTrue(cipherFeed(s, speakerReply(3)).isEmpty())
+        rejects()
+        assertTrue(cipherFeed(s, speakerReply(2, headers = "Transport: RTP/AVP/UDP;unicast;client_port=3457--1\r\n")).isEmpty())
+        rejects()
+        assertTrue(cipherFeed(s, speakerReply(2, headers = "DataSessionID: 315\r\n")).isEmpty())
+        rejects()
+        assertTrue(cipherFeed(s, speakerReply(2)).isEmpty())
+        rejects(g = 8); rejects(listener = 103); rejects(accepted = 104)
+        assertEquals("SPEAKER_ACCEPTED", s.speakerAccepted(7, 9, ticket, 101, 102, 5).single().kind)
+        rejects(accepted = 104)
+        assertEquals("SPEAKER_REJECT", s.speakerData(7, 9, ticket, 104, speakerPcm(8), 5).single().kind)
+        assertTrue(s.speakerData(7, 9, ticket, 102, speakerPcm(8) + speakerPcm(0), 5).isEmpty())
+        assertEquals(listOf(AudioRoute.MEDIA, AudioRoute.NAVIGATION), routes)
+        assertEquals("SPEAKER_CLOSE", s.speakerEof(7, 9, ticket, 102, 5).single().kind)
+        assertEquals("SPEAKER_REJECT", s.speakerData(7, 9, ticket, 102, speakerPcm(0), 5).single().kind)
+        assertContentEquals(byteArrayOf(0, 1, 0, 2), consumed.last())
+        assertEquals(2, routes.size)
+        assertTrue(s.hasPrivateKey)
+        s.close()
+    }
+
+    @Test fun speakerRejectTimeoutReplacementAndStopSuppressLateSetupAndData() {
+        for (mode in 0..3) {
+            var delivered = 0
+            val s = deviceReady(speaker = speakerConfig({ true }) { delivered++ })
+            val ticket = startSpeaker(s)
+            val end = when (mode) {
+                0 -> cipherFeed(s, speakerReply(2, "403 Forbidden"))
+                1 -> s.tick(7, 9, 3005)
+                2 -> cipherFeed(s, speakerTrigger(315))
+                else -> { s.close(); emptyList() }
+            }
+            if (mode < 3) assertEquals("SPEAKER_CLOSE", end.first().kind)
+            val now = if (mode == 1) 3005L else 5L
+            if (mode != 3) {
+                assertTrue(s.endpointData(7, 9, 2, cipherFrame(speakerReply(2)), now).isEmpty())
+                assertTrue(s.takeSpeakerSetup(7, 9, ticket, now).isEmpty())
+            }
+            assertEquals("SPEAKER_REJECT", s.speakerAccepted(7, 9, ticket, 101, 102, now).single().kind)
+            assertEquals("SPEAKER_REJECT", s.speakerData(7, 9, ticket, 102, speakerPcm(8), now).single().kind)
+            assertEquals(0, delivered)
+            assertEquals(mode != 3, s.hasPrivateKey)
+            s.close()
+        }
+    }
+
+    @Test fun speakerRevocationBetweenReadyAndWriteOrAfterAcceptIsAudioLocal() {
+        for (phase in 0..2) {
+            var permitted = true
+            val s = deviceReady(speaker = speakerConfig({ permitted }) { error("revoked frame") })
+            val ticket = if (phase > 0) startSpeaker(s, complete = phase == 2) else cipherFeed(s, speakerTrigger()).last().byteCount.also {
+                s.speakerListenerReady(7, 9, it, 3456, 101, 5)
+            }
+            if (phase == 2) {
+                cipherFeed(s, speakerReply(2))
+                s.speakerAccepted(7, 9, ticket, 101, 102, 5)
+            }
+            permitted = false
+            val end = when (phase) {
+                0 -> s.takeSpeakerSetup(7, 9, ticket, 5)
+                1 -> s.speakerSetupWrite(7, 9, ticket, complete = false, now = 5)
+                else -> s.speakerData(7, 9, ticket, 102, speakerPcm(8), 5)
+            }
+            assertEquals("SPEAKER_CLOSE", end.single().kind)
+            assertNull(end.single().frame)
+            assertTrue(s.hasPrivateKey)
+            assertTrue(s.takeSpeakerSetup(7, 9, ticket, 5).isEmpty())
+            s.close()
+        }
+    }
+
+    @Test fun speakerTeardownAndRevocationPreservePlayingVideo() {
+        var video = 0
+        var audio = 0
+        val s = playing(HiSightVideoConsumer { video++; true }, speakerConfig({ true }) { audio++ })
+        val wire = cipherFrame(speakerTrigger()) + cipherFrame(speakerTrigger(method = "TEARDOWN"))
+        val ended = s.endpointData(7, 9, 2, wire, 6)
+        assertEquals(listOf("DMSDP_WRITE", "DMSDP_WRITE", "SPEAKER_CLOSE"), ended.map { it.kind })
+        val ticket = startSpeaker(s, now = 6)
+        assertEquals(2, ticket)
+        assertTrue(s.endpointData(7, 9, 2, cipherFrame(speakerReply(2)), 6).isEmpty())
+        assertEquals("SPEAKER_ACCEPTED", s.speakerAccepted(7, 9, ticket, 101, 102, 6).single().kind)
+        assertEquals("SPEAKER_CLOSE", s.revokeSpeaker(7, 9, ticket, 6).single().kind)
+        assertTrue(s.revokeSpeaker(7, 9, ticket, 6).isEmpty())
+        assertEquals("SPEAKER_REJECT", s.speakerData(7, 9, ticket, 102, speakerPcm(0), 6).single().kind)
+        assertTrue(s.endpointData(7, 9, 4, ownerVideoPacket(), 7).isEmpty())
+        assertEquals(1, video)
+        assertEquals(0, audio)
+        s.close()
+    }
+
 }

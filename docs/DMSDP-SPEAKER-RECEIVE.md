@@ -43,27 +43,61 @@ Malformed data terminates only this endpoint. Clean EOF, truncated EOF and
 cancellation clear buffers, cipher state and the callback without flushing
 partials. Replacement gets a new endpoint and does not inherit split state.
 
-This slice deliberately does **not** guess the framing, codec, PCM byte
-order or encryption from a few plausible packets, and does not implement
-speaker negotiation, UDP/FillP fallback, or the separate `ControlChannelAudio`
-path (`SpeakerSession.onControlAudio` on some phones). Phone compatibility,
-AAC decoding and actual iOS playback are not shown by the synthetic JVM
-vectors. No production callsite or capability is added; FE35/FE36, the
-DMSDP services response and the current video sink are unchanged.
+The receive profile explicitly supplies framing, codec, PCM byte order and
+sealing. UDP, FillP and the separate `ControlChannelAudio` path are outside
+this slice. Synthetic JVM vectors exercise the protocol and receive lifetime.
 
-## Next iOS connection point
+## Authenticated TCP handoff
 
-In the existing authenticated DMSDP owner (the `NearbyTcpControlBridge`
-entry reached through `OHCNearbyWifiTransport`), first bind the upstream
-speaker listener/SETUP lifecycle to the same peer and generation, with an
-explicitly verified wire profile. Construct `SpeakerReceive` on accepted
-speaker data, feed only that endpoint, and finish or close at EOF/owner
-revocation. At the synchronous packet sink, copy validated PCM/AAC into
-bounded per-generation, per-data-session, per-lane/route queues; the iOS
-adapter owns PCM scheduling, AAC decoding and AVAudioSession/AVAudioEngine
-playback, and drains or revokes those queues with the existing owner. Do not
-advertise `speaker1` or multi-bus audio until negotiation, receive, playback
-and teardown are all wired and verified. Do not substitute the video
-endpoint, open an independent owner, or enable mic/capture.
+`NearbyTcpControlBridge` can be configured before `start` with a verified
+`SpeakerReceiveProfile`, trigger codec, socket authority and frame sink. The
+Kotlin fixture drives the sequence pinned in `DmsdpSession` and
+`SpeakerSession` at `8132399`. An authenticated DMSDP `speaker1` OPTIONS trigger
+with matching simple-mode `ParaAudio` passes the lease preflight, gets a 200
+ACK and requests one listener. The authority checks the listener's distinct
+port and opaque incarnation before readiness. `takeSpeakerSetup` seals one
+TCP SETUP for endpoint 2 using the existing DMSDP CSeq allocator. Its `TCP: 1`,
+`Fillp: 0` and `Transport` spelling follow the pinned TCP template.
 
-Host check: `gradle :bridge:jvmTest --tests '*SpeakerReceiveTest'`.
+The owner takes SETUP at the authorized write turn and obtains
+`SPEAKER_WRITE_ALLOWED` before each continuation of a partial write. It reports
+completion immediately after the final byte and before processing another
+callback. The 200 answer must match the outstanding CSeq on the same control
+connection, plus the service, data session and advertised port when echoed.
+A bare CSeq answer is supported by the upstream fixture. The owner reports
+arrivals in order and closes candidates that arrive before the answer. Admission
+rechecks the original lease, authenticated peer, generation, control connection,
+ticket and both socket incarnations. The same admission check applies to reads.
+
+All callbacks run synchronously on the serialized owner turn. The socket
+authority and frame sink must return without reentering the bridge. For
+listener preflight the port and socket handles are empty. For readiness and
+SETUP the accepted handle is empty. `SPEAKER_REJECT` clears only the candidate
+passed to the call. `SPEAKER_CLOSE` releases the ticket, including its listener,
+accepted socket, unsent SETUP bytes and playback queue. Whole-owner Stop and
+control teardown also release these resources through the owner's teardown.
+The owner must drop unsent SETUP bytes after revocation and avoid resuming a
+partially emitted DMSDP frame as though it were a clean control stream.
+
+## iOS integration gap
+
+- `OHCNearbyWifiTransport.receiverEvents:now:` in `theos/fe35-control-bridge.m`
+  needs the verified profile and a ticket-owned audio listener branch. The
+  existing `ohc_receiver_listen` and `ohc_receiver_accept` in
+  `theos/NearbyReceiverSockets.h` cover endpoints 1 and 2 and use an IPv4
+  address check for inbound acceptance. The missing primitive is a proof that
+  a separate accepted audio FD belongs to the same authenticated peer and lease
+  generation. Listener and accepted FD incarnations must carry that binding.
+- `driveReceiver:now:` needs the ticket-specific SETUP write and completion
+  calls, and a bounded read, EOF and revoke path for the audio endpoint. These
+  calls belong to the existing owner, alongside the endpoint 2 control stream
+  and separate from endpoints 1–5. The adapter must preserve the framing of
+  endpoint 2 on partial SETUP failure and retire the audio resources at Stop.
+- The frame sink copies borrowed bytes into bounded queues scoped to the owner
+  generation, data session and lane or route. The iOS playback adapter still
+  needs PCM scheduling, AAC decoding, AVAudioSession or AVAudioEngine playback,
+  and queue revocation. Default discovery continues to omit `speaker1` and
+  multi-bus capability pending native admission, playback and teardown.
+
+Host checks run with `gradle :bridge:jvmTest --tests '*NearbyReceiverLifecycleTest'
+--tests '*SpeakerReceiveTest'` and `gradle :bridge:jvmTest`.

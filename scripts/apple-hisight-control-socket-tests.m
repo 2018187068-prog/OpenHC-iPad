@@ -165,6 +165,16 @@ static void ownerEffect(void *context,ohc_owner_effect e,uint64_t g,int64_t dead
 }
 - (void)stop:(const char *)text {T(ohc_owner_feed(&owner,&command,&peer,text,strlen(text),now));T(owner.cancelled);[self pump];T(done);}
 @end
+
+static NSDictionary *speakerState(IHRun *r){return [r.transport testSocketState];}
+static void speakerTerminalCheck(IHRun *r,int line){
+    NSDictionary *s=speakerState(r);NSArray *eps=s[@"endpoints"];
+    assertions++;if(!r->done || r.speakerProvider.claims!=1 || r.speakerProvider.releases!=1 || [eps[1][@"fd"] intValue]!=-1){fprintf(stderr,"HISIGHT_APPLE_CONTROL_SOCKET_FAILED=%s:%d;assertion=%u;errno=%d;speakerOffset=%lu;speakerSize=%lu;claims=%u;releases=%u;done=%d;cleanupOK=%d;endpoint2fd=%d\n",caseName,line,assertions,errno,(unsigned long)[s[@"speakerOffset"] unsignedIntegerValue],(unsigned long)[s[@"speakerSize"] unsignedIntegerValue],r.speakerProvider.claims,r.speakerProvider.releases,r->done,r->cleanupOK,[eps[1][@"fd"] intValue]);fflush(stderr);exit(2);}
+}
+static void speakerCheck(IHRun *r,NSUInteger offset,BOOL pending,int line){
+    NSDictionary *s=speakerState(r);NSUInteger actualOffset=[s[@"speakerOffset"] unsignedIntegerValue],actualSize=[s[@"speakerSize"] unsignedIntegerValue];
+    assertions++;if(actualOffset!=offset || ((actualSize>0)!=pending)){fprintf(stderr,"HISIGHT_APPLE_CONTROL_SOCKET_FAILED=%s:%d;assertion=%u;errno=%d;speakerOffset=%lu;speakerSize=%lu;claims=%u;releases=%u;done=%d\n",caseName,line,assertions,errno,(unsigned long)actualOffset,(unsigned long)actualSize,r.speakerProvider.claims,r.speakerProvider.releases,r->done);fflush(stderr);exit(2);}
+}
 /* Three-second TEST watchdog only, never a production clock/lease extension. */
 static double wall(void){return NSProcessInfo.processInfo.systemUptime;}
 /* Test-only listener wait. Readiness is advisory: accept may still return
@@ -361,12 +371,17 @@ void OHCCheckAppleHiSightControlSockets(CALayer *parent){
     }
     caseName="speaker-partial-write-revoke-closes-before-suffix-or-response";{
         IHSpeakerProvider *provider=[IHSpeakerProvider new];r=beginProfileWithSpeaker(parent,NO,64,NO,NO,provider);
-        [r.transport testSetSpeakerWriteBlocked:NO maximumBytes:1];speakerMessage(r,@"OPTIONS");
+        [r.transport testSetSpeakerWriteBlocked:YES maximumBytes:0];speakerMessage(r,@"OPTIONS");
         T([readEncryptedDMS(r) containsString:@"DMSDP/1.0 200 OK"]);
-        NSDictionary *state=[r.transport testSocketState];T([state[@"speakerOffset"] unsignedIntegerValue]==1 && [state[@"speakerSize"] unsignedIntegerValue]>0);
-        speakerMessage(r,@"TEARDOWN");[r pump];T(r->done && provider.claims==1 && provider.releases==1);
-        uint8_t bytes[64];ssize_t n=recv(r->dmsPeer,bytes,sizeof(bytes),0);T(n==1);
-        T(recv(r->dmsPeer,bytes,sizeof(bytes),0)==0);releasePeers(r);
+        speakerCheck(r,0,YES,__LINE__);
+        [r.transport testSetSpeakerWriteBlocked:NO maximumBytes:1];[r pump];
+        speakerCheck(r,1,YES,__LINE__);
+        [r.transport testSetSpeakerWriteBlocked:YES maximumBytes:0];speakerMessage(r,@"TEARDOWN");[r pump];
+        speakerTerminalCheck(r,__LINE__);
+        struct pollfd prefixReady={r->dmsPeer,POLLIN,0};T(poll(&prefixReady,1,3000)>0 && (prefixReady.revents&POLLIN));
+        uint8_t first=0;ssize_t n=recv(r->dmsPeer,&first,1,0);T(n==1 && first==0xab);
+        struct pollfd eofReady={r->dmsPeer,POLLIN,0};T(poll(&eofReady,1,3000)>0 && (eofReady.revents&POLLIN));
+        T(recv(r->dmsPeer,&first,1,0)==0);releasePeers(r);
     }
     const char *touchCases[]={"touch-default-off","touch-not-selected","touch-staged-stop","touch-staged-expiry","touch-staged-eof","touch-write-error-no-retry","touch-overflow-no-synchronous-close"};
     for(int i=0;i<7;i++){

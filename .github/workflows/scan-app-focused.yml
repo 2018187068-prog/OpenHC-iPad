@@ -15,6 +15,10 @@ on:
           - entry-jobs
           - local-ipad
           - mach-receipt
+      identity_policy_signature:
+        description: DER policy signature (base64), only for the pinned identity sealing run
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -549,6 +553,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Build the isolated identity diagnostic for independent policy review
+        if: inputs.identity_policy_signature == ''
         shell: bash
         run: |
           set -euo pipefail
@@ -588,6 +593,46 @@ jobs:
           cp "$staging/build/pins.bin" "$out/pins.bin"
           tar -C "$staging/build" -czf "$out/stage.tar.gz" stage
           (cd "$out" && shasum -a 256 policy-public.pem pins.bin stage.tar.gz > SHA256SUMS)
+      - uses: actions/download-artifact@v4
+        if: inputs.identity_policy_signature != ''
+        with:
+          name: scan-mach-receipt-bf20f8d0a0b2777e75a54a6c5021fd1615efd75e-47488844497-1
+          run-id: '47488844497'
+          github-token: ${{ github.token }}
+          path: reviewed-identity-stage
+      - name: Seal and audit the independently approved identity diagnostic
+        if: inputs.identity_policy_signature != ''
+        shell: bash
+        env:
+          POLICY_SIGNATURE: ${{ inputs.identity_policy_signature }}
+        run: |
+          set -euo pipefail
+          out="$PWD/mach-receipt-results"
+          mkdir -p "$out"
+          printf 'source_commit=%s\nrun_id=%s\nrun_attempt=%s\nscope=identity-sealed-no-device-claim\nbinary_source=bf20f8d0a0b2777e75a54a6c5021fd1615efd75e\nbinary_run=47488844497\n' \
+            "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$out/BUILD.txt"
+          base="$PWD/theos/mach-receipt-candidate"
+          pub="$base/ReceiptIdentityRelease02.pem"
+          name=com.gcbond.openhc-mach-port-test_0.2.0_iphoneos-arm64.deb
+          staging=$(mktemp -d "$RUNNER_TEMP/mach-seal.XXXXXXXX")
+          {
+            cd reviewed-identity-stage
+            cmp "$pub" policy-public.pem
+            printf '%s  %s\n' \
+              e7a5e39fd471ae93752ccfd9018e8185d45205fc15b416860366f91e13b8b046 policy-public.pem \
+              cabfb19c5a93c0c6bedd8a99cbd04647abf4fc072945fcb3f785d8e365eb3219 pins.bin \
+              c1310bfbe05509485b0d6b112729d80e6be5c15617787deda34b73812b65b6b6 stage.tar.gz | shasum -a 256 -c
+            tar -xzf stage.tar.gz -C "$staging"
+            python3 -c 'import base64, os, pathlib, sys; pathlib.Path(sys.argv[1]).write_bytes(base64.b64decode(os.environ["POLICY_SIGNATURE"], validate=True))' "$staging/signature.der"
+            installed=$(brew list --formula -1)
+            if grep -Fxq ldid <<< "$installed"; then brew unlink ldid; fi
+            brew install ldid-procursus dpkg
+            export CANDIDATE_LDID="$(brew --prefix ldid-procursus)/bin/ldid"
+            python3 "$base/receipt_identity_policy.py" seal "$pub" "$staging/stage" pins.bin "$staging/signature.der" "$staging/$name"
+            bash "$base/audit-rendezvous.sh" "$staging/$name" "$staging/audit" --identity "$pub"
+          } 2>&1 | tee "$out/seal-audit.log"
+          cp "$staging/$name" "$out/$name"
+          (cd "$out" && shasum -a 256 "$name" > DEB.sha256)
       - uses: actions/upload-artifact@v4
         if: always()
         with:

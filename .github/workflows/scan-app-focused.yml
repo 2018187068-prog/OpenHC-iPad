@@ -574,7 +574,12 @@ jobs:
             for exe in "$staging/build/stage/$app" "$staging/build/stage/$responder"; do
               xcrun lipo "$exe" -verify_arch arm64
               xcrun vtool -show-build "$exe"
-              codesign --verify --strict "$exe"
+              # Audit the extracted executable as in the archive audit, not as a bundle.
+              mkdir -p "$staging/verify"
+              check="$staging/verify/${exe##*/}"
+              cp "$exe" "$check"
+              cmp "$exe" "$check"
+              codesign --verify --strict "$check"
               "$CANDIDATE_LDID" -h "$exe"
               shasum -a 256 "$exe"
             done

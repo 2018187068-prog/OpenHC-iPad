@@ -59,6 +59,7 @@ int main(void) {
      * it is allowed to possess the real foreground control role. */
     int preconfigured=open(".fixture-owner-config",O_RDONLY|O_CLOEXEC);
     assert(preconfigured>=0 || errno==ENOENT);
+    if(preconfigured>=0)assert(freopen(".fixture-owner-diagnostics","w",stderr));
     assert(read_all(preconfigured>=0?preconfigured:3,&config,sizeof(config)));
     if(preconfigured>=0)assert(!close(preconfigured) && config.mode==FOREGROUND_MACH);
     assert(fcntl(OHC_GUARD_OBSERVER_FD,F_GETFD)<0 && fcntl(OHC_GUARD_LEASE_FD,F_GETFD)<0);
@@ -236,8 +237,19 @@ static void audit_checkpoint(const observer_fixture *c,ohc_native_state expected
     assert(lseek(file,-(off_t)sizeof(bytes),SEEK_END)>=0);
     assert(read(file,bytes,sizeof(bytes))==(ssize_t)sizeof(bytes));
     assert(close(file)==0);
-    ohc_recovery_record latest;
-    assert(ohc_recovery_record_decode(&latest,bytes) && latest.state==expected && latest.child==child && !latest.intent);
+    ohc_recovery_record latest={0};
+    bool decoded=ohc_recovery_record_decode(&latest,bytes);
+    if(!decoded || latest.state!=expected || latest.child!=child || latest.intent) {
+        fprintf(stderr,"journal decoded=%d seq=%llu state=%d expected=%d child=%d expected_child=%d intent=%u revoked=%d\n",
+            decoded,(unsigned long long)latest.sequence,latest.state,expected,latest.child,child,latest.intent,latest.revoked);
+        int diagnostic=openat(c->directory,".fixture-owner-diagnostics",O_RDONLY|O_CLOEXEC);
+        if(diagnostic>=0) {
+            char detail[512];ssize_t n=read(diagnostic,detail,sizeof(detail));
+            if(n>0)(void)fwrite(detail,1,(size_t)n,stderr);
+            (void)close(diagnostic);
+        }
+    }
+    assert(decoded && latest.state==expected && latest.child==child && !latest.intent);
     assert(ohc_native_bindings_equal(&latest.binding,&c->trust.pins.binding));
     assert(!memcmp(latest.guard_incarnation,c->trust.pins.guard_incarnation,16));
 }
@@ -431,6 +443,11 @@ int main(int argc,char **argv) {
            (!c.active && mode!=FOREGROUND_MACH))continue;
         struct pollfd input={.fd=c.foreground.fd,.events=POLLIN};
         if(poll(&input,1,0)!=1)continue;
+        if(mode==FOREGROUND_MACH) {
+            char marker;
+            fprintf(stderr,"foreground Mach poll events=%d peek=%zd query=%llu\n",input.revents,
+                recv(c.foreground.fd,&marker,1,MSG_DONTWAIT|MSG_PEEK),(unsigned long long)c.last_query);
+        }
         assert(c.active || mode==FOREGROUND_MACH);
         audit_checkpoint(&c,OHC_N_ACTIVE,OHC_R_RUNNING);
         bool admitted=ohc_guard_foreground_receive(&c.foreground);

@@ -1,10 +1,13 @@
 #include "MachReceipt.h"
+#ifdef OPENHC_MACH_OWNER_SESSION
+#include "OwnerSessionReply.h"
+#endif
 
 #include <TargetConditionals.h>
 #include <stddef.h>
 #include <time.h>
 
-#if !TARGET_OS_IOS || TARGET_OS_SIMULATOR || TARGET_OS_MACCATALYST || !defined(__arm64__)
+#if !defined(OPENHC_MACH_OWNER_FIXTURE) && (!TARGET_OS_IOS || TARGET_OS_SIMULATOR || TARGET_OS_MACCATALYST || !defined(__arm64__))
 #error Mach receipt candidate is for an arm64 iOS device compile only.
 #endif
 
@@ -74,10 +77,13 @@ void ohc_receipt_cancel(ohc_receipt_attempt *state) {
     }
 }
 
-bool ohc_receipt_begin(ohc_receipt_attempt *state, mach_port_t service_send,
+#ifndef OPENHC_MACH_OWNER_SESSION
+static
+#endif
+bool ohc_receipt_begin_typed(ohc_receipt_attempt *state, mach_port_t service_send,
     uint64_t attempt, uint64_t deadline_ns, bool foreground,
     ohc_receipt_peer_policy responder_policy,
-    void *context) {
+    void *context, mach_msg_id_t id) {
     if (!state || state->reply_receive || !foreground || !attempt || !responder_policy ||
         !unexpired(deadline_ns) ||
         !holds_right(service_send, MACH_PORT_TYPE_SEND)) return false;
@@ -96,7 +102,7 @@ bool ohc_receipt_begin(ohc_receipt_attempt *state, mach_port_t service_send,
             .msgh_size = sizeof(request),
             .msgh_remote_port = service_send,
             .msgh_local_port = reply,
-            .msgh_id = request_id,
+            .msgh_id = id,
         },
         .attempt = attempt,
         .deadline_ns = deadline_ns,
@@ -119,6 +125,13 @@ bool ohc_receipt_begin(ohc_receipt_attempt *state, mach_port_t service_send,
     }
     ohc_receipt_cancel(state);
     return false;
+}
+
+bool ohc_receipt_begin(ohc_receipt_attempt *state, mach_port_t service_send,
+    uint64_t attempt, uint64_t deadline_ns, bool foreground,
+    ohc_receipt_peer_policy responder_policy, void *context) {
+    return ohc_receipt_begin_typed(state, service_send, attempt, deadline_ns,
+        foreground, responder_policy, context, request_id);
 }
 
 ohc_receipt_result ohc_receipt_poll(ohc_receipt_attempt *state, uint64_t current_attempt,
@@ -156,7 +169,11 @@ bool ohc_receipt_cancel_diagnostic_delay(void) {
 #endif
 
 #if defined(OPENHC_MACH_ISSUER_DIAGNOSTIC)
-bool ohc_receipt_receive_gated(mach_port_t service_receive, ohc_receipt_gate gate, void *context) {
+static bool receive_gated(mach_port_t service_receive, ohc_receipt_gate gate,
+#ifdef OPENHC_MACH_OWNER_SESSION
+    ohc_receipt_gate owner_gate, ohc_owner_grant grant,
+#endif
+    void *context) {
     if (!gate || !holds_right(service_receive, MACH_PORT_TYPE_RECEIVE)) return false;
 #else
 bool ohc_receipt_receive(mach_port_t service_receive, ohc_receipt_peer_policy sender_policy,
@@ -171,6 +188,21 @@ bool ohc_receipt_receive(mach_port_t service_receive, ohc_receipt_peer_policy se
     received_message buffer = {0};
     if (receive_one(service_receive, &buffer) != MACH_MSG_SUCCESS) return false;
     receipt_message *request = &buffer.message;
+#if defined(OPENHC_MACH_OWNER_SESSION) && defined(OPENHC_MACH_ISSUER_DIAGNOSTIC)
+    if (request->header.msgh_id == OHC_OWNER_REQUEST_ID) {
+        mach_port_t reply = request->header.msgh_remote_port;
+        if (!owner_gate || !matches(&buffer, service_receive, OHC_OWNER_REQUEST_ID,
+                MACH_MSG_TYPE_PORT_SEND_ONCE, MACH_MSG_TYPE_PORT_SEND) || !MACH_PORT_VALID(reply) ||
+            !request->attempt || !unexpired(request->deadline_ns) ||
+            !owner_gate(&buffer.trailer.msgh_audit, reply, request->attempt, request->deadline_ns, context)) {
+            mach_msg_destroy(&request->header);
+            return false;
+        }
+        (void)ohc_owner_reply(reply, request->attempt, request->deadline_ns,
+            &buffer.trailer.msgh_audit, grant, context);
+        return false; /* No diagnostic receipt was sent. */
+    }
+#endif
     if (!matches(&buffer, service_receive, request_id, MACH_MSG_TYPE_PORT_SEND_ONCE, MACH_MSG_TYPE_PORT_SEND) ||
         !MACH_PORT_VALID(request->header.msgh_remote_port) || !request->attempt ||
         !unexpired(request->deadline_ns) ||
@@ -228,4 +260,19 @@ bool ohc_receipt_receive(mach_port_t service_receive, ohc_receipt_peer_policy se
     }
     return result == MACH_MSG_SUCCESS;
 }
+#ifdef OPENHC_MACH_ISSUER_DIAGNOSTIC
+bool ohc_receipt_receive_gated(mach_port_t service, ohc_receipt_gate gate, void *context) {
+    return receive_gated(service, gate,
+#ifdef OPENHC_MACH_OWNER_SESSION
+        NULL, NULL,
+#endif
+        context);
+}
+#ifdef OPENHC_MACH_OWNER_SESSION
+bool ohc_receipt_receive_with_owner(mach_port_t service, ohc_receipt_gate gate,
+    ohc_receipt_gate owner_gate, ohc_owner_grant grant, void *context) {
+    return receive_gated(service, gate, owner_gate, grant, context);
+}
+#endif
+#endif
 #endif

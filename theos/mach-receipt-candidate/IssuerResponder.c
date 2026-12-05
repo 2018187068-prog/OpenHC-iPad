@@ -1,6 +1,9 @@
 #include "IssuerDiagnostic.h"
 #include "IssuerLease.h"
 #include "MachReceipt.h"
+#ifdef OPENHC_MACH_OWNER_SESSION
+#include "OwnerSessionReply.h"
+#endif
 #include "ReceiptIdentity.h"
 #include "Rendezvous.h"
 #include <errno.h>
@@ -178,6 +181,22 @@ static bool gate_app(const audit_token_t *sender, mach_port_t reply, uint64_t at
     return false;
 }
 
+#ifdef OPENHC_MACH_OWNER_SESSION
+static bool gate_owner(const audit_token_t *sender, mach_port_t reply, uint64_t attempt,
+    uint64_t deadline, void *context) {
+    issuer *state = context;
+    uint64_t now = ohc_issuer_now();
+    return !stopping && attempt && now && deadline > now && deadline <= state->cutoff &&
+        deadline - now <= UINT64_C(10000000000) &&
+        ohc_rendezvous_has_right(reply, MACH_PORT_TYPE_SEND_ONCE) &&
+        ohc_identity_check(sender, &state->app);
+}
+/* No production grant: the installed diagnostic neither retains the sealed
+ * start-role issuer nor has an admitted independent Guard. The future grant
+ * must make ohc_start_role_take_foreground() on the original authority/pin
+ * after live Guard admission, not construct a pair here or reuse gate_app. */
+#endif
+
 int main(void) {
     if (getuid() != 501 || geteuid() != 501) return 67;
     struct sigaction action = {.sa_handler = stop}, children = {.sa_handler = SIG_DFL};
@@ -193,7 +212,11 @@ int main(void) {
     uint64_t now = ohc_issuer_now();
     state.cutoff = now + UINT64_C(60000000000);
     while (now && now < state.cutoff && !stopping && !state.started) {
+#ifdef OPENHC_MACH_OWNER_SESSION
+        if (ohc_receipt_receive_with_owner(state.service, gate_app, gate_owner, NULL, &state)) state.status = 60;
+#else
         if (ohc_receipt_receive_gated(state.service, gate_app, &state)) state.status = 60;
+#endif
         nanosleep(&interval, NULL);
         now = ohc_issuer_now();
     }

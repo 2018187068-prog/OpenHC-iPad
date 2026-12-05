@@ -17,8 +17,6 @@
 	</array>
 	<key>RunAtLoad</key>
 	<false/>
-	<key>StandardErrorPath</key>
-	<string>/private/var/tmp/openhc-mach-port-window/responder.stderr</string>
 	<key>UserName</key>
 	<string>mobile</string>
 </dict>

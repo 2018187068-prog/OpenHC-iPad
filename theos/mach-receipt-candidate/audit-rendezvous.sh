@@ -26,6 +26,7 @@ for name in OpenHCMachPortTest responder; do
         if grep -E '(^|[[:space:]])(_bootstrap_check_in|_mach_msg|_ohc_receipt_begin|_ohc_receipt_poll)$' "$exe.symbols"; then exit 1; fi
     else
         grep -E '(^|[[:space:]])_bootstrap_check_in$' "$exe.imports"
+        grep -E '(^|[[:space:]])_OHCCheckInRendezvousResponder$' "$exe.symbols"
         grep -E '(^|[[:space:]])_ohc_receipt_receive$' "$exe.symbols"
         if grep -E '(^|[[:space:]])_bootstrap_look_up$' "$exe.imports"; then exit 1; fi
     fi

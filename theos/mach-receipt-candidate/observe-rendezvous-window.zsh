@@ -17,12 +17,6 @@ fi
 umask 077
 mkdir -- "$run" # Refuse an existing evidence directory, including a symlink.
 printf '%s\n' "$baseline" > "$run/baseline"
-: > "$run/responder.stderr"
-# Keep the directory and other evidence root-owned. Permit mobile to open
-# just the precreated stderr leaf even if launchd opens it after setuid.
-chown 501 "$run/responder.stderr"
-chmod 200 "$run/responder.stderr"
-chmod 711 "$run"
 
 stamp() {
     printf 'epoch=%s %s\n' "$(date +%s)" "$*"
@@ -108,5 +102,5 @@ observe_rc=0
 wait "$observer" || observe_rc=$?
 watchdog_rc=0
 wait "$watchdog" || watchdog_rc=$?
-cat "$run/watchdog.log" "$run/responder.stderr"
+cat "$run/watchdog.log"
 (( observe_rc == 0 && watchdog_rc == 0 ))

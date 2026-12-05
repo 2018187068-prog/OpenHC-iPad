@@ -39,12 +39,19 @@ int main(void) {
     stop.sa_handler = request_stop;
     if (sigemptyset(&stop.sa_mask) != 0 || sigaction(SIGTERM, &stop, NULL) != 0 ||
         sigaction(SIGINT, &stop, NULL) != 0) {
+#ifdef OPENHC_MACH_RENDEZVOUS_RESPONDER
+        return OHC_RENDEZVOUS_SIGNAL_SETUP_FAILED;
+#else
         perror("Mach receipt responder signal setup");
         return EX_OSERR;
+#endif
     }
 
     ohc_receipt_responder_endpoint endpoint = {0};
-#ifdef OPENHC_MACH_RECEIPT_RESPONDER_PLATFORM
+#if defined(OPENHC_MACH_RENDEZVOUS_RESPONDER)
+    int check_in = OHCCheckInRendezvousResponder(&endpoint);
+    if (check_in != 0) return check_in;
+#elif defined(OPENHC_MACH_RECEIPT_RESPONDER_PLATFORM)
     if (!OHCProvideReceiptResponderEndpoint(&endpoint)) {
         fputs("Mach receipt responder endpoint unavailable\n", stderr);
         return EX_UNAVAILABLE;
@@ -80,5 +87,10 @@ int main(void) {
         status = EX_OSERR;
     }
     if (endpoint.release_context) endpoint.release_context(endpoint.context);
+#ifdef OPENHC_MACH_RENDEZVOUS_RESPONDER
+    return status == EX_OK ? OHC_RENDEZVOUS_CHECK_IN_AND_CLEANUP :
+        OHC_RENDEZVOUS_POST_CHECK_IN_FAILED;
+#else
     return status;
+#endif
 }

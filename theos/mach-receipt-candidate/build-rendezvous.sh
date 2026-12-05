@@ -23,7 +23,7 @@ xcrun --sdk iphoneos clang "${lnflags[@]}" -fobjc-arc \
     -DOPENHC_LOCAL_SESSION_DEVICE_CANDIDATE -DOPENHC_MACH_RECEIPT_DEVICE_DIAGNOSTIC \
     -DOPENHC_MACH_RENDEZVOUS_PREFLIGHT main.m ../scan-ui/ReceiverController.m \
     -framework UIKit -framework Foundation -framework QuartzCore -o "$app/OpenHCMachPortTest"
-bash build-responder.sh "$libexec/responder" RendezvousResponder.c
+bash build-responder.sh "$libexec/responder" --rendezvous
 cp RendezvousApp.plist "$app/Info.plist"
 cp RendezvousJob.plist "$jobdir/com.gcbond.openhc.mach-receipt-preflight.plist"
 cp RendezvousControl "$stage/DEBIAN/control"

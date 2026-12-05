@@ -127,7 +127,12 @@ static bool lease_stop(const ohc_guard_provision_pins *pins,ohc_lease_guard *cha
 #ifdef OHC_GUARD_FOREGROUND_FIXTURE
     fprintf(stderr,"fixture lease reply=%u seq=%llu accepted=%d stop=%d\n",frame.op,(unsigned long long)frame.sequence,accepted,stop);
 #endif
-    if(!lease_timeout(pins,&timeout) || !ohc_lease_write(fd,&frame,timeout))return true;
+    if(!lease_timeout(pins,&timeout) || !ohc_lease_write(fd,&frame,timeout)) {
+#ifdef OHC_GUARD_FOREGROUND_FIXTURE
+        fprintf(stderr,"fixture lease reply write failed errno=%d\n",errno);
+#endif
+        return true;
+    }
     return stop;
 }
 static int run_guard(ohc_native_authority *a,const ohc_guard_provision_pins *pins,

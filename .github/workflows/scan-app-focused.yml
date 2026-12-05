@@ -19,6 +19,10 @@ on:
         description: DER policy signature (base64), only for the pinned identity sealing run
         required: false
         type: string
+      identity_negative_controls:
+        description: Build both signature-only controls from the reviewed receipt DEB
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -553,7 +557,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Build the isolated identity diagnostic for independent policy review
-        if: inputs.identity_policy_signature == ''
+        if: inputs.identity_policy_signature == '' && !inputs.identity_negative_controls
         shell: bash
         run: |
           set -euo pipefail
@@ -594,14 +598,14 @@ jobs:
           tar -C "$staging/build" -czf "$out/stage.tar.gz" stage
           (cd "$out" && shasum -a 256 policy-public.pem pins.bin stage.tar.gz > SHA256SUMS)
       - uses: actions/download-artifact@v4
-        if: inputs.identity_policy_signature != ''
+        if: inputs.identity_policy_signature != '' && !inputs.identity_negative_controls
         with:
           name: scan-mach-receipt-bf20f8d0a0b2777e75a54a6c5021fd1615efd75e-47488844497-1
           run-id: '47488844497'
           github-token: ${{ github.token }}
           path: reviewed-identity-stage
       - name: Seal and audit the independently approved identity diagnostic
-        if: inputs.identity_policy_signature != ''
+        if: inputs.identity_policy_signature != '' && !inputs.identity_negative_controls
         shell: bash
         env:
           POLICY_SIGNATURE: ${{ inputs.identity_policy_signature }}
@@ -633,6 +637,39 @@ jobs:
           } 2>&1 | tee "$out/seal-audit.log"
           cp "$staging/$name" "$out/$name"
           (cd "$out" && shasum -a 256 "$name" > DEB.sha256)
+      - uses: actions/download-artifact@v4
+        if: inputs.identity_negative_controls
+        with:
+          name: scan-mach-receipt-686a347e9b7471cc82b887ac503c6c2ae74c1705-47489091412-1
+          run-id: '47489091412'
+          github-token: ${{ github.token }}
+          path: reviewed-identity-package
+      - name: Build and audit both signature-only controls
+        if: inputs.identity_negative_controls
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$PWD/mach-receipt-results"
+          mkdir -p "$out"
+          printf 'source_commit=%s\nrun_id=%s\nrun_attempt=%s\nscope=identity-controls-no-device-claim\nbaseline_run=47489091412\n' \
+            "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$out/BUILD.txt"
+          base=theos/mach-receipt-candidate
+          pub="$base/ReceiptIdentityRelease02.pem"
+          deb="$PWD/reviewed-identity-package/com.gcbond.openhc-mach-port-test_0.2.0_iphoneos-arm64.deb"
+          staging=$(mktemp -d "$RUNNER_TEMP/mach-controls.XXXXXXXX")
+          {
+            python3 "$base/test-receipt-negative.py" "$deb"
+            installed=$(brew list --formula -1)
+            if grep -Fxq ldid <<< "$installed"; then brew unlink ldid; fi
+            brew install ldid-procursus
+            export CANDIDATE_LDID="$(brew --prefix ldid-procursus)/bin/ldid"
+            for role in app responder; do
+              python3 "$base/receipt_negative.py" make "$role" "$deb" "$staging/wrong-$role.deb" "$pub"
+              python3 "$base/receipt_negative.py" audit "$role" "$deb" "$staging/wrong-$role.deb" "$pub"
+            done
+          } 2>&1 | tee "$out/audit.log"
+          cp "$staging/wrong-app.deb" "$staging/wrong-responder.deb" "$out/"
+          (cd "$out" && shasum -a 256 wrong-app.deb wrong-responder.deb > DEB.sha256)
       - uses: actions/upload-artifact@v4
         if: always()
         with:

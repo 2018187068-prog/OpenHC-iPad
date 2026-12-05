@@ -42,7 +42,7 @@ bool ohc_native_fixed_apply(ohc_native_authority *a, ohc_native_effect e) {
 }
 ohc_native_child ohc_native_fixed_original_state(ohc_native_authority *a) {
     (void)a;
-    return OHC_N_CHILD_UNKNOWN;
+    return a ? OHC_N_CHILD_RUNNING : OHC_N_CHILD_UNKNOWN;
 }
 
 typedef struct { ohc_start_role_pin pin; int64_t offset; bool live; } collector;
@@ -326,6 +326,60 @@ static void mach_receiver_disappears(void) {
 }
 #endif
 
+static void guard_handoff_round_trip(bool guard_closed) {
+    transaction t = {0};
+    begin(&t);
+    ohc_start_role_pin *original=&t.authority.pin;
+    ohc_guard_foreground_pin pin={.deadline_ns=t.deadline,.guard={
+        .version=OHC_GUARD_PROVISION_VERSION,.size=sizeof(pin.guard),.attempt=original->attempt,
+        .binding=original->binding}};
+    memcpy(pin.guard.guard_incarnation,original->guard,16);
+    int fd[2];
+    assert(!socketpair(AF_UNIX,SOCK_STREAM,0,fd));
+    assert(ohc_guard_foreground_prepare(fd[0]) && ohc_guard_foreground_prepare(fd[1]));
+    ohc_guard_foreground_receiver receiver={.fd=fd[1],.pin=pin};
+    assert(!ohc_owner_grant_init_guard_handoff(&t.grant,&t.authority,t.issuer,original,
+        &receiver,&policy,&sender,t.deadline));
+    ohc_native_candidate active={.authority=&t.authority,.binding=original->binding,.state=OHC_N_ACTIVE,.query=2};
+    memcpy(active.guard_incarnation,original->guard,16);
+    ohc_native_sample sample={.binding=active.binding,.query=active.query,
+        .fence=OHC_N_FENCE_ARMED,.original=OHC_N_CHILD_RUNNING};
+    memcpy(sample.guard_incarnation,original->guard,16);
+    ohc_recovery_journal journal={.writable=true,.last={.sequence=2,.binding=active.binding,
+        .state=OHC_N_ACTIVE,.child=OHC_R_RUNNING}};
+    memcpy(journal.last.guard_incarnation,original->guard,16);
+    assert(ohc_guard_foreground_publish(fd[0],&pin,&active,&journal,&sample));
+    assert(ohc_guard_foreground_receive(&receiver));
+    ohc_start_role_pin wrong=*original;
+    ++wrong.attempt;
+    assert(!ohc_owner_grant_init_guard_handoff(&t.grant,&t.authority,t.issuer,&wrong,
+        &receiver,&policy,&sender,t.deadline));
+    assert(ohc_owner_grant_init_guard_handoff(&t.grant,&t.authority,t.issuer,original,
+        &receiver,&policy,&sender,t.deadline));
+    if(guard_closed)assert(!close(fd[0]));
+    ohc_owner_session out=OHC_OWNER_SESSION_EMPTY;
+#ifdef __APPLE__
+    mach_port_t service=receive_port();make_send(service);
+    ohc_owner_attempt client={0};
+    assert(ohc_owner_begin(&client,service,original->attempt,t.deadline,true,verify_issuer,verify_guard,&t));
+    ohc_owner_grant_receive(service,&t.grant);
+    assert(ohc_owner_poll(&client,original->attempt,true,&out)==(guard_closed?OHC_OWNER_DENIED:OHC_OWNER_GRANTED));
+    assert(!mach_port_deallocate(mach_task_self(),service));destroy_receive(service);
+#else
+    assert(take(&t,&sender,original->attempt,t.deadline,&out)==!guard_closed);
+#endif
+    assert(t.grant.spent==!guard_closed);
+    if(!guard_closed) {
+        data_flow(&t,out.control,out.media);
+        close(out.control);close(out.media);
+        assert(!close(fd[0]));
+    }
+    ohc_owner_grant_cancel(&t.grant);
+    assert_eof(t.owner.control);assert_eof(t.owner.media);
+    assert(!close(fd[1]));
+    end(&t);
+}
+
 int main(void) {
 #ifdef __APPLE__
     capture_sender();
@@ -333,6 +387,9 @@ int main(void) {
     sender.val[5] = (uint32_t)getpid();
     sender.val[7] = 42;
 #endif
+    guard_handoff_round_trip(false);
+    guard_handoff_round_trip(true);
+    puts("OWNER_GRANT_GUARD_HANDOFF_OK=2;NO_RADIO");
     blocked_requests();
     for (unsigned mode = 0; mode < 3; ++mode) blocked_observer(mode);
     expired();

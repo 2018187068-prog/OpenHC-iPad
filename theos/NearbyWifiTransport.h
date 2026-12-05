@@ -19,6 +19,16 @@ NS_ASSUME_NONNULL_BEGIN
  * the boundary was consumed synchronously. The C worker closes TCP at the end of this slice.
  * This borrowed boundary never enables the live ReceiverSession setup slice. */
 typedef BOOL (^OHCWifiBoundary)(uint64_t, int64_t, int64_t, int, const uint8_t key[_Nonnull 16]);
+/* Existing owner supplies a previously authorized, independently verified listener
+ * incarnation; no socket is created or accepted by this interface. A positive
+ * return fills both outputs; NO denies this ticket and transfers nothing. Keep
+ * the listener in custody until release, including after SETUP completion.
+ * Callbacks run under the transport lock: no reentry or executor hops. */
+@protocol OHCNearbySpeakerSetupProvider <OHCBNearbySpeakerSetupPermission>
+- (BOOL)claimSpeakerListenerGeneration:(int64_t)generation connection:(int64_t)connection
+    deadline:(int64_t)deadline ticket:(int32_t)ticket port:(int32_t *)port handle:(int64_t *)handle;
+- (BOOL)releaseSpeakerListener:(int64_t)handle;
+@end
 @interface OHCNearbyWifiTransport : NSObject
 - (instancetype)initWithNetwork:(id<OHCNearbyNetwork>)network
     accept:(BOOL (^)(OHCNearbyWifiTransport *,int,int64_t))accept;
@@ -34,6 +44,9 @@ typedef BOOL (^OHCWifiBoundary)(uint64_t, int64_t, int64_t, int, const uint8_t k
  * owner revocation. No production caller/default profile is supplied. */
 - (BOOL)enableHiSight:(OHCBHiSightConfig *)config consumer:(id<OHCBHiSightVideoConsumer>)consumer
     closeSink:(void (^)(void))closeSink;
+/* Explicit setup-only opt-in before handoff. No production provider or audio
+ * disposition; even successful SETUP cannot admit an audio connection. */
+- (BOOL)enableSpeakerSetup:(id<OHCNearbySpeakerSetupProvider>)provider;
 /* Internal original-owner submission only, on its serialized executor. One
  * pending sample (DOWN=0/UP=1/MOVE=2); YES means staged, not sent. The original
  * authorized TCP worker alone consumes it; never retry a rejected sample. */

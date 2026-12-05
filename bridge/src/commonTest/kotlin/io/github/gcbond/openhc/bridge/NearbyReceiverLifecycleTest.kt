@@ -623,6 +623,25 @@ class NearbyReceiverLifecycleTest {
         }
     }
 
+    @Test fun speakerSetupPartialWritePermissionIsTicketBoundAndExpiresWithoutReplay() {
+        val s = deviceReady(speaker = speakerConfig({ binding ->
+            binding.generation == 7L && binding.controlConnection == 9L && binding.ticket == 1 &&
+                binding.dataSessionId == "314" && binding.accepted == null &&
+                ((binding.port == null && binding.listener == null) ||
+                    (binding.port == 3456 && binding.listener == 101L))
+        }))
+        val ticket = startSpeaker(s, complete = false)
+        assertEquals("SPEAKER_WRITE_ALLOWED", s.speakerSetupWrite(7, 9, ticket, complete = false, now = 5).single().kind)
+        // A partial completion is only another permission check; it does not
+        // advance to ANSWER or permit retrying a completed frame.
+        assertEquals("SPEAKER_WRITE_ALLOWED", s.speakerSetupWrite(7, 9, ticket, complete = false, now = 6).single().kind)
+        assertEquals("SPEAKER_REJECT", s.speakerSetupWrite(8, 9, ticket, complete = false, now = 7).single().kind)
+        val expired = s.speakerSetupWrite(7, 9, ticket, complete = false, now = 3_005)
+        assertEquals(listOf("SPEAKER_CLOSE", "SPEAKER_REJECT"), expired.map { it.kind })
+        assertTrue(s.speakerSetupWrite(7, 9, ticket, complete = true, now = 3_006).single().kind == "SPEAKER_REJECT")
+        s.close()
+    }
+
     @Test fun speakerRevocationBetweenReadyAndWriteOrAfterAcceptIsAudioLocal() {
         for (phase in 0..2) {
             var permitted = true

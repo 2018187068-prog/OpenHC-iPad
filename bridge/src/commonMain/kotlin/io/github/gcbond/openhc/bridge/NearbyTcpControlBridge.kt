@@ -1,7 +1,17 @@
 package io.github.gcbond.openhc.bridge
 
 import io.github.gcbond.openhc.core.nearby.*
+import io.github.gcbond.openhc.core.dmsdp.audio.*
 import io.github.gcbond.openhc.core.hisight.HiSightConfig
+
+/** Setup-only permission, supplied by the existing owner; never an accepted-FD proof.
+ * Zero port/handle denotes the initial ticket request. Called synchronously on
+ * the serialized transport turn: verify the authenticated peer/original lease,
+ * and do not reenter the transport or bridge. */
+interface NearbySpeakerSetupPermission {
+    fun permitsSpeakerSetup(generation: Long, connection: Long, deadlineMillis: Long,
+                            ticket: Int, dataSessionId: String, port: Int, listener: Long): Boolean
+}
 
 /** Preauthenticated WiFi ControlLink and bounded ReceiverSession/DMSDP setup lifecycle.
  * Root material encrypts Nearby frames; the PAKE key stays private for DMSDP CTR.
@@ -82,6 +92,30 @@ class NearbyTcpControlBridge(deviceIdText: String, rootKey: ByteArray, constA: B
             if(endpoint>=3)checkNotNull(hisight).closed(endpoint)
             else receiver.closed(endpoint,hisight?.active==true)
         }
+    /** Explicit PCM16 stereo setup slice. No Apple accept/read/sink API is exported. */
+    fun configureSpeakerSetup(permission: NearbySpeakerSetupPermission): Boolean = configureSpeaker(
+        SpeakerEndpointConfig(SpeakerReceiveProfile(FrameKind.LENGTH32, SpeakerCodec.PCM16,
+            SpeakerPayload.BARE, 48_000, 2, true), SpeakerSocketAuthority { binding ->
+            binding.accepted == null && permission.permitsSpeakerSetup(binding.generation, binding.controlConnection,
+                deadline, binding.ticket, binding.dataSessionId, binding.port ?: 0, binding.listener ?: 0L)
+        }, onFrame = { error("setup-only speaker") }))
+
+    fun speakerSetupListener(generation: Long, connection: Long, ticket: Int, port: Int,
+                             listener: Long, nowMillis: Long): List<Fe35ControlBridgeEvent> =
+        speakerListenerReady(generation, connection, ticket, port, listener, nowMillis)
+
+    fun consumeSpeakerSetup(generation: Long, connection: Long, ticket: Int,
+                            nowMillis: Long): List<Fe35ControlBridgeEvent> =
+        takeSpeakerSetup(generation, connection, ticket, nowMillis)
+
+    fun reportSpeakerSetupWrite(generation: Long, connection: Long, ticket: Int, complete: Boolean,
+                                nowMillis: Long): List<Fe35ControlBridgeEvent> =
+        speakerSetupWrite(generation, connection, ticket, complete, nowMillis)
+
+    fun cancelSpeakerSetup(generation: Long, connection: Long, ticket: Int,
+                           nowMillis: Long): List<Fe35ControlBridgeEvent> =
+        revokeSpeaker(generation, connection, ticket, nowMillis)
+
     // Internal owner contract. The iOS transport lacks an authenticated speaker
     // FD handoff and has no caller for this configuration or endpoint API.
     internal fun configureSpeaker(config: SpeakerEndpointConfig): Boolean = lock.withLock {

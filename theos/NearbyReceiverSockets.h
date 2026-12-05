@@ -74,19 +74,28 @@ static inline bool ohc_receiver_queue(ohc_receiver_sockets *s,int endpoint,const
     if(s->at[i]) memmove(s->pending[i],s->pending[i]+s->at[i],live);
     memcpy(s->pending[i]+live,bytes,count);s->at[i]=0;s->count[i]=live+count;return true;
 }
-static inline bool ohc_receiver_flush(ohc_receiver_sockets *s,int endpoint) {
-    int i=endpoint-1;if(i<0 || i>4) return false;
+static inline bool ohc_receiver_flush_count_limit(ohc_receiver_sockets *s,int endpoint,size_t limit,size_t *written) {
+    int i=endpoint-1;if(i<0 || i>4 || !written) return false;
+    *written=0;
     if(s->at[i]==s->count[i]) return true;
     int flags=0;
 #ifdef MSG_NOSIGNAL
     flags=MSG_NOSIGNAL;
 #endif
-    ssize_t n=send(s->connection[i],s->pending[i]+s->at[i],s->count[i]-s->at[i],flags);
+    size_t available=s->count[i]-s->at[i];if(available>limit)available=limit;
+    ssize_t n=send(s->connection[i],s->pending[i]+s->at[i],available,flags);
     if(n<0 && (errno==EINTR || errno==EAGAIN || errno==EWOULDBLOCK)) return true;
     if(n<=0) return false;
+    *written=(size_t)n;
     memset(s->pending[i]+s->at[i],0,(size_t)n);s->at[i]+=(size_t)n;
     if(s->at[i]==s->count[i]) s->at[i]=s->count[i]=0;
     return true;
+}
+static inline bool ohc_receiver_flush_count(ohc_receiver_sockets *s,int endpoint,size_t *written) {
+    return ohc_receiver_flush_count_limit(s,endpoint,SIZE_MAX,written);
+}
+static inline bool ohc_receiver_flush(ohc_receiver_sockets *s,int endpoint) {
+    size_t written=0;return ohc_receiver_flush_count(s,endpoint,&written);
 }
 /* Ordered, non-replayable output (UIBC): unlike the streaming channels, a
  * blocked or short send is terminal. The caller must retire the endpoint. */

@@ -50,6 +50,26 @@ static void nonreplayable_backpressure(void) {
     assert(n==0 && received==delivered);assert(!close(peer));assert(!close(server));
     printf("HISIGHT_OUTBOUND_ENDPOINT5_NO_RETRY_OK=1;PARTIAL_WRITE=%d\n",partial);
 }
+static void bounded_control_frame_order(void) {
+    ohc_receiver_sockets s;init(&s);int port,server=listener(&port);
+    int client=socket(AF_INET,SOCK_STREAM,0);assert(client>=0);
+    struct sockaddr_in address={0};address.sin_family=AF_INET;address.sin_addr.s_addr=htonl(INADDR_LOOPBACK);address.sin_port=htons((uint16_t)port);
+    assert(!connect(client,(struct sockaddr *)&address,sizeof(address)));
+    int peer=(int)accept(server,NULL,NULL);assert(peer>=0 && ohc_receiver_prepare(client));
+    s.connection[1]=client;s.connected[1]=true;
+    static const uint8_t setup[]="SETUP frame";static const uint8_t after[]="later control";
+    assert(ohc_receiver_queue(&s,2,setup,sizeof(setup)-1));
+    assert(ohc_receiver_queue(&s,2,after,sizeof(after)-1));
+    size_t sent=0;assert(ohc_receiver_flush_count_limit(&s,2,sizeof(setup)-1,&sent));
+    assert(sent==sizeof(setup)-1 && s.count[1]-s.at[1]==sizeof(after)-1);
+    uint8_t bytes[32];struct pollfd ready={peer,POLLIN,0};assert(poll(&ready,1,2000)>0);
+    assert(recv(peer,bytes,sizeof(bytes),0)==(ssize_t)(sizeof(setup)-1));assert(!memcmp(bytes,setup,sizeof(setup)-1));
+    assert(ohc_receiver_flush(&s,2));assert(poll(&ready,1,2000)>0);
+    assert(recv(peer,bytes,sizeof(bytes),0)==(ssize_t)(sizeof(after)-1));assert(!memcmp(bytes,after,sizeof(after)-1));
+    assert(s.count[1]==0 && s.at[1]==0 && ohc_receiver_close(&s));
+    assert(recv(peer,bytes,1,0)==0);assert(!close(peer));assert(!close(server));
+    puts("HISIGHT_OUTBOUND_REAL_SOCKET_CASE_OK=endpoint2_bounded_frame_order");
+}
 static void backpressure(void) {
     ohc_receiver_sockets s;init(&s);int port,server=listener(&port);
     assert(ohc_receiver_connect(&s,3,port));assert(finish(&s,3)==1);
@@ -129,9 +149,10 @@ int main(void) {
     int peer=(int)accept(server,NULL,NULL);assert(peer>=0);
     assert(!close(s.connection[2]));assert(!ohc_receiver_close(&s));assert(!ohc_receiver_close(&s));assert(!close(peer));assert(!close(server));
     puts("HISIGHT_OUTBOUND_REAL_SOCKET_CASE_OK=close_failure_sticky");
+    bounded_control_frame_order();
     backpressure();
     nonreplayable_backpressure();
-    puts("HISIGHT_OUTBOUND_REAL_SOCKET_CASES_OK=7;BOUNDARY=actual-host-TCP-not-phone-or-Darwin-proof");
+    puts("HISIGHT_OUTBOUND_REAL_SOCKET_CASES_OK=8;BOUNDARY=actual-host-TCP-not-phone-or-Darwin-proof");
 #ifdef _WIN32
     assert(!WSACleanup());
 #endif

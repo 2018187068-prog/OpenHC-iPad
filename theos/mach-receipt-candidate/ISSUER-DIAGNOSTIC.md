@@ -4,6 +4,29 @@ OpenHC Issuer TEST `0.3.0` reuses the UIKit Start action and the ten-second mono
 
 Exit `60` requires both role consumptions, the Guard diagnostic entry's successful exit, and the final Mach send. The App displays `Launcher and Guard roles consumed (diagnostic only)` after authenticating that reply. Both entrypoints select their diagnostic branch at build time. They provide no native authority object, effect, original owner FD, recovery sample or ARMED result.
 
+## Apple CI handoff
+
+Use `scan-app-focused.yml` on a ref that resolves to the same commit for both dispatches. The build run uploads the reviewed stage, four CDHash pins and public PEM. Each signed executable includes the build run and attempt in its signed bytes, so a signature for another build cannot authorize new pins. The GitHub run summary records the artifact ZIP SHA-256. Use that digest for sealing. The artifact's `SHA256SUMS` checks the files inside the ZIP.
+
+```bash
+pub64=$(openssl base64 -A -in "$PUB")
+gh workflow run scan-app-focused.yml --ref "$REF" \
+  -f validation_scope=mach-receipt -f issuer_phase=build -f issuer_public_key="$pub64"
+gh run watch "$BUILD_RUN" --exit-status
+```
+
+Review the build log and the `issuer-stage-<run>-<attempt>` artifact. The offline custodian signs that artifact's `pins.bin` after reviewing the four final signed images and pin order. Supply the DER signature and exact ZIP digest for the second dispatch.
+
+```bash
+sig64=$(openssl base64 -A -in "$SIG")
+gh workflow run scan-app-focused.yml --ref "$REF" \
+  -f validation_scope=mach-receipt -f issuer_phase=seal -f issuer_public_key="$pub64" \
+  -f issuer_build_run="$BUILD_RUN" -f issuer_artifact_sha="$ZIP_SHA" -f issuer_signature="$sig64"
+gh run watch "$SEAL_RUN" --exit-status
+```
+
+Set `BUILD_RUN` and `SEAL_RUN` to the IDs of the new dispatches. Download `issuer-deb-<run>-<attempt>` after a successful seal run and check `DEB.sha256` and `seal-source.json`. The same reviewed inputs can reproduce an archive on a retry. Substituting a prior run, attempt, artifact or signature fails the corresponding checks.
+
 ## Apple build and archive
 
 Use the reviewed Apple toolchain and a fresh offline P-256 policy key. Set `OUT` to a new absolute directory, `PUB` to the reviewed public PEM and `SIG` to the returned detached DER signature.

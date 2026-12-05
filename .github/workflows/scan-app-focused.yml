@@ -23,6 +23,23 @@ on:
         description: Build both signature-only controls from the reviewed receipt DEB
         type: boolean
         default: false
+      issuer_phase:
+        description: Issuer diagnostic phase in mach-receipt scope
+        type: choice
+        default: 'off'
+        options: ['off', 'build', 'seal']
+      issuer_public_key:
+        description: Base64 P-256 public PEM, required in both issuer phases
+        type: string
+      issuer_build_run:
+        description: Successful stage-one run ID on the same commit, for seal
+        type: string
+      issuer_artifact_sha:
+        description: Stage-one artifact ZIP SHA-256 from GitHub, for seal
+        type: string
+      issuer_signature:
+        description: Offline DER signature of stage-one pins.bin, base64, for seal
+        type: string
 
 permissions:
   contents: read
@@ -274,7 +291,7 @@ jobs:
 
   focused-required:
     if: always()
-    needs: [focused-host, focused-apple, owner-apple, inert-apple, entry-jobs-package, local-ipad-apple, mach-receipt-apple]
+    needs: [focused-host, focused-apple, owner-apple, inert-apple, entry-jobs-package, local-ipad-apple, mach-receipt-apple, issuer-apple]
     runs-on: ubuntu-24.04
     steps:
       - name: Require both focused jobs (no full protocol claim)
@@ -283,6 +300,8 @@ jobs:
           APPLE_RESULT: ${{ needs.focused-apple.result }}
           OWNER_RESULT: ${{ needs.owner-apple.result }}
           INERT_RESULT: ${{ needs.inert-apple.result }}
+          ISSUER_RESULT: ${{ needs.issuer-apple.result }}
+          ISSUER_PHASE: ${{ inputs.issuer_phase }}
           MACH_RECEIPT_RESULT: ${{ needs.mach-receipt-apple.result }}
           LOCAL_IPAD_RESULT: ${{ needs.local-ipad-apple.result }}
           ENTRY_JOBS_RESULT: ${{ needs.entry-jobs-package.result }}
@@ -290,7 +309,13 @@ jobs:
         run: |
           set -eu
           if [ "$VALIDATION_SCOPE" = mach-receipt ]; then
-            test "$MACH_RECEIPT_RESULT" = success
+            if [ "$ISSUER_PHASE" = off ]; then
+              test "$MACH_RECEIPT_RESULT" = success
+              test "$ISSUER_RESULT" = skipped
+            else
+              test "$MACH_RECEIPT_RESULT" = skipped
+              test "$ISSUER_RESULT" = success
+            fi
             test "$HOST_RESULT" = skipped
             test "$APPLE_RESULT" = skipped
             test "$OWNER_RESULT" = skipped
@@ -549,7 +574,7 @@ jobs:
           if-no-files-found: error
 
   mach-receipt-apple:
-    if: inputs.validation_scope == 'mach-receipt'
+    if: inputs.validation_scope == 'mach-receipt' && inputs.issuer_phase == 'off'
     runs-on: macos-15
     timeout-minutes: 10
     env:
@@ -675,4 +700,108 @@ jobs:
         with:
           name: scan-mach-receipt-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: mach-receipt-results/
+          if-no-files-found: error
+
+  issuer-apple:
+    if: inputs.validation_scope == 'mach-receipt' && inputs.issuer_phase != 'off'
+    runs-on: macos-15
+    timeout-minutes: 15
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+      ISSUER_PHASE: ${{ inputs.issuer_phase }}
+      ISSUER_PUBLIC_KEY: ${{ inputs.issuer_public_key }}
+      ISSUER_BUILD_RUN: ${{ inputs.issuer_build_run }}
+      ISSUER_ARTIFACT_SHA: ${{ inputs.issuer_artifact_sha }}
+      ISSUER_SIGNATURE: ${{ inputs.issuer_signature }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Validate inputs and fetch the exact reviewed stage for seal
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LEGACY_SIGNATURE: ${{ inputs.identity_policy_signature }}
+          LEGACY_CONTROLS: ${{ inputs.identity_negative_controls }}
+        run: |
+          set -euo pipefail
+          test -z "$LEGACY_SIGNATURE"
+          test "$LEGACY_CONTROLS" = false
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          base=theos/mach-receipt-candidate
+          python3 "$base/test-issuer-ci.py"
+          mkdir "$RUNNER_TEMP/issuer-work"
+          if [[ "$ISSUER_PHASE" == build ]]; then
+            mkdir "$RUNNER_TEMP/issuer-work/artifact"
+            python3 "$base/issuer-ci.py" build "$RUNNER_TEMP/issuer-work/artifact"
+          else
+            test "$ISSUER_PHASE" = seal
+            python3 "$base/issuer-ci.py" seal "$RUNNER_TEMP/issuer-work"
+          fi
+      - name: Install the existing Procursus signer and packaging tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          installed=$(brew list --formula -1)
+          if grep -Fxq ldid <<< "$installed"; then brew unlink ldid; fi
+          tools=(ldid-procursus)
+          if [[ "$ISSUER_PHASE" == seal ]]; then tools+=(dpkg); fi
+          brew install "${tools[@]}"
+          echo "CANDIDATE_LDID=$(brew --prefix ldid-procursus)/bin/ldid" >> "$GITHUB_ENV"
+      - name: Build and strictly audit the four unsigned-policy images
+        if: inputs.issuer_phase == 'build'
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=theos/mach-receipt-candidate
+          work="$RUNNER_TEMP/issuer-work"
+          out="$work/artifact"
+          bash "$base/build-issuer.sh" "$work/build" "$out/policy-public.pem" "$out/provenance.json"
+          bash "$base/audit-issuer-images.sh" "$work/build/stage" "$work/strict-audit"
+          cp "$work/build/pins.bin" "$out/pins.bin"
+          COPYFILE_DISABLE=1 tar -C "$work/build" -czf "$out/stage.tar.gz" stage
+          python3 "$base/issuer-ci.py" publish "$out"
+          cat "$out/SHA256SUMS" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        id: issuer-stage
+        if: inputs.issuer_phase == 'build'
+        with:
+          name: issuer-stage-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/issuer-work/artifact/
+          if-no-files-found: error
+      - name: Record the stage artifact ZIP digest
+        if: inputs.issuer_phase == 'build'
+        env:
+          STAGE_SHA: ${{ steps.issuer-stage.outputs.artifact-digest }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$STAGE_SHA" =~ ^[a-f0-9]{64}$ ]]
+          printf 'Issuer stage run `%s`, attempt `%s`, artifact ZIP SHA-256 `%s`\n' \
+            "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$STAGE_SHA" >> "$GITHUB_STEP_SUMMARY"
+      - name: Independently audit, seal, and verify the DEB
+        if: inputs.issuer_phase == 'seal'
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=theos/mach-receipt-candidate
+          work="$RUNNER_TEMP/issuer-work"
+          deb=com.gcbond.openhc-mach-issuer-test_0.3.0_iphoneos-arm64.deb
+          bash "$base/audit-issuer-images.sh" "$work/stage" "$work/strict-audit-before-seal"
+          python3 "$base/issuer-package.py" seal "$work/stage" "$work/policy-public.pem" \
+            "$work/pins.bin" "$work/signature.der" "$work/$deb"
+          dpkg-deb -R "$work/$deb" "$work/audit-stage"
+          python3 "$base/issuer-package.py" audit-stage "$work/audit-stage" "$work/policy-public.pem"
+          bash "$base/audit-issuer-images.sh" "$work/audit-stage" "$work/strict-audit-after-seal"
+          mkdir "$work/approved"
+          cp "$work/$deb" "$work/seal-source.json" "$work/approved/"
+          (cd "$work/approved" && shasum -a 256 "$deb" > DEB.sha256)
+      - uses: actions/upload-artifact@v4
+        if: inputs.issuer_phase == 'seal'
+        with:
+          name: issuer-deb-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/issuer-work/approved/
           if-no-files-found: error

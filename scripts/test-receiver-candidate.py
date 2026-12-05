@@ -64,6 +64,12 @@ def main():
     assert consume.index('if(e.generation!=_commonGeneration) continue;') < consume.index('ohc_owner_observe_control_connected(')
     assert consume.index('publishKind:@"CONTROL_CONNECTED" generation:_workerGeneration qr:nil pin:nil') < consume.index('ohc_owner_handoff(')
     assert 'FE35_SCAN_PHASE phase=CONTROL_CONNECTED generation=%llu' in controller
+    assert runtime.count('publishKind:@"FE36_AUTHENTICATED"')==1
+    commit=runtime.split('commit:^BOOL(OHCFe36AuthTransport *adapter',1)[1].split('if(!_authTransport)',1)[0]
+    assert commit.index('[strong pollConnection]') < commit.index('tickGeneration:') < commit.index('[adapter deliver:')
+    assert commit.index('if(delivered && sameAuthConnection') < commit.index('publishKind:@"FE36_AUTHENTICATED" generation:ownerGeneration qr:nil pin:nil') < commit.index('delivered=delivered && stored;')
+    assert 'strong->_connection.connected' in commit and 'observed<strong->_publicationDeadline' in commit
+    assert 'FE35_SCAN_PHASE phase=FE36_AUTHENTICATED generation=%llu' in controller
     assert '[strong stopReceiver]' in controller.split('if([kind isEqualToString:@"STARTED"])',1)[1].split('if(!strong->_foreground',1)[0]
     assert 'ohc_owner_fence_local_end(&_ownerFence,OHC_LOCAL_STOP)' in controller
     assert 'ohc_owner_fence_local_end(&_ownerFence,OHC_LOCAL_BACKGROUND)' in controller

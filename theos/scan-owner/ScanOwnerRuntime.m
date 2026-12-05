@@ -77,7 +77,7 @@ typedef struct {
     NSData *_videoProfileCommitment;
     OHCScanVideoObservation *_videoObservation;
     int64_t _publicationDeadline;
-    BOOL _networkPublished, _framePublished;
+    BOOL _authPublished, _networkPublished, _framePublished;
     ohc_native_authority *_originalAuthority;
     ohc_native_binding _originalBinding;
     int _originalMedia, _originalLease;
@@ -350,7 +350,7 @@ disconnect:
     switch(e) {
     case OHC_ARM_GUARD: {
         _keepAlive=self;
-        _publicationDeadline=_owner.deadline;_networkPublished=_framePublished=NO;
+        _publicationDeadline=_owner.deadline;_authPublished=_networkPublished=_framePublished=NO;
         [self publishKind:@"STARTED" generation:g qr:nil pin:nil];
         [_lease arm:g deadline:_owner.deadline result:^(BOOL ready) {
             dispatch_async(self->_executor,^{
@@ -510,11 +510,25 @@ disconnect:
                     [strong consume:[strong->_session tickGeneration:strong->_commonGeneration nowMillis:current]];
                     if(strong->_owner.state==OHC_RUNNING && !strong->_owner.cancelled) {
                         __block BOOL stored=YES;
+                        const int64_t commonGeneration=strong->_commonGeneration;
+                        __block BOOL sameAuthConnection=NO;
                         delivered=[adapter deliver:incarnation now:current sink:^(int64_t common,int64_t connection,const uint8_t key[16]) {
+                            sameAuthConnection=common==commonGeneration && connection==incarnation;
                             if(strong->_wifiTransport) {
                                 stored=[strong->_wifiTransport storeKey:key];
                             } else strong->_keySink(ownerGeneration,common,connection,key);
                         }];
+                        /* A verified step only stages a candidate. Successful
+                         * deliver consumes the terminal FE36 result for this
+                         * incarnation, independently of Wi-Fi accepting it. */
+                        int64_t observed=ownerNow();
+                        if(delivered && sameAuthConnection && commonGeneration>0 &&
+                           strong->_connection.connected && strong->_workerGeneration==ownerGeneration &&
+                           strong->_owner.control_observed && strong->_owner.handed && !strong->_authPublished &&
+                           observed>=current && observed<strong->_publicationDeadline) {
+                            strong->_authPublished=YES;
+                            [strong publishKind:@"FE36_AUTHENTICATED" generation:ownerGeneration qr:nil pin:nil];
+                        }
                         delivered=delivered && stored;
                     }
                 }); return delivered;

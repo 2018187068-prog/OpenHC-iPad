@@ -59,7 +59,7 @@ static void foregroundSockets(void) {
         OHCScanOwnerForeground *client=[[OHCScanOwnerForeground alloc] initWithConnectedDescriptor:fd[0]];R(client!=nil);
         const uint64_t generation=700+scenario;
         const int64_t deadline=socketNow()+10000; /* synthetic absolute owner frame */
-        __block unsigned started=0,pairing=0,cleared=0,connected=0,withdrawn=0;
+        __block unsigned started=0,pairing=0,cleared=0,connected=0,handoff=0,authenticated=0,withdrawn=0;
         __block BOOL visible=NO;
         __block ohc_owner_start_fence fence;ohc_owner_fence_init(&fence);ohc_owner_fence_close(&fence);
         client.publication=^(NSString *kind,uint64_t g,NSString *qr,NSString *pin){
@@ -68,6 +68,8 @@ static void foregroundSockets(void) {
             else if([kind isEqualToString:@"PAIRING_READY"]){R([qr isEqualToString:@"TEST_ONLY_QR"] && [pin isEqualToString:@"123456"]);pairing++;visible=YES;}
             else if([kind isEqualToString:@"CLEAR_PAIRING"]){R(!qr && !pin);cleared++;visible=NO;}
             else if([kind isEqualToString:@"CONTROL_CONNECTED"]){R(!qr && !pin && !visible);connected++;}
+            else if([kind isEqualToString:@"AUTH_HANDOFF"]){R(!qr && !pin && connected==1);handoff++;}
+            else if([kind isEqualToString:@"FE36_AUTHENTICATED"]){R(!qr && !pin && handoff==1);authenticated++;}
             else if([kind isEqualToString:@"WITHDRAWN"]){R(!qr && !pin);withdrawn++;visible=NO;}
             else R(NO);
         };
@@ -102,11 +104,19 @@ static void foregroundSockets(void) {
             socketFrame(fd[1],@"CONTROL_CONNECTED",generation,deadline); /* replay */
             socketFrame(fd[1],@"CLEAR_PAIRING",generation,deadline); /* ordered drain marker */
             awaitSocket(^BOOL{return cleared==2;});
-            R(connected==1 && !visible && !withdrawn); /* no AUTH_HANDOFF involved */
+            R(connected==1 && !visible && !withdrawn && !handoff && !authenticated);
+            socketFrame(fd[1],@"FE36_AUTHENTICATED",generation,deadline); /* before handoff */
+            socketFrame(fd[1],@"AUTH_HANDOFF",generation,deadline);
+            socketFrame(fd[1],@"FE36_AUTHENTICATED",generation-1,deadline);
+            socketFrame(fd[1],@"FE36_AUTHENTICATED",generation,deadline);
+            socketFrame(fd[1],@"FE36_AUTHENTICATED",generation,deadline); /* replay */
+            socketFrame(fd[1],@"CLEAR_PAIRING",generation,deadline); /* ordered drain marker */
+            awaitSocket(^BOOL{return cleared==3;});
+            R(handoff==1 && authenticated==1 && !visible && !withdrawn); /* no network event */
             [client stop];
         }
         awaitSocket(^BOOL{return withdrawn!=0;});
-        R(connected==(scenario==3 ? 1u : 0u));
+        R(connected==(scenario==3 ? 1u : 0u) && authenticated==connected);
         R(!visible && cleared && pairing==1 && started==1 && fence.closed);
         R(!ohc_owner_start_allowed(&fence)); /* local withdrawal is not recovery */
         if(fd[1]>=0) {

@@ -170,9 +170,10 @@ static BOOL frameInteger(id value) {
         NSDictionary *e=object; NSString *kind=e[@"kind"];NSNumber *gen=e[@"generation"],*deadline=e[@"deadlineMillis"];
         if(![kind isKindOfClass:NSString.class] || !frameInteger(gen) || gen.longLongValue<=0 ||
            !frameInteger(deadline) || deadline.longLongValue<=0 ||
-           ![@[@"STARTED",@"PAIRING_READY",@"CLEAR_PAIRING",@"CONTROL_CONNECTED",@"AUTH_HANDOFF",@"NETWORK_CONNECTED",@"FIRST_FRAME_ENQUEUED"] containsObject:kind]){[self fail];return;}
+           ![@[@"STARTED",@"PAIRING_READY",@"CLEAR_PAIRING",@"CONTROL_CONNECTED",@"AUTH_HANDOFF",@"FE36_AUTHENTICATED",@"NETWORK_CONNECTED",@"FIRST_FRAME_ENQUEUED"] containsObject:kind]){[self fail];return;}
         NSString *qr=e[@"qr"],*pin=e[@"pin"];
         if([kind isEqualToString:@"CONTROL_CONNECTED"] && (qr || pin)){[self fail];return;}
+        if([kind isEqualToString:@"FE36_AUTHENTICATED"] && e.count!=3){[self fail];return;}
         if([kind isEqualToString:@"PAIRING_READY"] &&
            (![qr isKindOfClass:NSString.class] || [qr lengthOfBytesUsingEncoding:NSUTF8StringEncoding]>2048 ||
             ![pin isKindOfClass:NSString.class] || pin.length!=6 ||
@@ -187,6 +188,7 @@ static BOOL frameInteger(id value) {
                 [kind isEqualToString:@"CLEAR_PAIRING"]?OHC_VIEW_CLEAR:
                 [kind isEqualToString:@"CONTROL_CONNECTED"]?OHC_VIEW_CONTROL_CONNECTED:
                 [kind isEqualToString:@"AUTH_HANDOFF"]?OHC_VIEW_HANDOFF:
+                [kind isEqualToString:@"FE36_AUTHENTICATED"]?OHC_VIEW_AUTHENTICATED:
                 [kind isEqualToString:@"NETWORK_CONNECTED"]?OHC_VIEW_NETWORK:OHC_VIEW_FRAME;
             if(!ohc_view_observe(&self->_view,event,g,deadline.longLongValue,foregroundNow())) {
                 if(!self->_view.accepting)[self invalidate:"STOP\n"];

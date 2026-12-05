@@ -5,11 +5,12 @@
 /* Foreground display fence only. Never caller admission, lease authority or a
  * substitute for native dual-ready/auth/socket/decode assertions. No secrets. */
 typedef enum { OHC_VIEW_STARTED, OHC_VIEW_PAIRING, OHC_VIEW_CLEAR,
-    OHC_VIEW_HANDOFF, OHC_VIEW_NETWORK, OHC_VIEW_FRAME, OHC_VIEW_CONTROL_CONNECTED } ohc_view_event;
+    OHC_VIEW_HANDOFF, OHC_VIEW_NETWORK, OHC_VIEW_FRAME, OHC_VIEW_CONTROL_CONNECTED,
+    OHC_VIEW_AUTHENTICATED } ohc_view_event;
 typedef struct {
     uint64_t generation;
     int64_t deadline, last_now;
-    bool control_seen;
+    bool control_seen, auth_seen;
     bool accepting, pairing_allowed, pairing_visible, ready_seen, handed, network, frame;
 } ohc_receiver_view;
 static inline bool ohc_receiver_new_enqueue(bool accepted,uint64_t before,uint64_t after) {
@@ -41,7 +42,7 @@ static inline bool ohc_owner_fence_restore(ohc_owner_start_fence *f,uint64_t gen
 }
 static inline void ohc_view_stop(ohc_receiver_view *v) {
     v->accepting=false;v->pairing_allowed=false;v->pairing_visible=false;
-    v->handed=false;v->network=false;v->frame=false;
+    v->handed=false;v->auth_seen=false;v->network=false;v->frame=false;
 }
 static inline void ohc_view_begin(ohc_receiver_view *v) {
     *v=(ohc_receiver_view){0};v->accepting=true;v->pairing_allowed=true;
@@ -70,6 +71,10 @@ static inline bool ohc_view_observe(ohc_receiver_view *v,ohc_view_event e,
     if(e==OHC_VIEW_CONTROL_CONNECTED) {
         if(v->pairing_allowed || !v->ready_seen || v->control_seen || v->handed)return false;
         v->control_seen=true;return true;
+    }
+    if(e==OHC_VIEW_AUTHENTICATED) {
+        if(!v->control_seen || !v->handed || v->auth_seen || v->network)return false;
+        v->auth_seen=true;return true; /* observation only; no network admission */
     }
     v->deadline=deadline; /* common deadline can shorten, never renew owner lease */
     switch(e) {

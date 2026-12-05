@@ -587,6 +587,11 @@ static bool verifyReceiptResponder(const audit_token_t *sender, void *context) {
             strong.statusLabel.text=@"FE35 控制已接入；未确认 FE36 认证";
             return; /* The existing CLEAR_PAIRING path owns QR/PIN revocation. */
         }
+        if([kind isEqualToString:@"FE36_AUTHENTICATED"]) {
+            NSLog(@"FE35_SCAN_PHASE phase=FE36_AUTHENTICATED generation=%llu",(unsigned long long)generation);
+            strong.statusLabel.text=@"FE36 认证已通过；尚未确认 Wi-Fi/TCP 接入";
+            return;
+        }
         if([kind isEqualToString:@"AUTH_HANDOFF"]) {
             NSLog(@"FE35_SCAN_PHASE phase=AUTH_HANDOFF generation=%llu",(unsigned long long)generation);
         }

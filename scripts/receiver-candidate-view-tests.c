@@ -59,13 +59,19 @@ int main(void) {
     T(v.control_seen && !v.handed && !v.network && !v.frame && !v.pairing_visible);
     T(!ohc_view_observe(&v,OHC_VIEW_CONTROL_CONNECTED,7,999,104));
     T(v.deadline==1000);
-    T(ohc_view_observe(&v,OHC_VIEW_HANDOFF,7,1000,105));T(!v.frame);
+    T(!ohc_view_observe(&v,OHC_VIEW_AUTHENTICATED,7,1000,104)); /* before handoff */
+    T(ohc_view_observe(&v,OHC_VIEW_HANDOFF,7,1000,105));T(!v.frame && !v.auth_seen);
+    T(!ohc_view_observe(&v,OHC_VIEW_AUTHENTICATED,6,1000,105));
+    T(ohc_view_observe(&v,OHC_VIEW_AUTHENTICATED,7,1000,105));
+    T(v.auth_seen && !v.network && !v.frame && !v.pairing_visible);
+    T(!ohc_view_observe(&v,OHC_VIEW_AUTHENTICATED,7,999,105));T(v.deadline==1000);
     T(!ohc_view_observe(&v,OHC_VIEW_HANDOFF,7,1000,106));
     T(!ohc_view_observe(&v,OHC_VIEW_FRAME,7,1000,107));
     T(ohc_view_observe(&v,OHC_VIEW_NETWORK,7,1000,108));T(!v.frame);
     T(ohc_view_observe(&v,OHC_VIEW_FRAME,7,1000,109));T(v.frame && !v.pairing_visible);
     T(ohc_view_tick(&v,999));T(!ohc_view_tick(&v,1000));
-    T(!v.accepting && !v.frame && !v.pairing_visible);
+    T(!v.accepting && !v.frame && !v.pairing_visible && !v.auth_seen);
+    T(!ohc_view_observe(&v,OHC_VIEW_AUTHENTICATED,7,1000,1001));
     T(!ohc_view_observe(&v,OHC_VIEW_PAIRING,7,1000,1001));
     v=started();T(!ohc_view_observe(&v,OHC_VIEW_PAIRING,7,1101,101));T(!v.accepting);
     v=started();T(!ohc_view_tick(&v,99));T(!v.accepting);
@@ -91,6 +97,13 @@ int main(void) {
     v=started();T(ohc_view_observe(&v,OHC_VIEW_PAIRING,7,1000,101));
     T(ohc_view_observe(&v,OHC_VIEW_CLEAR,7,1000,102));ohc_view_stop(&v);
     T(!ohc_view_observe(&v,OHC_VIEW_CONTROL_CONNECTED,7,1000,103));
+    v=started();T(ohc_view_observe(&v,OHC_VIEW_PAIRING,7,1000,101));
+    T(ohc_view_observe(&v,OHC_VIEW_CLEAR,7,1000,102));
+    T(ohc_view_observe(&v,OHC_VIEW_CONTROL_CONNECTED,7,1000,103));
+    T(ohc_view_observe(&v,OHC_VIEW_HANDOFF,7,1000,104));
+    ohc_receiver_view expired=v;T(!ohc_view_observe(&expired,OHC_VIEW_AUTHENTICATED,7,1000,1000));
+    T(!expired.auth_seen && !expired.accepting);
+    ohc_view_stop(&v);T(!ohc_view_observe(&v,OHC_VIEW_AUTHENTICATED,7,1000,105));
     /* UI restart fence: none of these local facts certify owner restoration. */
     ohc_owner_start_fence f;ohc_owner_fence_init(&f);T(ohc_owner_start_allowed(&f));
     ohc_owner_fence_close(&f);T(!ohc_owner_start_allowed(&f));

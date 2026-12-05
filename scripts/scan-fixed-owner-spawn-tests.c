@@ -16,16 +16,21 @@
 #include <unistd.h>
 
 /* The real posix_spawn and the real file actions are used in every mode.
- * Faults are injected only at the last Owner dup2 setup boundary. */
+ * Only the last Owner dup2 setup boundary is fault-injected; the
+ * missing-image modes record the real return from posix_spawn. */
 #ifndef OHC_FIXED_TEST_DENY
 static int inspect_dup2(posix_spawn_file_actions_t *,int,int);
 static int inspect_clock(clockid_t,struct timespec *);
+static int inspect_spawn(pid_t *,const char *,const posix_spawn_file_actions_t *,
+    const posix_spawnattr_t *,char *const [],char *const []);
+#define posix_spawn inspect_spawn
 #define posix_spawn_file_actions_adddup2 inspect_dup2
 #define clock_gettime inspect_clock
 #endif
 #include "../theos/scan-owner/ScanNativeFixedCandidate.c"
 #undef posix_spawn_file_actions_adddup2
 #undef clock_gettime
+#undef posix_spawn
 
 #ifdef OHC_FIXED_TEST_DENY
 int main(void) {
@@ -48,10 +53,38 @@ static ohc_native_authority authority;
 static unsigned lookups,owner_grants;
 static int observer=-1,sources[9];
 static pid_t guard_pid=-1;
+static int guard_spawn_result=-1,owner_spawn_result=-1;
 static bool ready_query,armed,apple=true,stack=true,expire_in_setup,setup_fails,shift_clock;
 static const char *mode;
 static bool is(const char *test) {return !strcmp(mode,test);}
 static bool should_spawn(void) {return is("success") || is("untaken-revoke");}
+static int inspect_spawn(pid_t *pid,const char *path,const posix_spawn_file_actions_t *actions,
+    const posix_spawnattr_t *attr,char *const argv[],char *const env[]) {
+    int r=posix_spawn(pid,path,actions,attr,argv,env);
+    if(!strcmp(path,FIXED_GUARD))guard_spawn_result=r;
+    if(!strcmp(path,FIXED_OWNER))owner_spawn_result=r;
+    return r;
+}
+static void assert_no_children(void) {
+    bool failed_exec=is("guard-spawn-failure") || is("spawn-failure");
+    if(failed_exec)assert((is("guard-spawn-failure")?guard_spawn_result:owner_spawn_result)==ENOENT);
+    int64_t deadline=now()+2000;
+    for(;;) {
+        int status=0;
+        pid_t r=waitpid(-1,&status,WNOHANG);
+        if(r<0 && errno==EINTR)continue;
+        if(r<0 && errno==ECHILD)return;
+        /* Darwin can briefly retain the failed exec child until its exit
+         * completes. Never accept a waitable child or a lasting leak. This
+         * all-child check is isolated to the fixture, not the launcher. */
+        if(r!=0 || !failed_exec || now()>=deadline) {
+            fprintf(stderr,"%s: unexpected waitpid=%ld status=%d errno=%d (spawn guard=%d owner=%d)\n",
+                mode,(long)r,status,errno,guard_spawn_result,owner_spawn_result);
+            abort();
+        }
+        assert(poll(NULL,0,5)==0);
+    }
+}
 static unsigned fd_count(void) {
     unsigned n=0;
     for(int fd=3;fd<256;fd++)if(fcntl(fd,F_GETFD)>=0)n++;
@@ -246,7 +279,7 @@ int main(int argc,char **argv) {
     if(foreground.control>=0) {eof(foreground.control);eof(foreground.media);}
     if(guard_pid>0) {tag(observer,'E');put(observer,'Q');reap(guard_pid,0);}
     else eof(observer);
-    assert(waitpid(-1,NULL,WNOHANG)<0 && errno==ECHILD);
+    assert_no_children();
     close(observer);close(foreground.control);close(foreground.media);
     ohc_start_role_issuer_destroy(authority.issuer);
     ohc_recovery_journal_close(&journal);

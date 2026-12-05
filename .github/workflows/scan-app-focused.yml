@@ -517,7 +517,10 @@ jobs:
           name=com.gcbond.openhc-local-session-ipad_0.1.0_iphoneos-arm64.deb
           packages=("$staging/"*.deb)
           [[ ${#packages[@]} == 1 && "${packages[0]}" == "$staging/$name" && -f "$staging/$name" ]]
-          bash scripts/check-local-session-ipad-apple.sh "$staging/$name" 2>&1 | tee "$out/audit.log"
+          # The build's tee pipeline runs its brace group in a subshell.
+          audit_signer="$(brew --prefix ldid-procursus)/bin/ldid"
+          [[ "$audit_signer" == /* && -x "$audit_signer" ]]
+          CANDIDATE_LDID="$audit_signer" bash scripts/check-local-session-ipad-apple.sh "$staging/$name" 2>&1 | tee "$out/audit.log"
           cp "$staging/$name" "$out/$name"
           (cd "$out" && shasum -a 256 "$name" > DEB.sha256)
       - uses: actions/upload-artifact@v4

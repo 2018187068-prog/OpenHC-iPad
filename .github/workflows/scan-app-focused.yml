@@ -70,6 +70,7 @@ jobs:
           python3 scripts/scan-fixed-owner-spawn-tests.py
           python3 scripts/scan-live-guard-tests.py
           python3 scripts/test-scan-target-recovery-facts.py
+          python3 scripts/test-scan-on-demand-facts.py
           bash theos/mach-receipt-candidate/test-owner-session-reply.sh
           python3 theos/mach-receipt-candidate/test-owner-session-grant.py
           python3 scripts/scan-fixed-foreground-tests.py

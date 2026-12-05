@@ -1,0 +1,100 @@
+#include "../theos/scan-owner/ScanOnDemandFacts.h"
+#include <assert.h>
+#include <stdio.h>
+
+/* Link the observation matcher without the native effect backend. */
+bool ohc_native_fixed_apply(ohc_native_authority *authority, ohc_native_effect effect) {
+    (void)authority;
+    (void)effect;
+    assert(0 && "offline test attempted a native effect");
+    return false;
+}
+
+ohc_native_child ohc_native_fixed_original_state(ohc_native_authority *authority) {
+    (void)authority;
+    return OHC_N_CHILD_UNKNOWN;
+}
+
+static const ohc_native_binding binding = {.launch = {.generation = 42}, .video = {.generation = 42}};
+static const uint8_t guard[16] = {7};
+static const uint64_t query = 3;
+
+static bool matches(ohc_on_demand_facts facts, ohc_on_demand_checkpoint checkpoint) {
+    return ohc_on_demand_facts_match(&facts, &binding, guard, query, checkpoint);
+}
+
+int main(void) {
+    const ohc_on_demand_facts baseline = {
+        .sample = {.binding = binding, .guard_incarnation = {7}, .query = query,
+            .original = OHC_N_NOT_STARTED, .fence = OHC_N_FENCE_PREARM,
+            .apple_jobs = OHC_N_PRESENT, .apple_processes = OHC_N_PRESENT,
+            .apple_btserver_le_job = OHC_N_PRESENT, .stack_job = OHC_N_ABSENT,
+            .stack_process = OHC_N_ABSENT, .off = OHC_N_OFF_UNKNOWN,
+            .recovery_helpers = OHC_N_ABSENT},
+        .endpoint = OHC_OD_ENDPOINT_ABSENT, .competing_session = OHC_N_ABSENT
+    };
+    assert(matches(baseline, OHC_OD_BEFORE_ARM));
+    assert(!matches(baseline, OHC_OD_BEFORE_LOAD));
+    assert(!matches(baseline, OHC_OD_BEFORE_OWNER));
+    assert(!ohc_on_demand_facts_match(&baseline, &binding, guard, query + 1, OHC_OD_BEFORE_ARM));
+    assert(!ohc_on_demand_facts_match(&baseline, &binding, (uint8_t[16]){8}, query, OHC_OD_BEFORE_ARM));
+    assert(!matches((ohc_on_demand_facts){0}, OHC_OD_BEFORE_ARM));
+
+    assert(!matches(baseline, OHC_OD_BEFORE_RELEASE_APPLE));
+    ohc_on_demand_facts released = baseline;
+    released.sample.fence = OHC_N_FENCE_ARMED;
+    assert(matches(released, OHC_OD_BEFORE_RELEASE_APPLE));
+    released.competing_session = OHC_N_PRESENT;
+    assert(!matches(released, OHC_OD_BEFORE_RELEASE_APPLE));
+    released.competing_session = OHC_N_ABSENT;
+    released.sample.apple_jobs = OHC_N_ABSENT;
+    released.sample.apple_processes = OHC_N_ABSENT;
+    assert(!matches(released, OHC_OD_BEFORE_LOAD));
+    released.sample.apple_btserver_le_job = OHC_N_ABSENT;
+    assert(matches(released, OHC_OD_BEFORE_LOAD));
+    released.sample.off = OHC_N_OFF_OBSERVED;
+    assert(!matches(released, OHC_OD_BEFORE_LOAD));
+    released.sample.off = OHC_N_OFF_UNKNOWN;
+    released.endpoint = OHC_OD_ENDPOINT_UNKNOWN;
+    assert(!matches(released, OHC_OD_BEFORE_LOAD));
+
+    ohc_on_demand_facts booted = released;
+    booted.sample.stack_job = OHC_N_PRESENT;
+    booted.sample.stack_process = OHC_N_PRESENT;
+    booted.sample.off = OHC_N_OFF_OBSERVED;
+    assert(!matches(booted, OHC_OD_BEFORE_OWNER));
+    booted.endpoint = OHC_OD_ENDPOINT_OWNED;
+    assert(matches(booted, OHC_OD_BEFORE_OWNER));
+    booted.competing_session = OHC_N_UNKNOWN;
+    assert(!matches(booted, OHC_OD_BEFORE_OWNER));
+    booted.competing_session = OHC_N_PRESENT;
+    assert(!matches(booted, OHC_OD_BEFORE_OWNER));
+    booted.competing_session = OHC_N_ABSENT;
+    booted.sample.off = OHC_N_OFF_UNKNOWN;
+    assert(!matches(booted, OHC_OD_BEFORE_OWNER));
+
+    ohc_on_demand_facts restored = baseline;
+    restored.sample.fence = OHC_N_FENCE_ARMED;
+    assert(matches(restored, OHC_OD_BEFORE_FINALIZE)); /* Cancelled before spawn. */
+    assert(!matches(restored, OHC_OD_AFTER_FINALIZE));
+    restored.sample.fence = OHC_N_FENCE_FINALIZED;
+    assert(matches(restored, OHC_OD_AFTER_FINALIZE));
+    restored.sample.original = OHC_N_CHILD_EXITED;
+    assert(matches(restored, OHC_OD_AFTER_FINALIZE));
+    restored.sample.original = OHC_N_CHILD_UNKNOWN;
+    assert(!matches(restored, OHC_OD_AFTER_FINALIZE));
+    restored.sample.original = OHC_N_CHILD_EXITED;
+    restored.endpoint = OHC_OD_ENDPOINT_OWNED;
+    assert(!matches(restored, OHC_OD_AFTER_FINALIZE));
+    restored.endpoint = OHC_OD_ENDPOINT_ABSENT;
+    restored.sample.stack_process = OHC_N_UNKNOWN;
+    assert(!matches(restored, OHC_OD_AFTER_FINALIZE));
+    restored.sample.stack_process = OHC_N_ABSENT;
+    restored.sample.apple_btserver_le_job = OHC_N_UNKNOWN;
+    assert(!matches(restored, OHC_OD_AFTER_FINALIZE));
+    restored.sample.apple_btserver_le_job = OHC_N_PRESENT;
+    restored.sample.recovery_helpers = OHC_N_PRESENT;
+    assert(!matches(restored, OHC_OD_AFTER_FINALIZE));
+    assert(ohc_native_authority_acquire() == NULL);
+    puts("SCAN_ON_DEMAND_FACTS_OK;OFFLINE;ADMISSION_DENIED");
+}

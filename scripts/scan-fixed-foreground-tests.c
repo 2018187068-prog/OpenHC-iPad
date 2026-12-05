@@ -223,8 +223,11 @@ int main(int argc,char **argv) {
     } else if(timeout) {
         request(&client,p,originalDeadline);
         wait_until(deadline+1);
-        (void)ohc_native_tick(&candidate,now());
-        assert(candidate.revoked);
+        /* Expiry alone revokes launcher custody, before the lifecycle Stop.
+         * Do not tick recovery from ACTIVE here: the real Guard persists
+         * WAIT_EXIT before a recovery tick can observe and advance past it. */
+        assert(ohc_native_fixed_original_state(&authority)==OHC_N_CHILD_RUNNING);
+        assert(!candidate.revoked && revokes==0);
         expect_cleared(p);
     } else if(child_exit) {
         request(&client,p,originalDeadline);
@@ -239,6 +242,7 @@ int main(int argc,char **argv) {
     ohc_owner_cancel(&client);
     assert(ohc_native_stop(&candidate,4) && revokes==1);
     assert(ohc_native_fixed_checkpoint(&authority,&candidate));
+    assert(journal.last.state==OHC_N_WAIT_EXIT && journal.last.revoked);
     if(!missing)expect_cleared(p);
     assert(ohc_native_fixed_quiesce(&authority));
     assert(ohc_native_fixed_original_state(&authority)==OHC_N_CHILD_EXITED);

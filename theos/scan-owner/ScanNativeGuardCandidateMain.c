@@ -190,7 +190,15 @@ static int run_guard(ohc_native_authority *a,const ohc_guard_provision_pins *pin
         /* Recovery is separately bounded; it never extends the original work. */
         if(now<0 || (now>=binding.launch.deadline && now-binding.launch.deadline>=60000)) {
             (void)ohc_native_stop(&s,binding.launch.generation);s.state=OHC_N_UNRESOLVED;
-        } else (void)ohc_native_tick(&s,now);
+        } else {
+            bool ticked=ohc_native_tick(&s,now);
+#ifdef OHC_GUARD_FOREGROUND_FIXTURE
+            if(foreground>=0)fprintf(stderr,"fixture tick q=%llu state=%d ok=%d armed=%d\n",
+                (unsigned long long)s.query,s.state,ticked,channel.armed);
+#else
+            (void)ticked;
+#endif
+        }
         if(!ohc_native_fixed_checkpoint(a,&s)) {s.state=OHC_N_UNRESOLVED;break;}
 #ifdef OHC_GUARD_FOREGROUND_FIXTURE
         if(foreground>=0 && s.state>=OHC_N_WAIT_EXIT)close_foreground(&foreground);
@@ -201,6 +209,8 @@ static int run_guard(ohc_native_authority *a,const ohc_guard_provision_pins *pin
                 foreground_peer_live(foreground) &&
                 !lease_stop(pins,&channel,s.state,owner_started,ohc_lease_now()) &&
                 ohc_guard_foreground_publish(foreground,&foreground_pin,&s,&journal,&fresh);
+            fprintf(stderr,"fixture publish q=%llu ok=%d observer_failed=%d\n",
+                (unsigned long long)s.query,published,observer->failed);
             if(!published) {foreground_failed=true;close_foreground(&foreground);}
         }
 #endif

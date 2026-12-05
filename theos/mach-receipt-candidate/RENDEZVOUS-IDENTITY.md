@@ -1,6 +1,6 @@
 # Decision: code identity for the iPad Mach receipt
 
-**Keep both directions deny-by-default.** The `42086d3` / `47485990532` archive and the two separate 19H422 observations establish send-right lookup from the real SpringBoard App and receive-right acquisition/cleanup by a distinct `mobile` responder. Neither observation exercises request/reply admission. The first missing interface is a supported iPhoneOS 15 API usable by **both actual callers** to verify approved code from the *message's* audit token. Do not enable the echo on the strength of the rendezvous result.
+**Keep both directions deny-by-default.** See [the receipt candidate build and validation card](RECEIPT-DEVICE.md) for the separately approved private-SPI experiment. The `42086d3` / `47485990532` archive and the two separate 19H422 observations establish send-right lookup from the real SpringBoard App and receive-right acquisition/cleanup by a distinct `mobile` responder. Neither observation exercises request/reply admission. The first missing interface is a supported iPhoneOS 15 API usable by **both actual callers** to verify approved code from the *message's* audit token. Do not enable the echo on the strength of the rendezvous result.
 
 ## What the target evidence supports
 
@@ -24,7 +24,7 @@ Why this is a concrete alternative to a name or PID check:
 2. After package audit, use the existing same-label window and the real Start attempt to send one non-secret diagnostic request. The responder calls the request policy in `ohc_receipt_receive` before using the send-once right. The App calls the reply policy in `ohc_receipt_poll` before showing one observation. It retains the original deadline and uses `ohc_receipt_cancel` on Stop, Home, teardown and revocation. Recheck the fence after any delayed result. No FD, Guard, radio, or production Start action.
 3. Use an independently signed mobile peer with a different CDHash but the same UID, including the same signing identifier if the platform allows the isolated negative, through the ordinary diagnostic transport. The responder must not reply to that sender. Test the reverse role with a wrong-code diagnostic responder returning a matching echo inside a separate managed window; the App must reject the response. Outside the attempt, after Stop/Home, or on old-instance mismatch, no observation may appear. Record these outcomes separately from lookup, check-in and signature audit, and remove only candidate resources with the existing watchdog and rollback.
 
-This review adds no implementation of the private SPI, identity provider, or new fixture. The lookup-only UI and reject-only responder are unchanged. No device evidence was collected in this review.
+This decision records the pre-implementation review. The lookup-only `0.1.0` build remains unchanged in scope. The subsequent `0.2.0` source candidate is not target evidence.
 
 [sdk]: https://github.com/xybp888/iOS-SDKs/tree/ca96192f5e13a3e1c3173acabfb45e993eb9f07e/iPhoneOS15.2.sdk
 [libsystem]: https://github.com/xybp888/iOS-SDKs/blob/ca96192f5e13a3e1c3173acabfb45e993eb9f07e/iPhoneOS15.2.sdk/usr/lib/libSystem.B.tbd#L2416

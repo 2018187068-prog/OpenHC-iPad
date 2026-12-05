@@ -60,6 +60,9 @@ int main(void) {
 
     bool owns_receive = has_receive_right(endpoint.receive_right);
     int status = EX_OK;
+#ifdef OPENHC_MACH_RENDEZVOUS_IDENTITY
+    bool replied = false;
+#endif
     if (!owns_receive || !endpoint.sender_policy || !endpoint.endpoint_is_live ||
         (endpoint.context && !endpoint.release_context)) {
         fputs("Mach receipt responder requires a receive right and live sender policy\n", stderr);
@@ -72,7 +75,12 @@ int main(void) {
                 status = EX_OSERR;
                 break;
             }
-            (void)ohc_receipt_receive(endpoint.receive_right, authorize_sender, &endpoint);
+            bool sent = ohc_receipt_receive(endpoint.receive_right, authorize_sender, &endpoint);
+#ifdef OPENHC_MACH_RENDEZVOUS_IDENTITY
+            replied |= sent;
+#else
+            (void)sent;
+#endif
             if (nanosleep(&poll_interval, NULL) != 0 && errno != EINTR) {
                 perror("Mach receipt responder wait");
                 status = EX_OSERR;
@@ -88,8 +96,12 @@ int main(void) {
     }
     if (endpoint.release_context) endpoint.release_context(endpoint.context);
 #ifdef OPENHC_MACH_RENDEZVOUS_RESPONDER
-    return status == EX_OK ? OHC_RENDEZVOUS_CHECK_IN_AND_CLEANUP :
-        OHC_RENDEZVOUS_POST_CHECK_IN_FAILED;
+    if (status != EX_OK) return OHC_RENDEZVOUS_POST_CHECK_IN_FAILED;
+#ifdef OPENHC_MACH_RENDEZVOUS_IDENTITY
+    return OHCRendezvousIdentityExitStatus(replied);
+#else
+    return OHC_RENDEZVOUS_CHECK_IN_AND_CLEANUP;
+#endif
 #else
     return status;
 #endif

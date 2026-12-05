@@ -20,9 +20,17 @@ enum {
     OHC_RENDEZVOUS_NO_RECEIVE_RIGHT = 44,
     OHC_RENDEZVOUS_CHECK_IN_AND_CLEANUP = 45,
     OHC_RENDEZVOUS_POST_CHECK_IN_FAILED = 46,
+    OHC_RENDEZVOUS_PIN_REJECTED = 47,
+    OHC_RENDEZVOUS_SPI_DENIED = 48,
+    OHC_RENDEZVOUS_IDENTITY_MISMATCH = 49,
+    OHC_RENDEZVOUS_RECEIPT_SENT = 50,
+    OHC_RENDEZVOUS_RECEIPT_NOT_SENT = 51,
 };
 /* Returns zero and transfers the right on success, otherwise an exit status. */
 extern int OHCCheckInRendezvousResponder(ohc_receipt_responder_endpoint *endpoint);
+#ifdef OPENHC_MACH_RENDEZVOUS_IDENTITY
+extern int OHCRendezvousIdentityExitStatus(bool replied);
+#endif
 #elif defined(OPENHC_MACH_RECEIPT_RESPONDER_PLATFORM)
 /* On success transfer one dedicated, unguarded receive right and the policy
  * context to main. On failure release any partial acquisition before returning.

@@ -9,9 +9,13 @@
 #if defined(OPENHC_MACH_RECEIPT_DEVICE_DIAGNOSTIC)
 #import "../mach-receipt-candidate/ReceiverMachReceipt.h"
 #include <time.h>
-#ifdef OPENHC_MACH_RENDEZVOUS_PREFLIGHT
+#if defined(OPENHC_MACH_RENDEZVOUS_PREFLIGHT) || defined(OPENHC_MACH_RENDEZVOUS_IDENTITY)
+#define OHC_MACH_NAMED_LOOKUP 1
 #include "Rendezvous.h"
 #include <unistd.h>
+#endif
+#ifdef OPENHC_MACH_RENDEZVOUS_IDENTITY
+#include "ReceiptIdentity.h"
 #endif
 #elif defined(OPENHC_LOCAL_SESSION_CANDIDATE) || defined(OPENHC_LOCAL_SESSION_DEVICE_CANDIDATE)
 #import "LocalSessionCandidate.h"
@@ -40,9 +44,13 @@
 #endif
 #if defined(OPENHC_MACH_RECEIPT_DEVICE_DIAGNOSTIC)
     dispatch_source_t _receiptPoll;
-#ifdef OPENHC_MACH_RENDEZVOUS_PREFLIGHT
+#ifdef OHC_MACH_NAMED_LOOKUP
     mach_port_t _lookupSend;
     BOOL _lookupInFlight;
+#ifdef OPENHC_MACH_RENDEZVOUS_IDENTITY
+    ohc_receipt_attempt _receipt;
+    ohc_receipt_identity _namedIdentity;
+#endif
 #else
     ohc_receipt_attempt _receipt;
     mach_port_t _receiptEndpoint;
@@ -66,7 +74,7 @@ static uint64_t receiptDeadline(void) {
     return ((uint64_t)now.tv_sec + 10) * NSEC_PER_SEC + (uint64_t)now.tv_nsec;
 }
 
-#ifndef OPENHC_MACH_RENDEZVOUS_PREFLIGHT
+#ifndef OHC_MACH_NAMED_LOOKUP
 static bool verifyReceiptResponder(const audit_token_t *sender, void *context) {
     OHCReceiptResponderPolicy policy = (__bridge OHCReceiptResponderPolicy)context;
     return policy(sender);
@@ -86,7 +94,11 @@ static bool verifyReceiptResponder(const audit_token_t *sender, void *context) {
 - (void)releaseReceiptAttempt {
     if (_receiptPoll) dispatch_source_cancel(_receiptPoll);
     _receiptPoll = nil;
-#ifdef OPENHC_MACH_RENDEZVOUS_PREFLIGHT
+#ifdef OHC_MACH_NAMED_LOOKUP
+#ifdef OPENHC_MACH_RENDEZVOUS_IDENTITY
+    ohc_receipt_cancel(&_receipt);
+    _namedIdentity = (ohc_receipt_identity){0};
+#endif
     if (MACH_PORT_VALID(_lookupSend)) mach_port_deallocate(mach_task_self(), _lookupSend);
     _lookupSend = MACH_PORT_NULL;
 #else
@@ -103,7 +115,7 @@ static bool verifyReceiptResponder(const audit_token_t *sender, void *context) {
     self.stopButton.enabled = NO;
 }
 
-#ifndef OPENHC_MACH_RENDEZVOUS_PREFLIGHT
+#ifndef OHC_MACH_NAMED_LOOKUP
 - (void)releaseReceiptEndpoint {
     if (MACH_PORT_VALID(_receiptEndpoint)) mach_port_deallocate(mach_task_self(), _receiptEndpoint);
     _receiptEndpoint = MACH_PORT_NULL;
@@ -119,7 +131,7 @@ static bool verifyReceiptResponder(const audit_token_t *sender, void *context) {
 
 #endif
 
-#ifdef OPENHC_MACH_RENDEZVOUS_PREFLIGHT
+#ifdef OHC_MACH_NAMED_LOOKUP
 - (void)startMachReceipt {
     if (!_foreground || _accepting) return;
     if (_lookupInFlight) {
@@ -137,6 +149,12 @@ static bool verifyReceiptResponder(const audit_token_t *sender, void *context) {
         [self finishReceiptWithStatus:@"Lookup unavailable for this process"];
         return;
     }
+#ifdef OPENHC_MACH_RENDEZVOUS_IDENTITY
+    if (!ohc_identity_load(&_namedIdentity, true)) {
+        [self finishReceiptWithStatus:@"Mach receipt denied: pin policy invalid"];
+        return;
+    }
+#endif
     _accepting = YES;
     self.startButton.enabled = NO;
     self.stopButton.enabled = YES;
@@ -170,7 +188,16 @@ static bool verifyReceiptResponder(const audit_token_t *sender, void *context) {
                 [controller finishReceiptWithStatus:evidence];
                 return;
             }
+#ifdef OPENHC_MACH_RENDEZVOUS_IDENTITY
+            if (!ohc_receipt_begin(&controller->_receipt, port, attempt, deadline, controller->_foreground,
+                    ohc_identity_check, &controller->_namedIdentity)) {
+                [controller finishReceiptWithStatus:@"Mach receipt send denied"];
+                return;
+            }
+            controller.statusLabel.text = @"Waiting for authenticated diagnostic receipt…";
+#else
             controller.statusLabel.text = evidence;
+#endif
         });
     });
     _receiptPoll = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
@@ -191,7 +218,26 @@ static bool verifyReceiptResponder(const audit_token_t *sender, void *context) {
         } else if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) {
             [controller finishReceiptWithStatus:@"Lookup clock unavailable"];
         } else if ((uint64_t)now.tv_sec * NSEC_PER_SEC + (uint64_t)now.tv_nsec >= deadline) {
+#ifdef OPENHC_MACH_RENDEZVOUS_IDENTITY
+            [controller finishReceiptWithStatus:@"Mach attempt expired"];
+#else
             [controller finishReceiptWithStatus:@"Lookup window expired"];
+#endif
+#ifdef OPENHC_MACH_RENDEZVOUS_IDENTITY
+        } else if (controller->_receipt.reply_receive) {
+            ohc_receipt_result receipt = ohc_receipt_poll(&controller->_receipt, attempt, controller->_foreground);
+            if (receipt != OHC_RECEIPT_PENDING) {
+                NSString *status = @"Mach receipt denied";
+                if (receipt == OHC_RECEIPT_OBSERVED) {
+                    status = ohc_rendezvous_has_right(controller->_lookupSend, MACH_PORT_TYPE_SEND) ?
+                        @"Authenticated Mach request observed (diagnostic only)" : @"Lookup send right revoked";
+                } else if (controller->_namedIdentity.last == OHC_IDENTITY_SPI_DENIED)
+                    status = @"Mach receipt denied: identity query unavailable or denied";
+                else if (controller->_namedIdentity.last == OHC_IDENTITY_MISMATCH)
+                    status = @"Mach receipt denied: responder identity mismatch";
+                [controller finishReceiptWithStatus:status];
+            }
+#endif
         }
     });
     dispatch_resume(_receiptPoll);
@@ -618,7 +664,7 @@ static bool verifyReceiptResponder(const audit_token_t *sender, void *context) {
 - (void)dealloc {
 #if defined(OPENHC_MACH_RECEIPT_DEVICE_DIAGNOSTIC)
     [self releaseReceiptAttempt];
-#ifndef OPENHC_MACH_RENDEZVOUS_PREFLIGHT
+#ifndef OHC_MACH_NAMED_LOOKUP
     [self releaseReceiptEndpoint];
 #endif
 #elif defined(OPENHC_LOCAL_SESSION_CANDIDATE) || defined(OPENHC_LOCAL_SESSION_DEVICE_CANDIDATE)

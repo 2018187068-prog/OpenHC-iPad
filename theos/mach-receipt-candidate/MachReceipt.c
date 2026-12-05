@@ -64,6 +64,7 @@ static bool matches(const received_message *buffer, mach_port_t port, mach_msg_i
         buffer->trailer.msgh_trailer_size == sizeof(buffer->trailer);
 }
 
+#if !defined(OPENHC_MACH_RENDEZVOUS_IDENTITY) || !defined(OPENHC_MACH_RENDEZVOUS_RESPONDER)
 void ohc_receipt_cancel(ohc_receipt_attempt *state) {
     if (!state) return;
     mach_port_t port = state->reply_receive;
@@ -144,6 +145,9 @@ ohc_receipt_result ohc_receipt_poll(ohc_receipt_attempt *state, uint64_t current
     return observed ? OHC_RECEIPT_OBSERVED : OHC_RECEIPT_REJECTED;
 }
 
+#endif
+
+#if !defined(OPENHC_MACH_RENDEZVOUS_IDENTITY) || defined(OPENHC_MACH_RENDEZVOUS_RESPONDER)
 bool ohc_receipt_receive(mach_port_t service_receive, ohc_receipt_peer_policy sender_policy,
     void *context) {
     if (!sender_policy || !holds_right(service_receive, MACH_PORT_TYPE_RECEIVE)) return false;
@@ -185,3 +189,4 @@ bool ohc_receipt_receive(mach_port_t service_receive, ohc_receipt_peer_policy se
     }
     return result == MACH_MSG_SUCCESS;
 }
+#endif

@@ -207,6 +207,12 @@ static bool collect(void *context,uint64_t q,ohc_observer_phase phase,int64_t en
         case OHC_N_REVOKE:revoked=true;break;
         default:break;
     }
+    bool cancel_during_sample=c->trust.mode==FOREGROUND_CANCEL_DURING_SAMPLE && !c->stop_sent &&
+        started && !revoked && phase==OHC_OBSERVE_RUNNING && end==c->baseline_at+OHC_OBSERVER_WINDOW_MS;
+    if(cancel_during_sample && !c->active) {
+        struct pollfd owner_ready={.fd=c->media,.events=POLLIN};
+        assert(poll(&owner_ready,1,100)==1);
+    }
     if(started) {
         char m;
         ssize_t got=recv(c->media,&m,1,MSG_DONTWAIT);
@@ -224,8 +230,8 @@ static bool collect(void *context,uint64_t q,ohc_observer_phase phase,int64_t en
             if(!c->cleanup_at)c->cleanup_at=ohc_lease_now();
         } else assert(errno==EAGAIN || errno==EWOULDBLOCK);
     }
-    if(c->trust.mode==FOREGROUND_CANCEL_DURING_SAMPLE && !c->stop_sent &&
-       phase==OHC_OBSERVE_RUNNING && end==c->baseline_at+OHC_OBSERVER_WINDOW_MS) {
+    if(cancel_during_sample) {
+        assert(c->active);
         /* Close our write side while the independent foreground sample is
          * still in flight. Keep the read side to prove no frame escaped. */
         audit_checkpoint(c,OHC_N_ACTIVE,OHC_R_RUNNING);

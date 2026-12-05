@@ -378,6 +378,11 @@ class NearbyReceiverLifecycleTest {
     private fun playing(consumer:HiSightVideoConsumer, speaker: SpeakerEndpointConfig? = null,
                         touch:Boolean=false, negotiated:Boolean=false):NearbyTcpControlBridge {
         val s=deviceReady(media=true,consumer=consumer,speaker=speaker,touch=touch)
+        if(touch) {
+            // Match the Apple TCP fixture: Nearby bootstrap finishes before HiSight PLAY.
+            assertEquals("TCP_CONTROL_DETACHED",s.controlClosed(7,9,4).single().kind)
+            assertFalse(s.touchReady(7,9,4))
+        }
         cipherFeed(s,NearbyDeviceRecords.encode(5,-1,Ea.encode(101)+Ea.encode(7236)))
         s.endpointConnected(7,9,3,5)
         val control=io.github.gcbond.openhc.core.hisight.control.ControlFraming

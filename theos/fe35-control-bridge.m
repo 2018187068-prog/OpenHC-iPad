@@ -330,7 +330,6 @@ static fe35_bridge_batch wifiTcpStep(void *p,int fd,const uint8_t *bytes,size_t 
     [_stateLock lock];
     @try {
         if(_cancelled || _touchFailed || !_keyStored || now<0 || now>=_deadline) return NULL;
-        if(eof) [self retireTouch];
         NSArray<OHCBFe35ControlBridgeEvent *> *events=nil;
         if(!_tcpStarted) {
             if(bytes || size || _keyTaken) return NULL;
@@ -352,8 +351,14 @@ static fe35_bridge_batch wifiTcpStep(void *p,int fd,const uint8_t *bytes,size_t 
             @try { events=[_tcpControl startGeneration:_generation connection:1 deadlineMillis:_deadline nowMillis:now sessionKey:key]; }
             @finally { wipeKotlinBytes(key); }
             _tcpStarted=YES;
-        } else if(eof) events=[_tcpControl controlClosedGeneration:_generation connection:1 nowMillis:now];
-        else if(size) {
+        } else if(eof) {
+            events=[_tcpControl controlClosedGeneration:_generation connection:1 nowMillis:now];
+            // The bootstrap socket normally half-closes after business 20.
+            // Only common's exact successful detach before endpoint 5 opens
+            // keeps future input eligible. Any EOF once that path opens revokes.
+            if(_receiverSockets.opened[4] || events.count!=1 || ![events[0].kind isEqualToString:@"TCP_CONTROL_DETACHED"])
+                [self retireTouch];
+        } else if(size) {
             OHCBKotlinByteArray *data=kotlinBytes(bytes,size);
             @try { events=[_tcpControl feedGeneration:_generation connection:1 data:data nowMillis:now]; }
             @finally { wipeKotlinBytes(data); }

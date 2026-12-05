@@ -238,6 +238,7 @@ static void play(IHRun *r,BOOL remote){
     sendHS(r,setupReply(r,remote),YES);r->videoPeer=acceptPeer(r,r->videoListener);if(remote)r->remotePeer=acceptPeer(r,r->remoteListener);
     T([readHS(r,YES) isEqualToString:@"PLAY * RTSP/1.0\r\nCSeq: 3\r\nTransport: RTP/AVP/UDP;unicast;client_port=-1\r\n\r\n"]);
     NSArray *e=[r.transport testSocketState][@"endpoints"];T([e[3][@"connected"] boolValue] && (!remote || [e[4][@"connected"] boolValue]));
+    if(r->touchSelected)T(![r.transport stageTouchGeneration:1 deadline:r->owner.deadline action:0 x:.25 y:.5 now:r->now]);
     sendHS(r,@"RTSP/1.0 200 OK\r\nCSeq: 3\r\n\r\n",YES);
     /* The following response is a wire barrier after PLAY 200 on the same
      * ordered TCP stream, without exposing or injecting a common event. */
@@ -280,12 +281,18 @@ void OHCCheckAppleHiSightControlSockets(CALayer *parent){
     batch=[OHCAppleVideoTestPacket(annex,1) mutableCopy];[batch appendData:OHCAppleVideoTestPacket(annex,2)];sendAll(r->videoPeer,batch);T(batch.length<=4096);queued(r,4,batch.length);ended(r,@"NATIVE_REJECTED");T(r.sink.calls==1 && r.sink.decodedFrames==1 && r.sink.enqueuedFrames==1 && r->owner.cancelled);decodeEnqueue++;fin(r,r->controlPeer);releasePeers(r);
     caseName="throwing-close-sticky-failure-closes-network";r=begin(parent,YES,64);play(r,NO);decoded(r,annex);[r stop:"STOP\n"];T(!r->cleanupOK && r->sinkCloses==1);fin(r,r->controlPeer);releasePeers(r);
     caseName="real-sink-bitstream-dimension-rejection";r=begin(parent,NO,16);play(r,NO);sendAll(r->videoPeer,OHCAppleVideoTestPacket(annex,1));T([readHS(r,YES) isEqualToString:@"TEARDOWN  RTSP/1.0\r\nCSeq: 4\r\n\r\n"]);ended(r,@"TCP_REJECTED");T(r.sink.calls==1 && r.sink.failed && !r.sink.decodedFrames && !r.sink.enqueuedFrames);fin(r,r->controlPeer);releasePeers(r);
-    caseName="touch-same-owner-wire-order";r=beginProfile(parent,NO,64,YES,YES);play(r,YES);
+    caseName="touch-same-owner-wire-order";r=beginProfile(parent,NO,64,YES,YES);
+    // The actual bootstrap EOF has already detached Nearby without closing the owner.
+    T(r->mainEOF && [r.events containsObject:@"TCP_CONTROL_DETACHED"]);
+    T(![r.transport stageTouchGeneration:1 deadline:r->owner.deadline action:0 x:.25 y:.5 now:r->now]);
+    play(r,YES);
     T(![r.transport stageTouchGeneration:2 deadline:r->owner.deadline action:0 x:.25 y:.5 now:r->now]);
     T(![r.transport stageTouchGeneration:1 deadline:r->owner.deadline+1 action:0 x:.25 y:.5 now:r->now]);
     const int actions[]={0,2,1};
     for(int i=0;i<3;i++){
-        T([r.transport stageTouchGeneration:1 deadline:r->owner.deadline action:actions[i] x:.25*(i+1) y:.5 now:r->now]);
+        BOOL staged=[r.transport stageTouchGeneration:1 deadline:r->owner.deadline action:actions[i] x:.25*(i+1) y:.5 now:r->now];
+        if(!staged)fprintf(stderr,"HISIGHT_APPLE_TOUCH_STAGE_REJECTED index=%d;action=%d\n",i,actions[i]);
+        T(staged);
         NSData *wire=readN(r,r->remotePeer,36);T(!memcmp(wire.bytes,(uint8_t[]){0,0,0,36},4));
         NSData *plain=openSeal([wire subdataWithRange:NSMakeRange(4,32)]);
         const uint8_t expected[]={255,255,255,255,255,255,(uint8_t)actions[i],0,7,1,0,0,(uint8_t)(8*(i+1)),0,16,0};

@@ -30,6 +30,7 @@ typedef struct {
     int64_t deadline, phase_deadline, last_now, last_heartbeat;
     bool worker_started, worker_returned, execution_exited, revoked, cancelled, heartbeat;
     bool delegated, recovery_verified, rfcomm, sdp, published, accepted, handed;
+    bool control_observed;
     fe35_scan_completion completion;
     ohc_owner_emit emit;
     void *context;
@@ -61,6 +62,10 @@ bool ohc_owner_transport_event(ohc_owner *, uint64_t, const char *, int64_t);
  * fence, not a client field or common generation. No cleanup/recovery authority. */
 void ohc_owner_common_event(ohc_owner *, uint64_t, const char *, int64_t);
 bool ohc_owner_pairing(ohc_owner *, uint64_t);
+/* Read-only phase evidence from the trusted common sink only. The native
+ * accept is a prerequisite, not a substitute for common CONTROL_CONNECTED. */
+bool ohc_owner_observe_control_connected(ohc_owner *, uint64_t, const char *, int64_t now,
+                                         int64_t common_deadline);
 bool ohc_owner_handoff(ohc_owner *, uint64_t);
 void ohc_owner_completed(ohc_owner *, uint64_t, fe35_scan_completion, bool execution_exited, int64_t);
 /* Independent guard observation, never a client frame or worker callback. */

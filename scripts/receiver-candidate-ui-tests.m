@@ -54,12 +54,12 @@ static void socketFrame(int fd,NSString *kind,uint64_t generation,int64_t deadli
     socketSend(fd,rest);
 }
 static void foregroundSockets(void) {
-    for(unsigned scenario=0;scenario<3;scenario++) {
+    for(unsigned scenario=0;scenario<4;scenario++) {
         int fd[2];R(socketpair(AF_UNIX,SOCK_STREAM,0,fd)==0);
         OHCScanOwnerForeground *client=[[OHCScanOwnerForeground alloc] initWithConnectedDescriptor:fd[0]];R(client!=nil);
         const uint64_t generation=700+scenario;
         const int64_t deadline=socketNow()+10000; /* synthetic absolute owner frame */
-        __block unsigned started=0,pairing=0,cleared=0,withdrawn=0;
+        __block unsigned started=0,pairing=0,cleared=0,connected=0,withdrawn=0;
         __block BOOL visible=NO;
         __block ohc_owner_start_fence fence;ohc_owner_fence_init(&fence);ohc_owner_fence_close(&fence);
         client.publication=^(NSString *kind,uint64_t g,NSString *qr,NSString *pin){
@@ -67,6 +67,7 @@ static void foregroundSockets(void) {
             if([kind isEqualToString:@"STARTED"]){R(!qr && !pin);R(ohc_owner_fence_bind(&fence,g));started++;}
             else if([kind isEqualToString:@"PAIRING_READY"]){R([qr isEqualToString:@"TEST_ONLY_QR"] && [pin isEqualToString:@"123456"]);pairing++;visible=YES;}
             else if([kind isEqualToString:@"CLEAR_PAIRING"]){R(!qr && !pin);cleared++;visible=NO;}
+            else if([kind isEqualToString:@"CONTROL_CONNECTED"]){R(!qr && !pin && !visible);connected++;}
             else if([kind isEqualToString:@"WITHDRAWN"]){R(!qr && !pin);withdrawn++;visible=NO;}
             else R(NO);
         };
@@ -89,11 +90,23 @@ static void foregroundSockets(void) {
         awaitSocket(^BOOL{return pairing==1;});R(started==1 && visible && !withdrawn && !cleared);
         if(scenario==0){close(fd[1]);fd[1]=-1;} /* real EOF */
         else if(scenario==1)[client stop];
-        else {
+        else if(scenario==2) {
             socketFrame(fd[1],@"PAIRING_READY",generation,deadline-1); /* replay ignored */
             socketFrame(fd[1],@"PAIRING_READY",generation,deadline+1); /* renewal rejected */
         }
+        else {
+            socketFrame(fd[1],@"CONTROL_CONNECTED",generation,deadline); /* before clear */
+            socketFrame(fd[1],@"CLEAR_PAIRING",generation,deadline);
+            socketFrame(fd[1],@"CONTROL_CONNECTED",generation-1,deadline);
+            socketFrame(fd[1],@"CONTROL_CONNECTED",generation,deadline);
+            socketFrame(fd[1],@"CONTROL_CONNECTED",generation,deadline); /* replay */
+            socketFrame(fd[1],@"CLEAR_PAIRING",generation,deadline); /* ordered drain marker */
+            awaitSocket(^BOOL{return cleared==2;});
+            R(connected==1 && !visible && !withdrawn); /* no AUTH_HANDOFF involved */
+            [client stop];
+        }
         awaitSocket(^BOOL{return withdrawn!=0;});
+        R(connected==(scenario==3 ? 1u : 0u));
         R(!visible && cleared && pairing==1 && started==1 && fence.closed);
         R(!ohc_owner_start_allowed(&fence)); /* local withdrawal is not recovery */
         if(fd[1]>=0) {
@@ -109,7 +122,7 @@ static void foregroundSockets(void) {
         client.publication=nil;
         if(fd[1]>=0)close(fd[1]);
     }
-    puts("RECEIVER_FOREGROUND_SOCKET_CASES_OK=3");
+    puts("RECEIVER_FOREGROUND_SOCKET_CASES_OK=4");
 }
 static void productionConnectionDenied(void) {
     __block unsigned completionCount=0;

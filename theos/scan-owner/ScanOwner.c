@@ -171,6 +171,14 @@ bool ohc_owner_pairing(ohc_owner *o, uint64_t g) {
         !o->rfcomm || !o->sdp || o->published) return false;
     o->published = true; return true;
 }
+bool ohc_owner_observe_control_connected(ohc_owner *o, uint64_t g, const char *kind,
+                                         int64_t now, int64_t common_deadline) {
+    if (!kind || strcmp(kind, "CONTROL_CONNECTED") || !g || g != o->generation ||
+        o->state != OHC_RUNNING || o->cancelled || !o->accepted || o->control_observed ||
+        now < 0 || now < o->last_now || now >= o->deadline || now >= common_deadline) return false;
+    o->control_observed = true;
+    return true;
+}
 bool ohc_owner_handoff(ohc_owner *o, uint64_t g) {
     if (g != o->generation || o->state != OHC_RUNNING || !o->accepted || o->handed || o->cancelled) return false;
     o->handed = true; return true;

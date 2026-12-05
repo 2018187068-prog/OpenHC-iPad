@@ -649,6 +649,12 @@ disconnect:
             _pairingPIN=[e.pinCode copy];
             [self publishKind:e.kind generation:_workerGeneration qr:e.qrCode pin:e.pinCode];
         }
+        /* No native ACCEPTED-only or auth-success fallback; this event can
+         * precede handoff (which may fail) and carries neither QR nor PIN. */
+        if(ohc_owner_observe_control_connected(&_owner,_workerGeneration,e.kind.UTF8String,
+                                               now,_publicationDeadline)) {
+            [self publishKind:@"CONTROL_CONNECTED" generation:_workerGeneration qr:nil pin:nil];
+        }
         if([e.kind isEqualToString:@"AUTH_HANDOFF"]) {
             /* PIN originates only from common; preserve before CLEAR at ACCEPTED
              * using the common handoff contract, never manufacture a new PIN. */

@@ -582,6 +582,14 @@ static bool verifyReceiptResponder(const audit_token_t *sender, void *context) {
             return;
         }
         if(!generation || strong->_ownerFence.generation!=generation)return;
+        if([kind isEqualToString:@"CONTROL_CONNECTED"]) {
+            NSLog(@"FE35_SCAN_PHASE phase=CONTROL_CONNECTED generation=%llu",(unsigned long long)generation);
+            strong.statusLabel.text=@"FE35 控制已接入；未确认 FE36 认证";
+            return; /* The existing CLEAR_PAIRING path owns QR/PIN revocation. */
+        }
+        if([kind isEqualToString:@"AUTH_HANDOFF"]) {
+            NSLog(@"FE35_SCAN_PHASE phase=AUTH_HANDOFF generation=%llu",(unsigned long long)generation);
+        }
         if([kind isEqualToString:@"PAIRING_READY"]) {
             UIImage *image=OHCScanQRCode(qr,3,NULL);
             if(!image){[strong stopReceiver];strong.statusLabel.text=@"二维码显示失败；已请求停止";return;}

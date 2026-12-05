@@ -30,6 +30,23 @@ int main(void) {
     T(!ohc_receiver_new_enqueue(true,7,7));
     T(ohc_receiver_new_enqueue(true,7,8));
     T(!ohc_receiver_new_enqueue(true,UINT64_MAX,0));
+    /* Native accept alone cannot publish; the common event is independent
+     * of handoff and changes no owner effect or authentication state. */
+    owner=(ohc_owner){.state=OHC_RUNNING,.generation=7,.deadline=1100,.last_now=100,.emit=effect};
+    T(!ohc_owner_observe_control_connected(&owner,7,"CONTROL_CONNECTED",101,1000));
+    owner.accepted=owner.revoked=true; /* native accept clears pairing first */
+    T(!ohc_owner_observe_control_connected(&owner,7,"ACCEPTED",101,1000));
+    T(!ohc_owner_observe_control_connected(&owner,7,"AUTH_HANDOFF",101,1000));
+    T(!ohc_owner_observe_control_connected(&owner,6,"CONTROL_CONNECTED",101,1000));
+    T(!ohc_owner_observe_control_connected(&owner,7,"CONTROL_CONNECTED",99,1000));
+    T(!ohc_owner_observe_control_connected(&owner,7,"CONTROL_CONNECTED",1000,1000));
+    T(!ohc_owner_observe_control_connected(&owner,7,"CONTROL_CONNECTED",1100,1200));
+    owner.cancelled=true;
+    T(!ohc_owner_observe_control_connected(&owner,7,"CONTROL_CONNECTED",101,1000));
+    owner.cancelled=false;
+    T(ohc_owner_observe_control_connected(&owner,7,"CONTROL_CONNECTED",101,1000));
+    T(!ohc_owner_observe_control_connected(&owner,7,"CONTROL_CONNECTED",102,1000));
+    T(!owner.handed && owner.state==OHC_RUNNING && effects==0);
     ohc_receiver_view v=started();
     T(!ohc_view_observe(&v,OHC_VIEW_PAIRING,6,1000,101));T(!v.pairing_visible);
     T(ohc_view_observe(&v,OHC_VIEW_PAIRING,7,1000,102));T(v.pairing_visible && v.deadline==1000);
@@ -37,6 +54,11 @@ int main(void) {
     T(v.accepting && v.pairing_visible && v.deadline==1000);
     T(ohc_view_observe(&v,OHC_VIEW_CLEAR,7,1000,103));T(!v.pairing_visible && !v.pairing_allowed);
     T(!ohc_view_observe(&v,OHC_VIEW_PAIRING,7,1000,104));
+    T(!ohc_view_observe(&v,OHC_VIEW_CONTROL_CONNECTED,6,1000,104));
+    T(ohc_view_observe(&v,OHC_VIEW_CONTROL_CONNECTED,7,1000,104));
+    T(v.control_seen && !v.handed && !v.network && !v.frame && !v.pairing_visible);
+    T(!ohc_view_observe(&v,OHC_VIEW_CONTROL_CONNECTED,7,999,104));
+    T(v.deadline==1000);
     T(ohc_view_observe(&v,OHC_VIEW_HANDOFF,7,1000,105));T(!v.frame);
     T(!ohc_view_observe(&v,OHC_VIEW_HANDOFF,7,1000,106));
     T(!ohc_view_observe(&v,OHC_VIEW_FRAME,7,1000,107));
@@ -60,6 +82,15 @@ int main(void) {
     v=started();T(ohc_view_observe(&v,OHC_VIEW_CLEAR,7,1100,101));
     T(!ohc_view_observe(&v,OHC_VIEW_HANDOFF,7,1100,102));T(!v.handed);
     ohc_view_begin(&v);T(!ohc_view_observe(&v,OHC_VIEW_PAIRING,7,1100,100));T(!v.pairing_visible);
+    v=started();T(ohc_view_observe(&v,OHC_VIEW_PAIRING,7,1000,101));
+    T(!ohc_view_observe(&v,OHC_VIEW_CONTROL_CONNECTED,7,1000,102)); /* before clear */
+    T(v.pairing_visible && !v.control_seen);
+    T(ohc_view_observe(&v,OHC_VIEW_CLEAR,7,1000,103));
+    T(!ohc_view_observe(&v,OHC_VIEW_CONTROL_CONNECTED,7,1000,1000));
+    T(!v.control_seen && !v.accepting);
+    v=started();T(ohc_view_observe(&v,OHC_VIEW_PAIRING,7,1000,101));
+    T(ohc_view_observe(&v,OHC_VIEW_CLEAR,7,1000,102));ohc_view_stop(&v);
+    T(!ohc_view_observe(&v,OHC_VIEW_CONTROL_CONNECTED,7,1000,103));
     /* UI restart fence: none of these local facts certify owner restoration. */
     ohc_owner_start_fence f;ohc_owner_fence_init(&f);T(ohc_owner_start_allowed(&f));
     ohc_owner_fence_close(&f);T(!ohc_owner_start_allowed(&f));

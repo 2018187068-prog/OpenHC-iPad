@@ -5,10 +5,11 @@
 /* Foreground display fence only. Never caller admission, lease authority or a
  * substitute for native dual-ready/auth/socket/decode assertions. No secrets. */
 typedef enum { OHC_VIEW_STARTED, OHC_VIEW_PAIRING, OHC_VIEW_CLEAR,
-    OHC_VIEW_HANDOFF, OHC_VIEW_NETWORK, OHC_VIEW_FRAME } ohc_view_event;
+    OHC_VIEW_HANDOFF, OHC_VIEW_NETWORK, OHC_VIEW_FRAME, OHC_VIEW_CONTROL_CONNECTED } ohc_view_event;
 typedef struct {
     uint64_t generation;
     int64_t deadline, last_now;
+    bool control_seen;
     bool accepting, pairing_allowed, pairing_visible, ready_seen, handed, network, frame;
 } ohc_receiver_view;
 static inline bool ohc_receiver_new_enqueue(bool accepted,uint64_t before,uint64_t after) {
@@ -64,6 +65,12 @@ static inline bool ohc_view_observe(ohc_receiver_view *v,ohc_view_event e,
     /* Each generation publishes one QR/PIN pair. A replay cannot replace it
      * or update its deadline. Invalid deadline extensions still close the view. */
     if(e==OHC_VIEW_PAIRING && (!v->pairing_allowed || v->ready_seen))return false;
+    /* Separate observation only: requires the existing pairing/clear path
+     * and does not advance handoff, network, frame or recovery state. */
+    if(e==OHC_VIEW_CONTROL_CONNECTED) {
+        if(v->pairing_allowed || !v->ready_seen || v->control_seen || v->handed)return false;
+        v->control_seen=true;return true;
+    }
     v->deadline=deadline; /* common deadline can shorten, never renew owner lease */
     switch(e) {
     case OHC_VIEW_PAIRING:

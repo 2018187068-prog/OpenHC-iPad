@@ -57,6 +57,13 @@ def main():
     assert 'ohc_owner_fence_close(&_ownerFence)' in controller
     assert 'ohc_owner_fence_bind(&strong->_ownerFence,generation)' in controller
     assert 'strong->_ownerFence.generation!=generation)return' in controller
+    common=source('bridge/src/commonMain/kotlin/io/github/gcbond/openhc/bridge/ScanReceiverSession.kt')
+    assert 'listOf(event("CLEAR_PAIRING"), event("CONTROL_CONNECTED"))' in common
+    assert runtime.count('publishKind:@"CONTROL_CONNECTED"')==1
+    consume=runtime.split('- (void)consume:(NSArray<OHCBScanReceiverEvent *> *)events {',1)[1]
+    assert consume.index('if(e.generation!=_commonGeneration) continue;') < consume.index('ohc_owner_observe_control_connected(')
+    assert consume.index('publishKind:@"CONTROL_CONNECTED" generation:_workerGeneration qr:nil pin:nil') < consume.index('ohc_owner_handoff(')
+    assert 'FE35_SCAN_PHASE phase=CONTROL_CONNECTED generation=%llu' in controller
     assert '[strong stopReceiver]' in controller.split('if([kind isEqualToString:@"STARTED"])',1)[1].split('if(!strong->_foreground',1)[0]
     assert 'ohc_owner_fence_local_end(&_ownerFence,OHC_LOCAL_STOP)' in controller
     assert 'ohc_owner_fence_local_end(&_ownerFence,OHC_LOCAL_BACKGROUND)' in controller

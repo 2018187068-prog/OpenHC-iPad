@@ -22,3 +22,7 @@ int ohc_native_authority_lease_descriptor(ohc_native_authority *a,bool o,int64_t
 ohc_start_role_issuer *ohc_native_authority_start_roles(ohc_native_authority *a,ohc_start_role_pin *pin) {
     (void)a;if(pin)memset(pin,0,sizeof(*pin));return NULL;
 }
+ohc_native_authority *ohc_native_authority_provision_guard(const ohc_guard_provision_pins *pins,
+    int lease,int observer) {
+    (void)pins;(void)lease;(void)observer;return NULL;
+}

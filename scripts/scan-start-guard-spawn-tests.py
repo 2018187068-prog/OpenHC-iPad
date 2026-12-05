@@ -38,7 +38,9 @@ def main():
         # separate test driver supplies the fixture authority and collector.
         subprocess.run(cc + common + [str(OWNER / f'{source}.c') for source in (
             'ScanNativeGuardCandidateMain', 'ScanNativeAuthorityUnavailable', 'ScanNativeFixedCandidate',
-        )] + ['-o', str(guard)], check=True, cwd=ROOT, timeout=120)
+            'ScanNativeLease',
+        )] + [str(ROOT / 'scripts' / 'owner-configuration-inert-denial.c'), '-o', str(guard)],
+                       check=True, cwd=ROOT, timeout=120)
         subprocess.run(cc + common + [str(ROOT / 'scripts' / 'scan-start-guard-spawn-tests.c'),
                                       '-o', str(fixture)], check=True, cwd=ROOT, timeout=120)
         print('Guard candidate and synthetic fixture compiled with strict POSIX flags', flush=True)

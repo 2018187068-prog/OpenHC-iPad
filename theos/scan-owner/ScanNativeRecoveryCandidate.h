@@ -39,16 +39,23 @@ typedef enum { OHC_N_NEW, OHC_N_RELEASE_APPLE, OHC_N_RELEASE_STACK,
     OHC_N_START, OHC_N_ACTIVE, OHC_N_WAIT_EXIT, OHC_N_RESTORE_STACK_ABSENT,
     OHC_N_RESTORE_APPLE, OHC_N_VERIFY_BASELINE, OHC_N_VERIFY_OFF,
     OHC_N_VERIFY_FINAL, OHC_N_RESTORED, OHC_N_UNRESOLVED } ohc_native_state;
+/* Serial Guard-local evidence source: this is not an issuer or effect hook. */
+typedef enum { OHC_N_SAMPLE_PREARM, OHC_N_SAMPLE_RUNNING, OHC_N_SAMPLE_FINAL } ohc_native_sample_phase;
+typedef bool (*ohc_native_sample_source)(void *,uint64_t,ohc_native_sample_phase,ohc_native_sample *);
 typedef struct {
     ohc_native_authority *authority; ohc_native_binding binding;
     uint8_t guard_incarnation[16];
     ohc_native_state state; uint64_t query; int64_t last_now;
     bool revoked;
+    ohc_native_sample_source sample; void *sample_context;
 } ohc_native_candidate;
 /* Binding and incarnation come from the fresh attached original journal, not
  * a sample. The guard supplies its own monotonic clock; never a client time. */
 bool ohc_native_begin(ohc_native_candidate *,ohc_native_authority *,const ohc_native_binding *,
     const uint8_t guard_incarnation[16],int64_t (*monotonic_now)(void));
+/* The live fixed Guard exclusively uses this entry; no authority-sample fallback. */
+bool ohc_native_begin_observed(ohc_native_candidate *,ohc_native_authority *,const ohc_native_binding *,
+    const uint8_t guard_incarnation[16],int64_t (*monotonic_now)(void),ohc_native_sample_source,void *);
 bool ohc_native_tick(ohc_native_candidate *,int64_t now);
 bool ohc_native_stop(ohc_native_candidate *,uint64_t generation);
 /* Only releases a typed SAME actor recovery result after all distinct gates.

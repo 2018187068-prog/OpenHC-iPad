@@ -59,8 +59,16 @@ static ohc_native_authority *startAuthority;
 static ohc_start_role_issuer *startIssuer;
 static ohc_start_role_pin startPin;
 static bool guardReady,ownerAttempted,startCancelled;
+static ohc_guard_provision_pins guardPins;
+static ohc_start_owner_roles stagedOwner={-1,-1,-1};
+static void close_owner(ohc_start_owner_roles *owner) {
+    if(owner->control>=0)(void)close(owner->control);
+    if(owner->media>=0)(void)close(owner->media);
+    if(owner->lease>=0)(void)close(owner->lease);
+    *owner=(ohc_start_owner_roles){-1,-1,-1};
+}
 static void drop_start_roles(void) {
-    guardReady=false;
+    guardReady=false;close_owner(&stagedOwner);
     ohc_start_role_issuer *issuer=startIssuer;
     startIssuer=NULL;
     ohc_start_role_issuer_revoke(issuer);
@@ -207,6 +215,31 @@ bool ohc_native_fixed_quiesce(ohc_native_authority *a) {
     }
     return false;
 }
+static bool guard_take_start_custody(ohc_native_authority *a);
+bool ohc_native_fixed_pin_guard(ohc_native_authority *a,const ohc_guard_provision_pins *pins) {
+    if(!a || a!=recoveryAuthority || !recoveryJournal || startAuthority || guardPins.attempt ||
+       recoveryJournal->last.sequence!=1 || !ohc_guard_provision_pins_valid(pins,now()) ||
+       !ohc_native_bindings_equal(&pins->binding,&recoveryJournal->last.binding) ||
+       memcmp(pins->guard_incarnation,recoveryJournal->last.guard_incarnation,16))return false;
+    guardPins=*pins;
+    if(guard_take_start_custody(a))return true;
+    drop_start_roles();
+    return false;
+}
+static bool guard_take_start_custody(ohc_native_authority *a) {
+    if(startAuthority || startCancelled || ownerAttempted || recoveryJournal->last.revoked ||
+       recoveryJournal->last.intent || recoveryJournal->last.child!=OHC_R_NOT_STARTED ||
+       originalAuthority || originalState!=OHC_N_NOT_STARTED)return false;
+    startAuthority=a; /* Never look up a replacement grant after a denial. */
+    ohc_start_role_issuer *issuer=ohc_native_authority_start_roles(a,&startPin);
+    if(!ohc_start_role_issuer_retain(issuer))return false;
+    startIssuer=issuer;
+    if(startPin.attempt!=guardPins.attempt || memcmp(startPin.guard,guardPins.guard_incarnation,16) ||
+       !ohc_native_bindings_equal(&startPin.binding,&guardPins.binding))return false;
+    stagedOwner=ohc_start_role_take_owner(issuer,a,&startPin);
+    guardReady=stagedOwner.lease>=0;
+    return guardReady;
+}
 bool ohc_native_fixed_apply(ohc_native_authority *a,ohc_native_effect e) {
     if(!a || e<0 || e>=OHC_N_EFFECT_COUNT || a!=recoveryAuthority || !recoveryJournal)return false;
     if(e==OHC_N_REVOKE) {
@@ -214,6 +247,10 @@ bool ohc_native_fixed_apply(ohc_native_authority *a,ohc_native_effect e) {
         startCancelled=true;drop_start_roles();
     }
     if(!recoveryJournal->writable || recoveryJournal->failed)goto denied;
+    /* The original bundle is staged before ARM. Recheck it before every
+     * pre-Owner mutation; no new custody lookup can follow a loss. */
+    if(guardPins.attempt && recoveryJournal->last.state<OHC_N_ACTIVE &&
+       e!=OHC_N_REVOKE && (!guardReady || !start_roles_live()))goto denied;
     if(e==OHC_N_START_ORIGINAL) {
         if(startCancelled || ownerAttempted || originalAuthority || originalState!=OHC_N_NOT_STARTED ||
            a!=startAuthority || !guardReady)return false;
@@ -256,14 +293,15 @@ bool ohc_native_fixed_apply(ohc_native_authority *a,ohc_native_effect e) {
         } else ok=originalState==OHC_N_NOT_STARTED || originalState==OHC_N_CHILD_EXITED;
     }
     else if(e==OHC_N_START_ORIGINAL) {
-        ohc_start_owner_roles owner=ohc_start_role_take_owner(startIssuer,a,&startPin);
+        ohc_start_owner_roles owner=guardPins.attempt?stagedOwner:ohc_start_role_take_owner(startIssuer,a,&startPin);
+        stagedOwner=(ohc_start_owner_roles){-1,-1,-1};
         if(owner.lease<0)goto denied;
         originalAuthority=a;
         pid_t child=-1;
         bool spawned=spawnFixed(original,&owner,&child,&t,workDeadline,NULL);
         /* take_owner transferred all three sources. Even setup failure or a
          * deadline crossed during setup leaves no parent copy behind. */
-        (void)close(owner.control);(void)close(owner.media);(void)close(owner.lease);
+        close_owner(&owner);
         if(!spawned) {originalState=OHC_N_CHILD_UNKNOWN;goto denied;}
         originalChild=child;
         originalState=OHC_N_CHILD_RUNNING;record.child=OHC_R_RUNNING;ok=true;
@@ -283,7 +321,7 @@ bool ohc_native_fixed_apply(ohc_native_authority *a,ohc_native_effect e) {
     }
     return persisted;
 denied:
-    if(e==OHC_N_START_ORIGINAL)drop_start_roles();
+    if(e==OHC_N_START_ORIGINAL || (guardPins.attempt && recoveryJournal->last.state==OHC_N_START))drop_start_roles();
     return false;
 }
 bool ohc_native_fixed_launch_guard(ohc_native_authority *a) {
@@ -291,7 +329,7 @@ bool ohc_native_fixed_launch_guard(ohc_native_authority *a) {
      * retains local Owner custody and its own later direct wait relation. */
     pid_t child=-1;
     ohc_native_binding binding;int directory=-1;uint8_t incarnation[16]={0};
-    if(startAuthority || startCancelled || !a || (recoveryAuthority && a!=recoveryAuthority) ||
+    if(guardPins.attempt || startAuthority || startCancelled || !a || (recoveryAuthority && a!=recoveryAuthority) ||
        !ohc_native_authority_binding(a,&binding) ||
        !ohc_native_authority_recovery(a,&directory,incarnation) ||
        !ohc_guard_incarnation_valid(incarnation))return false;
@@ -320,6 +358,8 @@ denied:
     return false;
 }
 #else
+#include "ScanNativeGuardProvision.h"
+bool ohc_native_fixed_pin_guard(ohc_native_authority *a,const ohc_guard_provision_pins *p) {(void)a;(void)p;return false;}
 bool ohc_native_fixed_attach_recovery(ohc_native_authority *a,ohc_recovery_journal *j) {(void)a;(void)j;return false;}
 bool ohc_native_fixed_checkpoint(ohc_native_authority *a,const ohc_native_candidate *s) {(void)a;(void)s;return false;}
 bool ohc_native_fixed_quiesce(ohc_native_authority *a) {(void)a;return false;}

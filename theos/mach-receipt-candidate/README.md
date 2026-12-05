@@ -93,19 +93,69 @@ polls also check for loss of the send right. The policy must remain bounded and
 validate the exact responder incarnation throughout each check. A policy must
 not reenter the controller or run a nested main run loop.
 
-### Independent responder review
+### Build the independent responder
 
-On 19H422, `launchctl print user/501` and `launchctl print gui/501` both returned
-non-success. This records the two query outcomes. The deployment review still
-needs a proven way to give this SpringBoard process a trusted Mach send right
-and an independent responder the paired receive right.
+```bash
+out=$(mktemp -d)
+bash theos/mach-receipt-candidate/build-responder.sh "$out/OpenHCMachReceiptResponder"
+xcrun vtool -show-build "$out/OpenHCMachReceiptResponder"
+xcrun otool -L "$out/OpenHCMachReceiptResponder"
+```
 
-An independent, temporary responder can be prepared for source review around
-`ohc_receipt_receive`. Its platform-supplied inputs are a dedicated receive
-right and an authoritative sender policy. Its serial scheduler drains requests
-while the reviewed endpoint is live. Shutdown stops dispatching, drops the
-receive right, and notifies the UI binding on main. Registration and identity
-configuration remain deployment decisions. A positive run requires the actual
-SpringBoard Start and a distinct responder process with verified identities
-in both directions. Exercise absent endpoint, same-UID spoof, withdrawn endpoint,
-and delayed response across Stop or Home before recording acceptance.
+With only the output argument, the responder prints `Mach receipt responder
+requires a receive right and live sender policy` and exits with `EX_CONFIG`.
+For a platform-bound build, pass the reviewed provider `.c` file as the second
+argument. The build links that file and requires its
+`OHCProvideReceiptResponderEndpoint` entry point. A provider that cannot acquire
+the endpoint returns false and the responder exits with `EX_UNAVAILABLE`.
+
+### Deployment contract
+
+1. Register and launch the diagnostic App as
+   `com.gcbond.openhc-mach-receipt-diagnostic` through the reviewed SpringBoard
+   path. The responder needs its own temporary platform-managed process slot
+   with an independently identifiable executable. The platform chooses and
+   proves the registration and endpoint delivery mechanism on `19H422`.
+2. In the responder task, `OHCProvideReceiptResponderEndpoint` transfers one
+   dedicated, unguarded Mach receive right to `main`. It also supplies the
+   per-message sender policy, endpoint liveness callback and a cleanup callback
+   for any owned policy context. In the App task, `OHCConfigureReceiptEndpoint`
+   binds a send right for that exact port and a policy for the exact responder
+   incarnation. Port names are task-local. Pass rights through the approved
+   platform mechanism and keep both executable identities tied to the same
+   endpoint lifetime.
+3. The responder invokes its sender policy with the kernel audit token from
+   each well-formed live request. The App applies its responder policy to the
+   reply's kernel audit token. The deployment must supply a platform-backed
+   identity check for each direction and demonstrate rejection of a different
+   image or incarnation under the same UID. The attempt and deadline correlate
+   an observation receipt with the original Start.
+4. The platform withdraws on both sides. It calls `revokeReceiptEndpoint` on
+   the App's main thread and makes `endpoint_is_live` return false in the
+   responder. The responder also exits on `SIGTERM` or `SIGINT`. Its main
+   thread makes one nonblocking receive pass per 50 ms interval while live.
+   It rechecks withdrawal around each sender policy call. Exit drops the
+   receive right and then releases the provider context. An already approved
+   reply may race with withdrawal. App-side revocation invalidates the attempt
+   and destroys its reply port. The platform can retire the process slot and
+   release any remaining send references after exit.
+
+The first unresolved interface is trusted rendezvous for this SpringBoard
+process and a separate responder on the target. `OHCProvideReceiptResponderEndpoint`
+and `OHCConfigureReceiptEndpoint` are the two integration points. A platform
+owner still needs to name and verify the target registration and right-transfer
+API behind them, then supply the two identity policies. The recorded
+`launchctl print user/501` and `launchctl print gui/501` calls both returned
+non-success. They leave the approved endpoint delivery path unverified.
+
+### Target acceptance after platform delivery
+
+Use a SpringBoard-launched diagnostic App and a distinct responder process.
+Tap Start and require exactly one `Mach request observed` for its attempt.
+Then test missing inputs, a different same-UID requester with identical
+fields, a forwarded reply from a different responder, and withdrawal or exit
+while a reply is pending. Require the appropriate denial or cancellation and
+verify that the responder exits and the receive right becomes unavailable.
+Repeat after Stop or Home to check that a late receipt cannot update the next
+attempt. The compile check covers the responder executable. Only the target
+checks exercise endpoint delivery, identity policy and teardown together.

@@ -26,7 +26,8 @@
  * descriptors, synthetic facts or native effect substitutes are in the package. */
 enum { TRUST=9, STORAGE=10, OWNER_TRANSFER=11, FOREGROUND=12, TEST_OWNER_ROLE=1 };
 enum { EOF_STOP, FRAME_STOP, NO_PREARM, BAD_OBSERVER, OLD_FINAL, NO_FINAL,
-    BAD_ATTEMPT, NO_CUSTODY, BAD_CUSTODY, BAD_CONFIG, OLD_JOURNAL, FOREGROUND_CANCEL, FOREGROUND_WRONG_PIN };
+    BAD_ATTEMPT, NO_CUSTODY, BAD_CUSTODY, BAD_CONFIG, OLD_JOURNAL, FOREGROUND_CANCEL,
+    FOREGROUND_WRONG_PIN, FOREGROUND_CANCEL_DURING_SAMPLE };
 typedef struct {
     ohc_guard_provision_pins pins;
     struct stat endpoints[3];
@@ -158,7 +159,7 @@ typedef struct {
     bool active, stop_denied, stop_sent;
     ohc_guard_foreground_receiver foreground;
     uint64_t last_query;
-    int64_t cleanup_at, stop_requested_at, revoked_at;
+    int64_t baseline_at, cleanup_at, stop_requested_at, revoked_at;
 } observer_fixture;
 static void audit_checkpoint(const observer_fixture *c,ohc_native_state expected,ohc_recovery_child child) {
     int file=openat(c->directory,"recovery.journal",O_RDONLY|O_CLOEXEC);
@@ -223,6 +224,14 @@ static bool collect(void *context,uint64_t q,ohc_observer_phase phase,int64_t en
             if(!c->cleanup_at)c->cleanup_at=ohc_lease_now();
         } else assert(errno==EAGAIN || errno==EWOULDBLOCK);
     }
+    if(c->trust.mode==FOREGROUND_CANCEL_DURING_SAMPLE && !c->stop_sent &&
+       phase==OHC_OBSERVE_RUNNING && end==c->baseline_at+OHC_OBSERVER_WINDOW_MS) {
+        /* Close our write side while the independent foreground sample is
+         * still in flight. Keep the read side to prove no frame escaped. */
+        audit_checkpoint(c,OHC_N_ACTIVE,OHC_R_RUNNING);
+        assert(!shutdown(c->foreground.fd,SHUT_WR));
+        c->stop_requested_at=ohc_lease_now();c->stop_sent=true;
+    }
     if(revoked && c->active && !c->revoked_at) {
         c->revoked_at=ohc_lease_now();
         assert(c->revoked_at>=c->stop_requested_at && c->revoked_at<p->binding.launch.deadline &&
@@ -234,7 +243,9 @@ static bool collect(void *context,uint64_t q,ohc_observer_phase phase,int64_t en
         r->sample.fence=OHC_N_FENCE_FINALIZED;
         r->cleanup_at=c->trust.mode==OLD_FINAL?1:c->cleanup_at;
     }
-    r->sampled_at=ohc_lease_now();return r->sampled_at<end;
+    r->sampled_at=ohc_lease_now();
+    if(phase==OHC_OBSERVE_PREARM)c->baseline_at=r->sampled_at;
+    return r->sampled_at<end;
 }
 static int map(posix_spawn_file_actions_t *actions,int src,int dst) {
     int high=fcntl(src,F_DUPFD_CLOEXEC,20);assert(high>=20);
@@ -249,7 +260,7 @@ static void pair(int p[2],bool pipe_pair) {
 int main(int argc,char **argv) {
     const char *cases[]={"lease-eof","lease-stop","missing-prearm","wrong-observer-binding","stale-final",
         "missing-final","wrong-attempt","missing-custody","wrong-custody","wrong-config","old-journal",
-        "foreground-cancel","foreground-wrong-pin"};
+        "foreground-cancel","foreground-wrong-pin","foreground-cancel-during-sample"};
     assert(argc==4);
     observer_fixture c={.media=-1,.foreground={.fd=-1}};
     assert(signal(SIGPIPE,SIG_IGN)!=SIG_ERR);
@@ -269,7 +280,7 @@ int main(int argc,char **argv) {
     pair(original,false);pair(observer,false);pair(control,false);pair(media,false);
     pair(pin_fd,true);pair(trust_fd,true);
     int admission[2]={-1,-1};
-    if(mode==EOF_STOP || mode==FRAME_STOP || mode==FOREGROUND_CANCEL || mode==FOREGROUND_WRONG_PIN) {
+    if(mode==EOF_STOP || mode==FRAME_STOP || mode>=FOREGROUND_CANCEL) {
         pair(admission,false);
         assert(!fstat(admission[0],&c.trust.endpoints[2]));
         c.trust.foreground_deadline_ns=(uint64_t)deadline*1000000+1234;
@@ -333,11 +344,16 @@ int main(int argc,char **argv) {
     if(mode==NO_CUSTODY)assert(!close(original[1]));
     assert(!close(control[0]) && !close(media[0]) && !close(transport[1]));
     if(c.foreground.fd>=0) {
-        assert(c.stop_sent && c.foreground.accepted && !ohc_guard_foreground_live(&c.foreground));
+        assert(c.stop_sent && !ohc_guard_foreground_live(&c.foreground));
+        if(mode==FOREGROUND_CANCEL_DURING_SAMPLE) {
+            char unexpected;
+            assert(!c.foreground.attempted && recv(c.foreground.fd,&unexpected,1,MSG_DONTWAIT)==0);
+        } else assert(c.foreground.accepted);
         assert(!close(c.foreground.fd));
     }
-    bool restored=mode==EOF_STOP || mode==FRAME_STOP || mode==FOREGROUND_CANCEL || mode==FOREGROUND_WRONG_PIN;
-    if(c.trust.foreground_deadline_ns)assert(c.stop_sent && c.foreground.attempted);
+    bool restored=mode==EOF_STOP || mode==FRAME_STOP || mode>=FOREGROUND_CANCEL;
+    if(c.trust.foreground_deadline_ns)assert(c.stop_sent &&
+        c.foreground.attempted==(mode!=FOREGROUND_CANCEL_DURING_SAMPLE));
     int exit_code=restored?0:(mode==BAD_ATTEMPT || mode==BAD_CONFIG)?78:79;
     unsigned char effects[32];ssize_t n=pread(c.log,effects,sizeof(effects),0);
     if(WEXITSTATUS(status)!=exit_code) {

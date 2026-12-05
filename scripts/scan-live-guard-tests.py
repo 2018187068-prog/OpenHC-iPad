@@ -17,7 +17,7 @@ CORE = ('ScanNativeRecoveryCandidate', 'ScanStartRoleIssuer', 'ScanRecoveryJourn
         'ScanRecoveryObserverChannel', 'ScanRecoveryObserverAdapter')
 CASES = ('lease-eof', 'lease-stop', 'missing-prearm', 'wrong-observer-binding', 'stale-final',
          'missing-final', 'wrong-attempt', 'missing-custody', 'wrong-custody', 'wrong-config',
-         'old-journal', 'foreground-cancel', 'foreground-wrong-pin')
+         'old-journal', 'foreground-cancel', 'foreground-wrong-pin', 'foreground-cancel-during-sample')
 
 
 def main():

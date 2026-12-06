@@ -11,10 +11,16 @@ static bool append(ohc_on_demand_guard *g,ohc_native_state state,ohc_recovery_ch
 static bool fail(ohc_on_demand_guard *g) {
     g->failed=true;
     const ohc_recovery_record *r=&g->journal->last;
-    if(r->state!=OHC_N_UNRESOLVED && r->state!=OHC_N_RESTORED)
-        (void)append(g,OHC_N_UNRESOLVED,r->child,r->intent,r->revoked);
+    if(r->state!=OHC_N_UNRESOLVED && r->state!=OHC_N_RESTORED) {
+        ohc_recovery_record unresolved=*r;
+        unresolved.sequence++;unresolved.state=OHC_N_UNRESOLVED;
+        if(unresolved.stack_child==OHC_R_SPAWN_INTENT || unresolved.stack_child==OHC_R_RUNNING)
+            unresolved.stack_child=OHC_R_CHILD_UNKNOWN;
+        (void)ohc_recovery_journal_write(g->journal,&unresolved);
+    }
     /* Do not replay a pending service effect. Quiesce only our direct child. */
     (void)ohc_native_fixed_quiesce(g->authority);
+    (void)ohc_on_demand_guard_quiesce(g->authority);
     return false;
 }
 static bool bound(ohc_on_demand_guard *g) {
@@ -43,6 +49,8 @@ static bool observe(ohc_on_demand_guard *g,ohc_observer_phase phase,bool startin
         now-reply.cleanup_at>=OHC_OBSERVER_WINDOW_MS : reply.cleanup_at!=0) ||
        !ohc_native_sample_matches(&reply.sample,&r->binding,r->guard_incarnation,q))return false;
     *f=(ohc_on_demand_facts){.sample=reply.sample,.endpoint=reply.endpoint,
+        .session_device=reply.session_device,.session_inode=reply.session_inode,
+        .endpoint_inode=reply.endpoint_inode,
         .competing_session=reply.competing_session};
     return true;
 }
@@ -56,6 +64,14 @@ static bool effect(ohc_on_demand_guard *g,ohc_native_effect e) {
     if(now<0 || (starting && (now>=deadline || !g->start_live(g->start_context))) ||
        (e!=OHC_N_REVOKE && now>=deadline && now-deadline>=60000) ||
        !bound(g) || !ohc_on_demand_guard_effect(g->authority,g->journal,e))return false;
+    /* The backend callback is not allowed to claim a stack effect merely by
+     * returning success. LOAD_STACK must have pinned the session and recorded
+     * RUNNING after its direct child was spawned; UNLOAD_STACK must record
+     * EXITED only after this Guard reaped that same child. Otherwise leave the
+     * intent outstanding and fail closed. */
+    if(e==OHC_N_LOAD_STACK &&
+       (g->journal->last.stack_child!=OHC_R_RUNNING || !g->journal->last.stack_session_inode))return false;
+    if(e==OHC_N_UNLOAD_STACK && g->journal->last.stack_child!=OHC_R_EXITED)return false;
     return append(g,r.state,e==OHC_N_START_ORIGINAL?OHC_R_RUNNING:r.child,0,r.revoked || e==OHC_N_REVOKE);
 }
 static bool checkpoint(ohc_on_demand_guard *g,const ohc_on_demand_facts *f,ohc_on_demand_checkpoint c) {
@@ -81,17 +97,26 @@ bool ohc_on_demand_guard_begin(ohc_on_demand_guard *g,ohc_recovery_journal *j,
 }
 /* Cleanup observes presence separately from controller OFF. Only a positively
  * attributed session endpoint may be removed; never clean a foreign endpoint. */
-static bool stack_absent(const ohc_on_demand_facts *f) {
-    return f->sample.stack_job==OHC_N_ABSENT && f->sample.stack_process==OHC_N_ABSENT &&
-        f->endpoint==OHC_OD_ENDPOINT_ABSENT && f->sample.off==OHC_N_OFF_UNKNOWN;
+static bool stack_absent(const ohc_on_demand_guard *g,const ohc_on_demand_facts *f) {
+    const ohc_recovery_record *r=&g->journal->last;
+    return (r->stack_child==OHC_R_NOT_STARTED || r->stack_child==OHC_R_EXITED) &&
+        f->sample.stack_job==OHC_N_ABSENT && f->sample.stack_process==OHC_N_ABSENT &&
+        f->endpoint==OHC_OD_ENDPOINT_ABSENT && !f->session_device && !f->session_inode && !f->endpoint_inode &&
+        f->sample.off==OHC_N_OFF_UNKNOWN;
 }
 static bool apple_baseline(const ohc_native_sample *s) {
     return s->apple_jobs==OHC_N_PRESENT && s->apple_processes==OHC_N_PRESENT &&
         s->apple_btserver_le_job==OHC_N_PRESENT;
 }
-static bool owned_stack(const ohc_on_demand_facts *f) {
-    return f->sample.stack_job==OHC_N_PRESENT && f->sample.stack_process==OHC_N_PRESENT &&
-        f->endpoint==OHC_OD_ENDPOINT_OWNED;
+static bool owned_stack(ohc_on_demand_guard *g,const ohc_on_demand_facts *f) {
+    if(!g->journal->last.stack_endpoint_inode &&
+       !ohc_on_demand_pin_stack_endpoint(g->journal,f))return false;
+    return g->journal->last.stack_child==OHC_R_RUNNING &&
+        f->sample.stack_job==OHC_N_ABSENT && f->sample.stack_process==OHC_N_PRESENT &&
+        f->endpoint==OHC_OD_ENDPOINT_OWNED &&
+        f->session_device==g->journal->last.stack_session_device &&
+        f->session_inode==g->journal->last.stack_session_inode &&
+        f->endpoint_inode==g->journal->last.stack_endpoint_inode;
 }
 /* Reuse the original states; VERIFY_BASELINE does not reload the old/shared
  * daemon in this branch. Grouped Apple effects still get separate intents. */
@@ -120,8 +145,22 @@ bool ohc_on_demand_guard_tick(ohc_on_demand_guard *g,bool stop) {
         return true;
     }
     child=ohc_native_fixed_original_state(g->authority);
-    if(child!=f.sample.original || f.sample.fence!=(final?OHC_N_FENCE_FINALIZED:OHC_N_FENCE_ARMED) ||
+    if(f.sample.fence!=(final?OHC_N_FENCE_FINALIZED:OHC_N_FENCE_ARMED) ||
        f.competing_session!=OHC_N_ABSENT || f.sample.recovery_helpers!=OHC_N_ABSENT)return fail(g);
+    if(child!=f.sample.original) {
+        /* The observer can sample RUNNING immediately before this Guard
+         * reaps its direct child. Do not recover from that stale observation.
+         * Revoke once and require a new independent EXITED observation. */
+        if(f.sample.original!=OHC_N_CHILD_RUNNING || child!=OHC_N_CHILD_EXITED ||
+           r->child!=OHC_R_RUNNING)return fail(g);
+        if(r->state==OHC_N_ACTIVE) {
+            if(!effect(g,OHC_N_REVOKE) || !advance(g,OHC_N_WAIT_EXIT))return fail(g);
+            return true;
+        }
+        if(r->state==OHC_N_WAIT_EXIT && (now<r->binding.launch.deadline ||
+           now-r->binding.launch.deadline<60000))return true;
+        return fail(g);
+    }
     const bool quiet=(r->child==OHC_R_NOT_STARTED && child==OHC_N_NOT_STARTED) ||
         ((r->child==OHC_R_RUNNING || r->child==OHC_R_EXITED) && child==OHC_N_CHILD_EXITED);
     bool ok=false;
@@ -132,25 +171,26 @@ bool ohc_on_demand_guard_tick(ohc_on_demand_guard *g,bool stop) {
         case OHC_N_RELEASE_STACK:
             ok=checkpoint(g,&f,OHC_OD_BEFORE_LOAD) && effect(g,OHC_N_LOAD_STACK) && advance(g,OHC_N_START);break;
         case OHC_N_START:
-            ok=checkpoint(g,&f,OHC_OD_BEFORE_OWNER) && effect(g,OHC_N_START_ORIGINAL) && advance(g,OHC_N_ACTIVE);break;
+            ok=checkpoint(g,&f,OHC_OD_BEFORE_OWNER) && owned_stack(g,&f) &&
+                effect(g,OHC_N_START_ORIGINAL) && advance(g,OHC_N_ACTIVE);break;
         case OHC_N_ACTIVE:
-            ok=child==OHC_N_CHILD_RUNNING && owned_stack(&f);break;
+            ok=child==OHC_N_CHILD_RUNNING && owned_stack(g,&f);break;
         case OHC_N_WAIT_EXIT:
             if(!quiet)break;
             if(r->child==OHC_R_RUNNING && !append(g,OHC_N_WAIT_EXIT,OHC_R_EXITED,0,true))break;
-            ok=(stack_absent(&f) || (owned_stack(&f) && f.sample.off==OHC_N_OFF_OBSERVED &&
+            ok=(stack_absent(g,&f) || (owned_stack(g,&f) && f.sample.off==OHC_N_OFF_OBSERVED &&
                 effect(g,OHC_N_UNLOAD_STACK))) &&
                 advance(g,OHC_N_RESTORE_STACK_ABSENT);break;
         case OHC_N_RESTORE_STACK_ABSENT:
             /* No restore on unknown or residual stack state. Backend loads only
              * the fixed Apple services, idempotently, under the original fence. */
-            ok=quiet && stack_absent(&f) && (apple_baseline(&f.sample) ||
+            ok=quiet && stack_absent(g,&f) && (apple_baseline(&f.sample) ||
                 (effect(g,OHC_N_LOAD_TOOL) && effect(g,OHC_N_LOAD_DAEMON))) &&
                 advance(g,OHC_N_RESTORE_APPLE);break;
         case OHC_N_RESTORE_APPLE:
-            ok=quiet && stack_absent(&f) && advance(g,OHC_N_VERIFY_BASELINE);break;
+            ok=quiet && stack_absent(g,&f) && advance(g,OHC_N_VERIFY_BASELINE);break;
         case OHC_N_VERIFY_BASELINE:
-            ok=quiet && stack_absent(&f) && advance(g,OHC_N_VERIFY_OFF);break;
+            ok=quiet && stack_absent(g,&f) && advance(g,OHC_N_VERIFY_OFF);break;
         case OHC_N_VERIFY_OFF:
             ok=ohc_on_demand_verify_recovery(g->journal,&f,g->query,child,OHC_OD_BEFORE_FINALIZE) &&
                 effect(g,OHC_N_FINALIZE) && advance(g,OHC_N_VERIFY_FINAL);break;

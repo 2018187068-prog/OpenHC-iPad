@@ -175,6 +175,16 @@ static void scenario(unsigned mode) {
         listener.session_device=session.device;listener.session_inode=session.inode;listener.endpoint_inode=123;
         assert(ohc_on_demand_pin_stack_endpoint(&j,&listener));
         assert(!ohc_on_demand_pin_stack_endpoint(&j,&listener));
+        uint8_t historical[OHC_RECOVERY_RECORD_SIZE];ohc_recovery_record old_v3;
+        assert(ohc_recovery_record_encode(&j.last,historical));
+        memcpy(historical,"OHCRJ003",8);memset(historical+237,0,15);
+        const uint32_t checksum=test_crc32(historical,252);
+        for(unsigned i=0;i<4;i++)historical[252+i]=(uint8_t)(checksum>>(8*i));
+        assert(ohc_recovery_record_decode(&old_v3,historical));
+        assert(old_v3.legacy_endpoint_unknown && !old_v3.stack_endpoint_inode);
+        assert(!ohc_recovery_record_encode(&old_v3,historical));
+        changed=j.last;changed.sequence++;changed.stack_endpoint_inode++;
+        assert(!ohc_recovery_journal_write(&j,&changed));
         append(&j,OHC_N_START,OHC_R_SPAWN_INTENT,OHC_N_START_ORIGINAL+1,false);
         if(mode==1) {
             pid_t pid=fork();assert(pid>=0);

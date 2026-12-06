@@ -210,7 +210,8 @@ static void run(unsigned mode) {
     for(unsigned loop=0;loop<16;loop++) {
         const ohc_native_state state=j.last.state;
         if(state==OHC_N_RESTORED || state==OHC_N_UNRESOLVED) {done=true;break;}
-        bool stop=(mode==1 && state==OHC_N_RELEASE_APPLE) || state==OHC_N_ACTIVE;
+        bool stop=(mode==1 && state==OHC_N_RELEASE_APPLE) ||
+            (mode==9 && state==OHC_N_START) || state==OHC_N_ACTIVE;
         if(mode==3 && state==OHC_N_WAIT_EXIT)a.facts.endpoint=OHC_OD_ENDPOINT_UNKNOWN;
         if(mode==4 && state==OHC_N_WAIT_EXIT)a.facts.sample.off=OHC_N_OFF_UNKNOWN;
         if(mode==5 && state==OHC_N_START)a.facts.endpoint=OHC_OD_ENDPOINT_UNKNOWN;
@@ -219,11 +220,11 @@ static void run(unsigned mode) {
         assert(ok==!(j.last.state==OHC_N_UNRESOLVED));
     }
     assert(done);
-    if(mode<2) {
+    if(mode<2 || mode==9) {
         assert(j.last.state==OHC_N_RESTORED && j.last.child==(mode==0?OHC_R_EXITED:OHC_R_NOT_STARTED));
-        assert(j.last.stack_child==(mode==0?OHC_R_EXITED:OHC_R_NOT_STARTED));
-        assert(a.effects[OHC_N_LOAD_STACK]==(mode==0) && a.effects[OHC_N_UNLOAD_STACK]==(mode==0));
-        assert(a.effects[OHC_N_LOAD_DAEMON]==(mode==0) && a.effects[OHC_N_FINALIZE]==1);
+        assert(j.last.stack_child==(mode!=1?OHC_R_EXITED:OHC_R_NOT_STARTED));
+        assert(a.effects[OHC_N_LOAD_STACK]==(mode!=1) && a.effects[OHC_N_UNLOAD_STACK]==(mode!=1));
+        assert(a.effects[OHC_N_LOAD_DAEMON]==(mode!=1) && a.effects[OHC_N_FINALIZE]==1);
     } else {
         assert(j.last.state==OHC_N_UNRESOLVED && !a.effects[OHC_N_LOAD_DAEMON] && !a.effects[OHC_N_FINALIZE]);
         if(mode==6)assert(j.last.stack_child==OHC_R_NOT_STARTED && !j.last.stack_session_inode);
@@ -238,7 +239,7 @@ static void run(unsigned mode) {
     ohc_observer_channel_close(&c);close(in[1]);
     int status;assert(waitpid(pid,&status,0)==pid && WIFEXITED(status) && !WEXITSTATUS(status));
     ohc_recovery_journal_close(&j);
-    assert(ohc_recovery_journal_open(&j,d,&a.binding,guard)==(mode<2?OHC_R_FINALIZED:OHC_R_OUTSTANDING));
+    assert(ohc_recovery_journal_open(&j,d,&a.binding,guard)==(mode<2 || mode==9?OHC_R_FINALIZED:OHC_R_OUTSTANDING));
     ohc_recovery_journal_close(&j);
     assert(!unlinkat(d,"recovery.lock",0) && !unlinkat(d,"recovery.journal",0));
     struct stat remaining;
@@ -274,6 +275,6 @@ int main(int argc,char **argv) {
     if(argc==5 && !strcmp(argv[1],"--session-dir") && !strcmp(argv[3],"--guard-fd") &&
        !strcmp(argv[4],"3"))return inert_daemon(argv[2]);
     char executable[PATH_MAX];assert(realpath(argv[0],executable));fixture_executable=executable;
-    for(unsigned mode=0;mode<9;mode++)run(mode);
-    puts("SCAN_ON_DEMAND_GUARD_OK=9;REAL_IPC_JOURNAL_REAP_PRIVATE_SOCKET;SYNTHETIC_SERVICES;NO_RADIO");
+    for(unsigned mode=0;mode<10;mode++)run(mode);
+    puts("SCAN_ON_DEMAND_GUARD_OK=10;REAL_IPC_JOURNAL_REAP_PRIVATE_SOCKET;SYNTHETIC_SERVICES;NO_RADIO");
 }

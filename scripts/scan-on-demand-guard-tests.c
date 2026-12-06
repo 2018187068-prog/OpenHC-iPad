@@ -117,7 +117,8 @@ bool ohc_on_demand_guard_effect(ohc_native_authority *a,const ohc_recovery_journ
 }
 typedef struct {ohc_observer_reply reply;pid_t stack_pid;} snapshot;
 typedef struct {int input,directory;const char *path;} observer_context;
-static bool peer_is(int fd,pid_t pid) {
+static bool peer_is(int fd,void *context) {
+    const pid_t pid=*(pid_t *)context;
 #ifdef __APPLE__
     pid_t actual=0;socklen_t size=sizeof(actual);
     return !getsockopt(fd,SOL_LOCAL,LOCAL_PEERPID,&actual,&size) && size==sizeof(actual) && actual==pid;
@@ -133,19 +134,10 @@ static ohc_on_demand_endpoint endpoint(const observer_context *c,pid_t pid) {
         return errno==ENOENT && pid<=0?OHC_OD_ENDPOINT_ABSENT:OHC_OD_ENDPOINT_UNKNOWN;
     if(pid<=0 || !S_ISSOCK(s.st_mode) || s.st_uid!=geteuid() || (s.st_mode&07777)!=0600)
         return OHC_OD_ENDPOINT_UNKNOWN;
-    struct sockaddr_un a={.sun_family=AF_UNIX};
-    int n=snprintf(a.sun_path,sizeof(a.sun_path),"%s/stack.sock",c->path);
-    assert(n>0 && (size_t)n<sizeof(a.sun_path));
-#ifdef __APPLE__
-    a.sun_len=sizeof(a);
-#endif
-    const int fd=socket(AF_UNIX,SOCK_STREAM,0);assert(fd>=0);
-    bool match=!fcntl(fd,F_SETFL,O_NONBLOCK) && !connect(fd,(struct sockaddr *)&a,sizeof(a)) && peer_is(fd,pid);
+    const int fd=ohc_private_stack_endpoint_probe(c->directory,c->path,peer_is,&pid);
+    if(fd<0)return OHC_OD_ENDPOINT_UNKNOWN;
     close(fd);
-    struct stat after;
-    match=match && !fstatat(c->directory,"stack.sock",&after,AT_SYMLINK_NOFOLLOW) &&
-        after.st_dev==s.st_dev && after.st_ino==s.st_ino;
-    return match?OHC_OD_ENDPOINT_OWNED:OHC_OD_ENDPOINT_UNKNOWN;
+    return OHC_OD_ENDPOINT_OWNED;
 }
 static bool collect(void *context,uint64_t q,ohc_observer_phase phase,int64_t end,ohc_observer_reply *reply) {
     const observer_context *c=context;
@@ -160,7 +152,7 @@ static bool collect(void *context,uint64_t q,ohc_observer_phase phase,int64_t en
 static void fixture_snapshot(int fd,const ohc_native_authority *a) {
     snapshot data={.reply={.sample=a->facts.sample,.cleanup_at=a->cleanup,
         .competing_session=a->facts.competing_session},
-        .stack_pid=a->facts.endpoint==OHC_OD_ENDPOINT_UNKNOWN?-1:a->stack_pid};
+        .stack_pid=a->facts.endpoint==OHC_OD_ENDPOINT_UNKNOWN?getpid():a->stack_pid};
     assert(write(fd,&data,sizeof(data))==(ssize_t)sizeof(data));
 }
 static bool start_live(void *context) {return context!=NULL;}
@@ -208,6 +200,7 @@ static void run(unsigned mode) {
         bool stop=(mode==1 && state==OHC_N_RELEASE_APPLE) || state==OHC_N_ACTIVE;
         if(mode==3 && state==OHC_N_WAIT_EXIT)a.facts.endpoint=OHC_OD_ENDPOINT_UNKNOWN;
         if(mode==4 && state==OHC_N_WAIT_EXIT)a.facts.sample.off=OHC_N_OFF_UNKNOWN;
+        if(mode==5 && state==OHC_N_START)a.facts.endpoint=OHC_OD_ENDPOINT_UNKNOWN;
         if(!stop)fixture_snapshot(in[1],&a);
         bool ok=ohc_on_demand_guard_tick(&g,stop);
         assert(ok==!(j.last.state==OHC_N_UNRESOLVED));
@@ -220,7 +213,8 @@ static void run(unsigned mode) {
     } else {
         assert(j.last.state==OHC_N_UNRESOLVED && !a.effects[OHC_N_LOAD_DAEMON] && !a.effects[OHC_N_FINALIZE]);
         if(mode==2)assert(j.last.child==OHC_R_SPAWN_INTENT && j.last.intent==OHC_N_START_ORIGINAL+1);
-        if(mode>=3)assert(j.last.child==OHC_R_EXITED && !a.effects[OHC_N_UNLOAD_STACK]);
+        if(mode==3 || mode==4)assert(j.last.child==OHC_R_EXITED && !a.effects[OHC_N_UNLOAD_STACK]);
+        if(mode==5)assert(j.last.child==OHC_R_NOT_STARTED && !a.effects[OHC_N_START_ORIGINAL]);
     }
     assert(a.owner<0);
     /* Fixture disposal (not a Guard effect): only our own test child. */
@@ -233,6 +227,6 @@ static void run(unsigned mode) {
     assert(!unlinkat(d,"recovery.lock",0) && !unlinkat(d,"recovery.journal",0) && !close(d) && !rmdir(dir));
 }
 int main(void) {
-    for(unsigned mode=0;mode<5;mode++)run(mode);
-    puts("SCAN_ON_DEMAND_GUARD_OK=5;REAL_IPC_JOURNAL_REAP_PRIVATE_SOCKET;SYNTHETIC_SERVICES;NO_RADIO");
+    for(unsigned mode=0;mode<6;mode++)run(mode);
+    puts("SCAN_ON_DEMAND_GUARD_OK=6;REAL_IPC_JOURNAL_REAP_PRIVATE_SOCKET;SYNTHETIC_SERVICES;NO_RADIO");
 }

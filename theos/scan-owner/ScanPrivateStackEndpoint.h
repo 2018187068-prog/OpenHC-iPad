@@ -19,4 +19,10 @@ bool ohc_private_stack_endpoint_open(ohc_private_stack_endpoint *,int directory,
     const char *canonical_directory);
 /* Same-daemon teardown. Removes only the original verified socket node. */
 bool ohc_private_stack_endpoint_close(ohc_private_stack_endpoint *);
+/* Observer side: borrow the same pinned directory. The sealed verifier
+ * validates the socket peer against the authorized daemon incarnation,
+ * within its existing absolute deadline, and does not take ownership.
+ * A returned fd is owned, nonblocking and CLOEXEC; state/power is not inferred. */
+int ohc_private_stack_endpoint_probe(int directory,const char *canonical_directory,
+    bool (*verify_peer)(int,void *),void *context);
 #endif

@@ -24,6 +24,20 @@
 
 #if defined(OHC_ON_DEMAND_TARGET_OBSERVER) && defined(__APPLE__)
 #include <mach/mach.h>
+#include "../theos/scan-owner/ScanPrivateStackDaemonAdmission.h"
+
+bool ohc_fixture_stack_io(int fd,void *data,size_t size,bool sending) {
+    uint8_t *bytes=data;const int64_t end=ohc_lease_now()+2000;
+    while(size && ohc_lease_now()<end) {
+        struct pollfd p={.fd=fd,.events=sending?POLLOUT:POLLIN};
+        if(poll(&p,1,100)<=0)continue;
+        ssize_t n=sending?write(fd,bytes,size):read(fd,bytes,size);
+        if(n<0 && errno==EINTR)continue;
+        if(n<=0)return false;
+        bytes+=(size_t)n;size-=(size_t)n;
+    }
+    return size==0 && ohc_lease_now()<end;
+}
 #endif
 static const char *fixture_executable;
 struct ohc_native_authority {
@@ -43,6 +57,9 @@ struct ohc_native_authority {
     bool fail_storage_after_spawn;
 #ifdef OHC_ON_DEMAND_TARGET_OBSERVER
     ohc_private_stack_peer_identity daemon_identity;
+#ifdef __APPLE__
+    ohc_private_stack_peer_identity role_issuer_identity,role_observer_identity;
+#endif
 #endif
 };
 #ifdef OHC_ON_DEMAND_EXEC_FIXTURE
@@ -106,12 +123,24 @@ static bool start_stack(ohc_native_authority *a,ohc_recovery_journal *j) {
         ohc_private_stack_child_identity(&a->stack_child,executable_identity.code_hash,
             j->last.binding.launch.deadline,&a->daemon_identity);
     if(ok) {
-        executable_identity.code_hash[0]^=1;
-        assert(!ohc_private_stack_child_identity(&a->stack_child,executable_identity.code_hash,
+        uint8_t wrong_code_hash[20];memcpy(wrong_code_hash,executable_identity.code_hash,sizeof(wrong_code_hash));
+        wrong_code_hash[0]^=1;
+        assert(!ohc_private_stack_child_identity(&a->stack_child,wrong_code_hash,
             j->last.binding.launch.deadline,&rejected));
         assert(!memcmp(&rejected,&(ohc_private_stack_peer_identity){0},sizeof(rejected)));
         assert(!ohc_private_stack_child_identity(&a->stack_child,a->daemon_identity.code_hash,
             ohc_lease_now(),&rejected));
+    }
+#endif
+#if defined(OHC_ON_DEMAND_TARGET_OBSERVER) && defined(__APPLE__)
+    if(ok) {
+        ohc_private_stack_role_pins roles={.transaction={.binding=j->last.binding,.attempt=42},
+            .issuer=a->role_issuer_identity,.guard=executable_identity,.daemon=a->daemon_identity,
+            .observer=a->role_observer_identity,
+            .recovery_not_after=j->last.binding.launch.deadline+60000};
+        memcpy(roles.transaction.guard,j->last.guard_incarnation,16);
+        ok=ohc_fixture_stack_io(a->stack_child.control,&roles,sizeof(roles),true) &&
+            ohc_fixture_stack_io(a->stack_child.control,&byte,1,false) && byte=='A';
     }
 #endif
     if(ok)stack(a,true);
@@ -322,6 +351,11 @@ static int inert_daemon(const char *path) {
     ohc_private_stack_endpoint endpoint={0};
     if(!ohc_private_stack_endpoint_open(&endpoint,directory,path))return 2;
     if(write(3,"R",1)!=1)return 2;
+#if defined(OHC_ON_DEMAND_TARGET_OBSERVER) && defined(__APPLE__)
+    extern bool ohc_inert_state_provision(void);
+    if(!ohc_inert_state_provision())return 2;
+    if(write(3,"A",1)!=1)return 2;
+#endif
     for(;;) {
         struct pollfd p[]={{.fd=3,.events=POLLIN},{.fd=endpoint.listener,.events=POLLIN}};
         if(poll(p,2,7000)<=0)return 2;

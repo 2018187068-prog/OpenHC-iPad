@@ -85,6 +85,8 @@ def main():
                 str(owner / 'ScanPrivateStackPeerIdentity.c'),
                 str(owner / 'ScanPrivateStackPeerIdentityDarwin.c'),
                 str(owner / 'ScanPrivateStackChildIdentity.c'),
+                str(owner / 'ScanPrivateStackPeerRoles.c'),
+                str(owner / 'ScanPrivateStackDaemonAdmission.c'),
                 *(str(owner / (name + '.c')) for name in (*common,
                     'ScanOnDemandGuard', 'ScanPrivateStackEndpoint', 'ScanPrivateStackChild',
                     'ScanPrivateStackGuardChannel', 'ScanPrivateStackObservation',

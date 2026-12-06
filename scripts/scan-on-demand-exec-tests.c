@@ -83,6 +83,12 @@ static void run_exec(bool eof) {
         close(config[0]);close(config[1]);close(updates[1]);
         observer_context context={.input=updates[0],.directory=a.directory,.path=a.path,
             .device=a.session.device,.inode=a.session.inode};
+#if defined(OHC_ON_DEMAND_TARGET_OBSERVER) && defined(__APPLE__)
+        ohc_private_stack_peer_identity identity={0};
+        assert(ohc_private_stack_identity_self(&identity));
+        assert(ohc_fixture_stack_io(observation[1],&identity,sizeof(identity),true));
+        assert(ohc_fixture_stack_io(observation[1],&a.binding,sizeof(a.binding),false));
+#endif
         ohc_observer_channel channel={0};
         assert(ohc_observer_channel_adopt_on_demand(&channel,observation[1],&a.binding,incarnation));
 #ifdef OHC_ON_DEMAND_TARGET_OBSERVER
@@ -93,20 +99,32 @@ static void run_exec(bool eof) {
         _exit(0);
     }
     close(observation[1]);close(updates[0]);
+#if defined(OHC_ON_DEMAND_TARGET_OBSERVER) && defined(__APPLE__)
+    int bootstrap[2];assert(!socketpair(AF_UNIX,SOCK_STREAM,0,bootstrap));
+    assert(ohc_fixture_stack_io(observation[0],&a.role_observer_identity,sizeof(a.role_observer_identity),false));
+    ohc_private_stack_peer_identity observed={0};
+    assert(ohc_private_stack_peer_identity_read(observation[0],&observed));
+    assert(ohc_private_stack_peer_identity_equal(&observed,&a.role_observer_identity));
+    assert(observed.token[5]==(uint32_t)observer && ohc_private_stack_identity_self(&a.role_issuer_identity));
+    assert(!memcmp(observed.code_hash,a.role_issuer_identity.code_hash,sizeof(observed.code_hash)));
+#endif
     ohc_guard_provision_pins pins={.version=OHC_GUARD_PROVISION_VERSION,.size=sizeof(pins),
         .attempt=42,.binding=a.binding};memcpy(pins.guard_incarnation,incarnation,16);
-    assert(write(pins_pipe[1],&pins,sizeof(pins))==(ssize_t)sizeof(pins));close(pins_pipe[1]);
     /* The test-only ABI maps all inherited resources explicitly. No fixture
      * pointer, environment, or saved PID survives as an authority. */
     ohc_native_authority transported=a;
     transported.directory=transported.session.directory_fd=10;transported.session.parent_fd=11;
     transported.observer_fd=6;transported.snapshot_fd=13;transported.path=NULL;
-    assert(write(config[1],&transported,sizeof(transported))==(ssize_t)sizeof(transported));close(config[1]);
-    int sources[]={observation[0],lease[1],pins_pipe[0],config[0],a.directory,a.session.parent_fd,directory,updates[1]};
-    int copies[8];posix_spawn_file_actions_t actions;posix_spawnattr_t attributes;
+    int sources[]={observation[0],lease[1],pins_pipe[0],config[0],a.directory,a.session.parent_fd,directory,updates[1]
+#if defined(OHC_ON_DEMAND_TARGET_OBSERVER) && defined(__APPLE__)
+        ,bootstrap[1]
+#endif
+    };
+    const unsigned source_count=sizeof(sources)/sizeof(*sources);
+    int copies[9];posix_spawn_file_actions_t actions;posix_spawnattr_t attributes;
     assert(!posix_spawn_file_actions_init(&actions) && !posix_spawnattr_init(&attributes));
-    for(unsigned i=0;i<8;i++){copies[i]=fcntl(sources[i],F_DUPFD_CLOEXEC,32);assert(copies[i]>=0);}
-    for(unsigned i=0;i<8;i++)assert(!posix_spawn_file_actions_adddup2(&actions,copies[i],6+(int)i));
+    for(unsigned i=0;i<source_count;i++){copies[i]=fcntl(sources[i],F_DUPFD_CLOEXEC,32);assert(copies[i]>=0);}
+    for(unsigned i=0;i<source_count;i++)assert(!posix_spawn_file_actions_adddup2(&actions,copies[i],6+(int)i));
 #ifdef __APPLE__
     assert(!posix_spawnattr_setflags(&attributes,POSIX_SPAWN_CLOEXEC_DEFAULT));
 #else
@@ -117,7 +135,24 @@ static void run_exec(bool eof) {
     char *const argv[]={(char *)fixture_executable,NULL};char *const environment[]={NULL};pid_t guard_pid=-1;
     assert(!posix_spawn(&guard_pid,fixture_executable,&actions,&attributes,argv,environment));
     posix_spawn_file_actions_destroy(&actions);posix_spawnattr_destroy(&attributes);
-    for(unsigned i=0;i<8;i++)close(copies[i]);
+    for(unsigned i=0;i<source_count;i++)close(copies[i]);
+#if defined(OHC_ON_DEMAND_TARGET_OBSERVER) && defined(__APPLE__)
+    close(bootstrap[1]);
+    ohc_private_stack_peer_identity guard_identity={0};
+    assert(ohc_fixture_stack_io(bootstrap[0],&guard_identity,sizeof(guard_identity),false));
+    assert(ohc_private_stack_peer_identity_read(bootstrap[0],&observed));
+    assert(ohc_private_stack_peer_identity_equal(&observed,&guard_identity));
+    assert(guard_identity.token[5]==(uint32_t)guard_pid &&
+        !memcmp(guard_identity.code_hash,a.role_issuer_identity.code_hash,sizeof(guard_identity.code_hash)));
+    char acknowledged='G';assert(ohc_fixture_stack_io(bootstrap[0],&acknowledged,1,true));
+    close(bootstrap[0]);
+    memcpy(a.binding.launch.guard_token,guard_identity.token,sizeof(guard_identity.token));
+    a.facts.sample.binding=a.binding;pins.binding=a.binding;
+    transported.binding=a.binding;transported.facts.sample.binding=a.binding;
+    assert(ohc_fixture_stack_io(observation[0],&a.binding,sizeof(a.binding),true));
+#endif
+    assert(write(pins_pipe[1],&pins,sizeof(pins))==(ssize_t)sizeof(pins));close(pins_pipe[1]);
+    assert(write(config[1],&transported,sizeof(transported))==(ssize_t)sizeof(transported));close(config[1]);
     close(observation[0]);close(lease[1]);close(pins_pipe[0]);close(config[0]);close(updates[1]);
     ohc_recovery_record record={0};int64_t end=ohc_lease_now()+5000;
     while(!read_last(directory,&record) || record.state!=OHC_N_ACTIVE) {
@@ -145,9 +180,20 @@ int main(int argc,char **argv) {
     if(argc==5)return inert_daemon(argv[2]);
     char executable[PATH_MAX];assert(realpath(argv[0],executable));fixture_executable=executable;
     struct stat config;
-    if(!fstat(9,&config) && S_ISFIFO(config.st_mode))return ohc_on_demand_guard_entry(argc,argv);
+    if(!fstat(9,&config) && S_ISFIFO(config.st_mode)) {
+#if defined(OHC_ON_DEMAND_TARGET_OBSERVER) && defined(__APPLE__)
+        ohc_private_stack_peer_identity self={0};
+        assert(ohc_private_stack_identity_self(&self) && ohc_fixture_stack_io(14,&self,sizeof(self),true));
+        char acknowledged=0;
+        assert(ohc_fixture_stack_io(14,&acknowledged,1,false) && acknowledged=='G');close(14);
+#endif
+        return ohc_on_demand_guard_entry(argc,argv);
+    }
     assert(argc==1);run_exec(false);run_exec(true);
 #ifdef OHC_ON_DEMAND_TARGET_OBSERVER
+#ifdef __APPLE__
+    puts("SCAN_PRIVATE_STACK_GUARD_ROLE_EXEC_OK=2;ORIGINAL_BINDING;KERNEL_IDENTITIES;REAL_PARSER;SYNTHETIC_ISSUER;NO_RADIO");
+#endif
     puts("SCAN_ON_DEMAND_TARGET_GUARD_EXEC_OK=2;REAL_STATE_IO_TARGET_CLASSIFIER;SYNTHETIC_SYSTEM_INVENTORY;NO_RADIO");
 #endif
     puts("SCAN_ON_DEMAND_GUARD_EXEC_OK=2;DELEGATE_EOF;PRIVATE_DAEMON_REAP_JOURNAL_RESTORED;SYNTHETIC_SERVICES;NO_RADIO");

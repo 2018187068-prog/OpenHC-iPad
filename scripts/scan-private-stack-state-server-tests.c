@@ -10,11 +10,38 @@
 #include <poll.h>
 
 static bool initialized;
+#ifdef __APPLE__
+#include "ScanPrivateStackDaemonAdmission.h"
+static ohc_private_stack_daemon_admission admission;
+static ohc_private_stack_role_pins original;
+extern bool ohc_fixture_stack_io(int,void *,size_t,bool);
+static bool fixture_work(void *context,const ohc_private_stack_role_pins *pins,int64_t now) {
+    return context==&original && !memcmp(pins,&original,sizeof(original)) &&
+        now<original.transaction.binding.launch.deadline && ohc_private_stack_guard_channel_live(3);
+}
+static bool fixture_recovery(void *context,const ohc_private_stack_role_pins *pins,int64_t now) {
+    return context==&original && !memcmp(pins,&original,sizeof(original)) &&
+        now>=original.transaction.binding.launch.deadline && now<original.recovery_not_after &&
+        ohc_private_stack_guard_channel_live(3);
+}
+bool ohc_inert_state_provision(void) {
+    ohc_private_stack_peer_identity parent={0},self={0};
+    if(!ohc_private_stack_peer_identity_read(3,&parent) || !ohc_private_stack_identity_self(&self) ||
+       parent.token[5]!=(uint32_t)getppid() || memcmp(parent.code_hash,self.code_hash,sizeof(self.code_hash)) ||
+       !ohc_fixture_stack_io(3,&original,sizeof(original),false) ||
+       !ohc_private_stack_peer_identity_equal(&parent,&original.guard))return false;
+    /* Test-only original launcher/Guard transfer. The same-executable hash pin
+     * and synthetic issuer are never linked into the deployment candidate. */
+    return ohc_private_stack_daemon_admission_begin(&admission,3,&original,
+        (ohc_private_stack_role_source){.live=fixture_work,.context=&original,.recovery_live=fixture_recovery});
+}
+#else
 static ohc_private_stack_client_role observer_role(int fd,void *context) {
     (void)context;
     return fd>=0 && ohc_private_stack_guard_channel_live(3)?
         OHC_PRIVATE_STACK_OBSERVER:OHC_PRIVATE_STACK_DENIED;
 }
+#endif
 static int state_request(connection_t *connection,uint16_t type,uint16_t channel,
     uint8_t *data,uint16_t size) {
     assert(ohc_private_stack_observer_request(type,channel,data,size));
@@ -26,7 +53,11 @@ int ohc_inert_state_client(int fd) {
     if(!initialized) {
         btstack_run_loop_init(btstack_run_loop_posix_get_instance());
         socket_connection_init();socket_connection_register_packet_callback(state_request);
+#ifdef __APPLE__
+        assert(admission.roles.active);
+#else
         assert(ohc_private_stack_client_admission_install_roles(observer_role,NULL,NULL));
+#endif
         initialized=true;
     }
     connection_t *connection=socket_connection_register_new_connection(fd);

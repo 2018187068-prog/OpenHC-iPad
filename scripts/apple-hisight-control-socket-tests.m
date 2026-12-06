@@ -376,7 +376,7 @@ void OHCCheckAppleHiSightControlSockets(CALayer *parent){
         speakerCheck(r,0,YES,__LINE__);
         [r.transport testSetSpeakerWriteBlocked:NO maximumBytes:1];[r pump];
         speakerCheck(r,1,YES,__LINE__);
-        [r.transport testSetSpeakerWriteBlocked:YES maximumBytes:0];speakerMessage(r,@"TEARDOWN");[r pump];
+        [r.transport testSetSpeakerWriteBlocked:YES maximumBytes:0];speakerMessage(r,@"TEARDOWN");double settle=wall()+3;while(!r->done){[r pump];T(wall()<settle);}
         speakerTerminalCheck(r,__LINE__);
         struct pollfd prefixReady={r->dmsPeer,POLLIN,0};T(poll(&prefixReady,1,3000)>0 && (prefixReady.revents&POLLIN));
         uint8_t first=0;ssize_t n=recv(r->dmsPeer,&first,1,0);T(n==1 && first==0xab);

@@ -26,6 +26,12 @@ jobs:
             -std=c11 -Wall -Wextra -Werror -pedantic \
             "$src/ScanPrivateStackEndpoint.c" "$src/ScanPrivateStackEndpointPreflight.c" -o "$bin"
           [[ "$(xcrun lipo -archs "$bin")" == arm64 ]]
+          # User-authorized, single-file ad-hoc signature only; no entitlements.
+          codesign --force --sign - --timestamp=none "$bin"
+          codesign --verify --strict --verbose=2 "$bin"
+          codesign -d --verbose=4 "$bin" > "$out/signature.txt" 2>&1
+          grep -q '^Signature=adhoc$' "$out/signature.txt"
+          ! grep -q '^Authority=' "$out/signature.txt"
           xcrun vtool -show-build "$bin" | tee "$out/platform.txt"
           grep -Eq '^[[:space:]]*platform[[:space:]]+IOS[[:space:]]*$' "$out/platform.txt"
           grep -Eq '^[[:space:]]*minos[[:space:]]+15\.0[[:space:]]*$' "$out/platform.txt"
@@ -33,15 +39,8 @@ jobs:
           awk 'NR > 1 && $1 != "/usr/lib/libSystem.B.dylib" { exit 1 } END { if (NR != 2) exit 1 }' "$out/libraries.txt"
           xcrun nm -u "$bin" | tee "$out/imports.txt"
           xcrun otool -l "$bin" > "$out/load-commands.txt"
-          if grep -q 'cmd LC_CODE_SIGNATURE' "$out/load-commands.txt"; then
-            codesign -d --verbose=4 "$bin" > "$out/signature.txt" 2>&1
-            codesign --verify --strict "$bin"
-            grep -q '^Signature=adhoc$' "$out/signature.txt"
-            codesign -d --entitlements :- "$bin" > "$out/entitlements.txt" 2>> "$out/signature.txt"
-            test ! -s "$out/entitlements.txt"
-          else
-            printf 'No LC_CODE_SIGNATURE. No signing step performed.\n' > "$out/signature.txt"
-          fi
+          codesign -d --entitlements :- "$bin" > "$out/entitlements.txt" 2>> "$out/signature.txt"
+          test ! -s "$out/entitlements.txt"
           {
             printf 'source_commit=%s\nrun_id=%s\n' "$GITHUB_SHA" "$GITHUB_RUN_ID"
             xcodebuild -version

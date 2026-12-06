@@ -34,7 +34,8 @@ bool ohc_private_stack_start(ohc_private_stack_child *child,ohc_recovery_journal
     ohc_private_stack_peer_identity self={0},daemon={0},confirmed={0};
     if(!ohc_private_stack_identity_self(&self) || !ohc_private_stack_peer_identity_equal(&self,&pins.guard) ||
        !provider.live(provider.context,&pins) || !current_since(start,cutoff) ||
-       !ohc_private_stack_child_spawn(child,journal,session,executable) ||
+       !(provider.pass_issuer?ohc_private_stack_child_spawn_with_issuer(child,journal,session,executable,provider.issuer_fd):
+           ohc_private_stack_child_spawn(child,journal,session,executable)) ||
        !ohc_private_stack_child_ready(child,cutoff) ||
        !ohc_private_stack_child_identity(child,pins.expected_daemon_hash,cutoff,&daemon) ||
        !provider.live(provider.context,&pins) || !current_since(start,cutoff) ||

@@ -19,6 +19,9 @@ typedef struct {
      * roles, not just that bytes were written. Do not retain or close the fd. */
     bool (*provision)(void *,int,const ohc_private_stack_peer_identity *,int64_t);
     void *context;
+    /* Explicit opt-in by the sealed provider. Borrowed during spawn only. */
+    bool pass_issuer;
+    int issuer_fd;
 } ohc_private_stack_start_provider;
 
 /* LOAD_STACK only. Persist launch custody, consume R, verify the live Darwin

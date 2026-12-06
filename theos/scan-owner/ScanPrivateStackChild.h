@@ -18,6 +18,11 @@ typedef struct {
  * fd3 EOF cancels the daemon. Spawn intent is fsynced before posix_spawn. */
 bool ohc_private_stack_child_spawn(ohc_private_stack_child *,ohc_recovery_journal *,
     const ohc_private_stack_session *,const char *authenticated_executable);
+/* Same direct child and durable intent. Map only the original, borrowed
+ * issuer-to-daemon endpoint to fd4. The issuer provisions its identity and
+ * transaction independently; inheriting fd4 alone grants nothing. */
+bool ohc_private_stack_child_spawn_with_issuer(ohc_private_stack_child *,ohc_recovery_journal *,
+    const ohc_private_stack_session *,const char *authenticated_executable,int issuer);
 /* One-shot bounded consumption of the direct child's fixed exec marker. Failure
  * consumes the attempt. Caller must quiesce the original child on failure.
  * Readiness permits identity capture only, never authority or endpoint use. */

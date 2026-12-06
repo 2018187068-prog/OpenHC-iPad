@@ -63,6 +63,7 @@ struct ohc_native_authority {
     bool omit_stack_custody;
     bool missing_executable;
     bool fail_storage_after_spawn;
+    bool verify_issuer_fd;
 #ifdef OHC_ON_DEMAND_TARGET_OBSERVER
     ohc_private_stack_peer_identity daemon_identity;
 #ifdef __APPLE__
@@ -162,10 +163,28 @@ static bool start_stack(ohc_native_authority *a,ohc_recovery_journal *j) {
         assert(!ohc_private_stack_child_identity(&a->stack_child,a->daemon_identity.code_hash,ohc_lease_now(),&rejected));
     }
 #else
-    if(!ohc_private_stack_child_spawn(&a->stack_child,j,&a->session,path))return false;
+    int issuer[2]={-1,-1};
+    if(a->verify_issuer_fd) {
+        int wrong[2];assert(!pipe(wrong));
+        assert(!ohc_private_stack_child_spawn_with_issuer(&a->stack_child,j,&a->session,path,wrong[0]));
+        assert(!a->stack_child.attempted && j->last.stack_child==OHC_R_NOT_STARTED);
+        close(wrong[0]);close(wrong[1]);
+        assert(!socketpair(AF_UNIX,SOCK_STREAM,0,issuer));
+        assert(write(issuer[0],"I",1)==1);
+    }
+    const bool spawned=a->verify_issuer_fd?
+        ohc_private_stack_child_spawn_with_issuer(&a->stack_child,j,&a->session,path,issuer[1]):
+        ohc_private_stack_child_spawn(&a->stack_child,j,&a->session,path);
+    if(issuer[1]>=0)close(issuer[1]);
+    if(!spawned) {if(issuer[0]>=0)close(issuer[0]);return false;}
     int64_t end=ohc_lease_now()+2000;
     if(end>j->last.binding.launch.deadline)end=j->last.binding.launch.deadline;
-    const bool ok=ohc_private_stack_child_ready(&a->stack_child,end);
+    bool ok=ohc_private_stack_child_ready(&a->stack_child,end);
+    if(issuer[0]>=0) {
+        char byte=0;
+        ok=ok && recv(issuer[0],&byte,1,MSG_DONTWAIT)==1 && byte=='Y';
+        close(issuer[0]);
+    }
 #endif
     if(ok)stack(a,true);
     if(ok && a->fail_storage_after_spawn) {
@@ -274,6 +293,7 @@ static void run(unsigned mode) {
         .session={.parent_fd=-1,.directory_fd=-1}};
     assert(ohc_private_stack_session_create(&a.session,d,dir));
     a.directory=a.session.directory_fd; /* borrowed; session handle owns it */
+    a.verify_issuer_fd=mode==0;
     a.path=a.session.path;
     uint8_t guard[16]={7};
     a.binding.launch.generation=a.binding.video.generation=42;
@@ -368,8 +388,13 @@ static void run(unsigned mode) {
 }
 static int inert_daemon(const char *path) {
     if(!ohc_private_stack_guard_channel_adopt(3))return 2;
-    /* Exec isolation leaves only stdio and the inherited Guard channel. */
-    assert(fcntl(4,F_GETFD)<0 && errno==EBADF);
+    /* No descriptors beyond the fixed Guard and optional issuer slots. */
+    assert(fcntl(5,F_GETFD)<0 && errno==EBADF);
+    if(fcntl(4,F_GETFD)>=0) {
+        char byte=0;
+        if(recv(4,&byte,1,MSG_DONTWAIT)!=1 || byte!='I' || write(4,"Y",1)!=1)return 2;
+        close(4);
+    } else assert(errno==EBADF);
     int directory=open(path,O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW);
     if(directory<0)return 2;
     ohc_private_stack_endpoint endpoint={0};
@@ -439,6 +464,7 @@ int main(int argc,char **argv) {
     char executable[PATH_MAX];assert(realpath(argv[0],executable));fixture_executable=executable;
     readiness_cases();
     for(unsigned mode=0;mode<15;mode++)run(mode);
+    puts("SCAN_PRIVATE_STACK_ISSUER_FD_EXEC_OK;PRIVATE_STREAM;JOURNAL_CUSTODY;NO_RADIO");
     puts("SCAN_ON_DEMAND_GUARD_OK=15;REAL_IPC_JOURNAL_REAP_PRIVATE_SOCKET;SYNTHETIC_SERVICES;NO_RADIO");
     return 0;
 }

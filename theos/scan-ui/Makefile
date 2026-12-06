@@ -10,10 +10,10 @@ include $(THEOS)/makefiles/common.mk
 override _THEOS_PLATFORM_DPKG_DEB := $(THEOS_PROJECT_DIR)/../../scripts/scan-demo-dpkg-deb.sh
 
 APPLICATION_NAME = OpenHCScanProbe
-OpenHCScanProbe_FILES = main.m ReceiverController.m HotspotReadiness.c ../scan-owner/ScanOwnerForeground.m ScanQRCode.m ScanQRBitmap.c vendor/qrcodegen/qrcodegen.c ../OHCAppleVideoSink.m
+OpenHCScanProbe_FILES = main.m ReceiverController.m HotspotReadiness.c ../scan-owner/ScanOwnerForeground.m ScanQRCode.m ScanQRBitmap.c vendor/qrcodegen/qrcodegen.c ../OHCAppleVideoSink.m OHCProjectionSurface.m ../scan-owner/OHCForegroundVideoPipe.m ../scan-owner/ScanVideoChannel.c
 OpenHCScanProbe_FRAMEWORKS = UIKit Foundation CoreFoundation CoreGraphics QuartzCore OpenHCBridge VideoToolbox CoreMedia CoreVideo AVFoundation
 OPENHC_BRIDGE_FRAMEWORK_DIR ?= $(THEOS_PROJECT_DIR)/../../artifacts/iosArm64
-OpenHCScanProbe_CFLAGS = -F$(OPENHC_BRIDGE_FRAMEWORK_DIR)
+OpenHCScanProbe_CFLAGS = -F$(OPENHC_BRIDGE_FRAMEWORK_DIR) -DOPENHC_RECEIVER_PROJECTION_CONSUMER
 OpenHCScanProbe_LDFLAGS = -F$(OPENHC_BRIDGE_FRAMEWORK_DIR)
 OpenHCScanProbe_OBJCFLAGS = -fobjc-arc
 

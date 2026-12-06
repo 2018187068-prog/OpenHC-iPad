@@ -228,9 +228,14 @@ import pathlib, plistlib, sys
 info = plistlib.loads(pathlib.Path(sys.argv[1]).read_bytes())
 assert info['CFBundleIdentifier'] == 'com.gcbond.openhc-scan-probe'
 binary = pathlib.Path(sys.argv[2]).read_bytes()
-for marker in (b'OHCLocalSessionService', b'localSessionCandidate', b'simulator-local-session'):
+for marker in (b'OHCLocalSessionService', b'localSessionCandidate', b'simulator-local-session',
+               b'connectFixtureSource:', b'primeOwnerSmokeConnectionSource:'):
     assert marker not in binary, marker
+for marker in (b'OHCProjectionSurface', b'OHCForegroundVideoPipe',
+               b'TRUSTED_LAUNCH_FD_CALLER_RECOVERY_UNVERIFIED'):
+    assert marker in binary, marker
 print('LOCAL_SESSION_PRODUCTION_PACKAGE_ISOLATED=1')
+print('RECEIVER_PROJECTION_DEVICE_CONSUMER_LINKED_START_STILL_DENIED=1')
 PYISOLATION
 otool -L "$binary"
 if otool -L "$binary" | grep -E 'CoreImage|OpenGLES'; then

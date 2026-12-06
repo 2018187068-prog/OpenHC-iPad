@@ -13,6 +13,22 @@ interface NearbySpeakerSetupPermission {
                             ticket: Int, dataSessionId: String, port: Int, listener: Long): Boolean
 }
 
+/** The original owner attests the listener and accepted socket incarnations on every
+ * synchronous turn. Zero handles represent a ticket before listener/accept. */
+interface NearbySpeakerPlaybackPermission {
+    fun permitsSpeakerAdvertisement(generation: Long, connection: Long, deadlineMillis: Long): Boolean
+    fun permitsSpeakerPlayback(generation: Long, connection: Long, deadlineMillis: Long,
+                               ticket: Int, dataSessionId: String, port: Int,
+                               listener: Long, accepted: Long): Boolean
+}
+
+/** Borrowed interleaved little-endian PCM16, stereo, 48 kHz. Copy before returning.
+ * Only media/navigation are supported. False retires this audio ticket. */
+fun interface NearbySpeakerPcmConsumer {
+    fun accept(generation: Long, ticket: Int, lane: Long, navigation: Boolean,
+               data: ByteArray, offset: Int, length: Int): Boolean
+}
+
 /** Preauthenticated WiFi ControlLink and bounded ReceiverSession/DMSDP setup lifecycle.
  * Root material encrypts Nearby frames; the PAKE key stays private for DMSDP CTR.
  * The owner must serialize cancellation and authorize every I/O using its original lease.
@@ -100,6 +116,37 @@ class NearbyTcpControlBridge(deviceIdText: String, rootKey: ByteArray, constA: B
                 deadline, binding.ticket, binding.dataSessionId, binding.port ?: 0, binding.listener ?: 0L)
         }, onFrame = { error("setup-only speaker") }))
 
+    /** Explicit PCM profile matching configureSpeakerSetup, with a real admitted data outlet. */
+    fun configureSpeakerPlayback(permission: NearbySpeakerPlaybackPermission,
+                                 consumer: NearbySpeakerPcmConsumer): Boolean = configureSpeaker(
+        SpeakerEndpointConfig(SpeakerReceiveProfile(FrameKind.LENGTH32, SpeakerCodec.PCM16,
+            SpeakerPayload.BARE, 48_000, 2, true), SpeakerSocketAuthority { binding ->
+            permission.permitsSpeakerPlayback(binding.generation, binding.controlConnection, deadline,
+                binding.ticket, binding.dataSessionId, binding.port ?: 0,
+                binding.listener ?: 0L, binding.accepted ?: 0L)
+        }, advertise = { permission.permitsSpeakerAdvertisement(generation, connection, deadline) }, onFrame = { frame ->
+            check(frame.route == AudioRoute.MEDIA || frame.route == AudioRoute.NAVIGATION)
+            check(consumer.accept(generation, receiver.speaker.ticket, frame.lane,
+                frame.route == AudioRoute.NAVIGATION, frame.data, frame.offset, frame.length))
+        }))
+
+    fun speakerPlaybackReady(generation: Long, connection: Long, ticket: Int, nowMillis: Long): Boolean = lock.withLock {
+        started && !closed && generation == this.generation && connection == this.connection &&
+            nowMillis >= last && nowMillis < deadline && receiver.speaker.canAccept(ticket)
+    }
+
+    fun speakerPlaybackAccepted(generation: Long, connection: Long, ticket: Int,
+                                listener: Long, accepted: Long, nowMillis: Long): List<Fe35ControlBridgeEvent> =
+        speakerAccepted(generation, connection, ticket, listener, accepted, nowMillis)
+
+    fun speakerPlaybackData(generation: Long, connection: Long, ticket: Int,
+                            accepted: Long, data: ByteArray, nowMillis: Long): List<Fe35ControlBridgeEvent> =
+        speakerData(generation, connection, ticket, accepted, data, nowMillis)
+
+    fun speakerPlaybackEof(generation: Long, connection: Long, ticket: Int,
+                           accepted: Long, nowMillis: Long): List<Fe35ControlBridgeEvent> =
+        speakerEof(generation, connection, ticket, accepted, nowMillis)
+
     fun speakerSetupListener(generation: Long, connection: Long, ticket: Int, port: Int,
                              listener: Long, nowMillis: Long): List<Fe35ControlBridgeEvent> =
         speakerListenerReady(generation, connection, ticket, port, listener, nowMillis)
@@ -116,8 +163,7 @@ class NearbyTcpControlBridge(deviceIdText: String, rootKey: ByteArray, constA: B
                            nowMillis: Long): List<Fe35ControlBridgeEvent> =
         revokeSpeaker(generation, connection, ticket, nowMillis)
 
-    // Internal owner contract. The iOS transport lacks an authenticated speaker
-    // FD handoff and has no caller for this configuration or endpoint API.
+    // Shared lifecycle used by the setup-only and admitted playback adapters.
     internal fun configureSpeaker(config: SpeakerEndpointConfig): Boolean = lock.withLock {
         !started && !closed && receiver.speaker.configure(config)
     }

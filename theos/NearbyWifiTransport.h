@@ -1,6 +1,7 @@
 #import <Foundation/Foundation.h>
 #import <OpenHCBridge/OpenHCBridge.h>
 #include "fe35-control-bridge.h"
+@class OHCAppleSpeakerSink;
 NS_ASSUME_NONNULL_BEGIN
 /* Trusted injected network lifetime. No production implementation/loader is supplied.
  * poll is nonblocking and returns nil until ready. After phone confirmation only, openListener
@@ -14,6 +15,14 @@ NS_ASSUME_NONNULL_BEGIN
  * phone address; a real provider must establish the supported target association separately. */
 - (NSString *)acceptedPeerIPv4;
 - (BOOL)close;
+@optional
+/* Required for speaker playback, not implied by acceptedPeerIPv4. Attest this
+ * borrowed socket against the original authenticated network association.
+ * Zero accepted incarnation / -1 FD tests whether that association is live
+ * before accept. Zero ticket, empty session, zero handles asks whether this
+ * association may advertise PCM. Nonblocking; no FD ownership or reentry. */
+- (BOOL)permitsSpeakerSocket:(int)fd generation:(int64_t)generation deadline:(int64_t)deadline
+    ticket:(int32_t)ticket dataSessionId:(NSString *)session listener:(int64_t)listener accepted:(int64_t)accepted;
 @end
 /* Borrowed TCP/key boundary on owner executor. No ownership/lease escapes. Return YES only if
  * the boundary was consumed synchronously. The C worker closes TCP at the end of this slice.
@@ -47,6 +56,10 @@ typedef BOOL (^OHCWifiBoundary)(uint64_t, int64_t, int64_t, int, const uint8_t k
 /* Explicit setup-only opt-in before handoff. No production provider or audio
  * disposition; even successful SETUP cannot admit an audio connection. */
 - (BOOL)enableSpeakerSetup:(id<OHCNearbySpeakerSetupProvider>)provider;
+/* Explicit PCM16 LE, 48 kHz stereo opt-in. The original owner supplies the sink
+ * and audio-session policy before handoff. This transport owns a separate
+ * same-peer listener/accepted socket and retires both with the audio ticket. */
+- (BOOL)enableSpeakerPlayback:(OHCAppleSpeakerSink *)sink;
 /* Internal original-owner submission only, on its serialized executor. One
  * pending sample (DOWN=0/UP=1/MOVE=2); YES means staged, not sent. The original
  * authorized TCP worker alone consumes it; never retry a rejected sample. */

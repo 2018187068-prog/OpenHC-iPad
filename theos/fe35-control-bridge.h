@@ -176,5 +176,12 @@ typedef struct {
 fe35_scan_completion openhc_btstack_scan_wifi_inbound(
     const char *run_dir, fe35_bridge_handle control_bridge,
     fe35_scan_transport *scan, fe36_auth_transport *auth, fe35_wifi_transport *wifi);
+/* Internal integration seam for the admitted private-daemon owner. Takes
+ * ownership of an already authenticated, exclusive Unix stream. Caller must
+ * validate original Guard/session/daemon identity and owner role before call;
+ * invalid streams fail closed and are never replaced by a pathname connection. */
+fe35_scan_completion openhc_btstack_scan_wifi_authenticated_fd(int daemon_fd,
+    const char *run_dir, fe35_bridge_handle control_bridge, fe35_scan_transport *scan,
+    fe36_auth_transport *auth, fe35_wifi_transport *wifi);
 
 #endif

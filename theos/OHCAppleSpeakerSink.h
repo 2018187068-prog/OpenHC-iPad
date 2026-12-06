@@ -5,6 +5,7 @@ NS_ASSUME_NONNULL_BEGIN
 /* Playback-only sink. The existing owner serializes every method, including
  * pump and close, with its lease. Engine and callbacks never confer admission. */
 @interface OHCAppleSpeakerSink : NSObject
+@property(nonatomic, readonly, getter=isClosed) BOOL closed;
 - (nullable instancetype)initWithGeneration:(uint64_t)generation;
 /* An exclusive, stopped engine. Supports offline rendering in the fixture. */
 - (nullable instancetype)initWithGeneration:(uint64_t)generation engine:(AVAudioEngine *)engine NS_DESIGNATED_INITIALIZER;

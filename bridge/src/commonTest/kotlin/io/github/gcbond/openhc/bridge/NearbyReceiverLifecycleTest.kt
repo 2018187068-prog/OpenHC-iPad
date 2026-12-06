@@ -20,11 +20,13 @@ class NearbyReceiverLifecycleTest {
     private fun bridge(configured:Boolean=false,media:Boolean=false,
                        consumer:HiSightVideoConsumer=HiSightVideoConsumer{true},
                        display:NearbyReceiverDisplayBinding?=null,
-                       speaker:SpeakerEndpointConfig?=null, touch:Boolean=false):NearbyTcpControlBridge {
+                       speaker:SpeakerEndpointConfig?=null, touch:Boolean=false,
+                       playback: ((NearbyTcpControlBridge) -> Unit)? = null):NearbyTcpControlBridge {
         val s=NearbyTcpControlBridge("SYNTHETIC",root,a,b)
         if(media || display!=null)assertTrue(s.configureHiSight(display?.profile ?: io.github.gcbond.openhc.core.hisight.HiSightConfig(1280,720,1280,720,30,160,touchInput=touch),display?.consumer ?: consumer))
         if(configured)assertTrue(s.configureReceiver(deviceConfig(display=display)))
         if(speaker!=null) assertTrue(s.configureSpeaker(speaker))
+        playback?.invoke(s)
         s.start(7,9,50000,1,key)
         s.feed(7,9,encrypted(0,ByteWriter().tlv(2,byteArrayOf(2)).tlv(4,byteArrayOf(0x53))
             .tlv(6,byteArrayOf(1)).toByteArray()),2)
@@ -43,8 +45,9 @@ class NearbyReceiverLifecycleTest {
     private fun setup(configured:Boolean=false,media:Boolean=false,
                       consumer:HiSightVideoConsumer=HiSightVideoConsumer{true},
                       display:NearbyReceiverDisplayBinding?=null,
-                      speaker:SpeakerEndpointConfig?=null, touch:Boolean=false):NearbyTcpControlBridge {
-        val s=bridge(configured,media,consumer,display,speaker,touch);assertEquals("DMSDP_LISTEN",s.feed(7,9,request(),3).single().kind)
+                      speaker:SpeakerEndpointConfig?=null, touch:Boolean=false,
+                       playback: ((NearbyTcpControlBridge) -> Unit)? = null):NearbyTcpControlBridge {
+        val s=bridge(configured,media,consumer,display,speaker,touch,playback);assertEquals("DMSDP_LISTEN",s.feed(7,9,request(),3).single().kind)
         s.listenerReady(7,9,1,1234,3);s.endpointConnected(7,9,1,3)
         assertEquals(2,s.endpointData(7,9,1,negotiation(),3).single().channel)
         s.listenerReady(7,9,2,2345,3);return s
@@ -53,7 +56,8 @@ class NearbyReceiverLifecycleTest {
     private fun deviceReady(configured:Boolean=true,media:Boolean=false,
                             consumer:HiSightVideoConsumer=HiSightVideoConsumer{true},
                             display:NearbyReceiverDisplayBinding?=null,
-                            speaker:SpeakerEndpointConfig?=null, touch:Boolean=false)=setup(configured,media,consumer,display,speaker,touch).also{
+                            speaker:SpeakerEndpointConfig?=null, touch:Boolean=false,
+                       playback: ((NearbyTcpControlBridge) -> Unit)? = null)=setup(configured,media,consumer,display,speaker,touch,playback).also{
         it.endpointConnected(7,9,2,3);it.endpointData(7,9,2,select(),4)
     }
     private fun cipherFeed(s:NearbyTcpControlBridge,bytes:ByteArray):List<Fe35ControlBridgeEvent> {
@@ -553,6 +557,76 @@ class NearbyReceiverLifecycleTest {
             assertTrue(reserved.takeSpeakerSetup(7, 9, ticket, 5).isEmpty())
         }
         reserved.close()
+    }
+
+    @Test fun exportedPcmPlaybackFeedsBorrowedSlicesAndRetiresOnSinkFailureOrEof() {
+        for (mode in 0..2) {
+            val frames = mutableListOf<ByteArray>()
+            var granted = true
+            val permission = object : NearbySpeakerPlaybackPermission {
+                override fun permitsSpeakerAdvertisement(generation: Long, connection: Long, deadlineMillis: Long) =
+                    granted && generation == 7L && connection == 9L && deadlineMillis == 50000L
+                override fun permitsSpeakerPlayback(generation: Long, connection: Long, deadlineMillis: Long,
+                    ticket: Int, dataSessionId: String, port: Int, listener: Long, accepted: Long): Boolean =
+                    granted && generation == 7L && connection == 9L && deadlineMillis == 50000L &&
+                        ticket == 1 && dataSessionId == "314" &&
+                        (port == 0 && listener == 0L && accepted == 0L ||
+                            port == 3456 && listener == 101L && accepted in listOf(0L, 102L))
+            }
+            val s = deviceReady(playback = { bridge ->
+                assertTrue(bridge.configureSpeakerPlayback(permission, NearbySpeakerPcmConsumer { g, t, lane, nav, bytes, offset, length ->
+                    assertEquals(7L, g); assertEquals(1, t); assertEquals(1008L, lane); assertFalse(nav)
+                    frames += bytes.copyOfRange(offset, offset + length)
+                    mode != 1
+                }))
+                assertFalse(bridge.configureSpeakerSetup(object : NearbySpeakerSetupPermission {
+                    override fun permitsSpeakerSetup(generation: Long, connection: Long, deadlineMillis: Long,
+                        ticket: Int, dataSessionId: String, port: Int, listener: Long) = true
+                }))
+            })
+            val speakerMask = command(104, byteArrayOf(0,0,0,4))
+            assertEquals("DMSDP_SERVICES_EMPTY", cipherFeed(s, speakerMask).single().kind)
+            assertTrue(cipherFeed(s, speakerTrigger()).isEmpty())
+            cipherFeed(s, command(101,info()))
+            granted = false
+            assertEquals("DMSDP_SERVICES_EMPTY", cipherFeed(s, speakerMask).single().kind)
+            granted = true
+            val reply = cipherFeed(s, speakerMask)
+            assertEquals(listOf("DMSDP_WRITE", "DMSDP_SERVICES_SENT"), reply.map { it.kind })
+            val record = NearbyDeviceRecords.parse(open(reply.first())).single()
+            val (command, at) = NearbyDeviceRecords.ea(record.data, 0)
+            assertEquals(102, command)
+            val service = Json.parseToJsonElement(record.data.copyOfRange(at,record.data.size).decodeToString()).jsonObject
+            assertEquals("speaker1", service.getValue("serviceId").jsonPrimitive.content)
+            assertEquals(4, service.getValue("serviceType").jsonPrimitive.int)
+            val profile = service.getValue("properties").jsonObject.getValue("2102").jsonPrimitive.content
+            assertEquals("""{"codecs":[1],"currentVolume":{"a":false},"extendInfo":{},"profiles":[{"sampleRate":48000,"channel":12,"format":1}],"soundEffect":0}""", profile)
+            assertTrue(cipherFeed(s, NearbyDeviceRecords.encode(4, 1, byteArrayOf('1'.code.toByte()))).isEmpty())
+            val ticket = startSpeaker(s)
+            assertFalse(s.speakerPlaybackReady(7, 9, ticket, 5))
+            assertTrue(cipherFeed(s, speakerReply(2)).isEmpty())
+            assertTrue(s.speakerPlaybackReady(7, 9, ticket, 5))
+            assertFalse(s.speakerPlaybackReady(8, 9, ticket, 5))
+            assertEquals("SPEAKER_ACCEPTED", s.speakerPlaybackAccepted(7, 9, ticket, 101, 102, 5).single().kind)
+            val wire = speakerPcm(8)
+            assertTrue(s.speakerPlaybackData(7, 9, ticket, 102, wire.copyOfRange(0, 7), 5).isEmpty())
+            val result = s.speakerPlaybackData(7, 9, ticket, 102, wire.copyOfRange(7, wire.size), 5)
+            assertEquals(1, frames.size)
+            assertContentEquals(byteArrayOf(0, 1, 0, 2), frames.single())
+            if (mode == 1) assertEquals("SPEAKER_CLOSE", result.single().kind)
+            else {
+                assertTrue(result.isEmpty())
+                if (mode == 0) assertEquals("SPEAKER_CLOSE", s.speakerPlaybackEof(7, 9, ticket, 102, 5).single().kind)
+                else {
+                    granted = false
+                    assertEquals("SPEAKER_CLOSE", s.speakerPlaybackData(7, 9, ticket, 102, wire, 5).single().kind)
+                }
+            }
+            assertEquals("SPEAKER_REJECT", s.speakerPlaybackEof(7, 9, ticket, 102, 5).single().kind)
+            assertEquals(1, frames.size)
+            assertTrue(s.hasPrivateKey)
+            s.close(); assertFalse(s.hasPrivateKey)
+        }
     }
 
     @Test fun speakerRequiresMatchingReplyAndSameOwnerSocketBeforeDelivering() {

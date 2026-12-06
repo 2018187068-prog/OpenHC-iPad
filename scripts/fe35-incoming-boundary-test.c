@@ -80,7 +80,7 @@ int main(int argc, char **argv) {
     if (!bridge) return 4;
     fe35_scan_transport scan = {.generation=1, .stop_fd=-1, .notify=observe};
     bool confirmed = false;
-    int result = transport_inbound(argv[1], argv[2], bridge, &scan, &confirmed, NULL, NULL);
+    int result = transport_inbound(-1, argv[1], argv[2], bridge, &scan, &confirmed, NULL, NULL);
     printf("FE35_INCOMING_C_COMPLETION=1,%d,%d\n", confirmed, result);
     printf("FE35_INCOMING_C_CALLBACKS=%d,%d,%d\n", notifications[0],notifications[1],notifications[2]);
     printf("FE35_INCOMING_C_FAULTS=%d\n", fault_count);

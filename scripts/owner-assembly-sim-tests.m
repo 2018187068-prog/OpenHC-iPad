@@ -51,6 +51,8 @@ OHCScanOwnerConfiguration *ohc_owner_configuration_acquire(ohc_native_authority 
     return configFDProvider ? configFDProvider(b) : snapshot;
 }
 bool ohc_native_authority_sample(ohc_native_authority *a,uint64_t q,ohc_native_sample *s) {(void)a;(void)q;(void)s;return false;}
+bool ohc_native_authority_owner_btstack_descriptor(ohc_native_authority *a,
+        const ohc_native_binding *b,int64_t now,int *fd) {(void)a;(void)b;(void)now;if(fd)*fd=-1;return false;}
 bool ohc_native_fixed_apply(ohc_native_authority *a,ohc_native_effect e) {(void)a;(void)e;return false;}
 ohc_native_child ohc_native_fixed_original_state(ohc_native_authority *a) {(void)a;return OHC_N_CHILD_UNKNOWN;}
 @interface OHCAssemblyNetwork : NSObject <OHCNearbyNetwork>

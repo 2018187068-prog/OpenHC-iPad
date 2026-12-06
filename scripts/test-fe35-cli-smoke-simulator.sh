@@ -33,9 +33,9 @@ xcrun --sdk iphonesimulator clang -arch arm64 -mios-simulator-version-min=15.0 \
   -DOPENHC_TRANSPORT_TEST_TIMEOUTS -DOPENHC_SCAN_OWNER_TEST -DOPENHC_SCAN_OWNER_PROCESS_TEST \
   -DOPENHC_RECEIVER_OWNER_SIM_FIXTURE \
   -F"$(dirname "$framework")" -framework OpenHCBridge -framework Foundation -framework CoreFoundation \
-  -framework UIKit -framework CoreGraphics -framework QuartzCore -framework VideoToolbox -framework CoreMedia -framework CoreVideo -framework AVFoundation \
+  -framework UIKit -framework CoreGraphics -framework QuartzCore -framework VideoToolbox -framework CoreMedia -framework CoreVideo -framework AVFoundation -framework AudioToolbox \
   "$repo_root/theos/main.m" "$repo_root/theos/fe35-bridge-smoke.m" \
-  "$repo_root/theos/fe35-control-bridge.m" "$repo_root/theos/btstack-probe.c" \
+  "$repo_root/theos/fe35-control-bridge.m" "$repo_root/theos/OHCAppleSpeakerSink.m" "$repo_root/theos/btstack-probe.c" \
   "$repo_root/scripts/fe35-cli-smoke-runner.m" \
   "$repo_root/scripts/scan-transport-sim-fixture.m" \
   "$repo_root/theos/scan-owner/ScanOwner.c" "$repo_root/theos/scan-owner/ScanOwnerPeer.c" \

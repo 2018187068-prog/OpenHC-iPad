@@ -344,7 +344,25 @@ static void receiverControllerProjection(void) {
             if(n<0){R(errno==EAGAIN || errno==EWOULDBLOCK || errno==EINTR);return NO;}
             R(n>0);ackBytes+=(size_t)n;return ackBytes==OHC_VIDEO_RESULT_FRAME;
         });
-        if(scenario==Stop)[c stopReceiver];
+        if(scenario==Stop) {
+            /* Exercise the actual Stop action after the first enqueue. The
+             * local UI must withdraw immediately, before any recovery reply. */
+            R(c.stopButton.enabled);
+            [c.stopButton sendActionsForControlEvents:UIControlEventTouchUpInside];
+            R(!surface.superview && !layer.superlayer && CGRectIsNull([c projectedVideoRect]));
+            R(!c.stopButton.enabled && !c.startButton.enabled && c.qrView.hidden && !c.qrView.image);
+            [c stopReceiver]; /* no second STOP even if called again */
+            enum { stopSize=sizeof("STOP\n")-1 };
+            __block size_t stopped=0;uint8_t stop[stopSize];uint8_t *stopBytes=stop;
+            awaitSocket(^BOOL{
+                if(stopped==stopSize)return YES;
+                ssize_t n=recv(owner,stopBytes+stopped,stopSize-stopped,MSG_DONTWAIT);
+                if(n<0){R(errno==EAGAIN || errno==EWOULDBLOCK || errno==EINTR);return NO;}
+                R(n>0);stopped+=(size_t)n;return stopped==stopSize;
+            });
+            R(!memcmp(stop,"STOP\n",stopSize));
+            projectionNoBytesAndEOF(owner);
+        }
         else if(scenario==Home)[c invalidateForBackground];
         else if(scenario==ControlEOF){close(owner);owner=-1;}
         else if(scenario==MediaEOF)R(shutdown(video,SHUT_WR)==0);

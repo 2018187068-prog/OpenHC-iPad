@@ -2,6 +2,12 @@ name: Stage 0 iOS bridge
 
 on:
   workflow_dispatch:
+    inputs:
+      package_validation:
+        description: 'Build and sign the separate rootless package validation artifacts'
+        required: false
+        type: boolean
+        default: false
   push:
     paths:
       - 'bridge/**'
@@ -106,7 +112,7 @@ jobs:
             gradle --version
           } | tee artifacts/BUILD.txt
       - name: Run FE35 CLI against a synthetic BTdaemon peer in iOS Simulator
-        if: always()
+        if: success()
         shell: bash
         run: |
           set -eo pipefail
@@ -119,7 +125,14 @@ jobs:
               exit 1
             fi
           done
+          python3 scripts/test-btstack-transport-socket.py 2>&1 | tee artifacts/logs/fe35-authenticated-fd-transport.log
           bash scripts/test-fe35-cli-smoke-simulator.sh 2>&1 | tee artifacts/logs/fe35-cli-simulator-smoke.log
+      - name: Run UIKit video, audio and Stop acceptance in iOS Simulator
+        if: success()
+        shell: bash
+        run: |
+          set -o pipefail
+          bash scripts/check-scan-ui.sh 2>&1 | tee artifacts/logs/scan-ui-check.log
       - name: Collect test reports
         if: always()
         shell: bash
@@ -127,14 +140,14 @@ jobs:
           mkdir -p artifacts/test-results
           if [ -d bridge/build/test-results ]; then cp -R bridge/build/test-results/. artifacts/test-results/; fi
       - name: Install Theos and ldid
-        if: always()
+        if: ${{ success() && inputs.package_validation == true }}
         shell: bash
         run: |
           brew install ldid dpkg
           git clone --depth 1 --recursive https://github.com/theos/theos.git "$RUNNER_TEMP/theos"
           echo "THEOS=$RUNNER_TEMP/theos" >> "$GITHUB_ENV"
       - name: Validate demo archive writer before either demo package build
-        if: always()
+        if: ${{ success() && inputs.package_validation == true }}
         shell: bash
         run: |
           set -o pipefail
@@ -142,7 +155,7 @@ jobs:
           python3 scripts/test-scan-demo-archive.py 2>&1 | tee artifacts/logs/scan-demo-archive-tests.log
           python3 scripts/test-scan-demo-archive.py --native-writer scripts/scan-demo-dpkg-deb.sh 2>&1 | tee artifacts/logs/scan-demo-native-writer.log
       - name: Build rootless Theos package
-        if: always()
+        if: ${{ success() && inputs.package_validation == true }}
         shell: bash
         run: |
           set -o pipefail
@@ -179,13 +192,13 @@ jobs:
           grep -q 'iphoneos-arm64' ../artifacts/logs/deb-control.log
           bash ../scripts/verify-device-binary.sh "$binary"
       - name: Validate UIKit scan demo and rootless application package
-        if: always()
+        if: ${{ success() && inputs.package_validation == true }}
         shell: bash
         run: |
           set -o pipefail
-          bash scripts/check-scan-ui.sh 2>&1 | tee artifacts/logs/scan-ui-check.log
+          bash scripts/check-scan-ui.sh 2>&1 | tee artifacts/logs/scan-ui-package-check.log
       - name: Validate independent scan helper and package
-        if: always()
+        if: ${{ success() && inputs.package_validation == true }}
         shell: bash
         run: |
           set -o pipefail

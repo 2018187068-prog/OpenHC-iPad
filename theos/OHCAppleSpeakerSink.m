@@ -29,10 +29,10 @@ typedef struct {
 @public
     AudioConverterRef decoder;
     OHCAACInput source;
+    OHCSpeakerReceipt *receipts[OHC_AUDIO_LOOKAHEAD];
 }
 @property(nonatomic, strong) AVAudioPlayerNode *node;
 @property(nonatomic, strong) AVAudioFormat *format;
-@property(nonatomic, strong, nullable) OHCSpeakerReceipt *receipt;
 @end
 @implementation OHCSpeakerPlayer
 - (void)dealloc { if (decoder) AudioConverterDispose(decoder); }
@@ -146,6 +146,8 @@ static AVAudioPCMBuffer *prepareBuffer(OHCSpeakerPlayer *player, const OHCAudioL
     return YES;
 }
 
+- (BOOL)isClosed { return _queue.closed; }
+
 - (BOOL)beginGeneration:(uint64_t)generation ticket:(uint64_t)ticket {
     return [self isUsable] && ohc_audio_begin(&_queue, generation, ticket);
 }
@@ -184,36 +186,45 @@ static AVAudioPCMBuffer *prepareBuffer(OHCSpeakerPlayer *player, const OHCAudioL
         for (unsigned index = 0; index < OHC_AUDIO_LANES; ++index) {
             @autoreleasepool {
                 OHCAudioLane *lane = &_queue.lanes[index];
-                OHCSpeakerReceipt *previous = _players[index].receipt;
-                if (previous && atomic_load(&previous->done)) {
-                    ohc_audio_complete(&_queue, index, _queue.generation, _queue.ticket, previous->serial);
-                    _players[index].receipt = nil;
+                OHCSpeakerPlayer *player = _players[index];
+                // Complete in queue order even if render callbacks become visible out of order.
+                while (lane->scheduled) {
+                    OHCSpeakerReceipt *previous = player ? player->receipts[0] : nil;
+                    if (!previous || !atomic_load(&previous->done)) break;
+                    if (!ohc_audio_complete(&_queue, index, _queue.generation, _queue.ticket, previous->serial)) {
+                        [self close];
+                        return NO;
+                    }
+                    for (unsigned i = 0; i < lane->scheduled; ++i) player->receipts[i] = player->receipts[i + 1];
+                    player->receipts[lane->scheduled] = nil;
                 }
-                if (lane->ended || lane->inFlight || !lane->count) continue;
-                OHCSpeakerPlayer *player = [self playerForIndex:index lane:lane];
-                AVAudioPCMBuffer *buffer = player ? prepareBuffer(player, lane) : nil;
-                if (!buffer) {
-                    ohc_audio_end_lane(lane);
-                    [self removePlayer:index];
-                    continue;
+                if (lane->ended || lane->scheduled >= OHC_AUDIO_LOOKAHEAD || !lane->count) continue;
+                player = [self playerForIndex:index lane:lane];
+                while (lane->scheduled < OHC_AUDIO_LOOKAHEAD && lane->count) {
+                    AVAudioPCMBuffer *buffer = player ? prepareBuffer(player, lane) : nil;
+                    if (!buffer) {
+                        ohc_audio_end_lane(lane);
+                        [self removePlayer:index];
+                        break;
+                    }
+                    if (!_engine.isRunning && ![_engine startAndReturnError:NULL]) {
+                        [self close];
+                        return NO;
+                    }
+                    if (![self isUsable]) return NO;
+                    OHCSpeakerReceipt *receipt = [[OHCSpeakerReceipt alloc] init];
+                    receipt->serial = ohc_audio_schedule(&_queue, lane);
+                    if (!receipt->serial) {
+                        [self close];
+                        return NO;
+                    }
+                    player->receipts[lane->scheduled - 1] = receipt;
+                    [player.node scheduleBuffer:buffer completionCallbackType:AVAudioPlayerNodeCompletionDataRendered
+                        completionHandler:^(__unused AVAudioPlayerNodeCompletionCallbackType type) {
+                            atomic_store(&receipt->done, true);
+                        }];
                 }
-                if (!_engine.isRunning && ![_engine startAndReturnError:NULL]) {
-                    [self close];
-                    return NO;
-                }
-                if (![self isUsable]) return NO;
-                OHCSpeakerReceipt *receipt = [[OHCSpeakerReceipt alloc] init];
-                receipt->serial = ohc_audio_schedule(&_queue, lane);
-                if (!receipt->serial) {
-                    [self close];
-                    return NO;
-                }
-                player.receipt = receipt;
-                [player.node scheduleBuffer:buffer completionCallbackType:AVAudioPlayerNodeCompletionDataRendered
-                    completionHandler:^(__unused AVAudioPlayerNodeCompletionCallbackType type) {
-                        atomic_store(&receipt->done, true);
-                    }];
-                if (!player.node.isPlaying) [player.node play];
+                if (lane->scheduled && !player.node.isPlaying) [player.node play];
             }
         }
     } @catch (__unused NSException *exception) {

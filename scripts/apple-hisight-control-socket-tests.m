@@ -3,6 +3,7 @@
  * media byte enters the real transport's same-peer socket reader. */
 #import "../theos/NearbyWifiTransport.h"
 #import "../theos/OHCAppleVideoSink.h"
+#import "../theos/OHCAppleSpeakerSink.h"
 #include "../theos/scan-owner/ScanOwner.h"
 #import <CommonCrypto/CommonCryptor.h>
 #import <CommonCrypto/CommonHMAC.h>
@@ -84,11 +85,22 @@ static void closedFD(int fd){if(fd<0)return;errno=0;T(fcntl(fd,F_GETFD)==-1 && e
 @interface IHNetwork:NSObject<OHCNearbyNetwork>
 @property(nonatomic) int fd;
 @property(nonatomic) unsigned closes;
+@property(nonatomic) BOOL denySpeaker;
 @end
 @implementation IHNetwork
 - (OHCBWifiNetworkConfig *)poll{return nil;}
 - (int)openListener{return self.fd;}
 - (NSString *)acceptedPeerIPv4{return @"127.0.0.1";}
+- (BOOL)permitsSpeakerSocket:(int)fd generation:(int64_t)generation deadline:(int64_t)deadline
+    ticket:(int32_t)ticket dataSessionId:(NSString *)session listener:(int64_t)listener accepted:(int64_t)accepted {
+    if(self.denySpeaker || generation!=1 || deadline!=240010)return NO;
+    if(!ticket)return fd==-1 && !session.length && !listener && !accepted;
+    if(ticket!=1 || ![session isEqualToString:@"314"])return NO;
+    if(!accepted)return fd==-1 && (listener==0 || listener==2);
+    struct sockaddr_in peer={0};socklen_t size=sizeof(peer);
+    return fd>=0 && listener==2 && accepted==3 && !getpeername(fd,(struct sockaddr *)&peer,&size) &&
+        size==sizeof(peer) && peer.sin_family==AF_INET && peer.sin_addr.s_addr==htonl(INADDR_LOOPBACK);
+}
 - (BOOL)close {self.closes++;if(self.fd<0)return YES;int fd=self.fd;self.fd=-1;return close(fd)==0;}
 @end
 @interface IHSpeakerProvider:NSObject<OHCNearbySpeakerSetupProvider>
@@ -117,6 +129,26 @@ static void closedFD(int fd){if(fd<0)return;errno=0;T(fcntl(fd,F_GETFD)==-1 && e
 @implementation IHSink
 - (BOOL)acceptUnit:(OHCBAccessUnit *)unit {self.calls++;BOOL ok=[super acceptUnit:unit];if(self.afterConsume)self.afterConsume();return ok;}
 @end
+@interface IHPlaybackSink : OHCAppleSpeakerSink
+@property(nonatomic) unsigned copies, begins, ends, closes;
+@end
+@implementation IHPlaybackSink
+- (BOOL)beginGeneration:(uint64_t)generation ticket:(uint64_t)ticket {
+    BOOL ok=[super beginGeneration:generation ticket:ticket];if(ok)self.begins++;return ok;
+}
+- (OHCAudioResult)offerGeneration:(uint64_t)generation ticket:(uint64_t)ticket lane:(int64_t)lane
+    route:(OHCAudioRoute)route encoding:(OHCAudioEncoding)encoding rate:(unsigned)rate channels:(unsigned)channels
+    bytes:(const uint8_t *)bytes length:(size_t)length {
+    OHCAudioResult result=[super offerGeneration:generation ticket:ticket lane:lane route:route
+        encoding:encoding rate:rate channels:channels bytes:bytes length:length];
+    if(result==OHC_AUDIO_COPIED)self.copies++;return result;
+}
+- (void)endGeneration:(uint64_t)generation ticket:(uint64_t)ticket {
+    if(ticket)self.ends++;[super endGeneration:generation ticket:ticket];
+}
+- (void)close {self.closes++;[super close];}
+@end
+
 @interface IHRun:NSObject {
 @public ohc_owner owner;ohc_owner_connection command;ohc_owner_peer peer;
     fe35_wifi_transport binding;int mainFD,mainPeer,sessionPeer,dmsPeer,controlPeer,videoPeer,remotePeer;
@@ -208,7 +240,7 @@ static int acceptPeer(IHRun *r,int server){double end=wall()+3;for(;;){[r pump];
 static void ack(NSString *s,int seq){NSString *prefix=@"RTSP/1.0 200 OK\r\nDate: ";NSString *suffix=[NSString stringWithFormat:@"\r\nCseq: %d\r\n\r\n",seq];T([s hasPrefix:prefix] && [s hasSuffix:suffix]);NSString *date=[s substringWithRange:NSMakeRange(prefix.length,s.length-prefix.length-suffix.length)];NSRegularExpression *regex=[NSRegularExpression regularExpressionWithPattern:@"^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} (AM|PM) (Sun|Mon|Tue|Wed|Thu|Fri|Sat)$" options:0 error:NULL];T([regex numberOfMatchesInString:date options:0 range:NSMakeRange(0,date.length)]==1);}
 static void noAccept(int server){struct sockaddr_in a;socklen_t n=sizeof(a);int fd=accept(server,(struct sockaddr *)&a,&n);T(fd<0 && (errno==EAGAIN || errno==EWOULDBLOCK));}
 static IHRun *beginProfileWithSpeaker(CALayer *parent,BOOL throwing,int size,BOOL touchOptIn,BOOL touchSelected,
-                                      IHSpeakerProvider *speakerProvider){
+                                      IHSpeakerProvider *speakerProvider,OHCAppleSpeakerSink *playback){
     IHRun *r=[IHRun new];r->mainFD=r->mainPeer=r->sessionPeer=r->dmsPeer=r->controlPeer=r->videoPeer=r->remotePeer=-1;r->controlListener=r->videoListener=r->remoteListener=-1;r->now=20;r->throwClose=throwing;r->touchOptIn=touchOptIn;r->touchSelected=touchSelected;r->capabilitySize=size;r.events=[NSMutableArray array];
     r->peer=(ohc_owner_peer){.connection=17,.endpoint_device=1,.endpoint_inode=2,.policy_epoch=3,.kernel_verified=true,.endpoint_verified=true};r->peer.token[0]=7;
     ohc_owner_init(&r->owner,ownerEffect,(__bridge void *)r);r->owner.test_admit=admitSynthetic;T(ohc_owner_open(&r->command,&r->peer));
@@ -222,6 +254,7 @@ static IHRun *beginProfileWithSpeaker(CALayer *parent,BOOL throwing,int size,BOO
     OHCBScanReceiverConfig *config=[[OHCBScanReceiverConfig alloc] initWithHost:host bluetoothAddress:@"A0:B1:C2:D3:E4:F5" supportsUsb:NO lifetimeMillis:240000];
     T([r.transport enableLiveControl:&input receiverConfig:config]);
     if(speakerProvider){speakerProvider.deadline=r->owner.deadline;r.speakerProvider=speakerProvider;T([r.transport enableSpeakerSetup:speakerProvider]);}
+    if(playback)T([r.transport enableSpeakerPlayback:playback]);
     AVSampleBufferDisplayLayer *layer=[AVSampleBufferDisplayLayer new];layer.frame=CGRectMake(0,0,32,32);[parent addSublayer:layer];r.sink=[[IHSink alloc] initWithLayer:layer maximumWidth:size maximumHeight:size];T(r.sink!=nil);
     OHCBHiSightConfig *hi=[[OHCBHiSightConfig alloc] initWithScreenWidth:size screenHeight:size videoWidth:size videoHeight:size fps:30 dpi:160 gop:nil bitrate:nil touchInput:touchOptIn keyInput:NO mediaKeyInput:NO textInput:NO deviceType:4];
     T([r.transport enableHiSight:hi consumer:r.sink closeSink:^{IHRun *s=weak;T(s!=nil);s->sinkCloses++;[s.sink close];if(s->throwClose)[NSException raise:@"SyntheticCloseFailure" format:@"after real sink close"];}]);
@@ -241,13 +274,38 @@ static IHRun *beginProfileWithSpeaker(CALayer *parent,BOOL throwing,int size,BOO
     return r;
 }
 static IHRun *beginProfile(CALayer *parent,BOOL throwing,int size,BOOL touchOptIn,BOOL touchSelected){
-    return beginProfileWithSpeaker(parent,throwing,size,touchOptIn,touchSelected,nil);
+    return beginProfileWithSpeaker(parent,throwing,size,touchOptIn,touchSelected,nil,nil);
 }
 static void announcePort(IHRun *r,int port){
     NSMutableData *payload=[NSMutableData data];ea(payload,101);ea(payload,port);NSMutableData *record=[NSMutableData dataWithBytes:(uint8_t[]){0x24,0,0,0,5,0xff,0xff,0xff,0xff} length:9];byte(record,payload.length>>8);byte(record,payload.length&255);[record appendData:payload];sendAll(r->dmsPeer,dmsFrame(seal(record),YES));
 }
-static NSString *readEncryptedDMS(IHRun *r){NSData *head=readN(r,r->dmsPeer,3);const uint8_t *p=head.bytes;
-    T(p[0]==0xab);NSUInteger n=(p[1]<<8)|p[2];T(n>16 && n<=65535);return [[NSString alloc] initWithData:openSeal(readN(r,r->dmsPeer,n)) encoding:NSASCIIStringEncoding];}
+static NSData *readEncryptedDMSBytes(IHRun *r){NSData *head=readN(r,r->dmsPeer,3);const uint8_t *p=head.bytes;
+    T(p[0]==0xab);NSUInteger n=(p[1]<<8)|p[2];T(n>16 && n<=65535);return openSeal(readN(r,r->dmsPeer,n));}
+static NSString *readEncryptedDMS(IHRun *r){return [[NSString alloc] initWithData:readEncryptedDMSBytes(r) encoding:NSASCIIStringEncoding];}
+static NSString *readServiceJSON(IHRun *r){
+    NSData *record=readEncryptedDMSBytes(r);T(record.length>12);
+    const uint8_t *p=record.bytes;T(p[0]==0x24 && p[4]==3 && p[5]==0xff && p[8]==0xff &&
+        (NSUInteger)((p[9]<<8)|p[10])==record.length-11);
+    NSUInteger at=11;unsigned cmd=unea(record,&at);T(cmd==101 || cmd==102);
+    return [[NSString alloc] initWithData:[record subdataWithRange:NSMakeRange(at,record.length-at)] encoding:NSUTF8StringEncoding];
+}
+static void deviceMessage(IHRun *r,uint8_t module,int32_t type,NSData *payload){
+    uint32_t wire=(uint32_t)type;
+    uint8_t header[]={0x24,0,0,0,module,(uint8_t)(wire>>24),(uint8_t)(wire>>16),(uint8_t)(wire>>8),
+        (uint8_t)wire,(uint8_t)(payload.length>>8),(uint8_t)payload.length};
+    NSMutableData *record=[NSMutableData dataWithBytes:header length:sizeof(header)];[record appendData:payload];
+    sendAll(r->dmsPeer,dmsFrame(seal(record),YES));
+}
+static void discoverSpeaker(IHRun *r){
+    NSMutableData *info=[NSMutableData data];ea(info,101);[info appendData:ascii(@"{\"deviceId\":\"MockPhone\",\"deviceType\":1,\"properties\":{}}")];
+    deviceMessage(r,3,-1,info);T([readServiceJSON(r) containsString:@"deviceId"]);
+    NSMutableData *request=[NSMutableData data];ea(request,104);
+    [request appendBytes:(uint8_t[]){0,0,0,4} length:4];deviceMessage(r,3,-1,request);
+    NSString *service=readServiceJSON(r);
+    T([service containsString:@"\"serviceType\":4,\"serviceId\":\"speaker1\""]);
+    T([service containsString:@"sampleRate"] && [service containsString:@"48000"]);
+    deviceMessage(r,4,1,ascii(@"1"));
+}
 static void speakerMessage(IHRun *r,NSString *method){
     NSString *body=[NSString stringWithFormat:@"msdp_trigger_method: %@\r\n",method];
     NSString *message=[NSString stringWithFormat:@"SET_PARAMETER * DMSDP/1.0\r\nCSeq: 21\r\nServiceID: speaker1\r\nServiceType: 3\r\nDataSessionID: 314\r\nSimple: 1\r\nParaAudio: SampleRate=48000;Format=16;ChannelNum=2;Codec=0\r\nContent-Length: %lu\r\n\r\n%@",(unsigned long)ascii(body).length,body];
@@ -351,7 +409,7 @@ void OHCCheckAppleHiSightControlSockets(CALayer *parent){
     T([[r.transport testSocketState][@"speakerSize"] unsignedIntegerValue]==0 && !r->done);
     struct pollfd noSetup={r->dmsPeer,POLLIN,0};T(poll(&noSetup,1,5)==0);[r stop:"STOP\n"];releasePeers(r);
     caseName="speaker-setup-complete-then-normal-response";{
-        IHSpeakerProvider *provider=[IHSpeakerProvider new];r=beginProfileWithSpeaker(parent,NO,64,NO,NO,provider);
+        IHSpeakerProvider *provider=[IHSpeakerProvider new];r=beginProfileWithSpeaker(parent,NO,64,NO,NO,provider,nil);
         speakerMessage(r,@"OPTIONS");T([readEncryptedDMS(r) containsString:@"DMSDP/1.0 200 OK"]);
         NSString *setup=readEncryptedDMS(r);T([setup hasPrefix:@"SETUP * DMSDP/1.0\r\n"] && [setup containsString:@"CSeq: 2\r\n"]);
         T(provider.claims==1 && provider.releases==0);
@@ -360,7 +418,7 @@ void OHCCheckAppleHiSightControlSockets(CALayer *parent){
         T(provider.releases==1 && !r->done);[r stop:"STOP\n"];releasePeers(r);
     }
     caseName="speaker-revoke-before-write-drops-private-frame-preserves-ordinary";{
-        IHSpeakerProvider *provider=[IHSpeakerProvider new];r=beginProfileWithSpeaker(parent,NO,64,NO,NO,provider);
+        IHSpeakerProvider *provider=[IHSpeakerProvider new];r=beginProfileWithSpeaker(parent,NO,64,NO,NO,provider,nil);
         [r.transport testSetSpeakerWriteBlocked:YES maximumBytes:0];speakerMessage(r,@"OPTIONS");
         T([readEncryptedDMS(r) containsString:@"DMSDP/1.0 200 OK"]);
         T([[r.transport testSocketState][@"speakerOffset"] unsignedIntegerValue]==0 && [[r.transport testSocketState][@"speakerSize"] unsignedIntegerValue]>0);
@@ -370,19 +428,81 @@ void OHCCheckAppleHiSightControlSockets(CALayer *parent){
         [r stop:"STOP\n"];releasePeers(r);
     }
     caseName="speaker-partial-write-revoke-closes-before-suffix-or-response";{
-        IHSpeakerProvider *provider=[IHSpeakerProvider new];r=beginProfileWithSpeaker(parent,NO,64,NO,NO,provider);
+        IHSpeakerProvider *provider=[IHSpeakerProvider new];r=beginProfileWithSpeaker(parent,NO,64,NO,NO,provider,nil);
         [r.transport testSetSpeakerWriteBlocked:YES maximumBytes:0];speakerMessage(r,@"OPTIONS");
         T([readEncryptedDMS(r) containsString:@"DMSDP/1.0 200 OK"]);
         speakerCheck(r,0,YES,__LINE__);
         [r.transport testSetSpeakerWriteBlocked:NO maximumBytes:1];[r pump];
         speakerCheck(r,1,YES,__LINE__);
-        [r.transport testSetSpeakerWriteBlocked:YES maximumBytes:0];speakerMessage(r,@"TEARDOWN");[r pump];
+        [r.transport testSetSpeakerWriteBlocked:YES maximumBytes:0];speakerMessage(r,@"TEARDOWN");
+        double settle=wall()+3;while(!r->done){[r pump];T(wall()<settle);}
         speakerTerminalCheck(r,__LINE__);
         struct pollfd prefixReady={r->dmsPeer,POLLIN,0};T(poll(&prefixReady,1,3000)>0 && (prefixReady.revents&POLLIN));
         uint8_t first=0;ssize_t n=recv(r->dmsPeer,&first,1,0);T(n==1 && first==0xab);
         struct pollfd eofReady={r->dmsPeer,POLLIN,0};T(poll(&eofReady,1,3000)>0 && (eofReady.revents&POLLIN));
         T(recv(r->dmsPeer,&first,1,0)==0);releasePeers(r);
     }
+    for(unsigned mode=0;mode<4;mode++) {
+        const char *names[]={"speaker-pcm-same-session-video-render-eof", "speaker-pcm-owner-stop", "speaker-pcm-original-expiry", "speaker-pcm-peer-attestation-revoked"};
+        caseName=names[mode];
+        AVAudioEngine *engine=[AVAudioEngine new];
+        AVAudioFormat *format=[[AVAudioFormat alloc] initStandardFormatWithSampleRate:48000 channels:2];
+        T([engine enableManualRenderingMode:AVAudioEngineManualRenderingModeOffline format:format maximumFrameCount:1024 error:NULL]);
+        IHPlaybackSink *audio=[[IHPlaybackSink alloc] initWithGeneration:1 engine:engine];T(audio!=nil);
+        r=beginProfileWithSpeaker(parent,NO,64,NO,NO,nil,audio);
+        play(r,NO);
+        discoverSpeaker(r);
+        speakerMessage(r,@"OPTIONS");T([readEncryptedDMS(r) containsString:@"DMSDP/1.0 200 OK"]);
+        NSString *setup=readEncryptedDMS(r);
+        NSRange range=[setup rangeOfString:@"client_port="];T(range.location!=NSNotFound);
+        int audioPort=[[setup substringFromIndex:NSMaxRange(range)] intValue];T(audioPort>0 && audioPort<=65535);
+        int audioPeer=connectPeer(audioPort);
+        [r pump];T([[r.transport testSocketState][@"speakerAccepted"] longLongValue]==0 && audio.begins==0);
+        sendAll(r->dmsPeer,dmsFrame(seal(ascii(@"DMSDP/1.0 200 OK\r\nCSeq: 2\r\n\r\n")),YES));
+        double end=wall()+3;
+        while(!audio.begins){[r pump];T(!r->done && wall()<end);}
+        uint8_t packet[4+12+2048]={0};unsigned body=sizeof(packet)-4;
+        packet[2]=(uint8_t)(body>>8);packet[3]=(uint8_t)body;packet[4]=0x80;packet[5]=96;packet[7]=1;
+        packet[14]=3;packet[15]=0xf0; // media lane 1008
+        for(unsigned at=16;at<sizeof(packet);at+=2)packet[at+1]=0x40;
+        sendAll(audioPeer,[NSData dataWithBytes:packet length:9]);[r pump];T(audio.copies==0);
+        sendAll(audioPeer,[NSData dataWithBytes:packet+9 length:sizeof(packet)-9]);
+        packet[7]=2;
+        for(unsigned at=16;at<sizeof(packet);at+=2)packet[at+1]=0x20;
+        sendAll(audioPeer,[NSData dataWithBytes:packet length:sizeof(packet)]);
+        while(audio.copies<2){[r pump];T(!r->done && wall()<end);}
+        [r pump];
+        AVAudioPCMBuffer *render=[[AVAudioPCMBuffer alloc] initWithPCMFormat:engine.manualRenderingFormat frameCapacity:1024];
+        T([engine renderOffline:1024 toBuffer:render error:NULL]==AVAudioEngineManualRenderingStatusSuccess);
+        T(render.frameLength==1024);
+        const float *left=render.floatChannelData[0];
+        const float steady=left[256];
+        const bool pcmOrdered=steady>.10f && left[500]>.8f*steady && left[524]>.35f*steady &&
+            left[768]>.35f*steady && left[768]<.65f*steady;
+        if(!pcmOrdered)fprintf(stderr,"SPEAKER_PCM_OFFLINE_SAMPLES=%.6f,%.6f,%.6f,%.6f;CLOCK=%lld;COPIES=%u\n",
+            steady,left[500],left[524],left[768],(long long)engine.manualRenderingSampleTime,audio.copies);
+        T(pcmOrdered);
+        T(audio.copies==2 && audio.begins==1);
+        if(!mode) {
+            T(shutdown(audioPeer,SHUT_WR)==0);
+            while(!audio.ends){[r pump];T(!r->done && wall()<end);}
+            T([[r.transport testSocketState][@"speakerFD"] intValue]==-1 && audio.closes==0);
+            decoded(r,annex); // video continues after audio EOF in the same owner session
+            [r stop:"STOP\n"];
+        } else if(mode==1) [r stop:"STOP\n"];
+        else if(mode==2) {r->now=r->owner.deadline;[r pump];T(r->done && r->owner.cancelled);}
+        else {
+            r.network.denySpeaker=YES;
+            [r pump];T(!r->done && audio.ends==1 && audio.closes==0);
+            fin(r,audioPeer);[r stop:"STOP\n"];
+        }
+        T(audio.closes>=1 && audio.ends==1);
+        T([[r.transport testSocketState][@"speakerFD"] intValue]==-1 &&
+          [[r.transport testSocketState][@"speakerListenerFD"] intValue]==-1);
+        if(mode!=3)fin(r,audioPeer);
+        T(close(audioPeer)==0);releasePeers(r);
+    }
+    printf("SPEAKER_NATIVE_PCM_RENDER_CASES_OK=4\n");fflush(stdout);
     const char *touchCases[]={"touch-default-off","touch-not-selected","touch-staged-stop","touch-staged-expiry","touch-staged-eof","touch-write-error-no-retry","touch-overflow-no-synchronous-close"};
     for(int i=0;i<7;i++){
         caseName=touchCases[i];r=beginProfile(parent,NO,64,i!=0,i>=2);play(r,YES);
@@ -405,5 +525,5 @@ void OHCCheckAppleHiSightControlSockets(CALayer *parent){
         T(![r.transport stageTouchGeneration:1 deadline:r->owner.deadline action:0 x:.25 y:.5 now:r->now]);
         releasePeers(r);
     }
-    T(cases==25 && decodeEnqueue==4);printf("HISIGHT_APPLE_CONTROL_SOCKET_ASSERTIONS_OK=%u\nHISIGHT_APPLE_CONTROL_SOCKET_CASES_OK=%u\nHISIGHT_APPLE_CONTROL_SOCKET_DECODE_ENQUEUE_OK=%u\n",assertions,cases,decodeEnqueue);fflush(stdout);
+    T(cases==29 && decodeEnqueue==5);printf("HISIGHT_APPLE_CONTROL_SOCKET_ASSERTIONS_OK=%u\nHISIGHT_APPLE_CONTROL_SOCKET_CASES_OK=%u\nHISIGHT_APPLE_CONTROL_SOCKET_DECODE_ENQUEUE_OK=%u\n",assertions,cases,decodeEnqueue);fflush(stdout);
 }

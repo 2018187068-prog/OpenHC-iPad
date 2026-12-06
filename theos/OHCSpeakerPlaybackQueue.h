@@ -9,7 +9,7 @@
 /* Serialized by the owning receiver. Slots keep closed-lane tombstones until
  * ticket retirement. Completion identities are never reused within an owner. */
 enum { OHC_AUDIO_LANES = 4, OHC_AUDIO_PACKETS = 4, OHC_AUDIO_BYTES = 8192,
-       OHC_AUDIO_FRAMES = 2048, OHC_AUDIO_CHANNELS = 2 };
+       OHC_AUDIO_FRAMES = 2048, OHC_AUDIO_CHANNELS = 2, OHC_AUDIO_LOOKAHEAD = 2 };
 typedef enum { OHC_AUDIO_MEDIA, OHC_AUDIO_NAVIGATION } OHCAudioRoute;
 typedef enum { OHC_AUDIO_PCM16_LE, OHC_AUDIO_PCM16_BE, OHC_AUDIO_ADTS } OHCAudioEncoding;
 typedef enum { OHC_AUDIO_REJECTED, OHC_AUDIO_COPIED, OHC_AUDIO_DROPPED } OHCAudioResult;
@@ -20,7 +20,8 @@ typedef struct {
     OHCAudioRoute route;
     OHCAudioEncoding encoding;
     unsigned rate, channels, head, count;
-    uint64_t inFlight;
+    unsigned scheduled;
+    uint64_t inFlight[OHC_AUDIO_LOOKAHEAD];
     OHCAudioPacket packets[OHC_AUDIO_PACKETS];
 } OHCAudioLane;
 typedef struct {
@@ -62,7 +63,8 @@ static inline OHCAudioLane *ohc_audio_find(OHCAudioQueue *queue, int64_t lane, O
 static inline void ohc_audio_end_lane(OHCAudioLane *lane) {
     memset(lane->packets, 0, sizeof(lane->packets));
     lane->count = lane->head = 0;
-    lane->inFlight = 0;
+    lane->scheduled = 0;
+    memset(lane->inFlight, 0, sizeof(lane->inFlight));
     lane->ended = true;
 }
 
@@ -143,18 +145,21 @@ static inline OHCAudioResult ohc_audio_offer(OHCAudioQueue *queue, uint64_t gene
 }
 
 static inline uint64_t ohc_audio_schedule(OHCAudioQueue *queue, OHCAudioLane *lane) {
-    if (!queue->active || lane->ended || !lane->count || lane->inFlight || queue->serial == UINT64_MAX) return 0;
+    if (!queue->active || lane->ended || !lane->count || lane->scheduled >= OHC_AUDIO_LOOKAHEAD || queue->serial == UINT64_MAX) return 0;
     memset(&lane->packets[lane->head], 0, sizeof(OHCAudioPacket));
     lane->head = (lane->head + 1) % OHC_AUDIO_PACKETS;
     --lane->count;
-    return lane->inFlight = ++queue->serial;
+    return lane->inFlight[lane->scheduled++] = ++queue->serial;
 }
 
 static inline bool ohc_audio_complete(OHCAudioQueue *queue, unsigned index, uint64_t generation,
                                      uint64_t ticket, uint64_t serial) {
-    if (!ohc_audio_active(queue, generation, ticket) || index >= OHC_AUDIO_LANES || !serial ||
-        queue->lanes[index].inFlight != serial) return false;
-    queue->lanes[index].inFlight = 0;
+    if (!ohc_audio_active(queue, generation, ticket) || index >= OHC_AUDIO_LANES || !serial) return false;
+    OHCAudioLane *lane = &queue->lanes[index];
+    if (!lane->scheduled || lane->inFlight[0] != serial) return false;
+    --lane->scheduled;
+    for (unsigned i = 0; i < lane->scheduled; ++i) lane->inFlight[i] = lane->inFlight[i + 1];
+    lane->inFlight[lane->scheduled] = 0;
     return true;
 }
 #endif

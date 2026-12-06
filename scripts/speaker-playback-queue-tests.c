@@ -40,12 +40,19 @@ int main(void) {
     const uint64_t previousMedia = ohc_audio_schedule(&queue, &queue.lanes[0]);
     const uint64_t previousNavigation = ohc_audio_schedule(&queue, &queue.lanes[1]);
     CHECK(previousMedia && previousNavigation && previousMedia != previousNavigation);
-    CHECK(!ohc_audio_schedule(&queue, &queue.lanes[0]));
-    CHECK(queue.lanes[0].count == OHC_AUDIO_PACKETS - 1 && media->length == 0 && media->bytes[1] == 0);
+    const uint64_t secondMedia = ohc_audio_schedule(&queue, &queue.lanes[0]);
+    CHECK(secondMedia && secondMedia != previousMedia && !ohc_audio_schedule(&queue, &queue.lanes[0]));
+    CHECK(queue.lanes[0].count == OHC_AUDIO_PACKETS - 2 && media->length == 0 && media->bytes[1] == 0);
+    CHECK(!ohc_audio_complete(&queue, 0, 7, 1, secondMedia));
+    CHECK(ohc_audio_complete(&queue, 0, 7, 1, previousMedia));
+    CHECK(queue.lanes[0].scheduled == 1 && queue.lanes[0].inFlight[0] == secondMedia);
+    const uint64_t thirdMedia = ohc_audio_schedule(&queue, &queue.lanes[0]);
+    CHECK(thirdMedia > secondMedia && queue.lanes[0].scheduled == OHC_AUDIO_LOOKAHEAD);
     ohc_audio_end_lane(&queue.lanes[0]);
     ohc_audio_end_lane(&queue.lanes[0]);
     CHECK(offer(&queue, 1, 5, OHC_AUDIO_MEDIA, bytes, 4) == OHC_AUDIO_REJECTED);
-    CHECK(!ohc_audio_complete(&queue, 0, 7, 1, previousMedia));
+    CHECK(!ohc_audio_complete(&queue, 0, 7, 1, secondMedia));
+    CHECK(!ohc_audio_complete(&queue, 0, 7, 1, thirdMedia));
     CHECK(ohc_audio_complete(&queue, 1, 7, 1, previousNavigation));
     CHECK(offer(&queue, 1, 5, OHC_AUDIO_NAVIGATION, bytes, 4) == OHC_AUDIO_COPIED);
     ohc_audio_end_ticket(&queue);
@@ -58,7 +65,7 @@ int main(void) {
     CHECK(!ohc_audio_complete(&queue, 0, 8, 2, nextMedia));
     CHECK(!ohc_audio_complete(&queue, 0, 7, 1, previousMedia));
     CHECK(!ohc_audio_complete(&queue, 0, 7, 2, previousMedia));
-    CHECK(queue.lanes[0].inFlight == nextMedia);
+    CHECK(queue.lanes[0].inFlight[0] == nextMedia);
 
     /* AAC-LC, 48 kHz stereo, one block. Host only checks ADTS admission. */
     uint8_t adts[] = {0xff, 0xf1, 0x4c, 0x80, 0x01, 0xbf, 0xfc, 0x21, 0x10, 0x04, 0x60, 0x8c, 0x1c};
@@ -75,7 +82,7 @@ int main(void) {
     ohc_audio_close(&queue);
     CHECK(!ohc_audio_complete(&queue, 0, 7, 2, nextMedia));
     CHECK(!ohc_audio_begin(&queue, 7, 3));
-    CHECK(queue.lanes[0].inFlight == 0 && queue.lanes[1].packets[0].length == 0);
+    CHECK(queue.lanes[0].scheduled == 0 && queue.lanes[0].inFlight[0] == 0 && queue.lanes[1].packets[0].length == 0);
     CHECK(offer(&queue, 2, 5, OHC_AUDIO_NAVIGATION, bytes, 4) == OHC_AUDIO_REJECTED);
     puts("SPEAKER_PLAYBACK_QUEUE_OK");
     return EXIT_SUCCESS;

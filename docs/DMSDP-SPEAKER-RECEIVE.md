@@ -102,17 +102,18 @@ explicit PCM/ADTS format bounds.
   storage totals 131,072 bytes. An offer beyond a lane/key limit drops the
   newest packet. A stale generation, ticket, ended lane, format change or
   malformed packet is rejected.
-- One scheduled PCM buffer per lane. Each holds at most 2,048 sample frames,
+- Two scheduled PCM buffers per lane. Each holds at most 2,048 sample frames,
   with up to two Float32 samples per frame. Scheduled payload storage totals
-  at most 65,536 bytes across four lanes. AAC-LC produces 1,024 frames. Each
+  at most 131,072 bytes across four lanes. AAC-LC produces 1,024 frames. Each
   player reserves up to 8,192 extra bytes for converter input and one decode
   uses 8,192 bytes of stack scratch. These bounds cover app payload storage.
   CoreAudio and AVAudioEngine own their internal memory and rendering latency.
 
 Call `pump` once per bounded owner turn from the same serialized context that
-calls offer, EOF and Stop. This slice uses one outstanding buffer per lane and
-can underrun when that turn is delayed. A render completion marks a private
-receipt. It never queues work or mutates the sink from the render callback.
+calls offer, EOF and Stop. Each active lane can queue two buffers ahead so the
+render callback does not have to wake the owner between adjacent packets. Late
+owner turns or network jitter can still underrun. A render completion marks
+its private receipt. It never queues work or mutates the sink from the render callback.
 The next pump checks the current lane's receipt and serial. A decode failure
 ends the affected lane. Engine configuration invalidation closes the sink on
 the next owner call to pump, begin or offer. A lane EOF or revoke discards its
@@ -150,7 +151,7 @@ no production attestation provider or change to production admission.
 The Apple socket fixture adds four scenarios with the actual listener, parser,
 PCM queue and offline renderer: service discovery, phone focus notification,
 fragmented receive, matching-200 admission,
-rendered PCM, video continuing after audio EOF, Stop, expiry and attestation
+two adjacent PCM packets rendered in one offline pull, video continuing after audio EOF, Stop, expiry and attestation
 revocation. The exact Apple CI result is required before claiming that evidence.
 
 ## Verification

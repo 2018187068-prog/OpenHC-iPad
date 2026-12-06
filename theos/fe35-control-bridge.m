@@ -400,7 +400,7 @@ static fe35_bridge_batch wifiTcpStep(void *p,int fd,const uint8_t *bytes,size_t 
         return [_tcpControl speakerPlaybackAcceptedGeneration:_generation connection:1 ticket:_speakerTicket
             listener:_speakerListener accepted:_speakerAccepted nowMillis:now];
     }
-    uint8_t bytes[4096];ssize_t n=recv(_speakerSockets->connection[0],bytes,sizeof(bytes),0);
+    uint8_t bytes[8192];ssize_t n=recv(_speakerSockets->connection[0],bytes,sizeof(bytes),0);
     if(n<0 && (errno==EAGAIN || errno==EWOULDBLOCK || errno==EINTR))return @[];
     if(n<0)return [_tcpControl cancelSpeakerSetupGeneration:_generation connection:1 ticket:_speakerTicket nowMillis:now];
     if(!n)return [_tcpControl speakerPlaybackEofGeneration:_generation connection:1 ticket:_speakerTicket accepted:_speakerAccepted nowMillis:now];

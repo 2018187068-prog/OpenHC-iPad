@@ -467,12 +467,19 @@ void OHCCheckAppleHiSightControlSockets(CALayer *parent){
         for(unsigned at=16;at<sizeof(packet);at+=2)packet[at+1]=0x40;
         sendAll(audioPeer,[NSData dataWithBytes:packet length:9]);[r pump];T(audio.copies==0);
         sendAll(audioPeer,[NSData dataWithBytes:packet+9 length:sizeof(packet)-9]);
-        while(!audio.copies){[r pump];T(!r->done && wall()<end);}
+        packet[7]=2;
+        for(unsigned at=16;at<sizeof(packet);at+=2)packet[at+1]=0x20;
+        sendAll(audioPeer,[NSData dataWithBytes:packet length:sizeof(packet)]);
+        while(audio.copies<2){[r pump];T(!r->done && wall()<end);}
         [r pump];
         AVAudioPCMBuffer *render=[[AVAudioPCMBuffer alloc] initWithPCMFormat:engine.manualRenderingFormat frameCapacity:1024];
         T([engine renderOffline:1024 toBuffer:render error:NULL]==AVAudioEngineManualRenderingStatusSuccess);
-        BOOL signal=NO;for(AVAudioFrameCount frame=0;frame<render.frameLength;frame++)if(render.floatChannelData[0][frame]>.05f){signal=YES;break;}
-        T(signal && audio.copies==1 && audio.begins==1);
+        T(render.frameLength==1024);
+        const float *left=render.floatChannelData[0];
+        const float steady=left[256];
+        T(steady>.10f && left[500]>.8f*steady && left[524]>.35f*steady &&
+          left[768]>.35f*steady && left[768]<.65f*steady);
+        T(audio.copies==2 && audio.begins==1);
         if(!mode) {
             T(shutdown(audioPeer,SHUT_WR)==0);
             while(!audio.ends){[r pump];T(!r->done && wall()<end);}

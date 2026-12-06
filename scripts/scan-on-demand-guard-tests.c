@@ -36,6 +36,7 @@ struct ohc_native_authority {
     bool reject_spawn;
     bool omit_stack_custody;
     bool missing_executable;
+    bool fail_storage_after_spawn;
 };
 bool ohc_native_authority_binding(ohc_native_authority *a,ohc_native_binding *b) {
     if(!a || !b)return false;
@@ -81,6 +82,13 @@ static bool start_stack(ohc_native_authority *a,ohc_recovery_journal *j) {
     char byte;
     bool ok=poll(&ready,1,2000)>0 && read(ready.fd,&byte,1)==1 && byte=='R';
     if(ok)stack(a,true);
+    if(ok && a->fail_storage_after_spawn) {
+        /* Replace only this fixture's journal descriptor with a read-only
+         * handle after exec. Subsequent intent completion must fail on disk. */
+        int read_only=openat(j->directory,"recovery.journal",O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
+        assert(read_only>=0 && dup2(read_only,j->file)==j->file);
+        close(read_only);
+    }
     return ok;
 }
 bool ohc_on_demand_guard_effect(ohc_native_authority *a,ohc_recovery_journal *j,ohc_native_effect e) {
@@ -173,7 +181,7 @@ static void run(unsigned mode) {
     assert(mkdtemp(dir));
     int d=open(dir,O_RDONLY|O_DIRECTORY|O_CLOEXEC);assert(d>=0);
     ohc_native_authority a={.owner=-1,.owner_release=-1,.stack_child={.pid=-1,.control=-1},
-        .directory=-1,.path=NULL,.reject_spawn=mode==2,.omit_stack_custody=mode==6,.missing_executable=mode==10,
+        .directory=-1,.path=NULL,.reject_spawn=mode==2,.omit_stack_custody=mode==6,.missing_executable=mode==10,.fail_storage_after_spawn=mode==12,
         .session={.parent_fd=-1,.directory_fd=-1}};
     assert(ohc_private_stack_session_create(&a.session,d,dir));
     a.directory=a.session.directory_fd; /* borrowed; session handle owns it */
@@ -210,7 +218,7 @@ static void run(unsigned mode) {
     bool done=false;
     for(unsigned loop=0;loop<16;loop++) {
         const ohc_native_state state=j.last.state;
-        if(state==OHC_N_RESTORED || state==OHC_N_UNRESOLVED) {done=true;break;}
+        if(g.failed || state==OHC_N_RESTORED || state==OHC_N_UNRESOLVED) {done=true;break;}
         bool stop=(mode==1 && state==OHC_N_RELEASE_APPLE) ||
             (mode==9 && state==OHC_N_START) || state==OHC_N_ACTIVE;
         if(mode==11 && state==OHC_N_WAIT_EXIT) {
@@ -225,7 +233,7 @@ static void run(unsigned mode) {
         if(mode==5 && state==OHC_N_START)a.facts.endpoint=OHC_OD_ENDPOINT_UNKNOWN;
         if(!stop)fixture_snapshot(in[1],&a);
         bool ok=ohc_on_demand_guard_tick(&g,stop);
-        assert(ok==!(j.last.state==OHC_N_UNRESOLVED));
+        assert(ok==!g.failed);
     }
     assert(done);
     if(mode<2 || mode==9) {
@@ -233,6 +241,12 @@ static void run(unsigned mode) {
         assert(j.last.stack_child==(mode!=1?OHC_R_EXITED:OHC_R_NOT_STARTED));
         assert(a.effects[OHC_N_LOAD_STACK]==(mode!=1) && a.effects[OHC_N_UNLOAD_STACK]==(mode!=1));
         assert(a.effects[OHC_N_LOAD_DAEMON]==(mode!=1) && a.effects[OHC_N_FINALIZE]==1);
+    } else if(mode==12) {
+        assert(g.failed && j.failed && j.last.state==OHC_N_RELEASE_STACK &&
+            j.last.stack_child==OHC_R_RUNNING && j.last.intent==OHC_N_LOAD_STACK+1);
+        assert(a.stack_child.state==OHC_R_EXITED && a.stack_child.pid<0);
+        assert(!a.effects[OHC_N_START_ORIGINAL] && !a.effects[OHC_N_LOAD_DAEMON] &&
+            !a.effects[OHC_N_FINALIZE]);
     } else {
         assert(j.last.state==OHC_N_UNRESOLVED && !a.effects[OHC_N_LOAD_DAEMON] && !a.effects[OHC_N_FINALIZE]);
         if(mode==6)assert(j.last.stack_child==OHC_R_NOT_STARTED && !j.last.stack_session_inode);
@@ -287,6 +301,6 @@ int main(int argc,char **argv) {
     if(argc==5 && !strcmp(argv[1],"--session-dir") && !strcmp(argv[3],"--guard-fd") &&
        !strcmp(argv[4],"3"))return inert_daemon(argv[2]);
     char executable[PATH_MAX];assert(realpath(argv[0],executable));fixture_executable=executable;
-    for(unsigned mode=0;mode<12;mode++)run(mode);
-    puts("SCAN_ON_DEMAND_GUARD_OK=12;REAL_IPC_JOURNAL_REAP_PRIVATE_SOCKET;SYNTHETIC_SERVICES;NO_RADIO");
+    for(unsigned mode=0;mode<13;mode++)run(mode);
+    puts("SCAN_ON_DEMAND_GUARD_OK=13;REAL_IPC_JOURNAL_REAP_PRIVATE_SOCKET;SYNTHETIC_SERVICES;NO_RADIO");
 }

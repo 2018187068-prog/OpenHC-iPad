@@ -60,11 +60,28 @@ def main():
                 '-o', str(executable),
             ], cwd=root, check=True, timeout=120)
             subprocess.run([str(executable)], check=True, timeout=25)
+            vendor = Path('vendor/btstack-personal')
+            includes = [owner, vendor / 'src', vendor / 'port/ios',
+                        vendor / 'platform/daemon/src', vendor / 'platform/posix']
+            vendor_sources = [Path('scripts/scan-private-stack-state-server-tests.c')]
+            vendor_sources.extend(vendor / name for name in [
+                'src/btstack_linked_list.c', 'src/btstack_util.c', 'src/btstack_run_loop.c',
+                'src/btstack_run_loop_base.c', 'platform/posix/btstack_run_loop_posix.c', 'src/hci_dump.c'])
+            vendor_objects = []
+            for index, source in enumerate(vendor_sources):
+                output = Path(temp) / f'state-server-{index}.o'
+                subprocess.run([
+                    *compiler, '-std=c11', '-DHAVE_UNIX_SOCKETS',
+                    *('-I' + str(path) for path in includes),
+                    '-c', str(source), '-o', str(output),
+                ], cwd=root, check=True, timeout=120)
+                vendor_objects.append(str(output))
             target_executable = Path(temp) / 'target-exec-fixture'
             subprocess.run([
                 *compiler, '-std=c11', '-Wall', '-Wextra', '-Werror', '-pedantic',
                 '-DOHC_TARGET_RECOVERY_TEST_LINK',
-                'scripts/scan-on-demand-target-exec-tests.c', str(guard_entry),
+                'scripts/scan-on-demand-target-exec-tests.c', str(guard_entry), *vendor_objects,
+                str(owner / 'ScanPrivateStackClientAdmission.c'),
                 *(str(owner / (name + '.c')) for name in (*common,
                     'ScanOnDemandGuard', 'ScanPrivateStackEndpoint', 'ScanPrivateStackChild',
                     'ScanPrivateStackGuardChannel', 'ScanPrivateStackObservation',

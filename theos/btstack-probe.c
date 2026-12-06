@@ -1114,6 +1114,11 @@ static int transport_inbound(int authenticated_fd, int64_t original_deadline,
         fd = connect_daemon(path);
         if (fd < 0) { stage = "CONNECT"; goto done; }
     } else {
+#ifdef OPENHC_WINDOWS_SOCKET_TEST
+        /* The Winsock carrier does not exercise inherited Unix descriptors. */
+        stage = "AUTHENTICATED_ENDPOINT_INVALID";
+        goto done;
+#else
         /* Ownership transfers on entry. Authentication is the caller's
          * responsibility; enforce the connected Unix-stream shape and the
          * transport's nonblocking/CLOEXEC/SIGPIPE invariants before any I/O. */
@@ -1131,6 +1136,7 @@ static int transport_inbound(int authenticated_fd, int64_t original_deadline,
             stage = "AUTHENTICATED_ENDPOINT_INVALID";
             goto done;
         }
+#endif
     }
     stage = "STATE";
     if (query(fd, 1, 0x60, state, sizeof(state)) || state[2] != 2) goto done;

@@ -11,12 +11,15 @@ typedef struct {
     ohc_native_binding binding;
     uint8_t guard[16];
     uint64_t last_query;
-    bool active;
+    bool active, on_demand;
 } ohc_observer_channel;
 
 /* Zero-initialize once. Transferred fd is consumed on success or failure.
  * Serialize all calls on a single executor per endpoint. */
 bool ohc_observer_channel_adopt(ohc_observer_channel *,int,
+    const ohc_native_binding *,const uint8_t guard[16]);
+/* Both ends must be locally provisioned for v2. Never negotiate from wire. */
+bool ohc_observer_channel_adopt_on_demand(ohc_observer_channel *,int,
     const ohc_native_binding *,const uint8_t guard[16]);
 void ohc_observer_channel_close(ohc_observer_channel *);
 /* Channel outlives the observer. Close it once on teardown. */

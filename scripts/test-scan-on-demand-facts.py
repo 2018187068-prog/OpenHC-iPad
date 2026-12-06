@@ -29,6 +29,7 @@ def main():
                 *(str(owner / (name + '.c')) for name in (
                     'ScanOnDemandFacts', 'ScanOnDemandJournal', 'ScanRecoveryJournal',
                     'ScanRecoveryRecord', 'ScanNativeRecoveryCandidate',
+                    'ScanRecoveryObserverChannel', 'ScanLeaseChannel', 'ScanLeaseProtocol',
                 )), '-o', str(journal),
             ], cwd=root, check=True, timeout=120)
             subprocess.run([str(journal)], check=True, timeout=10)

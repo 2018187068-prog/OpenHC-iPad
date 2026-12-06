@@ -1,6 +1,6 @@
 #ifndef OHC_SCAN_RECOVERY_OBSERVER_ADAPTER_H
 #define OHC_SCAN_RECOVERY_OBSERVER_ADAPTER_H
-#include "ScanNativeRecoveryCandidate.h"
+#include "ScanOnDemandFacts.h"
 
 /* Internal Guard adapter, not a wire record. The linked observer must be a
  * separately authenticated live collector, pinned to the original Guard
@@ -15,6 +15,10 @@ typedef struct {
     /* Authenticated live Guard cleanup milestone, not the Owner's ACK.
      * Required for FINAL and must precede this query. */
     int64_t cleanup_at;
+    /* Only separately provisioned on-demand wire carries these facts.
+     * Guard-local child proof never crosses this transport. */
+    ohc_on_demand_endpoint endpoint;
+    ohc_native_presence competing_session;
 } ohc_observer_reply;
 typedef struct {
     void *context;

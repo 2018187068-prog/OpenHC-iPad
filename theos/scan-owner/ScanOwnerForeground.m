@@ -112,6 +112,25 @@ static BOOL frameInteger(id value) {
     if((self=[self initWithConnectedDescriptor:fd]))_originalOwnerStarted=YES;
     return self;
 }
++ (instancetype)adoptOriginalControlDescriptor:(int)control mediaDescriptor:(int)media
+    binding:(ohc_video_binding)binding maximumWidth:(int)width maximumHeight:(int)height {
+    NSAssert(NSThread.isMainThread,@"original foreground delivery on main");
+    if(control<0 || media<0 || control==media) {
+        if(control>=0)close(control);
+        if(media>=0 && media!=control)close(media);
+        return nil;
+    }
+    OHCScanOwnerForeground *client=[[self alloc] initWithOriginalOwnerDescriptor:control];
+    if(!client) {
+        close(media);
+        return nil;
+    }
+    if(![client stageTrustedVideoDescriptor:media binding:binding maximumWidth:width maximumHeight:height]) {
+        [client discardUnstartedConnection];
+        return nil;
+    }
+    return client;
+}
 - (void)discardPendingVideo {
     if(_videoFD>=0){close(_videoFD);_videoFD=-1;}
 }
@@ -296,6 +315,11 @@ static BOOL frameInteger(id value) {
                 [kind isEqualToString:@"AUTH_HANDOFF"]?OHC_VIEW_HANDOFF:
                 [kind isEqualToString:@"FE36_AUTHENTICATED"]?OHC_VIEW_AUTHENTICATED:
                 [kind isEqualToString:@"NETWORK_CONNECTED"]?OHC_VIEW_NETWORK:OHC_VIEW_FRAME;
+            if(event==OHC_VIEW_STARTED && self->_originalOwnerStarted && self->_videoAssigned &&
+               (self->_videoBinding.generation!=g || self->_videoBinding.deadline!=deadline.longLongValue)) {
+                [self invalidate:"STOP\n"];
+                return;
+            }
             if(!ohc_view_observe(&self->_view,event,g,deadline.longLongValue,foregroundNow())) {
                 if(!self->_view.accepting)[self invalidate:"STOP\n"];
                 return;

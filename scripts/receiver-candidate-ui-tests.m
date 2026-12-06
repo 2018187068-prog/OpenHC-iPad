@@ -271,10 +271,26 @@ static void receiverControllerProjection(void) {
         binding.instance[0]=1;binding.peer[0]=2;binding.profile[0]=3;
         if(scenario==WrongGeneration)binding.generation++;
         if(scenario==WrongDeadline)binding.deadline--;
-        OHCScanOwnerForeground *client=[[OHCScanOwnerForeground alloc] initWithConnectedDescriptor:control[0]];
-        R(client && [client stageTrustedVideoDescriptor:media[0] binding:binding maximumWidth:64 maximumHeight:64]);
+        const BOOL original=scenario==Stop || scenario==Late;
+        OHCScanOwnerForeground *client;
+        if(original) {
+            client=[OHCScanOwnerForeground adoptOriginalControlDescriptor:control[0] mediaDescriptor:media[0]
+                binding:binding maximumWidth:64 maximumHeight:64];
+            R(client);
+        } else {
+            client=[[OHCScanOwnerForeground alloc] initWithConnectedDescriptor:control[0]];
+            R(client && [client stageTrustedVideoDescriptor:media[0] binding:binding maximumWidth:64 maximumHeight:64]);
+        }
         OHCReceiverController *c=[OHCReceiverController new];[c loadViewIfNeeded];
         c.view.frame=CGRectMake(0,0,820,640);
+        // Install the window before Start, not between first-frame layout and
+        // DOWN/UP; a changing projection rectangle rightly cancels the gesture.
+        __attribute__((objc_precise_lifetime)) UIWindow *window=nil;
+        if(scenario==Stop) {
+            window=[[UIWindow alloc] initWithFrame:c.view.frame];
+            window.rootViewController=c;window.hidden=NO;
+            [window layoutIfNeeded];
+        }
         __block OHCScanOwnerConnectionCompletion deliver=nil;
         R([c primeOwnerSmokeConnectionSource:^dispatch_block_t(OHCScanOwnerConnectionCompletion result){deliver=[result copy];return nil;}]);
         [c.startButton sendActionsForControlEvents:UIControlEventTouchUpInside];R(deliver);
@@ -285,14 +301,16 @@ static void receiverControllerProjection(void) {
             close(owner);close(video);continue;
         }
         deliver(client);deliver=nil;
-        __block NSUInteger startLength=0;char command[6];char *bytes=command;
-        awaitSocket(^BOOL{
-            if(startLength==6)return YES;
-            ssize_t n=recv(owner,bytes+startLength,6-startLength,MSG_DONTWAIT);
-            if(n<0){R(errno==EAGAIN || errno==EWOULDBLOCK || errno==EINTR);return NO;}
-            R(n>0);startLength+=(NSUInteger)n;return startLength==6;
-        });
-        R(!memcmp(command,"START\n",6));
+        if(!original) {
+            __block NSUInteger startLength=0;char command[6];char *bytes=command;
+            awaitSocket(^BOOL{
+                if(startLength==6)return YES;
+                ssize_t n=recv(owner,bytes+startLength,6-startLength,MSG_DONTWAIT);
+                if(n<0){R(errno==EAGAIN || errno==EWOULDBLOCK || errno==EINTR);return NO;}
+                R(n>0);startLength+=(NSUInteger)n;return startLength==6;
+            });
+            R(!memcmp(command,"START\n",6));
+        }
         if(scenario==Stop) {
             int late[2];R(!socketpair(AF_UNIX,SOCK_STREAM,0,late));
             R(![client stageTrustedVideoDescriptor:late[0] binding:binding maximumWidth:64 maximumHeight:64]);
@@ -328,8 +346,12 @@ static void receiverControllerProjection(void) {
         R(frame && count==storage.length);socketSend(video,[NSData dataWithBytes:frame length:count]);
         ohc_video_channel_close(&sender);
         awaitSocket(^BOOL{return !surface.hidden;});
-        projectionGeometry(c,surface,CGSizeMake(820,640));
-        projectionGeometry(c,surface,CGSizeMake(425,900));
+        // The socket gesture uses the window's settled geometry. Other
+        // scenarios keep both independent portrait/landscape fit assertions.
+        if(scenario!=Stop) {
+            projectionGeometry(c,surface,CGSizeMake(820,640));
+            projectionGeometry(c,surface,CGSizeMake(425,900));
+        }
         for(int bad=0;bad<3;bad++) {
             R(![c bindProjectionInputForClient:bad==0?nil:client generation:generation+(bad==1)
                 deadline:deadline+(bad==2) ready:^BOOL{R(NO);return NO;}
@@ -345,8 +367,7 @@ static void receiverControllerProjection(void) {
             R(n>0);ackBytes+=(size_t)n;return ackBytes==OHC_VIDEO_RESULT_FRAME;
         });
         if(scenario==Stop) {
-            UIWindow *window=[[UIWindow alloc] initWithFrame:c.view.frame];
-            window.rootViewController=c;window.hidden=NO;
+            [window layoutIfNeeded];
             [c.view layoutIfNeeded];
             socketFrame(owner,@"FIRST_FRAME_ENQUEUED",generation,deadline);
             socketFrame(owner,@"TOUCH_READY",generation,deadline);
@@ -355,6 +376,7 @@ static void receiverControllerProjection(void) {
             CGRect rect=[c projectedVideoRect];
             finger.point=[surface convertPoint:CGPointMake(CGRectGetMidX(rect),CGRectGetMidY(rect)) fromView:c.view];
             NSSet *gesture=(NSSet *)[NSSet setWithObject:finger];
+            R([surface pointInside:finger.point withEvent:nil]);
             [surface touchesBegan:gesture withEvent:nil];
             [surface touchesEnded:gesture withEvent:nil];
             for(unsigned event=0;event<2;event++) {
@@ -363,6 +385,8 @@ static void receiverControllerProjection(void) {
                 awaitSocket(^BOOL{
                     ssize_t n=recv(owner,bytes+count,touchSize-count,MSG_DONTWAIT);
                     if(n<0){R(errno==EAGAIN || errno==EWOULDBLOCK || errno==EINTR);return NO;}
+                    if(!n)fprintf(stderr,"RECEIVER_PROJECTION_TOUCH_EOF event=%u bytes=%zu status=%s\n",
+                        event,count,c.statusLabel.text.UTF8String);
                     R(n>0);count+=(size_t)n;return count==touchSize;
                 });
                 R(command[0]=='T' && command[1]=='0'+event && command[10]=='\n');

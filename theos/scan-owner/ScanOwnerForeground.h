@@ -52,6 +52,11 @@ typedef dispatch_block_t _Nullable (^OHCScanOwnerFixtureSource)(OHCScanOwnerConn
     action:(int32_t)action x:(double)x y:(double)y completion:(void (^)(BOOL drained))completion;
 @end
 @interface OHCScanOwnerForeground (TrustedVideoDelivery)
+/* Adopt both roles of one already admitted and started original owner.
+ * The issuer must independently pin the video binding and profile limits for
+ * this exact grant. Both descriptors transfer on success or failure. Main only. */
++ (nullable instancetype)adoptOriginalControlDescriptor:(int)control mediaDescriptor:(int)media
+    binding:(ohc_video_binding)binding maximumWidth:(int)width maximumHeight:(int)height;
 /* The existing trusted connection issuer may attach its original foreground
  * media endpoint before delivering this client. No source is installed by
  * this API. Distinct fd ownership transfers even on rejection. Main only. */

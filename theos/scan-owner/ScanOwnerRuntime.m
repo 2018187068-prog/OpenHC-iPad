@@ -640,6 +640,7 @@ disconnect:
     const uint64_t ownerGeneration=_workerGeneration;
     const int64_t commonGeneration=_commonGeneration;
     const int64_t originalDeadline=_publicationDeadline;
+    NSString *expectedLocalAddress=originalSession ? _config.bluetoothAddress : nil;
     NSString *runDirectory=originalSession ? nil : [_lease.privateRunDirectory copy];
     OHCFe36AuthTransport *auth=self->_authTransport;
     OHCNearbyWifiTransport *wifi=self->_wifiTransport;
@@ -656,7 +657,7 @@ disconnect:
         fe35_wifi_transport w={0};if(wifi) w=[wifi binding];
         fe35_scan_completion completion=originalSession ?
             openhc_btstack_scan_wifi_authenticated_fd(authenticatedBTstackFD,
-                originalDeadline,bridge,&t,auth?&a:NULL,wifi?&w:NULL) : wifi ?
+                originalDeadline,expectedLocalAddress.UTF8String,bridge,&t,auth?&a:NULL,wifi?&w:NULL) : wifi ?
             openhc_btstack_scan_wifi_inbound(runDirectory.fileSystemRepresentation,bridge,&t,&a,&w) : auth ?
             openhc_btstack_scan_auth_inbound(runDirectory.fileSystemRepresentation,bridge,&t,&a) :
             openhc_btstack_scan_inbound(runDirectory.fileSystemRepresentation,bridge,&t);

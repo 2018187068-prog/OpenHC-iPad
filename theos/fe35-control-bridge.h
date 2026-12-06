@@ -180,10 +180,13 @@ fe35_scan_completion openhc_btstack_scan_wifi_inbound(
  * ownership of an already authenticated, exclusive Unix stream. Caller must
  * validate original Guard/session/daemon identity and owner role before call;
  * pass the original absolute CLOCK_MONOTONIC deadline (milliseconds), never a
- * newly minted lease. Invalid/expired inputs fail closed without a pathname
+ * newly minted lease, and the original canonical local BD_ADDR. The worker
+ * verifies this against its controller before publishing either service.
+ * Invalid/expired inputs fail closed without a pathname
  * connection or legacy marker check. */
 fe35_scan_completion openhc_btstack_scan_wifi_authenticated_fd(int daemon_fd,
-    int64_t original_deadline_ms, fe35_bridge_handle control_bridge, fe35_scan_transport *scan,
+    int64_t original_deadline_ms, const char *expected_local_address,
+    fe35_bridge_handle control_bridge, fe35_scan_transport *scan,
     fe36_auth_transport *auth, fe35_wifi_transport *wifi);
 
 #endif

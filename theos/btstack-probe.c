@@ -1020,7 +1020,8 @@ static const char *inbound_primary_stage(const char *stage) {
         "CONTROL_IO", "CONTROL_PACKET_SHAPE", "BRIDGE_FEED_FAILED",
         "BRIDGE_EVENT_INVALID", "BRIDGE_EVENT_DISPATCH", "AUTH_STREAM",
         "CONTROL_DISCONNECTED_EARLY", "SESSION_DEADLINE",
-        "WIFI_AUTH_RELEASE", "WIFI_NEGOTIATION_TCP", "AUTHENTICATED_ENDPOINT_INVALID"
+        "WIFI_AUTH_RELEASE", "WIFI_NEGOTIATION_TCP", "AUTHENTICATED_ENDPOINT_INVALID",
+        "LOCAL_CONTROLLER_ADDRESS"
     };
     for (size_t i = 0; i < sizeof(labels) / sizeof(labels[0]); ++i)
         if (stage && strcmp(stage, labels[i]) == 0) return labels[i];
@@ -1037,7 +1038,35 @@ static const char *inbound_primary_stage(const char *stage) {
 #define OHC_INBOUND_TEST_PEER_WAIT_MS 150
 #endif
 #endif
+/* The issuer-provided address must still match this controller after ARM.
+ * Query on the same exclusive daemon stream, before registering either service. */
+static int verify_local_controller(int fd, const uint8_t expected_wire[6]) {
+    uint8_t request[] = {1, 0, 0, 0, 3, 0, 0x09, 0x10, 0};
+    const int64_t now = now_ms();
+    if (now < 0 || now > INT64_MAX - 4000) return -1;
+    int64_t deadline = now + 4000;
+#ifdef OPENHC_TRANSPORT_TEST_TIMEOUTS
+    deadline = now + 150;
+#endif
+    if (transfer_guarded(fd, request, sizeof(request), 1, deadline, NULL)) return -1;
+    for (unsigned i = 0; i < 32; ++i) {
+        uint8_t header[6], body[1024];
+        if (transfer_guarded(fd, header, sizeof(header), 0, deadline, NULL)) return -1;
+        const size_t size = le16(header + 4);
+        if (size > sizeof(body) || transfer_guarded(fd, body, size, 0, deadline, NULL)) return -1;
+        if (le16(header) != 4 || le16(header + 2) != 0 || size < 2) return -1;
+        if (body[0] != 0x0e) continue;
+        if (size < 5 || body[1] != size - 2) return -1;
+        if (le16(body + 3) != 0x1009) continue;
+        bool verified = size == 12 && body[5] == 0 && !memcmp(body + 6, expected_wire, 6);
+        fe35_bridge_input_wipe(body, sizeof(body));
+        return verified && !scan_poll() ? 0 : -1;
+    }
+    return -1;
+}
+
 static int transport_inbound(int authenticated_fd, int64_t original_deadline,
+                              const uint8_t *expected_local_wire,
                               const char *path, const char *run_dir, fe35_bridge_handle bridge,
                               fe35_scan_transport *scan, bool *cleanup_confirmed,fe36_auth_transport *auth,
                               fe35_wifi_transport *wifi) {
@@ -1106,6 +1135,10 @@ static int transport_inbound(int authenticated_fd, int64_t original_deadline,
     stage = "STATE";
     if (query(fd, 1, 0x60, state, sizeof(state)) || state[2] != 2) goto done;
 
+    if (authenticated_fd >= 0) {
+        stage = "LOCAL_CONTROLLER_ADDRESS";
+        if (!expected_local_wire || verify_local_controller(fd, expected_local_wire)) goto done;
+    }
     stage = "RFCOMM_LISTEN";
     for (uint8_t channel = 16; channel <= 23; ++channel) {
         uint8_t params[] = {channel, 0, 2};
@@ -1496,7 +1529,7 @@ static int inbound_with_bridge(const char *path, const char *run_dir) {
         puts("BTSTACK_FE35_INBOUND_FAILED=BRIDGE_CREATE");
         return 1;
     }
-    return transport_inbound(-1, 0, path, run_dir, bridge, NULL, NULL,NULL,NULL);
+    return transport_inbound(-1, 0, NULL, path, run_dir, bridge, NULL, NULL,NULL,NULL);
 }
 
 fe35_scan_completion openhc_btstack_scan_inbound(const char *run_dir, fe35_bridge_handle bridge,
@@ -1517,7 +1550,7 @@ fe35_scan_completion openhc_btstack_scan_wifi_inbound(const char *run_dir, fe35_
 #else
     const char *path = "/tmp/BTstack";
 #endif
-    completion.status = transport_inbound(-1, 0, path, run_dir, bridge, scan, &completion.cleanup_confirmed,auth,wifi);
+    completion.status = transport_inbound(-1, 0, NULL, path, run_dir, bridge, scan, &completion.cleanup_confirmed,auth,wifi);
     return completion;
 }
 
@@ -1618,17 +1651,25 @@ done:
  * and owner role before entry; this function only validates transport shape.
  * Never falls back to a pathname if the supplied stream is invalid. */
 fe35_scan_completion openhc_btstack_scan_wifi_authenticated_fd(int daemon_fd, int64_t original_deadline_ms,
-    fe35_bridge_handle bridge, fe35_scan_transport *scan, fe36_auth_transport *auth,
+    const char *expected_local_address, fe35_bridge_handle bridge, fe35_scan_transport *scan, fe36_auth_transport *auth,
     fe35_wifi_transport *wifi) {
     fe35_scan_completion completion = { .returned = true, .cleanup_confirmed = false, .status = 1 };
     int64_t now = now_ms();
-    if (daemon_fd < 0 || !scan || now < 0 || original_deadline_ms <= now) {
+    uint8_t expected_wire[6] = {0};
+    static const uint8_t denied[][6] = {{0}, {255,255,255,255,255,255}, {0,0,0,0,0,2}};
+    if (daemon_fd < 0 || !scan || now < 0 || original_deadline_ms <= now ||
+        !expected_local_address || strlen(expected_local_address) != 17 ||
+        strspn(expected_local_address, "0123456789ABCDEF:") != 17 ||
+        addr_from_text(expected_local_address, expected_wire) ||
+        !memcmp(expected_wire, denied[0], 6) || !memcmp(expected_wire, denied[1], 6) ||
+        !memcmp(expected_wire, denied[2], 6)) {
         if (daemon_fd >= 0) close(daemon_fd);
         if (bridge) fe35_bridge_close(bridge);
         return completion;
     }
-    completion.status = transport_inbound(daemon_fd, original_deadline_ms, NULL, NULL, bridge, scan,
+    completion.status = transport_inbound(daemon_fd, original_deadline_ms, expected_wire, NULL, NULL, bridge, scan,
         &completion.cleanup_confirmed, auth, wifi);
+    fe35_bridge_input_wipe(expected_wire, sizeof(expected_wire));
     return completion;
 }
 
@@ -1669,7 +1710,7 @@ int main(int argc, char **argv) {
         if (stop_after_sdp && pipe(stop)) { fe35_bridge_close(bridge); return 1; }
         fe35_scan_transport scan = {stop_after_sdp ? &stop[1] : NULL, 1, stop[0], original_fd_test_notify};
         fe35_scan_completion result = openhc_btstack_scan_wifi_authenticated_fd((int)inherited,
-            now_ms() + lease_ms, bridge, &scan, NULL, NULL);
+            now_ms() + lease_ms, "A0:B1:C2:D3:E4:F5", bridge, &scan, NULL, NULL);
         if (stop_after_sdp) { close(stop[0]); close(stop[1]); }
         printf("BTSTACK_TEST_ORIGINAL_FD_COMPLETION=%d,%d\n", result.status, result.cleanup_confirmed);
         return result.status;

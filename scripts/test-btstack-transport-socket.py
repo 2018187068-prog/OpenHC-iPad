@@ -187,6 +187,19 @@ def run_inbound_case(executable, case, authenticated_fd=False):
                     conn.settimeout(4)
                     command(conn, 1, b'')
                     send_frame(conn, 4, 0, bytes([0x60, 1, 2]))
+                    if authenticated_fd:
+                        wire_check(recv_frame(conn) == (1, 0, bytes.fromhex('091000')),
+                                   'original HCI Read BD_ADDR precedes registration')
+                        reported = bytes.fromhex('f5e4d3c2b1a0')
+                        if case == 'original_address_mismatch':
+                            reported = bytes.fromhex('f5e4d3c2b1a1')
+                        if case == 'original_address_truncated':
+                            reported = reported[:-1]
+                        status = 1 if case == 'original_address_error' else 0
+                        send_frame(conn, 4, 0, bytes([0x0e, 10, 1, 0x09, 0x10, status]) + reported)
+                        if case.startswith('original_address_'):
+                            wire_check(conn.recv(1) == b'', 'address refusal must precede all registration')
+                            return
                     command(conn, 0x42, bytes([16, 0, 2]))
                     if case == 'rfcomm_failure':
                         send_frame(conn, 4, 0, bytes([0x85, 2, 4, 16]))
@@ -345,6 +358,11 @@ def main():
         print('BTSTACK_INBOUND_WIRE_ASSERTIONS_OK=' + str(WIRE_ASSERTIONS - before_inbound_assertions))
         run_inbound_case(executable, 'success', authenticated_fd=True)
         print('BTSTACK_AUTHENTICATED_FD_FE35_WIRE_OK=RFCOMM_SDP;NO_PATH_FALLBACK')
+        for address_case in ('mismatch', 'truncated', 'error'):
+            out = run_inbound_case(executable, 'original_address_' + address_case, authenticated_fd=True)
+            assert 'BTSTACK_FE35_INBOUND_FAILED=LOCAL_CONTROLLER_ADDRESS' in out
+            assert 'a0:b1:c2:d3:e4:f5' not in out.lower()
+        print('BTSTACK_AUTHENTICATED_FD_LOCAL_CONTROLLER_ADDRESS_OK=match,mismatch,truncated,error')
         run_inbound_case(executable, 'original_stop', authenticated_fd=True)
         print('BTSTACK_AUTHENTICATED_FD_STOP_CLEANUP_CONFIRMED=1')
         proc = subprocess.run([executable, '--btstack-control-inbound-fd', '9999', '5000'],

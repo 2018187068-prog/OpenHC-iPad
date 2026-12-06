@@ -1017,6 +1017,16 @@ static const char *inbound_primary_stage(const char *stage) {
     return "UNCLASSIFIED";
 }
 
+#ifdef OPENHC_TRANSPORT_TEST_TIMEOUTS
+/* Hosted Simulator and its synthetic peer are scheduled independently. Give
+ * actual responses to ACCEPT/close finite scheduling slack, keeping the
+ * standalone fault fixtures at their original timeout and owner clocks unchanged. */
+#if defined(OPENHC_FE35_SIMULATOR_TEST) && !defined(OPENHC_BTSTACK_TEST)
+#define OHC_INBOUND_TEST_PEER_WAIT_MS 1500
+#else
+#define OHC_INBOUND_TEST_PEER_WAIT_MS 150
+#endif
+#endif
 static int transport_inbound(const char *path, const char *run_dir, fe35_bridge_handle bridge,
                               fe35_scan_transport *scan, bool *cleanup_confirmed,fe36_auth_transport *auth,
                               fe35_wifi_transport *wifi) {
@@ -1137,7 +1147,7 @@ static int transport_inbound(const char *path, const char *run_dir, fe35_bridge_
     {
         int64_t deadline = now_ms() + 10000;
 #ifdef OPENHC_TRANSPORT_TEST_TIMEOUTS
-        deadline = now_ms() + 150;
+        deadline = now_ms() + OHC_INBOUND_TEST_PEER_WAIT_MS;
 #endif
 #if defined(OPENHC_BTSTACK_TEST) || defined(OPENHC_FE35_SIMULATOR_TEST)
         fe35_open_diag.active=true;
@@ -1294,13 +1304,8 @@ done:;
             if(FE36_AUTH_CLOSE_COMMAND(fd,0x41,params,sizeof(params),deadline)) { cleanup_ok=0; cleanup_failure_stage=4; }
             else {
                 int confirmed=0; int64_t close_deadline=now_ms()+5000;
-#if defined(OPENHC_TRANSPORT_TEST_TIMEOUTS) && defined(OPENHC_FE35_SIMULATOR_TEST) && !defined(OPENHC_BTSTACK_TEST)
-                /* Unlike the virtual-clock fixture, the peer runs in another
-                 * process and CI can stop scheduling it for >150 ms. Still
-                 * require the actual ACK within one fixed fixture bound. */
-                close_deadline=now_ms()+1500;
-#elif defined(OPENHC_TRANSPORT_TEST_TIMEOUTS)
-                close_deadline=now_ms()+150;
+#ifdef OPENHC_TRANSPORT_TEST_TIMEOUTS
+                close_deadline=now_ms()+OHC_INBOUND_TEST_PEER_WAIT_MS;
 #endif
                 for(unsigned i=0;i<64;i++) {
                     if(FE36_AUTH_CLOSE_RECEIVE(fd,auth_cid,&packet_type,&packet_channel,body,&size,close_deadline,run_dir)) break;
@@ -1330,10 +1335,8 @@ done:;
             if (command(fd, 0x41, params, sizeof(params), deadline)) { cleanup_ok = 0; if (!cleanup_failure_stage) cleanup_failure_stage=6; }
             else {
                 int64_t close_deadline = now_ms() + 5000;
-#if defined(OPENHC_TRANSPORT_TEST_TIMEOUTS) && defined(OPENHC_FE35_SIMULATOR_TEST) && !defined(OPENHC_BTSTACK_TEST)
-                close_deadline = now_ms() + 1500;
-#elif defined(OPENHC_TRANSPORT_TEST_TIMEOUTS)
-                close_deadline = now_ms() + 150;
+#ifdef OPENHC_TRANSPORT_TEST_TIMEOUTS
+                close_deadline = now_ms() + OHC_INBOUND_TEST_PEER_WAIT_MS;
 #endif
                 int confirmed = 0;
                 for (unsigned i = 0; i < 64; ++i) {

@@ -17,6 +17,15 @@ typedef struct {
     ohc_guard_foreground_pin pin;
 } ohc_guard_foreground_receiver;
 
+/* Sealed Guard provider only: transfer its original, independently pinned
+ * exclusive publisher endpoint and original ns deadline to Guard. The
+ * supplied exec pins are comparison input, never a source of authority.
+ * Return -1 on denial, without transferring anything. A positive result is
+ * Guard-owned, not shared with the lease, observer, or Owner role. */
+int ohc_native_authority_take_guard_foreground(ohc_native_authority *,
+    const ohc_guard_provision_pins *,ohc_guard_foreground_pin *);
+bool ohc_guard_foreground_pin_matches(const ohc_guard_foreground_pin *,
+    const ohc_guard_provision_pins *);
 bool ohc_guard_foreground_prepare(int fd);
 bool ohc_guard_foreground_publish(int fd,const ohc_guard_foreground_pin *,
     const ohc_native_candidate *,const ohc_recovery_journal *,const ohc_native_sample *);

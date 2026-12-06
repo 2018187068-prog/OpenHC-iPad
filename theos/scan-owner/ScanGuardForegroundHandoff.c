@@ -21,6 +21,13 @@ static bool pin_live(const ohc_guard_foreground_pin *pin) {
         pin->deadline_ns/1000000==(uint64_t)pin->guard.binding.launch.deadline &&
         ohc_guard_provision_pins_valid(&pin->guard,(int64_t)(now/1000000));
 }
+bool ohc_guard_foreground_pin_matches(const ohc_guard_foreground_pin *pin,
+    const ohc_guard_provision_pins *guard) {
+    return guard && pin_live(pin) && guard->version==pin->guard.version &&
+        guard->size==pin->guard.size && guard->attempt==pin->guard.attempt &&
+        ohc_native_bindings_equal(&guard->binding,&pin->guard.binding) &&
+        !memcmp(guard->guard_incarnation,pin->guard.guard_incarnation,16);
+}
 static void encode64(uint8_t *dst,uint64_t n) {
     for(unsigned i=0;i<8;++i)dst[i]=(uint8_t)(n>>(i*8));
 }

@@ -29,7 +29,7 @@
  * descriptors, synthetic facts or native effect substitutes are in the package. */
 enum { TRUST=9, STORAGE=10, OWNER_TRANSFER=11, FOREGROUND=12, TEST_OWNER_ROLE=1 };
 enum { EOF_STOP, FRAME_STOP, NO_PREARM, BAD_OBSERVER, OLD_FINAL, NO_FINAL,
-    BAD_ATTEMPT, NO_CUSTODY, BAD_CUSTODY, BAD_CONFIG, OLD_JOURNAL, FOREGROUND_CANCEL,
+    BAD_ATTEMPT, NO_CUSTODY, BAD_CUSTODY, BAD_CONFIG, OLD_JOURNAL, FOREGROUND_MISSING, FOREGROUND_CANCEL,
     FOREGROUND_WRONG_PIN, FOREGROUND_CANCEL_DURING_SAMPLE, FOREGROUND_MACH };
 typedef struct {
     ohc_guard_provision_pins pins;
@@ -110,10 +110,15 @@ ohc_native_authority *ohc_native_authority_provision_guard(const ohc_guard_provi
     issued=true;
     return &fixture;
 }
-int ohc_guard_fixture_foreground(ohc_native_authority *a,ohc_guard_foreground_pin *pin) {
-    if(!issued || a!=&fixture || !a->trust.foreground_deadline_ns ||
+int ohc_native_authority_take_guard_foreground(ohc_native_authority *a,
+    const ohc_guard_provision_pins *guard,ohc_guard_foreground_pin *pin) {
+    static bool taken;
+    if(!issued || taken || a!=&fixture || !a->trust.foreground_deadline_ns ||
        !same_endpoint(FOREGROUND,&a->trust.endpoints[2]))return -1;
-    *pin=(ohc_guard_foreground_pin){.guard=a->trust.pins,.deadline_ns=a->trust.foreground_deadline_ns};
+    const ohc_guard_foreground_pin original={.guard=a->trust.pins,.deadline_ns=a->trust.foreground_deadline_ns};
+    if(!ohc_guard_foreground_pin_matches(&original,guard))return -1;
+    taken=true;
+    *pin=original;
     return FOREGROUND;
 }
 bool ohc_native_authority_binding(ohc_native_authority *a,ohc_native_binding *b) {
@@ -363,7 +368,7 @@ static void pair(int p[2],bool pipe_pair) {
 int main(int argc,char **argv) {
     const char *cases[]={"lease-eof","lease-stop","missing-prearm","wrong-observer-binding","stale-final",
         "missing-final","wrong-attempt","missing-custody","wrong-custody","wrong-config","old-journal",
-        "foreground-cancel","foreground-wrong-pin","foreground-cancel-during-sample",
+        "foreground-missing","foreground-cancel","foreground-wrong-pin","foreground-cancel-during-sample",
 #ifdef OHC_LIVE_GUARD_MACH_DRIVER
         "foreground-mach",
 #endif
@@ -524,7 +529,8 @@ int main(int argc,char **argv) {
     bool restored=mode==EOF_STOP || mode==FRAME_STOP || mode>=FOREGROUND_CANCEL;
     if(c.trust.foreground_deadline_ns)assert(c.stop_sent &&
         c.foreground.attempted==(mode!=FOREGROUND_CANCEL_DURING_SAMPLE));
-    int exit_code=restored?0:(mode==BAD_ATTEMPT || mode==BAD_CONFIG)?78:79;
+    const bool denied_before_journal=mode==BAD_ATTEMPT || mode==BAD_CONFIG || mode==FOREGROUND_MISSING;
+    int exit_code=restored?0:denied_before_journal?78:79;
     unsigned char effects[32];ssize_t n=pread(c.log,effects,sizeof(effects),0);
     if(WEXITSTATUS(status)!=exit_code) {
         fprintf(stderr,"%s exit=%d expected=%d prearm=%u running=%u final=%u active=%d effects=",
@@ -539,15 +545,15 @@ int main(int argc,char **argv) {
             OHC_N_LOAD_DAEMON,OHC_N_LOAD_STACK,OHC_N_FINALIZE};
         assert(c.active && c.revoked_at && c.prearm==1 && c.final==1 && n==(ssize_t)sizeof(expected) && !memcmp(effects,expected,sizeof(expected)));
         assert(c.stop_denied==(mode==FRAME_STOP));
-    } else if(mode==NO_CUSTODY || mode==BAD_CUSTODY) {
+    } else if(mode==NO_CUSTODY || mode==BAD_CUSTODY || mode==FOREGROUND_MISSING) {
         assert(!c.prearm && !c.running && !c.final && n==0);
     } else assert(n==0 && !c.final);
     ohc_recovery_journal journal;
     assert(ohc_recovery_journal_open(&journal,directory,&c.trust.pins.binding,c.trust.pins.guard_incarnation)==
-        (restored?OHC_R_FINALIZED:(mode==BAD_ATTEMPT || mode==BAD_CONFIG)?OHC_R_FRESH:OHC_R_OUTSTANDING));
+        (restored?OHC_R_FINALIZED:denied_before_journal?OHC_R_FRESH:OHC_R_OUTSTANDING));
     if(restored)assert(journal.last.state==OHC_N_RESTORED && journal.last.child==OHC_R_EXITED && journal.last.revoked);
     else if(mode==NO_CUSTODY || mode==BAD_CUSTODY)assert(journal.last.state==OHC_N_NEW);
-    else if(mode!=BAD_ATTEMPT && mode!=BAD_CONFIG && mode!=OLD_JOURNAL)assert(journal.last.state==OHC_N_UNRESOLVED);
+    else if(!denied_before_journal && mode!=OLD_JOURNAL)assert(journal.last.state==OHC_N_UNRESOLVED);
     ohc_recovery_journal_close(&journal);
     printf("LIVE_GUARD_OK %s prearm=%u running=%u final=%u active=%d restored=%d\n",argv[3],c.prearm,c.running,c.final,c.active,restored);
     return 0;

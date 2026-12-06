@@ -18,7 +18,7 @@ CORE = ('ScanNativeRecoveryCandidate', 'ScanStartRoleIssuer', 'ScanRecoveryJourn
         'ScanRecoveryObserverChannel', 'ScanRecoveryObserverAdapter')
 CASES = ('lease-eof', 'lease-stop', 'missing-prearm', 'wrong-observer-binding', 'stale-final',
          'missing-final', 'wrong-attempt', 'missing-custody', 'wrong-custody', 'wrong-config',
-         'old-journal', 'foreground-cancel', 'foreground-wrong-pin', 'foreground-cancel-during-sample')
+         'old-journal', 'foreground-missing', 'foreground-cancel', 'foreground-wrong-pin', 'foreground-cancel-during-sample')
 
 
 def main():
@@ -63,12 +63,17 @@ def main():
             subprocess.run(cc + objects + ['-o', str(driver)], cwd=ROOT, timeout=120, check=True)
         else:
             compile_to(driver, driver_core + ('ScanNativeFixedCandidate', 'ScanNativeAuthorityUnavailable'))
-        compile_to(guard, CORE + ('ScanNativeGuardCandidateMain', 'ScanNativeFixedCandidate', 'ScanNativeLease',
-                                  'ScanGuardForegroundHandoff'),
-                   ['-DOHC_GUARD_SPAWN_TEST', '-DOHC_FIXED_POSIX_FIXTURE', '-DOHC_LIVE_GUARD_PROVIDER',
-                    '-DOHC_GUARD_FOREGROUND_FIXTURE',
-                    '-DOHC_FIXED_FIXTURE_GUARD=' + json.dumps(guard.as_posix()),
-                    '-DOHC_FIXED_FIXTURE_OWNER=' + json.dumps(owner.as_posix())])
+        strict_guard = temp / 'guard-with-required-foreground'
+        guard_core = CORE + ('ScanNativeGuardCandidateMain', 'ScanNativeFixedCandidate', 'ScanNativeLease',
+                             'ScanGuardForegroundHandoff')
+        for executable in (guard, strict_guard):
+            flags = ['-DOHC_GUARD_SPAWN_TEST', '-DOHC_FIXED_POSIX_FIXTURE', '-DOHC_LIVE_GUARD_PROVIDER',
+                     '-DOHC_GUARD_FOREGROUND_HANDOFF',
+                     '-DOHC_FIXED_FIXTURE_GUARD=' + json.dumps(executable.as_posix()),
+                     '-DOHC_FIXED_FIXTURE_OWNER=' + json.dumps(owner.as_posix())]
+            if executable == guard:
+                flags.append('-DOHC_GUARD_FOREGROUND_FIXTURE')
+            compile_to(executable, guard_core, flags)
         print('Actual Guard entry and separately linked inert lifecycle fixture built', flush=True)
         if args.compile_only:
             print('POSIX runtime not executed (compile-only)')
@@ -77,7 +82,8 @@ def main():
             for case in cases:
                 storage = temp / case
                 storage.mkdir(mode=0o700)
-                subprocess.run([driver, guard, storage, case], cwd=storage, timeout=20, check=True)
+                executable = strict_guard if case.startswith('foreground-') else guard
+                subprocess.run([driver, executable, storage, case], cwd=storage, timeout=20, check=True)
 
 
 if __name__ == '__main__':

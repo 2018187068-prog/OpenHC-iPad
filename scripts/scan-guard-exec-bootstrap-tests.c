@@ -65,6 +65,12 @@ static pid_t start(const char *binary,int stream,int config) {
         assert(other>=16 && !posix_spawn_file_actions_adddup2(&actions,other,4));
     }
     assert(!posix_spawnattr_setflags(&attr,POSIX_SPAWN_CLOEXEC_DEFAULT));
+    /* Match the fixed launcher: low stdio slots are occupied, so incoming
+     * SCM_RIGHTS cannot be allocated as stdin/stdout/stderr. Keep stderr for
+     * the fixture's child-side expectations only. */
+    assert(!posix_spawn_file_actions_addopen(&actions,0,"/dev/null",O_RDONLY,0));
+    assert(!posix_spawn_file_actions_addopen(&actions,1,"/dev/null",O_WRONLY,0));
+    assert(!posix_spawn_file_actions_addinherit_np(&actions,2));
     pid_t pid=-1;
     char *const argv[]={(char *)binary,NULL},*const env[]={NULL};
     assert(!posix_spawn(&pid,binary,&actions,&attr,argv,env) && pid>0);

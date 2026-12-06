@@ -58,7 +58,7 @@ jobs:
           import subprocess
           directory = Path(os.environ["RUNNER_TEMP"]) / "openhc-diagnostics"
           descriptions = {
-              "target-inventory-abi": "Read-only root process inventory and self executable path ABI",
+              "target-inventory-abi": "Read-only root process inventory, self path ABI, and complete stable path coverage diagnostic",
               "peer-abi-arm64": "Local socketpair and direct-child exec identity, EOF reap, inert parser cancellation with synthetic issuer",
           }
           files = []

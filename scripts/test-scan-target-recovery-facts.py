@@ -46,6 +46,9 @@ def main():
                 subprocess.run([str(inventory)], check=True, timeout=10)
                 if args.inventory_root:
                     subprocess.run(['sudo', '-n', str(inventory)], check=True, timeout=10)
+                    coverage = subprocess.run(['sudo', '-n', str(inventory), '--coverage'], timeout=10)
+                    if coverage.returncode not in (0, 83):
+                        raise RuntimeError(f'inventory coverage diagnostic failed: {coverage.returncode}')
         if target:
             subprocess.run([*target, *strict, '-c', collector, '-o', str(out / 'target.o')], check=True, timeout=90)
             subprocess.run([

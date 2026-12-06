@@ -7,6 +7,33 @@
 #include "../theos/scan-owner/ScanTargetRecoveryFactsOS.h"
 
 static snapshot target_snapshot;
+#ifdef __APPLE__
+static ohc_private_stack_peer_roles target_roles;
+static ohc_private_stack_role_pins target_original;
+static ohc_private_stack_peer_identity target_issuer,target_self;
+static ohc_observer_channel *target_channel;
+static void target_prepare(ohc_observer_channel *channel,const ohc_native_authority *authority) {
+    target_channel=channel;target_issuer=authority->role_issuer_identity;
+    assert(ohc_private_stack_identity_self(&target_self));
+}
+static bool target_original_live(const ohc_private_stack_role_pins *pins) {
+    return target_channel && target_channel->active && !memcmp(pins,&target_original,sizeof(*pins)) &&
+        ohc_native_bindings_equal(&pins->transaction.binding,&target_channel->binding) &&
+        ohc_native_bindings_equal(&pins->transaction.binding,&target_snapshot.reply.sample.binding) &&
+        !memcmp(pins->transaction.guard,target_channel->guard,16) &&
+        !memcmp(pins->transaction.guard,target_snapshot.reply.sample.guard_incarnation,16) &&
+        ohc_private_stack_peer_identity_equal(&pins->daemon,&target_snapshot.daemon_identity) &&
+        ohc_private_stack_peer_identity_matches(target_channel->fd,(void *)&pins->guard);
+}
+static bool target_work_source(void *context,const ohc_private_stack_role_pins *pins,int64_t now) {
+    return context==target_channel && now<pins->transaction.binding.launch.deadline && target_original_live(pins);
+}
+static bool target_recovery_source(void *context,const ohc_private_stack_role_pins *pins,int64_t now) {
+    return context==target_channel && now>=pins->transaction.binding.launch.deadline &&
+        now<pins->recovery_not_after && target_snapshot.reply.sample.original==OHC_N_CHILD_EXITED &&
+        target_original_live(pins);
+}
+#endif
 static const char *const target_labels[]={
     "com.apple.bluetoothd","com.apple.BlueTool","com.apple.BTServer.le","ch.ringwald.BTstack"
 };
@@ -76,8 +103,21 @@ void ohc_t_os_close(int fd) {close(fd);}
 static bool target_peer(int fd,uint32_t pid,int64_t end,void *context) {
     assert(context==&target_snapshot && pid==(uint32_t)target_snapshot.stack_pid);
 #ifdef __APPLE__
-    return target_live(end) && target_snapshot.daemon_identity.token[5]==pid &&
-        ohc_private_stack_peer_identity_matches(fd,&target_snapshot.daemon_identity) && target_live(end);
+    if(!target_roles.attempted) {
+        ohc_private_stack_peer_identity guard={0};
+        if(!ohc_private_stack_peer_identity_read(target_channel->fd,&guard) ||
+           memcmp(guard.token,target_channel->binding.launch.guard_token,sizeof(guard.token)) ||
+           memcmp(guard.code_hash,target_self.code_hash,sizeof(guard.code_hash)))return false;
+        target_original=(ohc_private_stack_role_pins){
+            .transaction={.binding=target_channel->binding,.attempt=42},.issuer=target_issuer,
+            .guard=guard,.daemon=target_snapshot.daemon_identity,.observer=target_self,
+            .recovery_not_after=target_channel->binding.launch.deadline+60000};
+        memcpy(target_original.transaction.guard,target_channel->guard,16);
+        if(!ohc_private_stack_peer_roles_begin(&target_roles,&target_original,
+            (ohc_private_stack_role_source){.live=target_work_source,.context=target_channel,
+                .recovery_live=target_recovery_source}))return false;
+    }
+    return ohc_private_stack_peer_daemon(fd,pid,end,&target_roles);
 #else
     return target_live(end) && peer_is(fd,&target_snapshot.stack_pid);
 #endif

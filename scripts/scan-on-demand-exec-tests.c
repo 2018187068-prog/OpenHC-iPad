@@ -12,6 +12,9 @@
 
 #ifdef OHC_ON_DEMAND_TARGET_OBSERVER
 static bool target_observe(ohc_observer_channel *,int64_t,observer_context *);
+#ifdef __APPLE__
+static void target_prepare(ohc_observer_channel *,const ohc_native_authority *);
+#endif
 #endif
 int ohc_on_demand_guard_entry(int,char **);
 static ohc_native_authority exec_authority;
@@ -77,6 +80,9 @@ static void run_exec(bool eof) {
     int observation[2],lease[2],pins_pipe[2],config[2],updates[2];
     assert(!socketpair(AF_UNIX,SOCK_STREAM,0,observation) && !socketpair(AF_UNIX,SOCK_STREAM,0,lease) &&
         !pipe(pins_pipe) && !pipe(config) && !pipe(updates));
+#if defined(OHC_ON_DEMAND_TARGET_OBSERVER) && defined(__APPLE__)
+    assert(ohc_private_stack_identity_self(&a.role_issuer_identity));
+#endif
     pid_t observer=fork();assert(observer>=0);
     if(!observer) {
         close(observation[0]);close(lease[0]);close(lease[1]);close(pins_pipe[0]);close(pins_pipe[1]);
@@ -92,6 +98,9 @@ static void run_exec(bool eof) {
         ohc_observer_channel channel={0};
         assert(ohc_observer_channel_adopt_on_demand(&channel,observation[1],&a.binding,incarnation));
 #ifdef OHC_ON_DEMAND_TARGET_OBSERVER
+#ifdef __APPLE__
+        target_prepare(&channel,&a);
+#endif
         while(target_observe(&channel,ohc_lease_now()+9000,&context)){}
 #else
         while(ohc_observer_channel_serve(&channel,ohc_lease_now()+9000,collect,&context)){}

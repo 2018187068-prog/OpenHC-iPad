@@ -119,6 +119,7 @@ jobs:
               exit 1
             fi
           done
+          python3 scripts/test-btstack-transport-socket.py 2>&1 | tee artifacts/logs/fe35-authenticated-fd-transport.log
           bash scripts/test-fe35-cli-smoke-simulator.sh 2>&1 | tee artifacts/logs/fe35-cli-simulator-smoke.log
       - name: Collect test reports
         if: always()

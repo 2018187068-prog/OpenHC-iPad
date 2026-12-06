@@ -127,7 +127,8 @@ static char **ui_argv;
 
 int main(int argc, char *argv[]) {
     @autoreleasepool {
-        if (argc == 4 && !strcmp(argv[3], "owner_process_ready_stop")) {
+        if (argc == 4 && (!strcmp(argv[3], "owner_process_ready_stop") ||
+                !strcmp(argv[3], "auth_wifi_live_dmsdp_video_stop"))) {
             ui_argc = argc;
             ui_argv = argv;
             return UIApplicationMain(argc, argv, nil, NSStringFromClass(OHCOwnerSmokeDelegate.class));

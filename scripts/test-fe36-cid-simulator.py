@@ -34,7 +34,8 @@ WIFI_CASES = ('wifi_success', 'wifi_pending', 'wifi_duplicate', 'wifi_stop', 'wi
 LIVE_CASES = ('wifi_live_disconnect', 'wifi_live_remote_close', 'wifi_live_peer_eof',
               'wifi_live_stop', 'wifi_live_background', 'wifi_live_owner_eof',
               'wifi_live_expiry', 'wifi_live_malformed', 'wifi_live_dmsdp_setup',
-              'wifi_live_dmsdp_stop', 'wifi_live_dmsdp_malformed', 'wifi_live_dmsdp_duplicate')
+              'wifi_live_dmsdp_stop', 'wifi_live_dmsdp_malformed', 'wifi_live_dmsdp_duplicate',
+              'wifi_live_dmsdp_video_stop')
 SIMCTL_LAUNCH_TIMEOUT_SECONDS = 30
 PROCESS_EXIT_WAIT_ATTEMPTS = 80
 PROCESS_EXIT_WAIT_INTERVAL_SECONDS = 0.25
@@ -554,7 +555,7 @@ def live_control(tcp, daemon, h, guard, case, control_cid, phase, receiver_key=N
         h.check(read_tcp_frame(tcp,h)==(2,1,expected),'live TCP encrypted business rejection')
     phase('live-tcp-handshake-and-encrypted-rejection-validated')
     if case.startswith('wifi_live_dmsdp_'):
-        if case == 'wifi_live_dmsdp_setup' and key_receipt is not None:
+        if case in ('wifi_live_dmsdp_setup', 'wifi_live_dmsdp_video_stop') and key_receipt is not None:
             phase('fe36-session-key-receipt-before')
             receiver_key = receive_synthetic_phone_key(key_receipt, h)
             phase('fe36-session-key-received-privately')
@@ -599,6 +600,91 @@ def require_dmsdp_terminal_eof(control,h,decrypt=None):
         expected=f'GET_PARAMETER * DMSDP/1.0\r\nCSeq: {sequence}\r\n\r\n'.encode('ascii')
         h.check(decrypt(payload[16:],payload[:16])==expected,'DMSDP terminal queued keepalive')
     h.check(control.recv(1)==b'','DMSDP owned endpoints close')
+
+
+def hisight_video_stop(h, guard, phase, key, send_payload, record):
+    """Independent phone wire peer, using this synthetic FE36 session's key."""
+    def request(method, sequence, body):
+        content = body.encode('ascii')
+        return (f'{method} * RTSP/1.0\r\nCSeq: {sequence}\r\n'
+                f'Content-Type: text/parameters\r\nContent-Length: {len(content)}\r\n\r\n').encode('ascii') + content
+
+    def seal(data):
+        nonce = bytes(range(0x60, 0x70))
+        return nonce + h.aes_ctr(data, bytes(key), nonce)
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener, \
+            socket.socket(socket.AF_INET, socket.SOCK_STREAM) as video_listener:
+        for server in (listener, video_listener):
+            server.bind(('127.0.0.1', 0))
+            server.listen(1)
+            server.settimeout(4)
+        send_payload(record(5, h.ea(101) + h.ea(listener.getsockname()[1])), 5)
+        control, _ = listener.accept()
+        with control:
+            control.settimeout(4)
+
+            def read_hs(encrypted=True):
+                size = struct.unpack('!I', h.exact(control, 4))[0]
+                h.check(0 < size <= 65536, 'same FE36 HiSight frame bound')
+                payload = h.exact(control, size)
+                if encrypted:
+                    h.check(len(payload) > 16, 'same FE36 HiSight encrypted payload')
+                    payload = h.aes_ctr(payload[16:], bytes(key), payload[:16])
+                return payload
+
+            def send_hs(data, encrypted=True):
+                payload = seal(data) if encrypted else data
+                control.sendall(struct.pack('!I', len(payload)) + payload)
+
+            def ack(sequence, encrypted=True):
+                reply = read_hs(encrypted)
+                pattern = (rb'RTSP/1.0 200 OK\r\nDate: [0-9]{4}-[0-9]{2}-[0-9]{2} '
+                           rb'[0-9]{2}:[0-9]{2}:[0-9]{2} (AM|PM) '
+                           rb'(Sun|Mon|Tue|Wed|Thu|Fri|Sat)\r\nCseq: ' +
+                           str(sequence).encode('ascii') + rb'\r\n\r\n')
+                h.check(re.fullmatch(pattern, reply) is not None,
+                        'same FE36 HiSight ACK ' + str(sequence))
+
+            body = 'encrypt_description: encrypt_list=aes128ctr;version=1\r\n'
+            h.check(read_hs(False) == request('ANNOUNCE', 1, body), 'same FE36 HiSight ANNOUNCE')
+            send_hs(request('ANNOUNCE', 10, body), False)
+            ack(10, False)
+            send_hs(request('GET_PARAMETER', 11, 'his_version\r\nhis_video_formats\r\nhis_audio_codecs\r\nhis_uibc_capability\r\n'))
+            caps = b'his_version: 1.1\r\nhis_video_formats: codecs 1;fps 30;dpi 160;scr-w 64;scr-h 64;width 64;height 64\r\n'
+            expected = (f'RTSP/1.0 200 OK\r\nCseq: 11\r\nContent-Type: text/parameters\r\nContent-Length: {len(caps)}\r\n\r\n').encode('ascii') + caps
+            h.check(read_hs() == expected, 'same FE36 explicit video capabilities')
+            send_hs(request('SET_PARAMETER', 12, 'his_video_formats: codecs 1;width 32;height 32;fps 30\r\n'))
+            ack(12)
+            send_hs(request('SET_PARAMETER', 13, 'his_trigger_method: SETUP\r\n'))
+            ack(13)
+            h.check(read_hs() == b'SETUP * RTSP/1.0\r\nCSeq: 2\r\nTransport: RTP/AVP/UDP;unicast;client_port=0\r\n\r\n', 'same FE36 video SETUP')
+            send_hs((f'RTSP/1.0 200 OK\r\nCSeq: 2\r\nTransport: RTP/AVP/UDP;unicast;server_port={video_listener.getsockname()[1]};remotectl_port=-1\r\n\r\n').encode('ascii'))
+            video, _ = video_listener.accept()
+            with video:
+                video.settimeout(4)
+                h.check(read_hs() == b'PLAY * RTSP/1.0\r\nCSeq: 3\r\nTransport: RTP/AVP/UDP;unicast;client_port=-1\r\n\r\n', 'same FE36 video PLAY')
+                send_hs(b'RTSP/1.0 200 OK\r\nCSeq: 3\r\n\r\n')
+                send_hs(request('GET_PARAMETER', 14, ''))
+                h.check(read_hs() == b'RTSP/1.0 200 OK\r\nCseq: 14\r\n\r\n', 'same FE36 PLAY barrier')
+                annex = (guard / 'phone-video-annexb').read_bytes()
+                h.check(0 < len(annex) < 65500, 'real system encoder Annex B fixture')
+                nonce = bytes(range(0x90, 0xa0))
+                rtp = bytes.fromhex('80e0000100015f9001020304')
+                pes = bytes.fromhex('000001e00000848005210005bf21')
+                payload = rtp + pes + nonce + h.aes_ctr(annex, bytes(key), nonce)
+                video.sendall(struct.pack('!I', len(payload)) + payload)
+                phase('same-fe36-video-frame-sent')
+                deadline = time.monotonic() + 4
+                evidence = guard / 'video-enqueued'
+                while not evidence.exists() and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                h.check(evidence.is_file() and evidence.read_text() == 'FRAME_ENQUEUED\n',
+                        'same FE36 actual native decode and enqueue')
+                (guard / 'stop').write_text('STOP\n', encoding='ascii')
+                h.check(video.recv(1) == b'', 'same FE36 Stop closes video socket')
+            h.check(control.recv(1) == b'', 'same FE36 Stop closes HiSight socket')
+        phase('same-fe36-video-decode-enqueue-stop-validated')
 
 
 def dmsdp_control(tcp,h,guard,case,phase,key=None):
@@ -683,7 +769,10 @@ def dmsdp_control(tcp,h,guard,case,phase,key=None):
                     send_payload(record(3,info),3);send_payload(sync,4)
                     flag,payload=read_control(control)
                     h.check(flag==0xab and ctr(payload[16:],payload[:16])==b'DMSDP/1.0 200 OK\r\nCSeq: 8\r\n\r\n','DMSDP encrypted time sync ACK')
-                    send_payload(record(5,h.ea(101)+h.ea(7236)),5)
+                    if case == 'wifi_live_dmsdp_video_stop':
+                        hisight_video_stop(h, guard, phase, key, send_payload, record)
+                    else:
+                        send_payload(record(5,h.ea(101)+h.ea(7236)),5)
                 control.shutdown(socket.SHUT_WR)
             require_dmsdp_terminal_eof(control,h,terminal_decrypt)
         h.check(session.recv(1)==b'','DMSDP owned endpoints close')
@@ -908,7 +997,7 @@ def _run_prepared_case(args, h, case, isolation, request, timing, resources, evi
     phone.settimeout(6)
     (guard / 'phone-port').write_text(str(phone.getsockname()[1]), encoding='ascii')
     key_receipt = None
-    if case == 'wifi_live_dmsdp_setup':
+    if case in ('wifi_live_dmsdp_setup', 'wifi_live_dmsdp_video_stop'):
         key_receipt = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         resources.callback(key_receipt.close)
         key_receipt.bind(('127.0.0.1', 0))
@@ -1232,6 +1321,9 @@ def _run_prepared_case(args, h, case, isolation, request, timing, resources, evi
     h.check(result.exists() and result.read_text().strip() == '0', 'CID production-code assertions ' + case)
     trace = (guard / 'scan-events').read_text()
     h.check('CID_ASSERT_FAIL=' not in trace, 'all named CID assertions passed')
+    if case == 'wifi_live_dmsdp_video_stop':
+        h.check('FE36_SAME_SESSION_VIDEO_DECODE_ENQUEUE_STOP_OK=1' in trace,
+                'same FE36 native decode enqueue and Stop evidence')
     expected_cleanup_facts = {
         'auth_disconnect': (1, 1, 0, 0, 1, 1, 1, 1, 1, 0),
         'auth_cid_close_failure': (0, 1, 0, 0, 1, 1, 0, 1, 0, 5),

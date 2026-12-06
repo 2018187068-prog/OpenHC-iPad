@@ -2,6 +2,9 @@
  * config, phone and daemon are explicitly synthetic. No deployed factory. */
 #import "../theos/scan-owner/ScanOwnerRuntime.h"
 #import "../theos/scan-owner/ScanOwnerForeground.h"
+#import "../theos/OHCAppleVideoSink.h"
+#import <UIKit/UIKit.h>
+extern NSData *OHCAppleVideoTestAnnexB(void);
 #include <arpa/inet.h>
 #include <sys/socket.h>
 #include <sys/time.h>
@@ -10,6 +13,7 @@
 #include <stdio.h>
 #include <string.h>
 NSData *openhc_fe36_transport_phone(OHCBScanReceiverEvent *,int,int);
+NSData *openhc_fe36_transport_phone_with_identity(OHCBScanReceiverEvent *,int,int,NSString *);
 @interface OHCCIDLease : NSObject <OHCScanLeaseAdapter>
 @property(nonatomic,copy) NSString *privateRunDirectory;
 @end
@@ -91,6 +95,7 @@ int openhc_fe36_cid_fixture(const char *run_dir,const char *scenario) {
     NSString *name=[NSString stringWithUTF8String:scenario],*directory=[NSString stringWithUTF8String:run_dir];
     BOOL wifiCase=[name hasPrefix:@"wifi_"];
     BOOL liveCase=[name hasPrefix:@"wifi_live_"];
+    BOOL videoCase=[name isEqualToString:@"wifi_live_dmsdp_video_stop"];
     BOOL boundaryCase=[@[@"wifi_success",@"wifi_pending",@"wifi_duplicate",@"wifi_cleanup_failure"] containsObject:name];
     BOOL cryptoCase=wifiCase || [@[@"success",@"wrong_pin",@"forged_signature",@"cleanup_failure",@"pending_stop",@"late_cleanup_data"] containsObject:name];
     __block _Atomic int invalid=0;
@@ -103,7 +108,7 @@ int openhc_fe36_cid_fixture(const char *run_dir,const char *scenario) {
      * between authentication listener registrations. The bound is still fixed
      * at Start and stays below the fixture's 15-second completion watchdog. */
     BOOL expiryCase=[@[@"deadline",@"wifi_expiry",@"wifi_live_expiry"] containsObject:name];
-    int64_t lifetimeMillis=expiryCase?2000:8000;
+    int64_t lifetimeMillis=expiryCase?2000:(videoCase?20000:8000);
     OHCBScanReceiverConfig *config=[[OHCBScanReceiverConfig alloc] initWithHost:host bluetoothAddress:@"A0:B1:C2:D3:E4:F5" supportsUsb:NO lifetimeMillis:lifetimeMillis];
     fe35_bridge_input input={0};
     strcpy(input.device_id,"CD1C73F369C5FE0B80808D3D0335EAF7D99B2AB9FE15403DC621C166FBADCB6F");
@@ -112,7 +117,7 @@ int openhc_fe36_cid_fixture(const char *run_dir,const char *scenario) {
     OHCScanOwnerRuntime *runtime=[[OHCScanOwnerRuntime alloc] initWithConfig:config bridgeInput:&input lease:lease];
     memset(&input,0,sizeof(input));
     OHCBAuthServiceIdentity *service=[[OHCBAuthServiceIdentity alloc] initWithPackageName:@"org.example.auth" serviceType:@"EXAMPLE"];
-    OHCBFe36AuthConfig *auth=[[OHCBFe36AuthConfig alloc] initWithService:service selfAuthId:@"SYNTHETIC_CAR" envelopeVersion:@"X_0@00000000000000" deviceInfo:@{@"model":@"SYNTHETIC"}];
+    OHCBFe36AuthConfig *auth=[[OHCBFe36AuthConfig alloc] initWithService:service selfAuthId:(videoCase?@"CD1C73F369C5FE0B80808D3D0335EAF7D99B2AB9FE15403DC621C166FBADCB6F":@"SYNTHETIC_CAR") envelopeVersion:@"X_0@00000000000000" deviceInfo:@{@"model":@"SYNTHETIC"}];
     OHCBInMemoryTrustStore *trust=[[OHCBInMemoryTrustStore alloc] initWithInitial:[[OHCBTrustStoreSnapshot alloc] initWithIdentities:@[] peers:@[]]];
     dispatch_semaphore_t done=dispatch_semaphore_create(0),phoneDone=dispatch_semaphore_create(0);
     NSLock *secretLock=[NSLock new];
@@ -125,10 +130,30 @@ int openhc_fe36_cid_fixture(const char *run_dir,const char *scenario) {
         [secretLock lock];keys++;receivedKey=[NSData dataWithBytes:key length:16];[secretLock unlock];
         fprintf(trace,"TRUSTED_KEY_CALLBACK\n");fflush(trace);
     };
+    UIWindow *videoWindow=nil;
+    OHCAppleVideoSink *videoSink=nil;
+    if(videoCase) {
+        CID_CHECK(NSThread.isMainThread,"video_fixture_main_thread");
+        videoWindow=[[UIWindow alloc] initWithFrame:CGRectMake(0,0,64,64)];
+        videoWindow.rootViewController=[UIViewController new];
+        [videoWindow makeKeyAndVisible];
+        AVSampleBufferDisplayLayer *layer=[AVSampleBufferDisplayLayer new];
+        layer.frame=CGRectMake(0,0,64,64);
+        [videoWindow.rootViewController.view.layer addSublayer:layer];
+        videoSink=[[OHCAppleVideoSink alloc] initWithLayer:layer maximumWidth:64 maximumHeight:64];
+        CID_CHECK(videoSink!=nil,"actual_video_sink");
+        CID_CHECK([OHCAppleVideoTestAnnexB() writeToFile:[directory stringByAppendingPathComponent:@"phone-video-annexb"] atomically:YES],"synthetic_phone_encoded_frame");
+    }
     if(wifiCase) {
         OHCCIDNetwork *network=[OHCCIDNetwork new];network.directory=directory;network.scenario=name;
         if(liveCase) {
-            CID_CHECK([runtime configureLiveAuthentication:auth trust:trust network:network],"explicit_live_configuration");
+            if(videoCase) {
+                OHCBHiSightConfig *profile=[[OHCBHiSightConfig alloc] initWithScreenWidth:64 screenHeight:64
+                    videoWidth:64 videoHeight:64 fps:30 dpi:160 gop:nil bitrate:nil
+                    touchInput:NO keyInput:NO mediaKeyInput:NO textInput:NO deviceType:4];
+                CID_CHECK([runtime configureVideoAuthentication:auth trust:trust network:network
+                    profile:profile sink:videoSink],"same_fe36_owner_video_configuration");
+            } else CID_CHECK([runtime configureLiveAuthentication:auth trust:trust network:network],"explicit_live_configuration");
         } else CID_CHECK([runtime configureContinuingAuthentication:auth trust:trust network:network
             boundary:^BOOL(uint64_t ownerGeneration,int64_t generation,int64_t incarnation,int fd,const uint8_t key[16]) {
                 struct sockaddr_in address={0};socklen_t size=sizeof(address);
@@ -190,9 +215,10 @@ int openhc_fe36_cid_fixture(const char *run_dir,const char *scenario) {
                             !setsockopt(fd,SOL_SOCKET,SO_NOSIGPIPE,&one,sizeof(one))&&
                             !connect(fd,(struct sockaddr *)&address,sizeof(address)),"test_proxy_connect");
                         int mode=[name isEqualToString:@"wrong_pin"]?1:([name isEqualToString:@"forged_signature"]?2:0);
-                        NSData *expected=openhc_fe36_transport_phone(event,fd,mode);
+                        NSData *expected=videoCase?openhc_fe36_transport_phone_with_identity(event,fd,mode,auth.selfAuthId):
+                            openhc_fe36_transport_phone(event,fd,mode);
                         [secretLock lock];expectedKey=expected;[secretLock unlock];
-                        if([name isEqualToString:@"wifi_live_dmsdp_setup"] && expected.length==16)
+                        if(([name isEqualToString:@"wifi_live_dmsdp_setup"] || videoCase) && expected.length==16)
                             CID_CHECK(relaySyntheticPhoneKey(directory,expected),"synthetic_phone_key_receipt");
                     } @catch(NSException *e) {
                         BOOL known=[e.name isEqualToString:@"AuthFixture"];
@@ -228,9 +254,17 @@ int openhc_fe36_cid_fixture(const char *run_dir,const char *scenario) {
     ohc_owner_peer peer={0};peer.connection=1;peer.endpoint_device=1;peer.endpoint_inode=1;peer.policy_epoch=0x54455354;
     peer.kernel_verified=peer.endpoint_verified=true;peer.token[1]=peer.token[2]=501;peer.token[5]=123;peer.token[7]=10;
     [runtime acceptTestDescriptor:fds[0] evidence:peer];[foreground start];
-    NSDate *limit=[NSDate dateWithTimeIntervalSinceNow:15];
+    NSDate *limit=[NSDate dateWithTimeIntervalSinceNow:videoCase?25:15];
+    BOOL frameObserved=NO;
     NSString *stop=[directory stringByAppendingPathComponent:@"stop"];BOOL stopped=NO;
     while(dispatch_semaphore_wait(done,DISPATCH_TIME_NOW) && limit.timeIntervalSinceNow>0) {
+        if(videoCase && !frameObserved && videoSink.enqueuedFrames) {
+            CID_CHECK(videoSink.decodedFrames==1 && videoSink.enqueuedFrames==1 &&
+                videoSink.lastWidth==32 && videoSink.lastHeight==32 && !videoSink.failed,"same_fe36_actual_decode_enqueue");
+            frameObserved=YES;
+            CID_CHECK([@"FRAME_ENQUEUED\n" writeToFile:[directory stringByAppendingPathComponent:@"video-enqueued"]
+                atomically:YES encoding:NSASCIIStringEncoding error:NULL],"video_evidence_write");
+        }
         if(!stopped && !access(stop.fileSystemRepresentation,F_OK)) {
             if([name isEqualToString:@"background"] || [name isEqualToString:@"wifi_live_background"]) [foreground background];
             else if([name isEqualToString:@"wifi_live_owner_eof"]) shutdown(fds[1],SHUT_RDWR);
@@ -240,6 +274,11 @@ int openhc_fe36_cid_fixture(const char *run_dir,const char *scenario) {
         [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.005]];
     }
     if(!completed) _exit(95);
+    if(videoCase) {
+        CID_CHECK(frameObserved && stopped && videoSink.closed,"same_fe36_video_stop_closes_sink");
+        fprintf(trace,"FE36_SAME_SESSION_VIDEO_DECODE_ENQUEUE_STOP_OK=%d\n",invalid?0:1);
+        videoWindow.hidden=YES;
+    }
     if(cryptoCase) CID_CHECK(!dispatch_semaphore_wait(phoneDone,dispatch_time(DISPATCH_TIME_NOW,8*NSEC_PER_SEC)),"phone_completed");
     CID_CHECK(runtime.testHandoffCount==1,"final_executor_barrier");
     [secretLock lock];

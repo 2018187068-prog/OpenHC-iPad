@@ -148,7 +148,7 @@ static void rejected(NSArray<OHCBFe36AuthAction *> *actions,OHCBInMemoryTrustSto
     A([error[@"errorCode"] isEqual:@(expectedError)],"negative-auth-reference-error");
     if(transportPhoneFD<0) A(store.snapshot.peers.count==0&&store.snapshot.identities.count==0,"failed-auth-no-commit");
 }
-static NSData *exchange(OHCBScanReceiverEvent *e,NSData *prime,int scenario) {
+static NSData *exchange(OHCBScanReceiverEvent *e,NSData *prime,int scenario,NSString *expectedCarId) {
     OHCBAuthServiceIdentity *service=[[OHCBAuthServiceIdentity alloc] initWithPackageName:@"org.example.auth" serviceType:@"EXAMPLE"];
     OHCBFe36AuthConfig *config=[[OHCBFe36AuthConfig alloc] initWithService:service selfAuthId:@"SYNTHETIC_CAR" envelopeVersion:@"X_0@00000000000000" deviceInfo:@{@"model":@"SYNTHETIC"}];
     OHCBTrustStoreSnapshot *empty=[[OHCBTrustStoreSnapshot alloc] initWithIdentities:@[] peers:@[]];
@@ -184,7 +184,7 @@ static NSData *exchange(OHCBScanReceiverEvent *e,NSData *prime,int scenario) {
     p=payload(step,0x8003);NSData *response=unhex(p[@"exAuthInfo"]);A(response.length>28,"exchange-response-size");
     NSData *plain=crypto(4,key,[response subdataWithRange:NSMakeRange(0,12)],utf(@"hichain_exchange_response"),[response subdataWithRange:NSMakeRange(12,response.length-12)],(int)response.length-28);
     A(plain.length>64,"exchange-plain-size");NSData *carInfo=[plain subdataWithRange:NSMakeRange(0,plain.length-64)],*carSig=[plain subdataWithRange:NSMakeRange(plain.length-64,64)];NSDictionary *car=object(carInfo);
-    A([unhex(car[@"authId"]) isEqual:utf(@"SYNTHETIC_CAR")],"server-auth-id-bound");
+    A([unhex(car[@"authId"]) isEqual:utf(expectedCarId)],"server-auth-id-bound");
     (void)crypto(7,unhex(car[@"authPk"]),sha(cat(cat(serverChallenge,challenge),carInfo)),carSig,nil,1);
     if(transportPhoneFD>=0) return hkdf(key,salt,@"hichain_return_key",16);
     A(has(step,@"AUTHENTICATED")&&!has(step,@"FAILED"),"real-pairing-success");
@@ -200,14 +200,14 @@ int openhc_fe36_auth_fixture(OHCBScanReceiverEvent *handoff) {
     @try {
         A([handoff.kind isEqualToString:@"AUTH_HANDOFF"]&&handoff.pinCode.length==6,"owner-auth-event");
         NSData *prime=phonePrime();
-        for(int scenario=0;scenario<4;scenario++)exchange(handoff,prime,scenario);
+        for(int scenario=0;scenario<4;scenario++)exchange(handoff,prime,scenario,@"SYNTHETIC_CAR");
         fprintf(stderr,"FE36_AUTH_OBJC_SOCKET_CASES_OK=4\n");return 0;
     } @catch(NSException *error) { (void)error;return 96; }
 }
 
-NSData *openhc_fe36_transport_phone(OHCBScanReceiverEvent *event,int fd,int scenario) {
+NSData *openhc_fe36_transport_phone_with_identity(OHCBScanReceiverEvent *event,int fd,int scenario,NSString *expectedCarId) {
     transportPhoneFD=fd;transportPhoneScenario=scenario;transportPhoneExchange=0;
-    @try { NSData *key=exchange(event,phonePrime(),scenario);
+    @try { NSData *key=exchange(event,phonePrime(),scenario,expectedCarId);
         A(!scenario || key==nil,"negative-phone-no-key");return key;
     } @catch(NSException *error) {
         /* Only our static exception name/reason are safe to record. Framework
@@ -217,4 +217,8 @@ NSData *openhc_fe36_transport_phone(OHCBScanReceiverEvent *event,int fd,int scen
             known?"AuthFixture":"redacted-external",known?"static-assertion":"redacted-external",
             transportPhoneExchange,transportPhonePhase);fflush(stderr);@throw;
     } @finally { transportPhoneFD=-1;transportPhoneScenario=0;transportPhonePhase="idle"; }
+}
+
+NSData *openhc_fe36_transport_phone(OHCBScanReceiverEvent *event,int fd,int scenario) {
+    return openhc_fe36_transport_phone_with_identity(event,fd,scenario,@"SYNTHETIC_CAR");
 }

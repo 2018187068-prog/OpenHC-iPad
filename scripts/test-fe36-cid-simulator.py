@@ -35,7 +35,7 @@ LIVE_CASES = ('wifi_live_disconnect', 'wifi_live_remote_close', 'wifi_live_peer_
               'wifi_live_stop', 'wifi_live_background', 'wifi_live_owner_eof',
               'wifi_live_expiry', 'wifi_live_malformed', 'wifi_live_dmsdp_setup',
               'wifi_live_dmsdp_stop', 'wifi_live_dmsdp_malformed', 'wifi_live_dmsdp_duplicate',
-              'wifi_live_dmsdp_video_stop')
+              'wifi_live_dmsdp_video_stop', 'wifi_live_dmsdp_pcm_stop')
 SIMCTL_LAUNCH_TIMEOUT_SECONDS = 30
 PROCESS_EXIT_WAIT_ATTEMPTS = 80
 PROCESS_EXIT_WAIT_INTERVAL_SECONDS = 0.25
@@ -555,7 +555,7 @@ def live_control(tcp, daemon, h, guard, case, control_cid, phase, receiver_key=N
         h.check(read_tcp_frame(tcp,h)==(2,1,expected),'live TCP encrypted business rejection')
     phase('live-tcp-handshake-and-encrypted-rejection-validated')
     if case.startswith('wifi_live_dmsdp_'):
-        if case in ('wifi_live_dmsdp_setup', 'wifi_live_dmsdp_video_stop') and key_receipt is not None:
+        if case in ('wifi_live_dmsdp_setup', 'wifi_live_dmsdp_video_stop', 'wifi_live_dmsdp_pcm_stop') and key_receipt is not None:
             phase('fe36-session-key-receipt-before')
             receiver_key = receive_synthetic_phone_key(key_receipt, h)
             phase('fe36-session-key-received-privately')
@@ -585,12 +585,12 @@ def live_control(tcp, daemon, h, guard, case, control_cid, phase, receiver_key=N
     phase('live-tcp-terminal-closed')
 
 
-def require_dmsdp_terminal_eof(control,h,decrypt=None):
+def require_dmsdp_terminal_eof(control,h,decrypt=None,first_sequence=3):
     # A FIN follows bytes already queued by the original owner's keepalive.
     # The synthetic-key JVM peer must validate each complete encrypted GET,
     # in exact sequence, before requiring EOF; never discard arbitrary output.
     # Native cases have no exported key and retain their immediate EOF check.
-    for sequence in range(3,11):
+    for sequence in range(first_sequence,first_sequence+8):
         first=control.recv(1)
         if first==b'':return
         h.check(decrypt is not None and first==b'\xab','DMSDP terminal frame flag')
@@ -602,8 +602,58 @@ def require_dmsdp_terminal_eof(control,h,decrypt=None):
     h.check(control.recv(1)==b'','DMSDP owned endpoints close')
 
 
-def hisight_video_stop(h, guard, phase, key, send_payload, record):
+def same_session_pcm(h, guard, key, send_payload, record, control, read_control):
+    """Return the owned audio peer after actual native offline PCM rendering."""
+    def read_dms():
+        flag, payload = read_control(control)
+        h.check(flag == 0xab and len(payload) > 16, 'same FE36 encrypted speaker control')
+        return h.aes_ctr(payload[16:], bytes(key), payload[:16])
+
+    send_payload(record(3, h.ea(104) + struct.pack('!I', 4)), 6)
+    service = read_dms()
+    h.check(service[:1] == b'$' and struct.unpack('!IiH', service[1:11]) == (3, -1, len(service)-11),
+            'same FE36 speaker service record')
+    command, at = h.read_ea(service, 11)
+    info = json.loads(service[at:])
+    h.check(command == 102 and info['serviceType'] == 4 and info['serviceId'] == 'speaker1',
+            'same FE36 explicit PCM speaker discovery')
+    send_payload(record(4, b'1'), 7)
+    body = b'msdp_trigger_method: OPTIONS\r\n'
+    message = (b'SET_PARAMETER * DMSDP/1.0\r\nCSeq: 21\r\nServiceID: speaker1\r\nServiceType: 3\r\n'
+               b'DataSessionID: 314\r\nSimple: 1\r\nParaAudio: SampleRate=48000;Format=16;ChannelNum=2;Codec=0\r\n' +
+               f'Content-Length: {len(body)}\r\n\r\n'.encode('ascii') + body)
+    send_payload(message, 8)
+    h.check(read_dms().startswith(b'DMSDP/1.0 200 OK\r\n'), 'same FE36 speaker OPTIONS ACK')
+    setup = read_dms()
+    match = re.search(rb'client_port=([0-9]{1,5})', setup)
+    h.check(setup.startswith(b'SETUP * DMSDP/1.0\r\n') and match is not None, 'same FE36 PCM SETUP')
+    port = int(match[1])
+    h.check(0 < port <= 65535, 'same FE36 PCM listener port')
+    audio = socket.create_connection(('127.0.0.1', port), timeout=4)
+    try:
+        sequence = re.search(rb'\r\nCSeq: ([0-9]{1,10})\r\n', setup)
+        h.check(sequence is not None, 'same FE36 speaker SETUP sequence')
+        setup_sequence = int(sequence[1])
+        send_payload(f'DMSDP/1.0 200 OK\r\nCSeq: {setup_sequence}\r\n\r\n'.encode('ascii'), 9)
+        for sequence, amplitude in ((1, 0x4000), (2, 0x2000)):
+            rtp = struct.pack('!BBHII', 0x80, 96, sequence, 0, 1008)
+            payload = rtp + struct.pack('<h', amplitude) * 1024
+            audio.sendall(struct.pack('!I', len(payload)) + payload)
+        evidence = guard / 'pcm-rendered'
+        deadline = time.monotonic() + 4
+        while not evidence.exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        h.check(evidence.is_file() and evidence.read_text() == 'PCM_RENDERED\n',
+                'same FE36 actual native ordered PCM render')
+        return audio, setup_sequence + 1
+    except BaseException:
+        audio.close()
+        raise
+
+
+def hisight_video_stop(h, guard, phase, key, send_payload, record, dms_control, read_control, pcm=False):
     """Independent phone wire peer, using this synthetic FE36 session's key."""
+    next_dms_sequence = 3
     def request(method, sequence, body):
         content = body.encode('ascii')
         return (f'{method} * RTSP/1.0\r\nCSeq: {sequence}\r\n'
@@ -613,7 +663,7 @@ def hisight_video_stop(h, guard, phase, key, send_payload, record):
         nonce = bytes(range(0x60, 0x70))
         return nonce + h.aes_ctr(data, bytes(key), nonce)
 
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener, \
+    with ExitStack() as peers, socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener, \
             socket.socket(socket.AF_INET, socket.SOCK_STREAM) as video_listener:
         for server in (listener, video_listener):
             server.bind(('127.0.0.1', 0))
@@ -681,10 +731,18 @@ def hisight_video_stop(h, guard, phase, key, send_payload, record):
                     time.sleep(0.01)
                 h.check(evidence.is_file() and evidence.read_text() == 'FRAME_ENQUEUED\n',
                         'same FE36 actual native decode and enqueue')
+                audio = None
+                if pcm:
+                    audio, next_dms_sequence = same_session_pcm(h, guard, key, send_payload, record, dms_control, read_control)
+                    peers.enter_context(audio)
+                    phase('same-fe36-pcm-offline-render-validated')
                 (guard / 'stop').write_text('STOP\n', encoding='ascii')
+                if audio is not None:
+                    h.check(audio.recv(1) == b'', 'same FE36 Stop closes PCM socket')
                 h.check(video.recv(1) == b'', 'same FE36 Stop closes video socket')
             h.check(control.recv(1) == b'', 'same FE36 Stop closes HiSight socket')
         phase('same-fe36-video-decode-enqueue-stop-validated')
+    return next_dms_sequence
 
 
 def dmsdp_control(tcp,h,guard,case,phase,key=None):
@@ -728,6 +786,7 @@ def dmsdp_control(tcp,h,guard,case,phase,key=None):
             phase('dmsdp-control-connected')
             control.settimeout(4)
             terminal_decrypt=None
+            terminal_sequence=3
             options=b'OPTIONS * DMSDP/1.0\r\nCryptoVer: 1\r\nCryptoAbility: 222\r\nCryptoAlg: aes128-ctr\r\nUdpKA: 0\r\nKaRetry: 160\r\nLowDelay: 1\r\nCSeq: 1\r\n\r\n'
             h.check(read_control(control)==(0,options),'DMSDP plaintext OPTIONS')
             phase('dmsdp-options-validated')
@@ -756,7 +815,8 @@ def dmsdp_control(tcp,h,guard,case,phase,key=None):
                         return b'$'+struct.pack('!IiH',module,-1,len(data))+data
                     # Existing authorized synthetic identity; no Native key export.
                     info=h.ea(101)+json.dumps({'deviceId':'SYNTHETIC_PHONE','deviceType':3},separators=(',',':')).encode()
-                    send_payload(record(3,info)+record(3,h.ea(104)+struct.pack('!I',0xffffffff)),2)
+                    discovery = b'' if case == 'wifi_live_dmsdp_pcm_stop' else record(3,h.ea(104)+struct.pack('!I',0xffffffff))
+                    send_payload(record(3,info)+discovery,2)
                     flag,payload=read_control(control);plain=ctr(payload[16:],payload[:16])
                     command,at=h.read_ea(plain,11)
                     expected={'deviceId':'CD1C73F369C5FE0B80808D3D0335EAF7D99B2AB9FE15403DC621C166FBADCB6F',
@@ -769,12 +829,13 @@ def dmsdp_control(tcp,h,guard,case,phase,key=None):
                     send_payload(record(3,info),3);send_payload(sync,4)
                     flag,payload=read_control(control)
                     h.check(flag==0xab and ctr(payload[16:],payload[:16])==b'DMSDP/1.0 200 OK\r\nCSeq: 8\r\n\r\n','DMSDP encrypted time sync ACK')
-                    if case == 'wifi_live_dmsdp_video_stop':
-                        hisight_video_stop(h, guard, phase, key, send_payload, record)
+                    if case in ('wifi_live_dmsdp_video_stop', 'wifi_live_dmsdp_pcm_stop'):
+                        terminal_sequence=hisight_video_stop(h, guard, phase, key, send_payload, record, control, read_control,
+                                           pcm=case == 'wifi_live_dmsdp_pcm_stop')
                     else:
                         send_payload(record(5,h.ea(101)+h.ea(7236)),5)
                 control.shutdown(socket.SHUT_WR)
-            require_dmsdp_terminal_eof(control,h,terminal_decrypt)
+            require_dmsdp_terminal_eof(control,h,terminal_decrypt,terminal_sequence)
         h.check(session.recv(1)==b'','DMSDP owned endpoints close')
     phase('dmsdp-listener-session-control-lifecycle-validated')
 
@@ -997,7 +1058,7 @@ def _run_prepared_case(args, h, case, isolation, request, timing, resources, evi
     phone.settimeout(6)
     (guard / 'phone-port').write_text(str(phone.getsockname()[1]), encoding='ascii')
     key_receipt = None
-    if case in ('wifi_live_dmsdp_setup', 'wifi_live_dmsdp_video_stop'):
+    if case in ('wifi_live_dmsdp_setup', 'wifi_live_dmsdp_video_stop', 'wifi_live_dmsdp_pcm_stop'):
         key_receipt = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         resources.callback(key_receipt.close)
         key_receipt.bind(('127.0.0.1', 0))
@@ -1321,7 +1382,9 @@ def _run_prepared_case(args, h, case, isolation, request, timing, resources, evi
     h.check(result.exists() and result.read_text().strip() == '0', 'CID production-code assertions ' + case)
     trace = (guard / 'scan-events').read_text()
     h.check('CID_ASSERT_FAIL=' not in trace, 'all named CID assertions passed')
-    if case == 'wifi_live_dmsdp_video_stop':
+    if case == 'wifi_live_dmsdp_pcm_stop':
+        h.check('FE36_SAME_SESSION_PCM_RENDER_STOP_OK=1' in trace, 'same FE36 native PCM render and Stop evidence')
+    if case in ('wifi_live_dmsdp_video_stop', 'wifi_live_dmsdp_pcm_stop'):
         h.check('FE36_SAME_SESSION_VIDEO_DECODE_ENQUEUE_STOP_OK=1' in trace,
                 'same FE36 native decode enqueue and Stop evidence')
     expected_cleanup_facts = {

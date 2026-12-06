@@ -118,6 +118,9 @@ if [[ "$mode" == --fe36-only-case ]]; then
   python3 "$repo_root/scripts/test-fe35-cli-inbound-simulator.py" \
     --udid "$udid" --bundle-id "$bundle_id" --data-dir "$data_dir" \
     --fe36-only-case wifi_live_dmsdp_video_stop
+  python3 "$repo_root/scripts/test-fe35-cli-inbound-simulator.py" \
+    --udid "$udid" --bundle-id "$bundle_id" --data-dir "$data_dir" \
+    --fe36-only-case wifi_live_dmsdp_pcm_stop
   exit 0
 fi
 python3 "$repo_root/scripts/test-fe35-cli-inbound-simulator.py" \

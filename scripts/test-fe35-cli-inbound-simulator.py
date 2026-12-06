@@ -1338,7 +1338,7 @@ def main():
     parser.add_argument("--udid", required=True)
     parser.add_argument("--bundle-id", required=True)
     parser.add_argument("--data-dir", required=True)
-    parser.add_argument("--fe36-only-case", choices=("wifi_live_dmsdp_setup", "wifi_live_dmsdp_video_stop"))
+    parser.add_argument("--fe36-only-case", choices=("wifi_live_dmsdp_setup", "wifi_live_dmsdp_video_stop", "wifi_live_dmsdp_pcm_stop"))
     args = parser.parse_args()
     if args.fe36_only_case:
         cid_spec = importlib.util.spec_from_file_location('fe36_cid_io', ROOT / 'scripts/test-fe36-cid-simulator.py')
@@ -1346,7 +1346,9 @@ def main():
         cid_spec.loader.exec_module(cid)
         if cid.run_case(args, sys.modules[__name__], args.fe36_only_case) is not True:
             raise AssertionError("focused FE36 same-session case did not pass")
-        if args.fe36_only_case == "wifi_live_dmsdp_video_stop":
+        if args.fe36_only_case == "wifi_live_dmsdp_pcm_stop":
+            print("FE36_SAME_SESSION_PCM_RENDER_STOP_OK=1")
+        elif args.fe36_only_case == "wifi_live_dmsdp_video_stop":
             print("FE36_SAME_SESSION_VIDEO_DECODE_ENQUEUE_STOP_OK=1")
         else:
             print("FE36_SAME_SESSION_DMSDP_SETUP_OK=1")

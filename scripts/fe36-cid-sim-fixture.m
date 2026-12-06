@@ -3,6 +3,7 @@
 #import "../theos/scan-owner/ScanOwnerRuntime.h"
 #import "../theos/scan-owner/ScanOwnerForeground.h"
 #import "../theos/OHCAppleVideoSink.h"
+#import "../theos/OHCAppleSpeakerSink.h"
 #import <UIKit/UIKit.h>
 extern NSData *OHCAppleVideoTestAnnexB(void);
 #include <arpa/inet.h>
@@ -23,6 +24,7 @@ NSData *openhc_fe36_transport_phone_with_identity(OHCBScanReceiverEvent *,int,in
 @property(nonatomic,copy) NSString *directory;
 @property(nonatomic,copy) NSString *scenario;
 @property(nonatomic) int socketFD;
+@property(nonatomic) int64_t speakerDeadline;
 @property(nonatomic,strong) OHCBWifiNetworkConfig *info;
 @end
 @implementation OHCCIDNetwork
@@ -50,6 +52,18 @@ NSData *openhc_fe36_transport_phone_with_identity(OHCBScanReceiverEvent *,int,in
         [_directory stringByAppendingPathComponent:@"tcp-port"] atomically:YES encoding:NSASCIIStringEncoding error:NULL];
     return fd;
 }
+- (BOOL)permitsSpeakerSocket:(int)fd generation:(int64_t)generation deadline:(int64_t)deadline
+    ticket:(int32_t)ticket dataSessionId:(NSString *)session listener:(int64_t)listener accepted:(int64_t)accepted {
+    if(![_scenario isEqualToString:@"wifi_live_dmsdp_pcm_stop"] || generation!=1 || deadline<=0)return NO;
+    if(!_speakerDeadline && !ticket)_speakerDeadline=deadline;
+    if(deadline!=_speakerDeadline)return NO;
+    if(!ticket)return fd==-1 && !session.length && !listener && !accepted;
+    if(ticket!=1 || ![session isEqualToString:@"314"])return NO;
+    if(!accepted)return fd==-1 && listener>=0;
+    struct sockaddr_in peer={0};socklen_t size=sizeof(peer);
+    return fd>=0 && listener>0 && accepted>0 && !getpeername(fd,(struct sockaddr *)&peer,&size) &&
+        size==sizeof(peer) && peer.sin_family==AF_INET && peer.sin_addr.s_addr==htonl(INADDR_LOOPBACK);
+}
 - (BOOL)close {
     BOOL result=YES;if(_socketFD>=0) {result=close(_socketFD)==0;_socketFD=-1;}_info=nil;
     return result && ![_scenario isEqualToString:@"wifi_cleanup_failure"];
@@ -58,6 +72,36 @@ NSData *openhc_fe36_transport_phone_with_identity(OHCBScanReceiverEvent *,int,in
     /* Loopback proxy address, not the advertised phone's synthetic assigned WiFi address.
      * No loopback alias/interface mutation is needed on macOS. Wrong peer remains real C reject. */
     return [_scenario isEqualToString:@"wifi_tcp_failure"]?@"192.0.2.99":@"127.0.0.1";
+}
+@end
+/* Render on the same serialized transport turn that pumps the real PCM sink. */
+@interface OHCCIDPlaybackSink : OHCAppleSpeakerSink
+@property(nonatomic,strong) AVAudioEngine *testEngine;
+@property(nonatomic,copy) NSString *directory;
+@property(nonatomic) unsigned copies;
+@property(nonatomic) BOOL rendered;
+@end
+@implementation OHCCIDPlaybackSink
+- (OHCAudioResult)offerGeneration:(uint64_t)generation ticket:(uint64_t)ticket lane:(int64_t)lane
+    route:(OHCAudioRoute)route encoding:(OHCAudioEncoding)encoding rate:(unsigned)rate channels:(unsigned)channels
+    bytes:(const uint8_t *)bytes length:(size_t)length {
+    OHCAudioResult result=[super offerGeneration:generation ticket:ticket lane:lane route:route
+        encoding:encoding rate:rate channels:channels bytes:bytes length:length];
+    if(result==OHC_AUDIO_COPIED)self.copies++;
+    return result;
+}
+- (BOOL)pump {
+    if(![super pump])return NO;
+    if(self.copies!=2 || self.rendered)return YES;
+    AVAudioPCMBuffer *buffer=[[AVAudioPCMBuffer alloc] initWithPCMFormat:self.testEngine.manualRenderingFormat frameCapacity:1024];
+    if([self.testEngine renderOffline:1024 toBuffer:buffer error:NULL]!=AVAudioEngineManualRenderingStatusSuccess ||
+       buffer.frameLength!=1024)return NO;
+    const float *left=buffer.floatChannelData[0];float steady=left[256];
+    if(!(steady>.10f && left[500]>.8f*steady && left[524]>.35f*steady &&
+         left[768]>.35f*steady && left[768]<.65f*steady))return NO;
+    self.rendered=YES;
+    return [@"PCM_RENDERED\n" writeToFile:[self.directory stringByAppendingPathComponent:@"pcm-rendered"]
+        atomically:YES encoding:NSASCIIStringEncoding error:NULL];
 }
 @end
 @implementation OHCCIDLease
@@ -95,7 +139,8 @@ int openhc_fe36_cid_fixture(const char *run_dir,const char *scenario) {
     NSString *name=[NSString stringWithUTF8String:scenario],*directory=[NSString stringWithUTF8String:run_dir];
     BOOL wifiCase=[name hasPrefix:@"wifi_"];
     BOOL liveCase=[name hasPrefix:@"wifi_live_"];
-    BOOL videoCase=[name isEqualToString:@"wifi_live_dmsdp_video_stop"];
+    BOOL pcmCase=[name isEqualToString:@"wifi_live_dmsdp_pcm_stop"];
+    BOOL videoCase=[name isEqualToString:@"wifi_live_dmsdp_video_stop"] || pcmCase;
     BOOL boundaryCase=[@[@"wifi_success",@"wifi_pending",@"wifi_duplicate",@"wifi_cleanup_failure"] containsObject:name];
     BOOL cryptoCase=wifiCase || [@[@"success",@"wrong_pin",@"forged_signature",@"cleanup_failure",@"pending_stop",@"late_cleanup_data"] containsObject:name];
     __block _Atomic int invalid=0;
@@ -132,6 +177,7 @@ int openhc_fe36_cid_fixture(const char *run_dir,const char *scenario) {
     };
     UIWindow *videoWindow=nil;
     OHCAppleVideoSink *videoSink=nil;
+    OHCCIDPlaybackSink *speakerSink=nil;
     if(videoCase) {
         CID_CHECK(NSThread.isMainThread,"video_fixture_main_thread");
         videoWindow=[[UIWindow alloc] initWithFrame:CGRectMake(0,0,64,64)];
@@ -180,6 +226,15 @@ int openhc_fe36_cid_fixture(const char *run_dir,const char *scenario) {
                 fprintf(trace,"OWNED_TCP_CONTROL_BOUNDARY\n");fflush(trace);return YES;
             }],"explicit_continuing_configuration");
     } else CID_CHECK([runtime configureAuthentication:auth trust:trust keySink:recordKey],"explicit_trusted_configuration");
+    if(pcmCase) {
+        AVAudioEngine *engine=[AVAudioEngine new];
+        AVAudioFormat *format=[[AVAudioFormat alloc] initStandardFormatWithSampleRate:48000 channels:2];
+        CID_CHECK([engine enableManualRenderingMode:AVAudioEngineManualRenderingModeOffline format:format
+            maximumFrameCount:1024 error:NULL],"same_fe36_offline_audio_engine");
+        speakerSink=[[OHCCIDPlaybackSink alloc] initWithGeneration:1 engine:engine];
+        speakerSink.testEngine=engine;speakerSink.directory=directory;
+        CID_CHECK([runtime configureSpeakerPlayback:speakerSink],"same_fe36_speaker_configuration");
+    }
     __block NSString *originalPIN=nil;
     runtime.events=^(NSArray<OHCBScanReceiverEvent *> *events) {
         for(OHCBScanReceiverEvent *event in events) {
@@ -277,6 +332,10 @@ int openhc_fe36_cid_fixture(const char *run_dir,const char *scenario) {
     if(videoCase) {
         CID_CHECK(frameObserved && stopped && videoSink.closed,"same_fe36_video_stop_closes_sink");
         fprintf(trace,"FE36_SAME_SESSION_VIDEO_DECODE_ENQUEUE_STOP_OK=%d\n",invalid?0:1);
+        if(pcmCase) {
+            CID_CHECK(speakerSink.rendered && speakerSink.copies==2 && speakerSink.closed,"same_fe36_pcm_render_stop");
+            fprintf(trace,"FE36_SAME_SESSION_PCM_RENDER_STOP_OK=%d\n",invalid?0:1);
+        }
         videoWindow.hidden=YES;
     }
     if(cryptoCase) CID_CHECK(!dispatch_semaphore_wait(phoneDone,dispatch_time(DISPATCH_TIME_NOW,8*NSEC_PER_SEC)),"phone_completed");

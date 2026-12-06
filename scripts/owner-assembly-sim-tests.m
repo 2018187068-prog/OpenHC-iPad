@@ -460,7 +460,9 @@ BOOL OHCCheckOwnerAssembly(void) {
         "\"nearbyKeys\":{\"rootKey\":\"AQIDBAU=\",\"constA\":\"BgcICQo=\",\"constB\":\"CwwNDg8=\"},"
         "\"authService\":{\"packageName\":\"org.example.auth\",\"serviceType\":\"EXAMPLE\","
         "\"envelopeVersion\":\"X_0@00000000000000\"}}";
-    ohc_native_binding original={0};memset(original.video.profile,5,sizeof(original.video.profile));
+    ohc_native_binding original={0};
+    const uint8_t expectedProfile[32]={ 0x3c,0x3c,0xe3,0x18,0xa0,0x68,0xdb,0x59,0x39,0xae,0x16,0x48,0x9f,0x79,0x63,0x46,0x9b,0xcc,0x61,0x5f,0xc0,0x1b,0xb6,0x2b,0x46,0xdd,0x0d,0xfd,0x04,0xe4,0xaf,0xa0 };
+    memcpy(original.video.profile,expectedProfile,sizeof(expectedProfile));
     NSData *commitment=[NSData dataWithBytes:original.video.profile length:sizeof(original.video.profile)];
     OHCAssemblyNetwork *assetNetwork=[OHCAssemblyNetwork new];
     OHCScanOwnerConfiguration *assetConfig=ohc_owner_configuration_from_identity_asset(original,
@@ -475,6 +477,8 @@ BOOL OHCCheckOwnerAssembly(void) {
         @"02:00:00:00:00:00",240000,trust,assetNetwork,profile,commitment));
     VERIFY(!ohc_owner_configuration_from_identity_asset(original,(const uint8_t *)asset,sizeof(asset)-1,
         receiver.bluetoothAddress,240000,trust,assetNetwork,profile,[NSData data]));
+    VERIFY(!ohc_owner_configuration_from_identity_asset(original,(const uint8_t *)asset,sizeof(asset)-1,
+        receiver.bluetoothAddress,240000,trust,assetNetwork,displayOnly,commitment));
     const SEL requiredNetworkSelectors[]={@selector(poll),@selector(openListener),
         @selector(acceptedPeerIPv4),@selector(permitsNearbySocket:generation:deadline:),
         @selector(permitsSpeakerSocket:generation:deadline:ticket:dataSessionId:listener:accepted:),@selector(close)};

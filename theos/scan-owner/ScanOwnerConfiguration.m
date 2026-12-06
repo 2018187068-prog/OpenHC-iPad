@@ -47,6 +47,11 @@ OHCScanOwnerConfiguration *ohc_owner_configuration_from_identity_asset(
     OHCBKotlinByteArray *encoded=nil,*bridge=nil;
     OHCScanOwnerConfiguration *result=nil;
     @try {
+        OHCBKotlinByteArray *computed=[OHCBOwnerMediaProfile.shared commitmentProfile:profile];
+        if((size_t)computed.size!=sizeof(original.video.profile))return nil;
+        unsigned different=0;
+        for(int32_t i=0;i<computed.size;i++)different|=(uint8_t)[computed getIndex:i]^original.video.profile[i];
+        if(different)return nil;
         encoded=[OHCBKotlinByteArray arrayWithSize:(int32_t)assetSize];
         for(int32_t i=0;i<encoded.size;i++)[encoded setIndex:i value:(int8_t)asset[i]];
         OHCBOwnerReceiverIdentity *identity=[OHCBOwnerReceiverIdentity.companion parseAsset:encoded

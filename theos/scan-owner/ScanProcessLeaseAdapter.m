@@ -19,12 +19,12 @@
     return nil;
 }
 - (instancetype)initOriginalDescriptor:(int)fd authority:(ohc_native_authority *)authority
-    binding:(ohc_native_binding)binding control:(int)control media:(int)media runDirectory:(NSString *)directory {
+    binding:(ohc_native_binding)binding control:(int)control media:(int)media {
     if((self=[super init])) {
         _pending=-1;_channel=(ohc_lease_channel){.fd=-1};
-        if(!directory.length || !ohc_lease_adopt_original(&_channel,fd,authority,&binding,
+        if(!ohc_lease_adopt_original(&_channel,fd,authority,&binding,
                 control,media,ohc_lease_now())) {if(fd>=0)close(fd);return nil;}
-        _authority=authority;_originalBinding=binding;_privateRunDirectory=[directory copy];
+        _authority=authority;_originalBinding=binding;
         _io=dispatch_queue_create("org.openhc.scan-lease.original-io",DISPATCH_QUEUE_SERIAL);
     } else if(fd>=0)close(fd);
     return self;

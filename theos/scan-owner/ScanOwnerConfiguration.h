@@ -6,14 +6,14 @@ NS_ASSUME_NONNULL_BEGIN
  * target identity/key material, trust, network and source-grounded profile.
  * The provider supplies the selected profile's opaque commitment with the
  * profile; it must not echo the requested binding to fill missing evidence.
- * No environment/file/endpoint parser or default target config exists. */
+ * No environment/file/endpoint parser or default target config exists.
+ * The original worker and recovery use authenticated descriptors, not run paths. */
 @interface OHCScanOwnerConfiguration : NSObject
 - (instancetype)init NS_UNAVAILABLE;
 - (instancetype)initWithBinding:(ohc_native_binding)binding receiver:(OHCBScanReceiverConfig *)receiver
     input:(fe35_bridge_input)input authentication:(OHCBFe36AuthConfig *)authentication
     trust:(id<OHCBTrustStore>)trust network:(id<OHCNearbyNetwork>)network
-    profile:(OHCBHiSightConfig *)profile profileCommitment:(nullable NSData *)commitment
-    runDirectory:(NSString *)directory;
+    profile:(OHCBHiSightConfig *)profile profileCommitment:(nullable NSData *)commitment;
 @property(nonatomic,readonly) ohc_native_binding binding;
 @property(nonatomic,readonly) fe35_bridge_input input;
 @property(nonatomic,strong,readonly) OHCBScanReceiverConfig *receiver;
@@ -22,7 +22,6 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic,strong,readonly) id<OHCNearbyNetwork> network;
 @property(nonatomic,strong,readonly) OHCBHiSightConfig *profile;
 @property(nonatomic,copy,readonly,nullable) NSData *profileCommitment;
-@property(nonatomic,copy,readonly) NSString *runDirectory;
 @end
 /* Reusable bounded v1 record-to-snapshot adapter. The authorized provider must
  * independently supply every non-record field and issuance binding. This
@@ -32,7 +31,7 @@ OHCScanOwnerConfiguration * _Nullable ohc_owner_configuration_from_bridge_record
     ohc_native_binding binding,OHCBScanReceiverConfig * _Nullable receiver,const uint8_t *record,size_t recordSize,
     OHCBFe36AuthConfig * _Nullable authentication,id<OHCBTrustStore> _Nullable trust,
     id<OHCNearbyNetwork> _Nullable network,OHCBHiSightConfig * _Nullable profile,
-    NSData * _Nullable profileCommitment,NSString * _Nullable runDirectory);
+    NSData * _Nullable profileCommitment);
 /* Consumes an exclusive, issuer-selected AF_UNIX stream FD on every result.
  * The issuer authenticates the role, original binding, and other fields,
  * and queues the complete record and EOF before transfer. This is only the
@@ -42,7 +41,7 @@ OHCScanOwnerConfiguration * _Nullable ohc_owner_configuration_from_owned_bridge_
     OHCBScanReceiverConfig * _Nullable receiver,OHCBFe36AuthConfig * _Nullable authentication,
     id<OHCBTrustStore> _Nullable trust,id<OHCNearbyNetwork> _Nullable network,
     OHCBHiSightConfig * _Nullable profile,NSData * _Nullable profileCommitment,
-    NSString * _Nullable runDirectory,ohc_config_read_evidence * _Nullable evidence);
+    ohc_config_read_evidence * _Nullable evidence);
 OHCScanOwnerConfiguration * _Nullable ohc_owner_configuration_acquire(ohc_native_authority *,const ohc_native_binding *);
 /* Separately linked issuer custody. The issuer authenticates the original
  * role and binding independently of the offer. It must sample its own fresh

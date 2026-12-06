@@ -146,16 +146,6 @@ bool ohc_owner_configuration_custody(ohc_native_authority *a,const ohc_native_bi
     fe35_bridge_input_wipe(record.mutableBytes,record.length);
     return ok;
 }
-/* Deterministically exercise the conversion-failure branch without relying on
- * Foundation's treatment of malformed Unicode. The input string is absolute. */
-@interface OHCUnrepresentableDirectory : NSString
-@end
-@implementation OHCUnrepresentableDirectory
-- (NSUInteger)length {return 6;}
-- (unichar)characterAtIndex:(NSUInteger)index {return [@"/inert" characterAtIndex:index];}
-- (id)copyWithZone:(NSZone *)zone {(void)zone;return self;}
-- (const char *)fileSystemRepresentation {return NULL;}
-@end
 /* Observe the original fd registration, not the object currently occupying
  * its number. A Darwin kqueue removes fd knotes on close. A change without
  * EV_ADD can never register a replacement that reused the slot. Keep the
@@ -410,7 +400,7 @@ static BOOL checkConfigFD(OHCBScanReceiverConfig *receiver, OHCBFe36AuthConfig *
             }
             assemblyConfigClock clock = {now, grant.original.launch.deadline, scenario == expiresReading};
             return ohc_owner_configuration_from_owned_bridge_fd(grant.original,fd,configNow,&clock,
-                receiver,auth,trust,network,profile,commitment,@"/inert/config",NULL);
+                receiver,auth,trust,network,profile,commitment,NULL);
         };
         const unsigned beforeProvider = providerCalls, beforeRole = roleChecks;
         custodyClock=now;
@@ -470,6 +460,8 @@ BOOL OHCCheckOwnerAssembly(void) {
     const unsigned selectorCount=sizeof(requiredNetworkSelectors)/sizeof(requiredNetworkSelectors[0]);
     const unsigned networkCasesStart=38;
     for(unsigned mode=0;mode<networkCasesStart+2*selectorCount;mode++) {@autoreleasepool {
+        /* Retire the legacy run-directory cases without reusing their log IDs. */
+        if(mode>=22 && mode<=27)continue;
         BOOL touchMissingAtGuard=mode==36,touchMissingAtOwner=mode==37;
         BOOL networkAtGuard=mode>=networkCasesStart && mode<networkCasesStart+selectorCount;
         BOOL networkAtOwner=mode>=networkCasesStart+selectorCount;
@@ -506,26 +498,6 @@ BOOL OHCCheckOwnerAssembly(void) {
         memset(evidence.mutableBytes,5,evidence.length); /* Synthetic selected-profile commitment. */
         if(mode==20)[evidence setLength:evidence.length-1];
         if(mode==21)((uint8_t *)evidence.mutableBytes)[31]^=1;
-        NSString *directory=@"/inert-never-opened";
-        if(mode==22 || mode==23) {
-            NSUInteger bytes=mode==22?502:503;
-            directory=[@"/" stringByPaddingToLength:bytes withString:@"inert/" startingAtIndex:0];
-            const char *path=directory.fileSystemRepresentation;
-            VERIFY(path && strlen(path)==bytes);
-        }
-        if(mode==24) {
-            directory=[[@"/" stringByPaddingToLength:251 withString:@"\u754C/" startingAtIndex:0]
-                stringByAppendingString:@"aa"];
-            const char *path=directory.fileSystemRepresentation;
-            VERIFY(directory.length==253 && path && strlen(path)==503);
-        }
-        if(mode==25)directory=@"relative/inert";
-        if(mode==26) {
-            const unichar characters[]={'/','x',0,'y'};
-            directory=[NSString stringWithCharacters:characters length:4];
-            VERIFY(directory.length==4 && [directory characterAtIndex:2]==0);
-        }
-        if(mode==27)directory=[OHCUnrepresentableDirectory new];
         id absent=nil;
         OHCIncompleteAssemblyNetwork *incompleteNetwork=nil;
         if(networkAtGuard || networkAtOwner) {
@@ -539,7 +511,7 @@ BOOL OHCCheckOwnerAssembly(void) {
         if(mode==0) {
             NSMutableData *record=syntheticBridgeRecord(&input);VERIFY(record!=nil);
             snapshot=ohc_owner_configuration_from_bridge_record(configBinding,receiver,record.bytes,record.length,
-                auth,trust,network,profile,evidence,directory);
+                auth,trust,network,profile,evidence);
             memset(record.mutableBytes,0,record.length);
         } else if(mode>=28 && mode<=31) {
             NSMutableData *record=syntheticBridgeRecord(&input);VERIFY(record!=nil);
@@ -548,13 +520,13 @@ BOOL OHCCheckOwnerAssembly(void) {
             if(mode==30)((uint8_t *)record.mutableBytes)[0]=2;
             if(mode==31)((uint8_t *)record.mutableBytes)[record.length-17]=0; /* zero-length final key */
             snapshot=ohc_owner_configuration_from_bridge_record(configBinding,receiver,record.bytes,record.length,
-                auth,trust,network,profile,evidence,directory);
+                auth,trust,network,profile,evidence);
             memset(record.mutableBytes,0,record.length);
         } else snapshot=[[OHCScanOwnerConfiguration alloc] initWithBinding:configBinding receiver:receiver input:input
             authentication:auth trust:mode==8?absent:trust
             network:networkAtGuard?incompleteNetwork:(mode==9?absent:network)
             profile:mode==10?absent:(touchMissingAtGuard?displayOnly:profile)
-            profileCommitment:mode==19?nil:evidence runDirectory:directory];
+            profileCommitment:mode==19?nil:evidence];
         if(mode==0) { /* Mutating the provider's buffer must not change the matched snapshot. */
             ((uint8_t *)evidence.mutableBytes)[31]^=1;
             VERIFY(snapshot.profileCommitment.length==sizeof(b->video.profile) &&
@@ -562,7 +534,7 @@ BOOL OHCCheckOwnerAssembly(void) {
         }
         if(mode==1)snapshot=nil;
         if(mode==11) {b->launch.deadline=ohc_lease_now();b->video.deadline=b->launch.deadline;}
-        BOOL good=mode==0 || mode==13 || mode==14 || mode==22 || mode==32;
+        BOOL good=mode==0 || mode==13 || mode==14 || mode==32;
         BOOL expiresInGuard=mode==34,expiresInOwner=mode==35;
         BOOL guardAccepts=good || mode==7 || mode==12 || mode==33 || expiresInOwner || networkAtOwner || touchMissingAtOwner;
         ohc_native_binding requested=*b;
@@ -586,18 +558,18 @@ BOOL OHCCheckOwnerAssembly(void) {
         if(mode==33) {
             input.root_key[0]^=1;
             snapshot=[[OHCScanOwnerConfiguration alloc] initWithBinding:configBinding receiver:receiver input:input
-                authentication:auth trust:trust network:network profile:profile profileCommitment:evidence runDirectory:directory];
+                authentication:auth trust:trust network:network profile:profile profileCommitment:evidence];
         }
         if(networkAtOwner) {
             /* Keep the checked record and all other fields; replace only the network. */
             VERIFY(custody.phase==OHC_CONFIG_CHECKED);
             snapshot=[[OHCScanOwnerConfiguration alloc] initWithBinding:configBinding receiver:receiver input:input
-                authentication:auth trust:trust network:incompleteNetwork profile:profile profileCommitment:evidence runDirectory:directory];
+                authentication:auth trust:trust network:incompleteNetwork profile:profile profileCommitment:evidence];
         }
         if(touchMissingAtOwner) {
             VERIFY(custody.phase==OHC_CONFIG_CHECKED);
             snapshot=[[OHCScanOwnerConfiguration alloc] initWithBinding:configBinding receiver:receiver input:input
-                authentication:auth trust:trust network:network profile:displayOnly profileCommitment:evidence runDirectory:directory];
+                authentication:auth trust:trust network:network profile:displayOnly profileCommitment:evidence];
         }
         if(mode>=19)VERIFY(providerCalls==beforeAcquire+1 && roleChecks==0 && network.calls==0);
         if(changeBindingOnAcquire) {

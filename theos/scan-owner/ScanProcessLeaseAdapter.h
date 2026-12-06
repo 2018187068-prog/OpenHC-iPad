@@ -9,8 +9,7 @@ NS_ASSUME_NONNULL_BEGIN
 /* Private original-exec assembly only. Consumes lease on every result;
  * sealed role validation is mandatory, structural fd metadata grants nothing. */
 - (nullable instancetype)initOriginalDescriptor:(int)fd authority:(ohc_native_authority *)authority
-    binding:(ohc_native_binding)binding control:(int)control media:(int)media
-    runDirectory:(NSString *)directory;
+    binding:(ohc_native_binding)binding control:(int)control media:(int)media;
 - (instancetype)init NS_UNAVAILABLE;
 #ifdef OPENHC_SCAN_OWNER_PROCESS_TEST
 /* Host test broker owns the other end and independent guard. Simulator's
@@ -18,7 +17,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (nullable instancetype)initWithTestDescriptor:(int)fd runDirectory:(NSString *)directory;
 - (void)testFlush:(void (^)(void))completion;
 #endif
-@property(nonatomic, readonly) NSString *privateRunDirectory;
+@property(nonatomic, readonly, nullable) NSString *privateRunDirectory;
 @property(nonatomic, copy, nullable) void (^unavailable)(uint64_t generation);
 @end
 NS_ASSUME_NONNULL_END

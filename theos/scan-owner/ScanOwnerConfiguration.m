@@ -8,12 +8,10 @@
 - (instancetype)initWithBinding:(ohc_native_binding)binding receiver:(OHCBScanReceiverConfig *)receiver
     input:(fe35_bridge_input)input authentication:(OHCBFe36AuthConfig *)authentication
     trust:(id<OHCBTrustStore>)trust network:(id<OHCNearbyNetwork>)network
-    profile:(OHCBHiSightConfig *)profile profileCommitment:(NSData *)commitment
-    runDirectory:(NSString *)directory {
+    profile:(OHCBHiSightConfig *)profile profileCommitment:(NSData *)commitment {
     if((self=[super init])) {
         _binding=binding;_receiver=receiver;_input=input;_authentication=authentication;
         _trust=trust;_network=network;_profile=profile;_profileCommitment=[commitment copy];
-        _runDirectory=[directory copy];
     }return self;
 }
 - (void)dealloc {
@@ -24,13 +22,13 @@
 OHCScanOwnerConfiguration *ohc_owner_configuration_from_bridge_record(ohc_native_binding binding,
         OHCBScanReceiverConfig *receiver,const uint8_t *record,size_t recordSize,
         OHCBFe36AuthConfig *authentication,id<OHCBTrustStore> trust,id<OHCNearbyNetwork> network,
-        OHCBHiSightConfig *profile,NSData *profileCommitment,NSString *runDirectory) {
+        OHCBHiSightConfig *profile,NSData *profileCommitment) {
     fe35_bridge_input input={0};OHCScanOwnerConfiguration *config=nil;
     if(recordSize<=FE35_BRIDGE_INPUT_MAX && fe35_bridge_input_decode(record,recordSize,&input) &&
-       receiver && authentication && trust && network && profile && profileCommitment && runDirectory) {
+       receiver && authentication && trust && network && profile && profileCommitment) {
         @try {config=[[OHCScanOwnerConfiguration alloc] initWithBinding:binding receiver:receiver input:input
             authentication:authentication trust:trust network:network profile:profile
-            profileCommitment:profileCommitment runDirectory:runDirectory];}
+            profileCommitment:profileCommitment];}
         @catch(__unused NSException *exception) {config=nil;}
     }
     volatile unsigned char *bytes=(volatile unsigned char *)&input;
@@ -40,7 +38,7 @@ OHCScanOwnerConfiguration *ohc_owner_configuration_from_bridge_record(ohc_native
 OHCScanOwnerConfiguration *ohc_owner_configuration_from_owned_bridge_fd(ohc_native_binding original,
         int fd,ohc_config_clock clock,void *clockContext,OHCBScanReceiverConfig *receiver,
         OHCBFe36AuthConfig *authentication,id<OHCBTrustStore> trust,id<OHCNearbyNetwork> network,
-        OHCBHiSightConfig *profile,NSData *profileCommitment,NSString *runDirectory,
+        OHCBHiSightConfig *profile,NSData *profileCommitment,
         ohc_config_read_evidence *evidence) {
     ohc_config_record record;
     const bool connectedStream=ohc_private_connected_stream(fd);
@@ -48,17 +46,8 @@ OHCScanOwnerConfiguration *ohc_owner_configuration_from_owned_bridge_fd(ohc_nati
             connectedStream?clock:NULL,clockContext,&record,evidence))return nil;
     @try {
         return ohc_owner_configuration_from_bridge_record(original,receiver,record.bytes,record.size,
-            authentication,trust,network,profile,profileCommitment,runDirectory);
+            authentication,trust,network,profile,profileCommitment);
     } @finally {fe35_bridge_input_wipe(&record,sizeof(record));}
-}
-/* Structural only; this neither examines a directory nor binds it to a recovery FD. */
-static BOOL run_directory_representable(NSString *directory) {
-    NSUInteger length=directory.length;
-    if(!length)return NO;
-    for(NSUInteger i=0;i<length;i++)if([directory characterAtIndex:i]==0)return NO;
-    const char *path=directory.fileSystemRepresentation;
-    return path && path[0]=='/' &&
-        strnlen(path,FE35_GUARD_RUN_DIRECTORY_MAX+1)<=FE35_GUARD_RUN_DIRECTORY_MAX;
 }
 static BOOL same_bridge_input(const fe35_bridge_input *input,const fe35_bridge_input *checked) {
     if(!fe35_bridge_input_shape_valid(checked) || strcmp(input->device_id,checked->device_id) ||
@@ -97,7 +86,7 @@ static OHCScanOwnerConfiguration *configuration_checked(ohc_native_authority *a,
                 config.authentication && config.trust && network_interface_available(config.network) && config.profile &&
                 commitment.length==sizeof(binding->video.profile) &&
                 !memcmp(commitment.bytes,binding->video.profile,sizeof(binding->video.profile)) &&
-                run_directory_representable(config.runDirectory) && config.receiver.lifetimeMillis>0 &&
+                config.receiver.lifetimeMillis>0 &&
                 config.receiver.lifetimeMillis<=OHC_LEASE_MAX_MS &&
                 binding->launch.deadline-now<=config.receiver.lifetimeMillis &&
                 fe35_bridge_input_shape_valid(&input) &&

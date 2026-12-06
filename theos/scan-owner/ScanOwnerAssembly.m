@@ -17,7 +17,7 @@ OHCScanOwnerRuntime *ohc_owner_assemble(ohc_native_authority *a,int control,int 
         if(!ohc_owner_original_peer(a,&binding,control,media,lease,ohc_lease_now(),&peer))goto done;
         int leaseSource=lease;lease=-1;
         adapter=[[OHCScanProcessLeaseAdapter alloc] initOriginalDescriptor:leaseSource authority:a
-            binding:binding control:control media:media runDirectory:config.runDirectory];
+            binding:binding control:control media:media];
         if(!adapter)goto done;
         runtime=[[OHCScanOwnerRuntime alloc] initWithConfig:config.receiver bridgeInput:&input lease:adapter];
         if(!runtime)goto done;

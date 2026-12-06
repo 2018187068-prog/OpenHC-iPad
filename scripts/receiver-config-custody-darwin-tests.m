@@ -72,7 +72,7 @@ OHCScanOwnerConfiguration *ohc_owner_configuration_acquire(ohc_native_authority 
     ConfigFields *fields=[ConfigFields new];
     OHCScanOwnerConfiguration *config=ohc_owner_configuration_from_owned_bridge_fd(recipient.original,fd,
         config_time,&now,(id)fields,(id)fields,(id)fields,fields,(id)fields,
-        [NSData dataWithBytes:commitment length:sizeof(commitment)],@"/inert/config-custody",&evidence);
+        [NSData dataWithBytes:commitment length:sizeof(commitment)],&evidence);
     fprintf(stderr,"CONFIG_CUSTODY_READ stage=%u bytes_stored=%zu recv_errno=%d close_errno=%d\n",
         (unsigned)evidence.stage,evidence.bytes_stored,evidence.recv_errno,evidence.close_errno);
     CHECK(evidence.stage==OHC_CONFIG_READ_COMPLETE_EOF && !evidence.close_errno);
@@ -96,7 +96,7 @@ static void reject_datagram(ohc_native_binding binding) {
     CHECK(socketpair(AF_UNIX,SOCK_DGRAM,0,pair)==0);
     ohc_config_read_evidence evidence;
     CHECK(!ohc_owner_configuration_from_owned_bridge_fd(binding,pair[0],unexpected_clock,NULL,
-        nil,nil,nil,nil,nil,nil,nil,&evidence));
+        nil,nil,nil,nil,nil,nil,&evidence));
     CHECK(evidence.stage==OHC_CONFIG_READ_INVALID_ARGUMENT && !evidence.bytes_stored && !evidence.close_errno);
     CHECK(fcntl(pair[0],F_GETFD)==-1 && errno==EBADF);
     CHECK(close(pair[1])==0);

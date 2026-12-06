@@ -56,6 +56,9 @@ bool ohc_receipt_begin_typed(ohc_receipt_attempt *, mach_port_t, uint64_t,
 /* Consumes the validated request's send-once right. */
 bool ohc_owner_reply(mach_port_t reply, uint64_t attempt, uint64_t deadline_ns,
     const audit_token_t *, ohc_owner_grant, void *);
+/* Drain at most one request from a dedicated Start receive right. Every other
+ * message type is discarded with its resources, without a diagnostic receipt. */
+void ohc_receipt_receive_owner(mach_port_t, ohc_receipt_gate, ohc_owner_grant, void *);
 #ifdef OPENHC_MACH_ISSUER_DIAGNOSTIC
 bool ohc_receipt_receive_with_owner(mach_port_t, ohc_receipt_gate diagnostic_gate,
     ohc_receipt_gate owner_gate, ohc_owner_grant, void *);

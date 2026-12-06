@@ -59,9 +59,10 @@ bool ohc_receipt_receive(mach_port_t service_receive, ohc_receipt_peer_policy se
 #endif
 );
 
-#ifdef OPENHC_MACH_ISSUER_DIAGNOSTIC
-/* Called with the kernel token and a borrowed reply right. A denial drops the
- * reply right. The hook runs only in the separate issuer executable. */
+#if defined(OPENHC_MACH_ISSUER_DIAGNOSTIC) || defined(OPENHC_MACH_OWNER_SESSION)
+/* Called with the kernel token and a borrowed reply right. A denial drops the reply right. */
 typedef bool (*ohc_receipt_gate)(const audit_token_t *, mach_port_t, uint64_t, uint64_t, void *);
+#endif
+#ifdef OPENHC_MACH_ISSUER_DIAGNOSTIC
 bool ohc_receipt_receive_gated(mach_port_t service_receive, ohc_receipt_gate gate, void *context);
 #endif

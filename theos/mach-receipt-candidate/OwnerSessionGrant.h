@@ -57,9 +57,8 @@ bool ohc_owner_grant_foreground(const audit_token_t *, uint64_t, uint64_t,
  * must cancel/close and the launcher/Guard still own native Stop/recovery. */
 void ohc_owner_grant_cancel(ohc_owner_grant_context *);
 
-#ifdef OPENHC_MACH_ISSUER_DIAGNOSTIC
-/* Separate owner-only responder seam; never accepts diagnostic requests.
- * Handles at most one message. The existing authenticated receive gate and
- * encoder own the borrowed service receive / per-request send-once handling. */
+#if defined(OPENHC_MACH_ISSUER_DIAGNOSTIC) || defined(OHC_FIXED_OWNER_GRANT)
+/* Dedicated Start responder. Handles at most one message. The receive gate
+ * and encoder manage the per-request send-once right. */
 void ohc_owner_grant_receive(mach_port_t service, ohc_owner_grant_context *);
 #endif

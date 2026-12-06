@@ -41,6 +41,13 @@ static mach_port_t port(void) {
     assert(!mach_port_insert_right(mach_task_self(),p,p,MACH_MSG_TYPE_MAKE_SEND));
     return p;
 }
+static unsigned queued(mach_port_t port) {
+    mach_port_status_t status={0};
+    mach_msg_type_number_t count=MACH_PORT_RECEIVE_STATUS_COUNT;
+    assert(!mach_port_get_attributes(mach_task_self(),port,MACH_PORT_RECEIVE_STATUS,
+        (mach_port_info_t)&status,&count) && count==MACH_PORT_RECEIVE_STATUS_COUNT);
+    return status.mps_msgcount;
+}
 static void close_port(mach_port_t p,bool receive) {
     assert(!mach_port_deallocate(mach_task_self(),p));
     if(receive)assert(!mach_port_mod_refs(mach_task_self(),p,MACH_PORT_RIGHT_RECEIVE,-1));
@@ -196,8 +203,12 @@ int main(int argc,char **argv) {
         close_port(replacement,true);
     }
     ohc_owner_attempt client={0};ohc_owner_session session=OHC_OWNER_SESSION_EMPTY;
+    ohc_receipt_attempt diagnostic={0};
+    if(success)assert(ohc_receipt_begin(&diagnostic,p,authority.pin.attempt,
+        originalDeadline,true,peer,&authority));
     if(success || missing)request(&client,p,originalDeadline);
     while(candidate.state!=OHC_N_ACTIVE) {
+        if(success)assert(queued(p)==2);
         if(success || missing)assert(ohc_owner_poll(&client,authority.pin.attempt,true,&session)==OHC_OWNER_PENDING);
         assert(ohc_native_tick(&candidate,now()));
         assert(ohc_native_fixed_checkpoint(&authority,&candidate));
@@ -206,6 +217,14 @@ int main(int argc,char **argv) {
     assert(!ohc_native_fixed_apply(&authority,OHC_N_START_ORIGINAL));
     pid_t owner=originalChild;assert(owner>0 && owner!=guardChild);tag(guardProbe,'L');
     if(success) {
+        /* Destroying the unused send-once right can notify the requester;
+         * it must not receive a valid diagnostic receipt. */
+        assert(queued(p)==1);
+        assert(ohc_receipt_poll(&diagnostic,authority.pin.attempt,true)!=OHC_RECEIPT_OBSERVED);
+        assert(!foregroundGrant.spent);
+        assert(ohc_owner_poll(&client,authority.pin.attempt,true,&session)==OHC_OWNER_PENDING);
+        ohc_receipt_cancel(&diagnostic);
+        assert(ohc_native_fixed_checkpoint(&authority,&candidate));
         assert(ohc_owner_poll(&client,authority.pin.attempt,true,&session)==OHC_OWNER_GRANTED);
         pid_t peer_pid;read_all(session.control,&peer_pid,sizeof(peer_pid));assert(peer_pid==owner);
         tag(session.control,'C');tag(session.media,'M');write_tag(session.control,'c');write_tag(session.media,'m');tag(session.control,'R');

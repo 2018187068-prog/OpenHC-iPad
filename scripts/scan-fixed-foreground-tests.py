@@ -54,7 +54,6 @@ def main():
         compile_to(guard, [PROBE], ['-DOHC_FIXED_PROBE_GUARD'])
         compile_to(owner, [PROBE])
         flags = ['-DOHC_FIXED_OWNER_GRANT', '-DOPENHC_MACH_OWNER_SESSION',
-                 '-DOPENHC_MACH_ISSUER_DIAGNOSTIC',
                  '-DOPENHC_MACH_OWNER_FIXTURE', '-DOHC_FIXED_POSIX_FIXTURE',
                  '-DOHC_FIXED_FIXTURE_GUARD=' + json.dumps(guard.as_posix()),
                  '-DOHC_FIXED_FIXTURE_OWNER=' + json.dumps(owner.as_posix())]

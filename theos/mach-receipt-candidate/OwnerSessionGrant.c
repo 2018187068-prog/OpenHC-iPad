@@ -114,7 +114,7 @@ void ohc_owner_grant_cancel(ohc_owner_grant_context *c) {
     ohc_start_role_issuer_release(issuer);
 }
 
-#ifdef OPENHC_MACH_ISSUER_DIAGNOSTIC
+#if defined(OPENHC_MACH_ISSUER_DIAGNOSTIC) || defined(OHC_FIXED_OWNER_GRANT)
 static bool owner_gate(const audit_token_t *sender, mach_port_t reply, uint64_t attempt,
     uint64_t deadline, void *context) {
     ohc_owner_grant_context *c = context;
@@ -124,14 +124,7 @@ static bool owner_gate(const audit_token_t *sender, mach_port_t reply, uint64_t 
         ohc_identity_check(sender, &c->foreground_identity);
 }
 
-static bool reject_diagnostic(const audit_token_t *sender, mach_port_t reply, uint64_t attempt,
-    uint64_t deadline, void *context) {
-    (void)sender; (void)reply; (void)attempt; (void)deadline; (void)context;
-    return false;
-}
-
 void ohc_owner_grant_receive(mach_port_t service, ohc_owner_grant_context *c) {
-    (void)ohc_receipt_receive_with_owner(service, reject_diagnostic, owner_gate,
-        ohc_owner_grant_foreground, c);
+    ohc_receipt_receive_owner(service, owner_gate, ohc_owner_grant_foreground, c);
 }
 #endif

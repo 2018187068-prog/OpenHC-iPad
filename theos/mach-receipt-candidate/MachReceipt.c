@@ -179,6 +179,31 @@ bool ohc_receipt_cancel_diagnostic_delay(void) {
 }
 #endif
 
+#ifdef OPENHC_MACH_OWNER_SESSION
+static void handle_owner_request(received_message *buffer, mach_port_t service,
+    ohc_receipt_gate gate, ohc_owner_grant grant, void *context) {
+    receipt_message *request = &buffer->message;
+    mach_port_t reply = request->header.msgh_remote_port;
+    if (!gate || !matches(buffer, service, OHC_OWNER_REQUEST_ID,
+            MACH_MSG_TYPE_PORT_SEND_ONCE, MACH_MSG_TYPE_PORT_SEND) || !MACH_PORT_VALID(reply) ||
+        !request->attempt || !unexpired(request->deadline_ns) ||
+        !gate(&buffer->trailer.msgh_audit, reply, request->attempt, request->deadline_ns, context)) {
+        mach_msg_destroy(&request->header);
+        return;
+    }
+    (void)ohc_owner_reply(reply, request->attempt, request->deadline_ns,
+        &buffer->trailer.msgh_audit, grant, context);
+}
+
+void ohc_receipt_receive_owner(mach_port_t service, ohc_receipt_gate gate,
+    ohc_owner_grant grant, void *context) {
+    if (!gate || !grant || !holds_right(service, MACH_PORT_TYPE_RECEIVE)) return;
+    received_message buffer = {0};
+    if (receive_one(service, &buffer) != MACH_MSG_SUCCESS) return;
+    handle_owner_request(&buffer, service, gate, grant, context);
+}
+#endif
+
 #if defined(OPENHC_MACH_ISSUER_DIAGNOSTIC)
 static bool receive_gated(mach_port_t service_receive, ohc_receipt_gate gate,
 #ifdef OPENHC_MACH_OWNER_SESSION
@@ -226,16 +251,7 @@ bool ohc_receipt_receive(mach_port_t service_receive, ohc_receipt_peer_policy se
 #endif
 #if defined(OPENHC_MACH_OWNER_SESSION) && defined(OPENHC_MACH_ISSUER_DIAGNOSTIC)
     if (request->header.msgh_id == OHC_OWNER_REQUEST_ID) {
-        mach_port_t reply = request->header.msgh_remote_port;
-        if (!owner_gate || !matches(&buffer, service_receive, OHC_OWNER_REQUEST_ID,
-                MACH_MSG_TYPE_PORT_SEND_ONCE, MACH_MSG_TYPE_PORT_SEND) || !MACH_PORT_VALID(reply) ||
-            !request->attempt || !unexpired(request->deadline_ns) ||
-            !owner_gate(&buffer.trailer.msgh_audit, reply, request->attempt, request->deadline_ns, context)) {
-            mach_msg_destroy(&request->header);
-            return false;
-        }
-        (void)ohc_owner_reply(reply, request->attempt, request->deadline_ns,
-            &buffer.trailer.msgh_audit, grant, context);
+        handle_owner_request(&buffer, service_receive, owner_gate, grant, context);
         return false; /* No diagnostic receipt was sent. */
     }
 #endif

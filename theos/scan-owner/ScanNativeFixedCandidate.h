@@ -1,11 +1,9 @@
 #pragma once
 
-/* Isolated candidate link only. The installed unavailable provider has no
- * local admission source or foreground port and cannot enable this path.
- * The diagnostic transport macro below is for the transport/adapter link,
- * not for changing the native launcher or Guard main entry points. */
+/* The fixed foreground grant requires a provisioned live admission source
+ * and a dedicated Start receive right. */
 #ifdef OHC_FIXED_OWNER_GRANT
-#if !defined(__APPLE__) || !defined(OPENHC_MACH_OWNER_SESSION) || !defined(OPENHC_MACH_ISSUER_DIAGNOSTIC)
+#if !defined(__APPLE__) || !defined(OPENHC_MACH_OWNER_SESSION)
 #error Fixed Owner grants require the Darwin owner-session transport.
 #endif
 #include "../mach-receipt-candidate/OwnerSessionGrant.h"

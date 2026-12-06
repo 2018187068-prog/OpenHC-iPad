@@ -9,6 +9,9 @@
 typedef struct {
     ohc_start_role_pin transaction;
     ohc_private_stack_peer_identity issuer,guard,daemon,observer,owner;
+    /* Optional original recovery cutoff, at most 60 seconds after the work
+     * deadline. It never extends owner work or renews a revoked role. */
+    int64_t recovery_not_after;
 } ohc_private_stack_role_pins;
 typedef struct {
     /* Must recheck the SAME original issuer, Guard incarnation, transaction,
@@ -17,12 +20,15 @@ typedef struct {
     bool (*live)(void *,const ohc_private_stack_role_pins *,int64_t now);
     ohc_private_stack_request_validator owner_request;
     void *context;
+    /* Separate sealed recovery contract. Must verify the same live Guard and
+     * original transaction with work fenced, including recovery cutoff. */
+    bool (*recovery_live)(void *,const ohc_private_stack_role_pins *,int64_t now);
 } ohc_private_stack_role_source;
 typedef struct {
     ohc_private_stack_role_pins pins;
     ohc_private_stack_role_source source;
     int64_t last_now;
-    bool attempted,active;
+    bool attempted,active,work_revoked;
 } ohc_private_stack_peer_roles;
 /* Zero-initialize once. Failure or revocation permanently consumes storage.
  * Pins are copied before the first source call. Time is fixed monotonic ms. */

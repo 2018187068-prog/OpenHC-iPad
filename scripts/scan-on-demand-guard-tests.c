@@ -22,6 +22,9 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#if defined(OHC_ON_DEMAND_TARGET_OBSERVER) && defined(__APPLE__)
+#include <mach/mach.h>
+#endif
 static const char *fixture_executable;
 struct ohc_native_authority {
     ohc_native_binding binding;
@@ -38,6 +41,9 @@ struct ohc_native_authority {
     bool omit_stack_custody;
     bool missing_executable;
     bool fail_storage_after_spawn;
+#ifdef OHC_ON_DEMAND_TARGET_OBSERVER
+    ohc_private_stack_peer_identity daemon_identity;
+#endif
 };
 #ifdef OHC_ON_DEMAND_EXEC_FIXTURE
 static void fixture_refresh(ohc_native_authority *);
@@ -90,6 +96,24 @@ static bool start_stack(ohc_native_authority *a,ohc_recovery_journal *j) {
     struct pollfd ready={.fd=a->stack_child.control,.events=POLLIN};
     char byte;
     bool ok=poll(&ready,1,2000)>0 && read(ready.fd,&byte,1)==1 && byte=='R';
+#if defined(OHC_ON_DEMAND_TARGET_OBSERVER) && defined(__APPLE__)
+    /* Test-only fixed executable code pin. Production pins must instead come
+     * from the authenticated original issuer's configured daemon identity. */
+    audit_token_t self={{0}};mach_msg_type_number_t count=TASK_AUDIT_TOKEN_COUNT;
+    ohc_private_stack_peer_identity executable_identity={0},rejected={0};
+    ok=ok && task_info(mach_task_self(),TASK_AUDIT_TOKEN,(task_info_t)&self,&count)==KERN_SUCCESS &&
+        count==TASK_AUDIT_TOKEN_COUNT && ohc_private_stack_identity_from_token(self.val,&executable_identity) &&
+        ohc_private_stack_child_identity(&a->stack_child,executable_identity.code_hash,
+            j->last.binding.launch.deadline,&a->daemon_identity);
+    if(ok) {
+        executable_identity.code_hash[0]^=1;
+        assert(!ohc_private_stack_child_identity(&a->stack_child,executable_identity.code_hash,
+            j->last.binding.launch.deadline,&rejected));
+        assert(!memcmp(&rejected,&(ohc_private_stack_peer_identity){0},sizeof(rejected)));
+        assert(!ohc_private_stack_child_identity(&a->stack_child,a->daemon_identity.code_hash,
+            ohc_lease_now(),&rejected));
+    }
+#endif
     if(ok)stack(a,true);
     if(ok && a->fail_storage_after_spawn) {
         /* Replace only this fixture's journal descriptor with a read-only
@@ -131,7 +155,12 @@ bool ohc_on_demand_guard_effect(ohc_native_authority *a,ohc_recovery_journal *j,
         default:abort();
     }
 }
-typedef struct {ohc_observer_reply reply;pid_t stack_pid;} snapshot;
+typedef struct {
+    ohc_observer_reply reply;pid_t stack_pid;
+#ifdef OHC_ON_DEMAND_TARGET_OBSERVER
+    ohc_private_stack_peer_identity daemon_identity;
+#endif
+} snapshot;
 typedef struct {int input,directory;const char *path;bool wrong_session,wrong_endpoint;uint64_t device,inode;} observer_context;
 static bool peer_is(int fd,void *context) {
     const pid_t pid=*(pid_t *)context;
@@ -173,6 +202,9 @@ static void fixture_snapshot(int fd,const ohc_native_authority *a) {
     snapshot data={.reply={.sample=a->facts.sample,.cleanup_at=a->cleanup,
         .competing_session=a->facts.competing_session},
         .stack_pid=a->facts.endpoint==OHC_OD_ENDPOINT_UNKNOWN?getpid():a->stack_child.pid};
+#ifdef OHC_ON_DEMAND_TARGET_OBSERVER
+    data.daemon_identity=a->daemon_identity;
+#endif
     assert(write(fd,&data,sizeof(data))==(ssize_t)sizeof(data));
 }
 static bool start_live(void *context) {return context!=NULL;}

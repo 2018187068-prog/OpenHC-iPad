@@ -45,3 +45,6 @@ jobs:
           xcrun --sdk iphoneos clang -arch arm64 -isysroot "$(xcrun --sdk iphoneos --show-sdk-path)" \
             -mios-version-min=15.0 -std=c11 -Wall -Wextra -Werror -pedantic \
             -c theos/scan-owner/ScanPrivateStackObservation.c -o "$RUNNER_TEMP/ScanPrivateStackObservation.o"
+          xcrun --sdk iphoneos clang -arch arm64 -isysroot "$(xcrun --sdk iphoneos --show-sdk-path)" \
+            -mios-version-min=15.0 -std=c11 -Wall -Wextra -Werror -pedantic \
+            -c theos/scan-owner/ScanPrivateStackChildIdentity.c -o "$RUNNER_TEMP/ScanPrivateStackChildIdentity.o"

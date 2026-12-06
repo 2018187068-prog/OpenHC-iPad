@@ -75,7 +75,12 @@ bool ohc_t_os_io(int fd,void *data,size_t size,bool sending,int64_t end) {
 void ohc_t_os_close(int fd) {close(fd);}
 static bool target_peer(int fd,uint32_t pid,int64_t end,void *context) {
     assert(context==&target_snapshot && pid==(uint32_t)target_snapshot.stack_pid);
+#ifdef __APPLE__
+    return target_live(end) && target_snapshot.daemon_identity.token[5]==pid &&
+        ohc_private_stack_peer_identity_matches(fd,&target_snapshot.daemon_identity) && target_live(end);
+#else
     return target_live(end) && peer_is(fd,&target_snapshot.stack_pid);
+#endif
 }
 static bool target_observe(ohc_observer_channel *channel,int64_t end,observer_context *context) {
     /* Wait for the query before consuming the latest authenticated synthetic

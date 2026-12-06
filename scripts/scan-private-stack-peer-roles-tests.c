@@ -27,6 +27,10 @@ static bool owner_request(int fd,uint16_t type,uint16_t channel,const uint8_t *b
     if(expire_in_request)clock_now=original.transaction.binding.launch.deadline;
     return fd>=0 && ohc_private_stack_observer_request(type,channel,bytes,length);
 }
+static bool recovery_source(void *context,const ohc_private_stack_role_pins *pins,int64_t now) {
+    return context==&original && !source_live && now<original.recovery_not_after &&
+        !memcmp(pins,&original,sizeof(original));
+}
 static ohc_private_stack_peer_identity identity(unsigned pid) {
     ohc_private_stack_peer_identity value={.token={1,0,0,0,0,pid,7,1},.code_hash={9}};
     return value;
@@ -34,7 +38,7 @@ static ohc_private_stack_peer_identity identity(unsigned pid) {
 static ohc_private_stack_peer_roles begin(void) {
     ohc_private_stack_peer_roles roles={0};
     assert(ohc_private_stack_peer_roles_begin(&roles,&original,
-        (ohc_private_stack_role_source){original_live,owner_request,&original}));
+        (ohc_private_stack_role_source){.live=original_live,.owner_request=owner_request,.context=&original}));
     return roles;
 }
 static void policy(void) {
@@ -64,7 +68,7 @@ static void policy(void) {
     expire_in_request=false;clock_now=100;
     assert(ohc_private_stack_peer_role(7,&roles)==OHC_PRIVATE_STACK_DENIED);
     assert(!ohc_private_stack_peer_roles_begin(&roles,&original,
-        (ohc_private_stack_role_source){original_live,owner_request,&original}));
+        (ohc_private_stack_role_source){.live=original_live,.owner_request=owner_request,.context=&original}));
     roles=begin();clock_now=99;
     assert(ohc_private_stack_peer_role(7,&roles)==OHC_PRIVATE_STACK_DENIED && !roles.active);
     clock_now=100;roles=begin();expire_in_read=true;
@@ -79,15 +83,31 @@ static void policy(void) {
     assert(ohc_private_stack_peer_role(7,&roles)==OHC_PRIVATE_STACK_DENIED && !roles.active);
     original.transaction.attempt--;expire_in_source=true;roles=(ohc_private_stack_peer_roles){0};
     assert(!ohc_private_stack_peer_roles_begin(&roles,&original,
-        (ohc_private_stack_role_source){original_live,owner_request,&original}));
+        (ohc_private_stack_role_source){.live=original_live,.owner_request=owner_request,.context=&original}));
     expire_in_source=false;clock_now=100;
     ohc_private_stack_role_pins malformed=original;
     malformed.owner=malformed.observer;roles=(ohc_private_stack_peer_roles){0};
     assert(!ohc_private_stack_peer_roles_begin(&roles,&malformed,
-        (ohc_private_stack_role_source){original_live,owner_request,&original}));
+        (ohc_private_stack_role_source){.live=original_live,.owner_request=owner_request,.context=&original}));
     malformed=original;malformed.guard.token[7]++;roles=(ohc_private_stack_peer_roles){0};
     assert(!ohc_private_stack_peer_roles_begin(&roles,&malformed,
-        (ohc_private_stack_role_source){original_live,owner_request,&original}));
+        (ohc_private_stack_role_source){.live=original_live,.owner_request=owner_request,.context=&original}));
+    clock_now=100;original.recovery_not_after=2000;
+    roles=(ohc_private_stack_peer_roles){0};
+    assert(ohc_private_stack_peer_roles_begin(&roles,&original,
+        (ohc_private_stack_role_source){.live=original_live,.owner_request=owner_request,
+            .context=&original,.recovery_live=recovery_source}));
+    clock_now=1000;source_live=false;kernel_peer=original.observer;
+    assert(ohc_private_stack_peer_role(7,&roles)==OHC_PRIVATE_STACK_OBSERVER && roles.work_revoked);
+    kernel_peer=original.owner;
+    assert(ohc_private_stack_peer_role(7,&roles)==OHC_PRIVATE_STACK_DENIED && roles.active);
+    assert(!ohc_private_stack_peer_owner_request(7,1,0,state,3,&roles));
+    kernel_peer=original.daemon;
+    assert(ohc_private_stack_peer_daemon(7,14,1500,&roles));
+    clock_now=2000;kernel_peer=original.observer;
+    assert(ohc_private_stack_peer_role(7,&roles)==OHC_PRIVATE_STACK_DENIED && !roles.active);
+    original.recovery_not_after=0;clock_now=100;source_live=true;
+    puts("SCAN_PRIVATE_STACK_RECOVERY_ROLE_OK;OWNER_FENCED;OBSERVER_BOUNDED;ORIGINAL_CUTOFF");
     puts("SCAN_PRIVATE_STACK_PEER_ROLES_OK;FULL_TOKEN_HASH;ORIGINAL_ISSUER_GUARD;DEADLINE_LATCHED;SYNTHETIC_AUTHORITY");
 }
 int main(int argc,char **argv) {

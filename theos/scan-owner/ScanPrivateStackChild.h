@@ -1,6 +1,7 @@
 #ifndef OHC_PRIVATE_STACK_CHILD_H
 #define OHC_PRIVATE_STACK_CHILD_H
 #include "ScanOnDemandJournal.h"
+#include "ScanPrivateStackPeerIdentity.h"
 #include <sys/types.h>
 /* Guard-executor-owned custody. Never copy, reconstruct from a stored PID, or
  * install another SIGCHLD waiter. The sealed caller authenticates the fixed
@@ -17,6 +18,13 @@ typedef struct {
  * fd3 EOF cancels the daemon. Spawn intent is fsynced before posix_spawn. */
 bool ohc_private_stack_child_spawn(ohc_private_stack_child *,ohc_recovery_journal *,
     const ohc_private_stack_session *,const char *authenticated_executable);
+/* Capture the live direct child's kernel incarnation on the original control
+ * stream after its readiness byte has been consumed. The expected code hash
+ * is independently pinned by the authenticated original issuer. The child
+ * must retain the channel and exclusive wait custody. No PID report or
+ * journal reload can reconstruct this object. Work deadline bounds capture. */
+bool ohc_private_stack_child_identity(const ohc_private_stack_child *,
+    const uint8_t expected_code_hash[20],int64_t not_after,ohc_private_stack_peer_identity *);
 /* Close only our control endpoint and directly wait/reap this live child.
  * An abnormal exit is still a reaped child, never proof of controller OFF.
  * Bounded cleanup may run after storage failure and does not alter the journal. */

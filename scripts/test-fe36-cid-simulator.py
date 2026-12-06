@@ -786,8 +786,14 @@ def hisight_video_stop(h, guard, phase, key, send_payload, record, dms_control, 
                             'same FE36 owner confirmed actual touch drain')
                     phase('same-fe36-touch-down-move-up-wire-validated')
                 if disconnect:
-                    phase('same-fe36-full-media-peer-eof')
+                    # A clean HiSight control FIN after PLAY deliberately does not
+                    # end live video. Observe that FIN before sending the final
+                    # video FIN; this ordering also prevents a late TEARDOWN write.
+                    phase('same-fe36-hisight-control-half-close')
                     control.shutdown(socket.SHUT_WR)
+                    h.check(control.recv(1) == b'', 'same FE36 HiSight control half-close settled')
+                    phase('same-fe36-full-media-peer-eof')
+                    video.shutdown(socket.SHUT_WR)
                 else:
                     (guard / 'stop').write_text('STOP\n', encoding='ascii')
                 if remote is not None:
@@ -795,7 +801,8 @@ def hisight_video_stop(h, guard, phase, key, send_payload, record, dms_control, 
                 if audio is not None:
                     h.check(audio.recv(1) == b'', 'same FE36 Stop closes PCM socket')
                 h.check(video.recv(1) == b'', 'same FE36 Stop closes video socket')
-            h.check(control.recv(1) == b'', 'same FE36 Stop closes HiSight socket')
+            if not disconnect:
+                h.check(control.recv(1) == b'', 'same FE36 Stop closes HiSight socket')
         phase('same-fe36-video-decode-enqueue-stop-validated')
     return next_dms_sequence
 

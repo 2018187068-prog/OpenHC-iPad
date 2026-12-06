@@ -321,7 +321,7 @@ int openhc_fe36_cid_fixture(const char *run_dir,const char *scenario) {
         } fflush(trace);
     };
     runtime.finished=^(fe35_scan_completion c,BOOL delegated) {
-        BOOL success=[name isEqualToString:@"success"] ||
+        BOOL success=[name isEqualToString:@"success"] || peerEOFCase ||
             [@[@"wifi_success",@"wifi_pending",@"wifi_duplicate",@"wifi_live_disconnect",@"wifi_live_remote_close"] containsObject:name];
         /* The known auth-CID close fails the protocol exchange; cleanup certainty
          * comes from the transport's separate final resource predicate. */

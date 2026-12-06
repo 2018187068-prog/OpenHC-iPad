@@ -20,6 +20,24 @@ typedef struct {
  * attribution to the exact independently observed live BTdaemon. A socket
  * activated by launchd (including the recorded ch.ringwald.BTstack Listeners
  * configuration) is intentionally not connected: OFF stays UNKNOWN. */
+/* Private direct-spawn collector. Supplied only by the sealed observer link.
+ * The verifier must authenticate the connected daemon's immutable code identity,
+ * exact live incarnation and original Guard transaction, including the supplied
+ * independently enumerated sole BTdaemon PID, before any GET_STATE request.
+ * UID, a PID, pathname, or this structure alone conveys no authority.
+ * The callback is bounded by not_after and is called again after state I/O.
+ * Session descriptors and context are borrowed for one serialized serve call. */
+typedef struct {
+    int directory;
+    const char *canonical_directory;
+    const char *authenticated_program;
+    uint64_t device,inode;
+    bool (*verify_peer)(int fd,uint32_t independently_observed_pid,int64_t not_after,void *);
+    void *context;
+} ohc_target_private_stack;
+bool ohc_target_recovery_serve_on_demand(ohc_observer_channel *,int64_t idle_limit,
+    const ohc_target_recovery_transaction *,const ohc_target_private_stack *);
+
 bool ohc_target_recovery_serve(ohc_observer_channel *, int64_t idle_limit,
     const ohc_target_recovery_transaction *);
 #endif

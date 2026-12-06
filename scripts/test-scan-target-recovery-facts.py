@@ -35,6 +35,7 @@ def main():
             *(str(owner / (name + '.c')) for name in (
                 'ScanRecoveryObserverChannel', 'ScanRecoveryRecord', 'ScanNativeRecoveryCandidate',
                 'ScanNativeAuthorityUnavailable', 'ScanLeaseChannel', 'ScanLeaseProtocol',
+                'ScanPrivateStackEndpoint', 'ScanPrivateStackObservation',
             )), '-o', str(fixture),
         ], check=True, timeout=120)
         if not args.compile_only:

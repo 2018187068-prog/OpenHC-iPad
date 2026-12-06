@@ -1,5 +1,6 @@
 #include "ScanTargetRecoveryFacts.h"
 #include "ScanTargetRecoveryFactsOS.h"
+#include "ScanPrivateStackObservation.h"
 #include "ScanLeaseChannel.h"
 #include <limits.h>
 #include <stdio.h>
@@ -109,7 +110,7 @@ static bool list(uint32_t pids[OHC_T_PID_LIMIT],size_t *n,int64_t end) {
     for(size_t i=0;i<*n;i++)if(!pids[i] || (i && pids[i]==pids[i-1]))return false;
     return pids[0]==1 && within(end);
 }
-static inventory read_inventory(int64_t end) {
+static inventory read_inventory(const char *private_program,int64_t end) {
     uint32_t pids[OHC_T_PID_LIMIT],after[OHC_T_PID_LIMIT],stack_pid=0;
     size_t n=0,m=0,stacks=0,daemons=0;
     uint32_t daemon_pid=0;
@@ -125,7 +126,8 @@ static inventory read_inventory(int64_t end) {
         if(!*name){complete=false;continue;}
         if(!strcmp(name,"bluetoothd") || !strcmp(name,"BlueTool"))apple=true;
         if(!strcmp(path,programs[OHC_T_JOB_DAEMON])){daemons++;daemon_pid=pids[i];}
-        if(!strcmp(name,"BTdaemon")){stacks++;stack_pid=pids[i];}
+        if(!strcmp(name,"BTdaemon") || (private_program && !strcmp(path,private_program)))
+            {stacks++;stack_pid=pids[i];}
         if(!strcmp(name,"CarDisplaySim") || !strcmp(name,"carplay_bt"))helper=true;
     }
     /* Re-enumerate after resolving paths; churn/missing rows cannot establish
@@ -180,7 +182,7 @@ static bool observe_off(job stack,inventory inv,int64_t end) {
     ohc_t_os_close(fd);
     if(!off)return false;
     job latest=read_job(OHC_T_JOB_STACK,end);
-    inventory latest_inv=read_inventory(end);
+    inventory latest_inv=read_inventory(NULL,end);
     return latest_inv.sole_stack==stack.running_pid && latest_inv.helpers==OHC_N_ABSENT &&
         latest.running_pid==stack.running_pid && !latest.activation &&
         stack_process(stack.running_pid,canonical,end,&after) && same_process(&before,&after);
@@ -190,7 +192,49 @@ typedef struct {
     ohc_native_binding binding;
     uint8_t guard[16];
     ohc_target_recovery_transaction transaction;
+    const ohc_target_private_stack *private_stack;
 } target_context;
+typedef struct {
+    const ohc_target_private_stack *stack;
+    uint32_t pid;
+    int64_t end;
+    bool off;
+} private_probe;
+static bool private_peer(int fd,void *context) {
+    private_probe *p=context;
+    const ohc_target_private_stack *s=p->stack;
+    if(!p->pid || !within(p->end) || !s->verify_peer(fd,p->pid,p->end,s->context) ||
+       !within(p->end))return false;
+    uint8_t request[]={1,0,0,0,3,0,1,0xf4,0},event[9];
+    p->off=ohc_t_os_io(fd,request,sizeof(request),true,p->end) &&
+        ohc_t_os_io(fd,event,sizeof(event),false,p->end) &&
+        !memcmp(event,(const uint8_t[]){4,0,0,0,3,0,0x60,1,0},sizeof(event));
+    /* A failed state query retains peer identity only if reauthentication still
+     * succeeds. OFF requires both the exact event and that live attribution. */
+    return within(p->end) && s->verify_peer(fd,p->pid,p->end,s->context) && within(p->end);
+}
+static ohc_on_demand_facts observe_private(const ohc_target_private_stack *s,
+    job shared,inventory inv,int64_t end) {
+    ohc_on_demand_facts facts={0};
+    if(shared.registration!=OHC_N_ABSENT || inv.helpers!=OHC_N_ABSENT ||
+       (inv.stack!=OHC_N_ABSENT && (inv.stack!=OHC_N_PRESENT || !inv.sole_stack)))return facts;
+    private_probe probe={.stack=s,.pid=inv.sole_stack,.end=slice(end,180)};
+    ohc_private_stack_observe_endpoint(&facts,s->directory,s->canonical_directory,
+        s->device,s->inode,private_peer,&probe);
+    if(inv.stack==OHC_N_ABSENT && facts.endpoint==OHC_OD_ENDPOINT_ABSENT) {
+        facts.competing_session=OHC_N_ABSENT;return facts;
+    }
+    if(facts.endpoint!=OHC_OD_ENDPOINT_OWNED)return facts;
+    job latest=read_job(OHC_T_JOB_STACK,end);
+    inventory after=read_inventory(s->authenticated_program,end);
+    if(latest.registration!=OHC_N_ABSENT || after.helpers!=OHC_N_ABSENT ||
+       after.stack!=OHC_N_PRESENT || after.sole_stack!=inv.sole_stack) {
+        return (ohc_on_demand_facts){0};
+    }
+    facts.competing_session=OHC_N_ABSENT;
+    facts.sample.off=probe.off?OHC_N_OFF_OBSERVED:OHC_N_OFF_UNKNOWN;
+    return facts;
+}
 static bool collect(void *p,uint64_t query,ohc_observer_phase phase,int64_t end,ohc_observer_reply *reply) {
     const target_context *ctx=p;
     const ohc_target_recovery_transaction *t=&ctx->transaction;
@@ -206,8 +250,13 @@ static bool collect(void *p,uint64_t query,ohc_observer_phase phase,int64_t end,
     int64_t work_end=end-before>25?end-25:0;
     job daemon=read_job(OHC_T_JOB_DAEMON,work_end),tool=read_job(OHC_T_JOB_TOOL,work_end);
     job le=read_job(OHC_T_JOB_LE,work_end),stack=read_job(OHC_T_JOB_STACK,work_end);
-    inventory inv=read_inventory(work_end);
-    bool off=observe_off(stack,inv,work_end);
+    inventory inv=read_inventory(ctx->private_stack?ctx->private_stack->authenticated_program:NULL,work_end);
+    ohc_on_demand_facts private_facts={0};
+    bool off;
+    if(ctx->private_stack) {
+        private_facts=observe_private(ctx->private_stack,stack,inv,work_end);
+        off=private_facts.sample.off==OHC_N_OFF_OBSERVED;
+    } else off=observe_off(stack,inv,work_end);
     if(inv.apple==OHC_N_PRESENT && daemon.running_pid!=inv.daemon_pid)inv.apple=OHC_N_UNKNOWN;
     int64_t now=ohc_lease_now();
     if(now<before || now>=end)return false; /* Never emit stale/over-budget IPC. */
@@ -216,13 +265,31 @@ static bool collect(void *p,uint64_t query,ohc_observer_phase phase,int64_t end,
         .apple_processes=inv.apple,.apple_btserver_le_job=le.registration,.stack_job=stack.registration,
         .stack_process=inv.stack,.recovery_helpers=inv.helpers,.off=off?OHC_N_OFF_OBSERVED:OHC_N_OFF_UNKNOWN},
         .sampled_at=now,.cleanup_at=t->cleanup_at};
+    if(ctx->private_stack) {
+        reply->endpoint=private_facts.endpoint;
+        reply->session_device=private_facts.session_device;
+        reply->session_inode=private_facts.session_inode;
+        reply->endpoint_inode=private_facts.endpoint_inode;
+        reply->competing_session=private_facts.competing_session;
+    }
     memcpy(reply->sample.guard_incarnation,ctx->guard,sizeof(ctx->guard));
     return true;
 }
 bool ohc_target_recovery_serve(ohc_observer_channel *channel,int64_t idle_limit,
     const ohc_target_recovery_transaction *transaction) {
-    if(!channel || !channel->active || !transaction)return false;
+    if(!channel || !channel->active || channel->on_demand || !transaction)return false;
     target_context ctx={.binding=channel->binding,.transaction=*transaction};
+    memcpy(ctx.guard,channel->guard,sizeof(ctx.guard));
+    return ohc_observer_channel_serve(channel,idle_limit,collect,&ctx);
+}
+
+bool ohc_target_recovery_serve_on_demand(ohc_observer_channel *channel,int64_t idle_limit,
+    const ohc_target_recovery_transaction *transaction,const ohc_target_private_stack *stack) {
+    if(!channel || !channel->active || !channel->on_demand || !transaction || !stack ||
+       stack->directory<0 || !stack->canonical_directory || stack->canonical_directory[0]!='/' ||
+       !stack->authenticated_program || stack->authenticated_program[0]!='/' ||
+       !stack->inode || !stack->verify_peer)return false;
+    target_context ctx={.binding=channel->binding,.transaction=*transaction,.private_stack=stack};
     memcpy(ctx.guard,channel->guard,sizeof(ctx.guard));
     return ohc_observer_channel_serve(channel,idle_limit,collect,&ctx);
 }

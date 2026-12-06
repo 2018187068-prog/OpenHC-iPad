@@ -617,7 +617,7 @@ def same_session_pcm(h, guard, key, send_payload, record, control, read_control)
     info = json.loads(service[at:])
     h.check(command == 102 and info['serviceType'] == 4 and info['serviceId'] == 'speaker1',
             'same FE36 explicit PCM speaker discovery')
-    send_payload(record(4, b'1'), 7)
+    send_payload(record(4, b'1', message_type=1), 7)
     body = b'msdp_trigger_method: OPTIONS\r\n'
     message = (b'SET_PARAMETER * DMSDP/1.0\r\nCSeq: 21\r\nServiceID: speaker1\r\nServiceType: 3\r\n'
                b'DataSessionID: 314\r\nSimple: 1\r\nParaAudio: SampleRate=48000;Format=16;ChannelNum=2;Codec=0\r\n' +
@@ -847,8 +847,8 @@ def dmsdp_control(tcp,h,guard,case,phase,key=None):
                     def send_payload(data,number):
                         nonce=bytes([number])*16;sealed=nonce+ctr(data,nonce)
                         control.sendall(b'\xab'+struct.pack('!H',len(sealed))+sealed)
-                    def record(module,data):
-                        return b'$'+struct.pack('!IiH',module,-1,len(data))+data
+                    def record(module,data,message_type=-1):
+                        return b'$'+struct.pack('!IiH',module,message_type,len(data))+data
                     # Existing authorized synthetic identity; no Native key export.
                     info=h.ea(101)+json.dumps({'deviceId':'SYNTHETIC_PHONE','deviceType':3},separators=(',',':')).encode()
                     discovery = b'' if case in ('wifi_live_dmsdp_pcm_stop', 'wifi_live_dmsdp_touch_stop') else record(3,h.ea(104)+struct.pack('!I',0xffffffff))

@@ -153,6 +153,7 @@ ohc_owner_result ohc_owner_poll(ohc_owner_attempt *s, uint64_t attempt,
 }
 #endif
 
+#ifndef OHC_MACH_OWNER_CLIENT_ONLY
 static void drop(mach_port_t p) {
     if (MACH_PORT_VALID(p)) mach_port_deallocate(mach_task_self(), p);
 }
@@ -201,3 +202,4 @@ bool ohc_owner_reply(mach_port_t reply, uint64_t attempt, uint64_t deadline,
         .attempt = attempt, .deadline = deadline };
     return send_reply(&d.header);
 }
+#endif

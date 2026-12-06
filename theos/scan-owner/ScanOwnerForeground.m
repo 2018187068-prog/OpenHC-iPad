@@ -1,4 +1,7 @@
 #import "ScanOwnerForeground.h"
+#ifdef OHC_FOREGROUND_ORIGINAL_START
+#import "ScanOwnerForegroundMach.h"
+#endif
 #import <UIKit/UIKit.h>
 #import <CoreFoundation/CoreFoundation.h>
 #include <sys/socket.h>
@@ -23,8 +26,12 @@ static BOOL frameInteger(id value) {
  * after cancellation. The queued result owns its client until settlement. */
 @interface OHCScanOwnerPendingConnection : NSObject
 @property(nonatomic, copy, nullable) OHCScanOwnerConnectionCompletion completion;
-#ifdef OPENHC_RECEIVER_OWNER_SIM_FIXTURE
+#if defined(OPENHC_RECEIVER_OWNER_SIM_FIXTURE) || defined(OHC_FOREGROUND_ORIGINAL_START)
 @property(nonatomic, copy, nullable) dispatch_block_t cancelSource;
+#endif
+#ifdef OHC_FOREGROUND_ORIGINAL_START
+@property(nonatomic, copy, nullable) dispatch_block_t cancelMach;
+@property(nonatomic) BOOL offeredOriginal;
 #endif
 - (void)deliver:(OHCScanOwnerForeground * _Nullable)client;
 - (void)cancel;
@@ -34,8 +41,15 @@ static BOOL frameInteger(id value) {
     dispatch_async(dispatch_get_main_queue(),^{
         OHCScanOwnerConnectionCompletion completion=self.completion;
         self.completion=nil;
-#ifdef OPENHC_RECEIVER_OWNER_SIM_FIXTURE
+#if defined(OPENHC_RECEIVER_OWNER_SIM_FIXTURE) || defined(OHC_FOREGROUND_ORIGINAL_START)
+        dispatch_block_t cancelSource=self.cancelSource;
         self.cancelSource=nil;
+#endif
+#ifdef OHC_FOREGROUND_ORIGINAL_START
+        self.cancelMach=nil;
+        if(!client && self.offeredOriginal && cancelSource)cancelSource();
+#elif defined(OPENHC_RECEIVER_OWNER_SIM_FIXTURE)
+        (void)cancelSource;
 #endif
         if(completion)completion(client);
         else [client discardUnstartedConnection];
@@ -44,7 +58,11 @@ static BOOL frameInteger(id value) {
 - (void)cancel {
     NSAssert(NSThread.isMainThread,@"connection cancellation on main");
     self.completion=nil;
-#ifdef OPENHC_RECEIVER_OWNER_SIM_FIXTURE
+#ifdef OHC_FOREGROUND_ORIGINAL_START
+    dispatch_block_t cancelMach=self.cancelMach;self.cancelMach=nil;
+    if(cancelMach)cancelMach();
+#endif
+#if defined(OPENHC_RECEIVER_OWNER_SIM_FIXTURE) || defined(OHC_FOREGROUND_ORIGINAL_START)
     dispatch_block_t cancelSource=self.cancelSource;
     self.cancelSource=nil;
     if(cancelSource)cancelSource();
@@ -74,12 +92,30 @@ static BOOL frameInteger(id value) {
     NSAssert(NSThread.isMainThread,@"connection request on main");
     OHCScanOwnerPendingConnection *pending=[OHCScanOwnerPendingConnection new];
     pending.completion=completion;
-    /* No trusted per-attempt FD issuer is deployed. A future handoff must
-     * come from the existing launcher/Guard through ScanOwnerAssembly's
-     * original authority, caller/descriptor, configuration and lease checks,
-     * with independent recovery evidence. This client does not perform or
-     * replace those checks, open another transport, or infer owner state. */
+    /* Only the sealed source can supply a per-attempt offer. The existing
+     * launcher/Guard and ScanOwnerAssembly remain responsible for admission,
+     * custody and recovery; this adapter opens no fallback transport. */
+#ifdef OHC_FOREGROUND_ORIGINAL_START
+    pending.cancelSource=ohc_foreground_request_original_start(^(mach_port_t service,uint64_t attempt,
+        uint64_t deadlineNS,int width,int height,ohc_receipt_peer_policy issuer,
+        ohc_owner_admission admission,id context) {
+        dispatch_async(dispatch_get_main_queue(),^{
+            if(!pending.completion || pending.offeredOriginal) {
+                if(MACH_PORT_VALID(service))mach_port_deallocate(mach_task_self(),service);
+                return;
+            }
+            pending.offeredOriginal=YES;
+            if(!MACH_PORT_VALID(service) || !pending.cancelSource || !issuer || !admission || !context) {
+                if(MACH_PORT_VALID(service))mach_port_deallocate(mach_task_self(),service);
+                [pending deliver:nil];return;
+            }
+            pending.cancelMach=ohc_foreground_connect_original_mach(service,attempt,deadlineNS,width,height,
+                issuer,admission,context,^(OHCScanOwnerForeground *client){[pending deliver:client];});
+        });
+    });
+#else
     [pending deliver:nil];
+#endif
     return ^{[pending cancel];};
 }
 #ifdef OPENHC_RECEIVER_OWNER_SIM_FIXTURE

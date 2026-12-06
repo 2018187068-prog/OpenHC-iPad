@@ -56,10 +56,11 @@ candidate_flags=()
 candidate_sources=()
 if [[ "$mode" != compile-only ]]; then
   candidate_flags=(-DOPENHC_RECEIVER_OWNER_SIM_FIXTURE -DOPENHC_LOCAL_SESSION_CANDIDATE)
-  candidate_flags+=(-DOPENHC_MACH_OWNER_SESSION -DOPENHC_MACH_OWNER_FIXTURE -DOPENHC_MACH_ISSUER_DIAGNOSTIC)
+  candidate_flags+=(-DOHC_FOREGROUND_ORIGINAL_START -DOPENHC_MACH_OWNER_SESSION -DOPENHC_MACH_OWNER_FIXTURE -DOPENHC_MACH_ISSUER_DIAGNOSTIC)
   candidate_sources=("$repo_root/theos/scan-ui/LocalSessionService.m" "$repo_root/scripts/local-session-ui-tests.m")
 elif [[ "$sdk" == iphoneos ]]; then
-  candidate_flags+=(-DOPENHC_MACH_OWNER_SESSION)
+  candidate_flags+=(-DOHC_FOREGROUND_ORIGINAL_START -DOHC_MACH_OWNER_CLIENT_ONLY -DOPENHC_MACH_OWNER_SESSION -DOPENHC_MACH_RENDEZVOUS_IDENTITY)
+  candidate_sources+=("$repo_root/theos/scan-owner/ScanOwnerForegroundStartUnavailable.m")
 fi
 if [[ "$mode" != compile-only || "$sdk" == iphoneos ]]; then
   candidate_sources+=("$repo_root/theos/scan-owner/ScanOwnerForegroundMach.m"
@@ -199,7 +200,7 @@ grep -q '^RECEIVER_PRODUCTION_CONNECTION_DENIED_OK=1;ASYNC=1;CANCEL_SUPPRESSES_C
 grep -q '^RECEIVER_CONTROLLER_PENDING_CANCEL_OK=4;LATE_EOF_WITHOUT_COMMANDS=1;SIMULATOR_SOCKET_ONLY=1$' "$stdout_log"
 grep -q '^RECEIVER_CONTROLLER_TERMINATION_OK=3;SIMULATOR_SOCKET_ONLY=1$' "$stdout_log"
 grep -qx 'RECEIVER_PROJECTION_CASES_OK=9;SIMULATOR_ONLY=1;VISIBLE_FRAME_NOT_PROVEN=1' "$stdout_log"
-grep -qx 'RECEIVER_ORIGINAL_MACH_DELIVERY_OK=3;INERT_SIMULATOR_ISSUER' "$stdout_log"
+grep -qx 'RECEIVER_ORIGINAL_MACH_DELIVERY_OK=4;INERT_SIMULATOR_ISSUER' "$stdout_log"
 grep -qx 'RECEIVER_ORIGINAL_START_SILENCE_AND_BAD_PIN_STOP_OK=1' "$stdout_log"
 grep -qx 'RECEIVER_PROJECTION_TOUCH_OWNER_SOCKET_STOP_OK=1' "$stdout_log"
 grep -qx 'RECEIVER_PROJECTION_MEDIA_EOF_STOPS_OWNER_OK=1' "$stdout_log"
@@ -233,6 +234,11 @@ dpkg-deb -x "$package" "$test_root/device-package"
 binary="$test_root/device-package/var/jb/Applications/OpenHCScanProbe.app/OpenHCScanProbe"
 test -f "$binary"
 lipo "$binary" -verify_arch arm64
+# It is an app-side consumer, not a Mach receiver or a launcher authority.
+if nm -m "$binary" | grep -Eq '(_ohc_owner_reply|_ohc_receipt_receive_owner|_ohc_owner_grant_foreground)( |$)'; then
+  echo 'Production UI must not link the privileged Start responder' >&2
+  exit 1
+fi
 python3 - "$test_root/device-package/var/jb/Applications/OpenHCScanProbe.app/Info.plist" "$binary" <<'PYISOLATION'
 import pathlib, plistlib, sys
 info = plistlib.loads(pathlib.Path(sys.argv[1]).read_bytes())

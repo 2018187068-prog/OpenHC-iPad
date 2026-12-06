@@ -153,7 +153,7 @@ static void productionConnectionDenied(void) {
     cancel();cancel();
     __block BOOL drained=NO;
     dispatch_async(dispatch_get_main_queue(),^{drained=YES;});
-    awaitSocket(^BOOL{return drained;});
+    awaitSocket(^BOOL{return drained && completionCount;});
     R(completionCount==1);
     puts("RECEIVER_PRODUCTION_CONNECTION_DENIED_OK=1;ASYNC=1;CANCEL_SUPPRESSES_COMPLETION=1");
 }
@@ -306,9 +306,23 @@ static bool machFixtureGrant(const audit_token_t *token,uint64_t attempt,uint64_
     if(attempt!=f->attempt || deadline!=f->deadlineNS || !machFixtureIssuer(token,context) || f->grants++)return false;
     *out=f->offered;f->offered=(ohc_owner_session)OHC_OWNER_SESSION_EMPTY;return true;
 }
+/* The Simulator executable alone links this issuer. Production links the
+ * unavailable translation unit, and has no switch for plugging in a source. */
+static BOOL provisionFixture;
+static OHCOriginalStartOffer delayedFixtureOffer;
+static unsigned fixtureRevocations;
+dispatch_block_t ohc_foreground_request_original_start(OHCOriginalStartOffer offer) {
+    R(NSThread.isMainThread);
+    if(!provisionFixture) {
+        offer(MACH_PORT_NULL,0,0,0,0,NULL,NULL,nil);return ^{};
+    }
+    R(!delayedFixtureOffer);
+    delayedFixtureOffer=[offer copy];
+    return ^{R(NSThread.isMainThread);fixtureRevocations++;};
+}
 static void originalMachDelivery(void) {
-    enum { Grant, WrongPin, Cancel };
-    for(unsigned scenario=Grant;scenario<=Cancel;scenario++) {
+    enum { Grant, WrongPin, Cancel, CancelBeforeOffer };
+    for(unsigned scenario=Grant;scenario<=CancelBeforeOffer;scenario++) {
         OHCMachDeliveryFixture *f=[OHCMachDeliveryFixture new];
         mach_msg_type_number_t info=TASK_AUDIT_TOKEN_COUNT;
         R(task_info(mach_task_self(),TASK_AUDIT_TOKEN,(task_info_t)&f->sender,&info)==KERN_SUCCESS);
@@ -324,30 +338,45 @@ static void originalMachDelivery(void) {
         R(mach_port_insert_right(mach_task_self(),port,port,MACH_MSG_TYPE_MAKE_SEND)==KERN_SUCCESS);
         __block OHCScanOwnerForeground *delivered=nil;
         __block unsigned completed=0;
-        dispatch_block_t cancel=ohc_foreground_connect_original_mach(port,f->attempt,f->deadlineNS,64,64,
-            machFixtureIssuer,machFixtureAdmit,f,^(OHCScanOwnerForeground *client){
-                R(NSThread.isMainThread);completed++;delivered=client;
+        provisionFixture=YES;fixtureRevocations=0;
+        dispatch_block_t cancel=[OHCScanOwnerForeground connectProductionWithCompletion:^(OHCScanOwnerForeground *client){
+            R(NSThread.isMainThread);completed++;delivered=client;
+        }];
+        provisionFixture=NO;
+        R(!completed && delayedFixtureOffer);
+        if(scenario==CancelBeforeOffer){cancel();cancel();R(fixtureRevocations==1);}
+        OHCOriginalStartOffer offer=delayedFixtureOffer;delayedFixtureOffer=nil;
+        offer(port,f->attempt,f->deadlineNS,64,64,machFixtureIssuer,machFixtureAdmit,f);
+        if(scenario==CancelBeforeOffer) {
+            __block BOOL settled=NO;
+            dispatch_async(dispatch_get_main_queue(),^{settled=YES;});
+            awaitSocket(^BOOL{return settled;});
+            mach_port_type_t type=0;
+            R(mach_port_type(mach_task_self(),port,&type)==KERN_SUCCESS && !(type&MACH_PORT_TYPE_SEND));
+            R(!f->grants && !completed && !delivered);
+            ohc_owner_session_close(&f->offered);
+        } else {
+            awaitSocket(^BOOL{
+                (void)ohc_receipt_receive_with_owner(port,machFixtureReject,machFixtureGate,machFixtureGrant,(__bridge void *)f);
+                if(f->grants!=1)return NO;
+                /* Reply was encoded in this main-queue turn, so UIKit cannot
+                 * settle it before the cancellation below. */
+                if(scenario==Cancel)cancel();
+                return YES;
             });
-        R(!completed);
-        awaitSocket(^BOOL{
-            (void)ohc_receipt_receive_with_owner(port,machFixtureReject,machFixtureGate,machFixtureGrant,(__bridge void *)f);
-            if(f->grants!=1)return NO;
-            /* Reply was encoded in this main-queue turn, so UIKit cannot
-             * settle it before the cancellation below. */
-            if(scenario==Cancel)cancel();
-            return YES;
-        });
-        if(scenario!=Cancel) {
-            awaitSocket(^BOOL{return completed!=0;});
-            R(completed==1 && (delivered!=nil)==(scenario==Grant));
-            [delivered discardUnstartedConnection];
+            if(scenario!=Cancel) {
+                awaitSocket(^BOOL{return completed!=0;});
+                R(completed==1 && (delivered!=nil)==(scenario==Grant));
+                [delivered discardUnstartedConnection];
+            }
         }
         projectionNoBytesAndEOF(control[1]);projectionNoBytesAndEOF(media[1]);
-        if(scenario==Cancel)R(!completed && !delivered);
+        if(scenario==Cancel || scenario==CancelBeforeOffer)R(!completed && !delivered);
+        R(fixtureRevocations==(scenario==Grant?0u:1u));
         R(mach_port_mod_refs(mach_task_self(),port,MACH_PORT_RIGHT_RECEIVE,-1)==KERN_SUCCESS);
         close(control[1]);close(media[1]);
     }
-    puts("RECEIVER_ORIGINAL_MACH_DELIVERY_OK=3;INERT_SIMULATOR_ISSUER");
+    puts("RECEIVER_ORIGINAL_MACH_DELIVERY_OK=4;INERT_SIMULATOR_ISSUER");
 }
 #endif
 static void originalStartGrantTerminatesBeforePairing(void) {

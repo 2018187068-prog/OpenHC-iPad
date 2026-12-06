@@ -62,7 +62,7 @@ static BOOL frameInteger(id value) {
     dispatch_queue_t _io;
     dispatch_source_t _timer;
     NSMutableData *_input;
-    BOOL _started, _invalidated, _touchReady;
+    BOOL _started, _invalidated, _touchReady, _originalOwnerStarted;
     uint64_t _touchTicket;
     void (^_touchCompletion)(BOOL);
     ohc_receiver_view _view;
@@ -107,6 +107,10 @@ static BOOL frameInteger(id value) {
         _io=dispatch_queue_create("org.openhc.scan-foreground.io",DISPATCH_QUEUE_SERIAL);
         _input=[NSMutableData data];
     } return self;
+}
+- (instancetype)initWithOriginalOwnerDescriptor:(int)fd {
+    if((self=[self initWithConnectedDescriptor:fd]))_originalOwnerStarted=YES;
+    return self;
 }
 - (void)discardPendingVideo {
     if(_videoFD>=0){close(_videoFD);_videoFD=-1;}
@@ -212,7 +216,9 @@ static BOOL frameInteger(id value) {
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(backgroundNotification:)
         name:UIApplicationWillResignActiveNotification object:nil];
     dispatch_async(_io,^{
-        if(self->_fd<0 || send(self->_fd,"START\n",6,0)!=6){[self fail];return;}
+        if(self->_fd<0 || (!self->_originalOwnerStarted && send(self->_fd,"START\n",6,0)!=6)) {
+            [self fail];return;
+        }
         self->_timer=dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER,0,0,self->_io);
         dispatch_source_set_timer(self->_timer,dispatch_time(DISPATCH_TIME_NOW,0),20*NSEC_PER_MSEC,2*NSEC_PER_MSEC);
         __weak OHCScanOwnerForeground *weak=self;

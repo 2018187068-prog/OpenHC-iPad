@@ -2,6 +2,7 @@
  * Real runtime/config/video/process-lease assembly; inert issuer and lease ACK.
  * TAKEOVER is refused, so no radio/service/daemon/native worker can begin. */
 #import "../theos/scan-owner/ScanOwnerConfiguration.h"
+#import "../theos/scan-owner/ScanOwnerForeground.h"
 #import "../theos/scan-owner/OHCForegroundVideoPipe.h"
 #include "../theos/scan-owner/ScanOwnerConfigurationGate.h"
 #include "../theos/scan-owner/ScanPrivateDescriptors.h"
@@ -594,9 +595,21 @@ BOOL OHCCheckOwnerAssembly(void) {
         if(changeBindingOnAcquire)VERIFY(providerCalls==beforeAcquire+2 && roleChecks==1 &&
             !ohc_native_bindings_equal(&requested,b));
         if(good) {
+            OHCScanOwnerForeground *foreground=nil;
+            __block BOOL originalStarted=NO;
+            if(mode==0) {
+                int foregroundFD=dup(control[1]);VERIFY(foregroundFD>=0);
+                foreground=[[OHCScanOwnerForeground alloc] initWithOriginalOwnerDescriptor:foregroundFD];
+                VERIFY(foreground!=nil);
+                foreground.publication=^(NSString *kind,uint64_t generation,NSString *qr,NSString *pin) {
+                    if([kind isEqualToString:@"STARTED"])originalStarted=generation==41 && !qr && !pin;
+                };
+                [foreground start];
+            }
             ohc_lease_frame request;
             VERIFY(ohc_lease_read(lease[1],&request,1000));
             VERIFY(request.op==OHC_L_ARM && request.generation==41 && request.deadline==b->launch.deadline);
+            if(foreground)VERIFY(drainUntil(^BOOL{return originalStarted;}));
             if(mode==13) {
                 [runtime stopOriginal];VERIFY(drainUntil(^BOOL{return [runtime originalCanExit];}));
                 int fd=media[1];
@@ -618,6 +631,10 @@ BOOL OHCCheckOwnerAssembly(void) {
             request.op=mode==14?OHC_L_OK:OHC_L_DENIED;VERIFY(ohc_lease_write(lease[1],&request,1000));
             }
             VERIFY(drainUntil(^BOOL{return [runtime originalCanExit];}));
+            if(foreground) {
+                foreground.publication=nil;
+                [foreground stop];
+            }
             runtime=nil;
         }
         }

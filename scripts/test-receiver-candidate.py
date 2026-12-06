@@ -102,8 +102,10 @@ def main():
     assert 'RECEIVER_FOREGROUND_PARTIAL_IO_OK=1;SHORT_WRITE=1;WRITE_READY_RESUMED=1;SHORT_READ=1;FRAMING=1;MOCK_RECEIPT_ACK=1;NO_BUFFER_RETAINED=1;DECODE_NOT_CLAIMED=1' in gate
     assert 'RECEIVER_FOREGROUND_DEADLINE_REVOKE_OK=1;SAME_GENERATION=1;NO_READ_AFTER_EXPIRY=1;NO_BUFFER_RETAINED=1' in gate
     config=source('bridge/src/commonMain/kotlin/io/github/gcbond/openhc/bridge/NearbyReceiverDeviceMessages.kt')
-    assert 'if(binding==null || mask and 8L==0L || peerId==null) listOf(Fe35SessionEvent("DMSDP_SERVICES_EMPTY"))' in config
-    assert 'binding.candidate.services(mask,config.deviceId,config.host.deviceName)' in config
+    assert 'val services=if(peerId==null) emptyList() else buildList' in config
+    assert 'if(services.isEmpty()) listOf(Fe35SessionEvent("DMSDP_SERVICES_EMPTY"))' in config
+    assert 'config.display?.candidate?.let { addAll(it.services(mask,config.deviceId,config.host.deviceName)) }' in config
+    assert 'if(mask and 4L != 0L && speakerAllowed())' in config
     assert 'Ea.encode(102)' in config and 'DMSDP_SERVICES_SENT' in config
     print('RECEIVER_CANDIDATE_WIRING_CONSTRAINTS_OK=1;NOT_PLATFORM_RUNTIME')
 if __name__=='__main__':main()

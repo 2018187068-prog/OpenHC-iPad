@@ -37,6 +37,8 @@ typedef dispatch_block_t _Nullable (^OHCScanOwnerFixtureSource)(OHCScanOwnerConn
 + (void)queryProductionOwnerState:(void (^)(BOOL authoritativeStateUnavailable))result;
 - (instancetype)init NS_UNAVAILABLE;
 - (instancetype)initWithConnectedDescriptor:(int)fd NS_DESIGNATED_INITIALIZER;
+/* The trusted issuer transfers this endpoint after it has started the original owner. */
+- (instancetype)initWithOriginalOwnerDescriptor:(int)fd;
 @property(nonatomic, copy, nullable) void (^publication)(NSString *kind, uint64_t generation,
                                                        NSString * _Nullable qr, NSString * _Nullable pin);
 /* Close an unstarted delivery without sending START, STOP or BACKGROUND. */

@@ -1,6 +1,7 @@
 #import "ScanOwnerConfiguration.h"
 #import "ScanProcessLeaseAdapter.h"
 #import "OHCForegroundVideoPipe.h"
+#import "../OHCAppleSpeakerSink.h"
 #include <string.h>
 #include <unistd.h>
 OHCScanOwnerRuntime *ohc_owner_assemble(ohc_native_authority *a,int control,int media,int lease) {
@@ -39,6 +40,12 @@ OHCScanOwnerRuntime *ohc_owner_assemble(ohc_native_authority *a,int control,int 
         if(![runtime configureForegroundVideoAuthentication:config.authentication trust:config.trust
                 network:config.network profile:config.profile profileCommitment:config.profileCommitment
                 consumer:(id<OHCScanOwnerVideoConsumer>)pipe]) {runtime=nil;goto done;}
+        /* Match the original common generation. Discovery stays disabled unless
+         * the issuer's network adapter can authorize the dedicated audio socket. */
+        if([config.network respondsToSelector:@selector(permitsSpeakerSocket:generation:deadline:ticket:dataSessionId:listener:accepted:)]) {
+            OHCAppleSpeakerSink *speaker=[[OHCAppleSpeakerSink alloc] initWithGeneration:binding.launch.generation];
+            if(!speaker || ![runtime configureSpeakerPlayback:speaker]) {runtime=nil;goto done;}
+        }
         int controlSource=control;control=-1;
         BOOL started=[runtime startOriginalAuthority:a binding:binding control:controlSource
             media:originalMedia lease:originalLease];

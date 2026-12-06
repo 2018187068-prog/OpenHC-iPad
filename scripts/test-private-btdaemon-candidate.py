@@ -25,6 +25,8 @@ def main():
     assert "unlink(path)" not in sockets and "chmod(path" not in sockets
     assert "ohc_private_stack_endpoint_open" in sockets
     assert "ohc_private_stack_client_admission_allows(fd)" in sockets
+    assert sockets.count("ohc_private_stack_client_request_allows(")==2
+    assert "conn->bytes_to_read > sizeof(conn->buffer) - sizeof(packet_header_t)" in sockets
     assert "close(fd);" in sockets
     assert "BTSTACK_UNIX" not in sockets
     client_header = (vendor / "platform/daemon/src/btstack_client.h").read_text(encoding="utf-8")

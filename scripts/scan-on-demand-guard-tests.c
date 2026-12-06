@@ -308,6 +308,10 @@ static int inert_daemon(const char *path) {
                 assert(received==(ssize_t)sizeof(request) &&
                     !memcmp(request,(const uint8_t[]){1,0,0,0,3,0,1,0xf4,0},sizeof(request)));
                 assert(write(client,response,sizeof(response))==(ssize_t)sizeof(response));
+                /* Keep the peer alive for the collector's post-I/O identity
+                 * check. Darwin may discard LOCAL_PEERPID after peer close. */
+                assert(poll(&request_ready,1,1000)>0);
+                assert(recv(client,request,sizeof(request),0)==0);
             }
 #endif
             close(client);

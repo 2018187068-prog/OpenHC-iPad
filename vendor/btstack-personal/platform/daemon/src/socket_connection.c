@@ -289,6 +289,12 @@ void socket_connection_hci_process(btstack_data_source_t *socket_ds, btstack_dat
         case SOCKET_W4_HEADER:
             conn->state = SOCKET_W4_DATA;
             conn->bytes_to_read = little_endian_read_16( conn->buffer, 4);
+            if (conn->bytes_to_read > sizeof(conn->buffer) - sizeof(packet_header_t)){
+                socket_connection_emit_connection_closed(conn);
+                close(conn->socket_fd);
+                socket_connection_free_connection(conn);
+                return;
+            }
             if (conn->bytes_to_read == 0){
                 dispatch = 1;
             }
@@ -301,6 +307,14 @@ void socket_connection_hci_process(btstack_data_source_t *socket_ds, btstack_dat
     }
     
     if (dispatch){
+        if (!ohc_private_stack_client_request_allows(conn->socket_fd,
+                little_endian_read_16(conn->buffer, 0), little_endian_read_16(conn->buffer, 2),
+                &conn->buffer[sizeof(packet_header_t)], little_endian_read_16(conn->buffer, 4))){
+            socket_connection_emit_connection_closed(conn);
+            close(conn->socket_fd);
+            socket_connection_free_connection(conn);
+            return;
+        }
         // dispatch packet !!! connection, type, channel, data, size
         int dispatch_err = (*socket_connection_packet_callback)(conn, little_endian_read_16( conn->buffer, 0), little_endian_read_16( conn->buffer, 2),
                                                             &conn->buffer[sizeof(packet_header_t)], little_endian_read_16( conn->buffer, 4));
@@ -333,6 +347,14 @@ void socket_connection_retry_parked(void){
         uint16_t channel     = little_endian_read_16( conn->buffer, 2);
         uint16_t length      = little_endian_read_16( conn->buffer, 4);
         log_info("socket_connection_hci_process retry parked %p (type %u, channel %04x, length %u", conn, packet_type, channel, length);
+        if (!ohc_private_stack_client_request_allows(conn->socket_fd, packet_type, channel,
+                &conn->buffer[sizeof(packet_header_t)], length)){
+            it->next = it->next->next;
+            socket_connection_emit_connection_closed(conn);
+            close(conn->socket_fd);
+            socket_connection_free_connection(conn);
+            continue;
+        }
         int dispatch_err = (*socket_connection_packet_callback)(conn, packet_type, channel, &conn->buffer[sizeof(packet_header_t)], length);
         // "un-park" if successful
         if (!dispatch_err) {

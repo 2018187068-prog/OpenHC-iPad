@@ -651,7 +651,9 @@ static bool verifyReceiptResponder(const audit_token_t *sender, void *context) {
             if(!strong || strong->_attempt!=attempt || strong->_client!=client || !strong->_projectionPipe ||
                strong->_ownerFence.generation!=g)return;
             if(terminal || ![client authorizesTakenVideoGeneration:g deadline:binding.deadline]) {
-                [strong removeProjection];return;
+                // The normal media session is no longer usable. End the
+                // original control session even if no touch was ever bound.
+                [strong stopReceiver];return;
             }
             if(enqueued && strong->_projectionView.hidden) {
                 strong->_projectionView.hidden=NO;
@@ -661,7 +663,7 @@ static bool verifyReceiptResponder(const audit_token_t *sender, void *context) {
         }];
     if(!pipe || ![pipe bindOwnerGeneration:generation deadline:binding.deadline
                     profileCommitment:[NSData dataWithBytes:binding.profile length:sizeof(binding.profile)]]){
-        [pipe close];return;
+        [pipe close];[self stopReceiver];return;
     }
     _projectionView=view;_projectionSink=sink;_projectionPipe=pipe;_projectionDeadline=binding.deadline;
     [_receiverStack insertArrangedSubview:view atIndex:_receiverStack.arrangedSubviews.count-2];

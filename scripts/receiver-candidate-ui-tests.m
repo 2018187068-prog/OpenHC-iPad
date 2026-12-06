@@ -419,7 +419,21 @@ static void receiverControllerProjection(void) {
         }
         else if(scenario==Home)[c invalidateForBackground];
         else if(scenario==ControlEOF){close(owner);owner=-1;}
-        else if(scenario==MediaEOF)R(shutdown(video,SHUT_WR)==0);
+        else if(scenario==MediaEOF) {
+            R(shutdown(video,SHUT_WR)==0);
+            enum { stopSize=sizeof("STOP\n")-1 };
+            char stop[stopSize], *bytes=stop;
+            __block size_t used=0;
+            awaitSocket(^BOOL{
+                ssize_t n=recv(owner,bytes+used,stopSize-used,MSG_DONTWAIT);
+                if(n<0){R(errno==EAGAIN || errno==EWOULDBLOCK || errno==EINTR);return NO;}
+                R(n>0);used+=(size_t)n;return used==stopSize;
+            });
+            R(!memcmp(stop,"STOP\n",stopSize));
+            projectionNoBytesAndEOF(owner);
+            R(!c.stopButton.enabled && !c.startButton.enabled);
+            puts("RECEIVER_PROJECTION_MEDIA_EOF_STOPS_OWNER_OK=1");
+        }
         else while(socketNow()<deadline)[NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.01]];
         awaitSocket(^BOOL{return !surface.superview;});R(!layer.superlayer && CGRectIsNull([c projectedVideoRect]));
         projectionNoBytesAndEOF(video);R(!c.startButton.enabled);

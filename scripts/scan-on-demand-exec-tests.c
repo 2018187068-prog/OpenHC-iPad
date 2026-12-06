@@ -56,6 +56,9 @@ ohc_native_authority *ohc_native_authority_provision_guard(const ohc_guard_provi
 #endif
 #ifdef OHC_ON_DEMAND_FIXED_OWNER_EXEC_FIXTURE
     if(read(9,owner_sources,sizeof(owner_sources))!=(ssize_t)sizeof(owner_sources))return NULL;
+    /* The synthetic provider accepts these fixture-only handles for Guard
+     * use. Do not pass them to Owner even on hosts without CLOEXEC_DEFAULT. */
+    for(int fd=10;fd<=13;fd++)if(fcntl(fd,F_SETFD,FD_CLOEXEC)<0)return NULL;
 #endif
     close(9);exec_authority.path=exec_authority.session.path;provisioned=true;
     return &exec_authority;
@@ -111,7 +114,10 @@ static bool read_last(int directory,ohc_recovery_record *record) {
         ohc_recovery_record_decode(record,bytes);
     close(fd);return ok;
 }
-static void run_exec(bool eof) {
+static void run_exec(bool eof,bool corrupt_role_pin) {
+#ifndef OHC_ON_DEMAND_FIXED_OWNER_EXEC_FIXTURE
+    assert(!corrupt_role_pin);
+#endif
 #ifdef __APPLE__
     char path[]="/private/tmp/ohc-guard-exec-XXXXXX";
 #else
@@ -261,12 +267,25 @@ static void run_exec(bool eof) {
     assert(ohc_guard_foreground_prepare(proof.fd));
     assert(write(config[1],&proof.pin,sizeof(proof.pin))==(ssize_t)sizeof(proof.pin));
 #ifdef OHC_ON_DEMAND_FIXED_OWNER_EXEC_FIXTURE
+    if(corrupt_role_pin)owner_sources[1].st_ino^=1; /* deterministic wrong media custody */
     assert(write(config[1],owner_sources,sizeof(owner_sources))==(ssize_t)sizeof(owner_sources));
     for(int i=0;i<3;i++){close(role_sources[i]);close(role_duplicates[i]);}
 #endif
 #endif
     close(config[1]);
     close(observation[0]);close(lease[1]);close(pins_pipe[0]);close(config[0]);close(updates[1]);
+#ifdef OHC_ON_DEMAND_FIXED_OWNER_EXEC_FIXTURE
+    if(corrupt_role_pin) {
+        int status;
+        assert(waitpid(guard_pid,&status,0)==guard_pid && WIFEXITED(status) && WEXITSTATUS(status)==78);
+        assert(waitpid(observer,&status,0)==observer && WIFEXITED(status) && WEXITSTATUS(status)==0);
+        assert(faccessat(directory,"recovery.journal",F_OK,0)<0 && errno==ENOENT);
+        assert(faccessat(directory,"recovery.lock",F_OK,0)<0 && errno==ENOENT);
+        close(proof.fd);close(ctl[0]);close(media[0]);
+        assert(ohc_private_stack_session_close_empty(&a.session));close(directory);assert(!rmdir(path));
+        return;
+    }
+#endif
     ohc_recovery_record record={0};int64_t end=ohc_lease_now()+5000;
     for(;;) {
         const bool recorded=read_last(directory,&record);
@@ -291,7 +310,14 @@ static void run_exec(bool eof) {
 #ifdef OHC_ON_DEMAND_FIXED_OWNER_EXEC_FIXTURE
         assert(write(ctl[0],&a.binding.launch.deadline,sizeof(a.binding.launch.deadline))==(ssize_t)sizeof(a.binding.launch.deadline));
         struct pollfd read_owner={.fd=ctl[0],.events=POLLIN};char ack=0;
-        assert(poll(&read_owner,1,1000)==1 && read(ctl[0],&ack,1)==1 && ack=='A');
+        const int ready=poll(&read_owner,1,2000);
+        const ssize_t got=ready==1?read(ctl[0],&ack,1):-1;
+        if(ready!=1 || got!=1 || ack!='A') {
+            const bool latest=read_last(directory,&record);
+            fprintf(stderr,"FIXED_OWNER_ARM_MISSING ready=%d events=%d read=%ld journal=%d state=%d child=%d intent=%u\n",
+                ready,read_owner.revents,(long)got,latest,record.state,record.child,record.intent);
+            assert(false);
+        }
 #else
         ohc_lease_frame frame={.op=OHC_L_ARM,.generation=42,.sequence=1,.deadline=a.binding.launch.deadline};
         assert(ohc_lease_write(lease[0],&frame,1000) && ohc_lease_read(lease[0],&frame,1000) && frame.op==OHC_L_OK);
@@ -353,7 +379,7 @@ int main(int argc,char **argv) {
         assert(poll(&ready,1,2000)==1 && (ready.revents&POLLIN));
         return ohc_on_demand_guard_entry(argc,argv);
     }
-    assert(argc==1);run_exec(false);run_exec(true);
+    assert(argc==1);run_exec(false,false);run_exec(true,false);
 #ifdef OHC_ON_DEMAND_TARGET_OBSERVER
 #ifdef __APPLE__
     puts("SCAN_PRIVATE_STACK_OWNER_RELEASE_EXEC_OK=2;DAEMON_RECEIPT_BEFORE_OWNER_REQUEST;REAL_PARSER;NO_RADIO");
@@ -362,7 +388,8 @@ int main(int argc,char **argv) {
     puts("SCAN_ON_DEMAND_TARGET_GUARD_EXEC_OK=2;REAL_STATE_IO_TARGET_CLASSIFIER;SYNTHETIC_SYSTEM_INVENTORY;NO_RADIO");
 #endif
 #ifdef OHC_ON_DEMAND_FIXED_OWNER_EXEC_FIXTURE
-    puts("SCAN_ON_DEMAND_FIXED_OWNER_EXEC_OK=2;VERIFIED_ROLES;ORIGINAL_ARM;PUBLISHER_EOF;SYNTHETIC_OBSERVATIONS;NO_RADIO");
+    run_exec(false,true);
+    puts("SCAN_ON_DEMAND_FIXED_OWNER_EXEC_OK=3;VERIFIED_ROLES;WRONG_MEDIA_DENIED_PREARM;ORIGINAL_ARM;PUBLISHER_EOF;SYNTHETIC_OBSERVATIONS;NO_RADIO");
 #elif defined(OHC_ON_DEMAND_FOREGROUND_EXEC_FIXTURE)
     puts("SCAN_ON_DEMAND_FOREGROUND_EXEC_OK=2;LEASE_BEFORE_OFFER;ONE_SHOT;PUBLISHER_EOF_RESTORES;SYNTHETIC_SERVICES;NO_RADIO");
 #else

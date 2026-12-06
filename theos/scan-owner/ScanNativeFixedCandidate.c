@@ -2,6 +2,7 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include "ScanNativeRecoveryCandidate.h"
+#include "ScanNativeFixedCandidate.h"
 #include "ScanRecoveryJournal.h"
 /* Trial's fixed rootless effect map, not an arbitrary launcher. Kept separate
  * from installed broker/guard/Makefile. No shell, argv/env/path/PID/UID input.
@@ -61,6 +62,10 @@ static ohc_start_role_pin startPin;
 static bool guardReady,ownerAttempted,startCancelled;
 static ohc_guard_provision_pins guardPins;
 static ohc_start_owner_roles stagedOwner={-1,-1,-1};
+#ifdef OHC_FIXED_OWNER_GRANT
+static ohc_owner_grant_context foregroundGrant;
+static mach_port_t foregroundReceive=MACH_PORT_NULL;
+#endif
 static void close_owner(ohc_start_owner_roles *owner) {
     if(owner->control>=0)(void)close(owner->control);
     if(owner->media>=0)(void)close(owner->media);
@@ -68,6 +73,15 @@ static void close_owner(ohc_start_owner_roles *owner) {
     *owner=(ohc_start_owner_roles){-1,-1,-1};
 }
 static void drop_start_roles(void) {
+#ifdef OHC_FIXED_OWNER_GRANT
+    /* Clear borrowed authority/observer before releasing the launcher pin.
+     * Destroy only our dedicated receive right, never a sender's right. */
+    if(foregroundGrant.issuer)ohc_owner_grant_cancel(&foregroundGrant);
+    if(MACH_PORT_VALID(foregroundReceive)) {
+        (void)mach_port_mod_refs(mach_task_self(),foregroundReceive,MACH_PORT_RIGHT_RECEIVE,-1);
+        foregroundReceive=MACH_PORT_NULL;
+    }
+#endif
     guardReady=false;close_owner(&stagedOwner);
     ohc_start_role_issuer *issuer=startIssuer;
     startIssuer=NULL;
@@ -97,13 +111,49 @@ bool ohc_native_fixed_checkpoint(ohc_native_authority *a,const ohc_native_candid
        !ohc_native_bindings_equal(&s->binding,&recoveryJournal->last.binding) ||
        memcmp(s->guard_incarnation,recoveryJournal->last.guard_incarnation,16))return false;
     ohc_recovery_record r=recoveryJournal->last;
-    if(r.state==s->state && r.revoked==s->revoked)return !recoveryJournal->failed;
-    r.state=s->state;r.revoked=s->revoked;return checkpoint(r);
+    bool persisted;
+    if(r.state==s->state && r.revoked==s->revoked)persisted=!recoveryJournal->failed;
+    else {r.state=s->state;r.revoked=s->revoked;persisted=checkpoint(r);}
+#ifdef OHC_FIXED_OWNER_GRANT
+    if(MACH_PORT_VALID(foregroundReceive)) {
+        if(!persisted || !recoveryJournal->writable || s->revoked || s->state>=OHC_N_WAIT_EXIT)drop_start_roles();
+        /* At most one nonblocking receive per serial ACTIVE checkpoint. Do
+         * not service pre-spawn, unpersisted, exited, or expired work. The
+         * responder rechecks the original ns deadline and live admission. */
+        else if(s->state==OHC_N_ACTIVE && r.child==OHC_R_RUNNING && !r.intent &&
+                ohc_native_fixed_original_state(a)==OHC_N_CHILD_RUNNING &&
+                MACH_PORT_VALID(foregroundReceive))
+            ohc_owner_grant_receive(foregroundReceive,&foregroundGrant);
+    }
+#endif
+    return persisted;
 }
 static int64_t now(void) {
     struct timespec t;if(clock_gettime(CLOCK_MONOTONIC,&t))return -1;
     return (int64_t)t.tv_sec*1000+t.tv_nsec/1000000;
 }
+#ifdef OHC_FIXED_OWNER_GRANT
+bool ohc_native_fixed_provision_foreground(ohc_native_authority *a,ohc_fixed_foreground_input *input) {
+    /* Guard exec's imported Owner issuer has no foreground roles. The
+     * launcher's Guard-ready receipt is not evidence of local admission. */
+    if(!a || a!=startAuthority || a!=recoveryAuthority || guardPins.attempt ||
+       !input || !guardReady || startCancelled || ownerAttempted || foregroundGrant.sealed ||
+       !recoveryJournal || !recoveryJournal->writable || recoveryJournal->failed ||
+       recoveryJournal->last.revoked || recoveryJournal->last.intent ||
+       recoveryJournal->last.child!=OHC_R_NOT_STARTED ||
+       recoveryJournal->last.state<OHC_N_RELEASE_APPLE || recoveryJournal->last.state>OHC_N_START ||
+       !MACH_PORT_VALID(input->receive))return false;
+    if(!start_roles_live())return false;
+    mach_port_type_t type=0;
+    if(mach_port_type(mach_task_self(),input->receive,&type)!=KERN_SUCCESS ||
+       !(type&MACH_PORT_TYPE_RECEIVE) ||
+       !ohc_recovery_observer_admits(input->observer,&startPin.binding,startPin.guard,now()) ||
+       !ohc_owner_grant_init(&foregroundGrant,a,startIssuer,&startPin,input->observer,
+                            &input->identity,&input->sender,input->original_deadline_ns))return false;
+    foregroundReceive=input->receive;input->receive=MACH_PORT_NULL;
+    return true;
+}
+#endif
 /* A zero deadline is only for the existing recovery path. Carry the last
  * accepted monotonic observation across authorization and spawn setup. */
 static bool refresh_spawn_time(int64_t *checkedAt,int64_t deadline) {
@@ -246,7 +296,9 @@ bool ohc_native_fixed_apply(ohc_native_authority *a,ohc_native_effect e) {
         /* Close pending roles even when storage or authority is gone. */
         startCancelled=true;drop_start_roles();
     }
-    if(!recoveryJournal->writable || recoveryJournal->failed)goto denied;
+    /* V2 requires a separately sealed private-stack backend. Never dispatch
+     * its intent to the shared ch.ringwald.BTstack path. */
+    if(!recoveryJournal->writable || recoveryJournal->failed || recoveryJournal->last.absent_baseline_query)goto denied;
     /* The original bundle is staged before ARM. Recheck it before every
      * pre-Owner mutation; no new custody lookup can follow a loss. */
     if(guardPins.attempt && recoveryJournal->last.state<OHC_N_ACTIVE &&
@@ -321,6 +373,9 @@ bool ohc_native_fixed_apply(ohc_native_authority *a,ohc_native_effect e) {
     }
     return persisted;
 denied:
+#ifdef OHC_FIXED_OWNER_GRANT
+    if(MACH_PORT_VALID(foregroundReceive) && recoveryJournal->last.state<OHC_N_ACTIVE)drop_start_roles();
+#endif
     if(e==OHC_N_START_ORIGINAL || (guardPins.attempt && recoveryJournal->last.state==OHC_N_START))drop_start_roles();
     return false;
 }

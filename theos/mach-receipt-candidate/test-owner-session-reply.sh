@@ -14,6 +14,6 @@ if [[ ${1:-} == --compile-only ]]; then
 else
     [[ $# == 0 && $(uname -s) == Darwin ]]
     xcrun --sdk macosx clang "${flags[@]}" "${sources[@]}" -o "$out/fixture"
-    "$out/fixture"
+    "$out/fixture" 2>&1
     echo 'Owner-session fixture: Darwin cross-process Mach IPC passed'
 fi

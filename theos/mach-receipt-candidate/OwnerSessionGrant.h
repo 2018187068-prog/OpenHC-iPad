@@ -4,6 +4,9 @@
 #include "ReceiptIdentity.h"
 #include "../scan-owner/ScanRecoveryObserverAdapter.h"
 #include "../scan-owner/ScanStartRoleIssuer.h"
+#ifdef OHC_OWNER_GRANT_GUARD_HANDOFF_FIXTURE
+#include "../scan-owner/ScanGuardForegroundHandoff.h"
+#endif
 
 /* Private, zero-initialized state for ONE Start on the fixed launcher/issuer's
  * serial executor. Never copy, reuse, or initialize from an Owner request.
@@ -22,6 +25,9 @@ typedef struct {
     ohc_native_authority *authority;
     ohc_start_role_issuer *issuer;
     const ohc_recovery_observer *observer;
+#ifdef OHC_OWNER_GRANT_GUARD_HANDOFF_FIXTURE
+    const ohc_guard_foreground_receiver *guard_handoff;
+#endif
     ohc_start_role_pin pin;
     ohc_receipt_identity foreground_identity;
     audit_token_t foreground_sender;
@@ -32,6 +38,14 @@ typedef struct {
 bool ohc_owner_grant_init(ohc_owner_grant_context *, ohc_native_authority *,
     ohc_start_role_issuer *, const ohc_start_role_pin *, const ohc_recovery_observer *,
     const ohc_receipt_identity *, const audit_token_t *, uint64_t original_deadline_ns);
+
+#ifdef OHC_OWNER_GRANT_GUARD_HANDOFF_FIXTURE
+/* Inert launcher only. The receiver is borrowed and must be kept live on
+ * the same serialized executor, with its original exclusive descriptor. */
+bool ohc_owner_grant_init_guard_handoff(ohc_owner_grant_context *, ohc_native_authority *,
+    ohc_start_role_issuer *, const ohc_start_role_pin *, const ohc_guard_foreground_receiver *,
+    const ohc_receipt_identity *, const audit_token_t *, uint64_t original_deadline_ns);
+#endif
 
 /* Compatible with ohc_owner_grant. Encoder owns out's transferred FDs on
  * every result. Any subsequent attempt to take this bundle is denied. */

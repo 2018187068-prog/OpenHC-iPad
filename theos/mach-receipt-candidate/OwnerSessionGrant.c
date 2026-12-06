@@ -24,22 +24,53 @@ static bool valid_sender(const audit_token_t *s) {
     return s && s->val[5] && s->val[5] <= INT32_MAX && s->val[7];
 }
 
-bool ohc_owner_grant_init(ohc_owner_grant_context *c, ohc_native_authority *authority,
+static bool grant_init(ohc_owner_grant_context *c, ohc_native_authority *authority,
     ohc_start_role_issuer *issuer, const ohc_start_role_pin *pin,
-    const ohc_recovery_observer *observer, const ohc_receipt_identity *identity,
+    const ohc_receipt_identity *identity,
     const audit_token_t *sender, uint64_t deadline) {
     if (!c || c->sealed || !authority || !issuer || !pin || !pin->attempt ||
-        !observer || !identity || !identity->configured || !valid_sender(sender) ||
+        !identity || !identity->configured || !valid_sender(sender) ||
         !ohc_guard_incarnation_valid(pin->guard) || pin->binding.launch.deadline <= 0 ||
         (uint64_t)pin->binding.launch.deadline != deadline / NS_PER_MS ||
         !before_deadline(deadline, NULL) ||
         !ohc_start_role_issuer_pinned(issuer, authority, pin)) return false;
     ohc_receipt_identity verified = *identity;
     if (!ohc_identity_check(sender, &verified) || !ohc_start_role_issuer_retain(issuer)) return false;
-    *c = (ohc_owner_grant_context){.authority = authority, .issuer = issuer, .observer = observer,
+    *c = (ohc_owner_grant_context){.authority = authority, .issuer = issuer,
         .pin = *pin, .foreground_identity = verified, .foreground_sender = *sender,
         .original_deadline_ns = deadline, .sealed = true};
     return true;
+}
+
+bool ohc_owner_grant_init(ohc_owner_grant_context *c, ohc_native_authority *authority,
+    ohc_start_role_issuer *issuer, const ohc_start_role_pin *pin,
+    const ohc_recovery_observer *observer, const ohc_receipt_identity *identity,
+    const audit_token_t *sender, uint64_t deadline) {
+    if(!observer || !grant_init(c, authority, issuer, pin, identity, sender, deadline))return false;
+    c->observer=observer;
+    return true;
+}
+
+#ifdef OHC_OWNER_GRANT_GUARD_HANDOFF_FIXTURE
+bool ohc_owner_grant_init_guard_handoff(ohc_owner_grant_context *c, ohc_native_authority *authority,
+    ohc_start_role_issuer *issuer, const ohc_start_role_pin *pin,
+    const ohc_guard_foreground_receiver *receiver, const ohc_receipt_identity *identity,
+    const audit_token_t *sender, uint64_t deadline) {
+    if(!pin || !receiver || !ohc_guard_foreground_live(receiver) ||
+       receiver->pin.deadline_ns!=deadline || receiver->pin.guard.attempt!=pin->attempt ||
+       memcmp(receiver->pin.guard.guard_incarnation,pin->guard,16) ||
+       !ohc_native_bindings_equal(&receiver->pin.guard.binding,&pin->binding) ||
+       !grant_init(c,authority,issuer,pin,identity,sender,deadline))return false;
+    c->guard_handoff=receiver;
+    return true;
+}
+#endif
+
+static bool admitted(const ohc_owner_grant_context *c,int64_t now) {
+#ifdef OHC_OWNER_GRANT_GUARD_HANDOFF_FIXTURE
+    if(c->guard_handoff)return ohc_guard_foreground_live(c->guard_handoff);
+#endif
+    return ohc_recovery_observer_admits(c->observer,&c->pin.binding,c->pin.guard,now);
 }
 
 static bool transaction_matches(const ohc_owner_grant_context *c, const audit_token_t *sender,
@@ -58,7 +89,7 @@ bool ohc_owner_grant_foreground(const audit_token_t *sender, uint64_t attempt, u
         !ohc_identity_check(sender, &c->foreground_identity) ||
         !ohc_start_role_issuer_refresh(c->issuer) ||
         !before_deadline(deadline, &now) ||
-        !ohc_recovery_observer_admits(c->observer, &c->pin.binding, c->pin.guard, now)) return false;
+        !admitted(c,now)) return false;
 
     /* The one-shot take rechecks the exact issuer's authority, pin, Guard,
      * and original native cutoff. Floor-ms makes it no later than ns. */
@@ -68,6 +99,10 @@ bool ohc_owner_grant_foreground(const audit_token_t *sender, uint64_t attempt, u
     out->control = roles.control;
     out->media = roles.media;
     memcpy(out->guard, c->pin.guard, sizeof(out->guard));
+    out->video=c->pin.binding.video;
+#ifdef OHC_OWNER_GRANT_GUARD_HANDOFF_FIXTURE
+    if(c->guard_handoff && !ohc_guard_foreground_live(c->guard_handoff))return false;
+#endif
     return before_deadline(deadline, NULL);
 }
 

@@ -25,15 +25,15 @@ static bool baseline(const ohc_native_sample *s) {
         s->recovery_helpers==OHC_N_ABSENT && s->off==OHC_N_OFF_OBSERVED;
 }
 
-bool ohc_recovery_observer_sample(ohc_recovery_observer *o, uint64_t query,
-    ohc_observer_phase phase, ohc_native_sample *out) {
+static bool sample(ohc_recovery_observer *o, uint64_t query,
+    ohc_observer_phase phase, bool foreground, ohc_native_sample *out) {
     if(out)memset(out,0,sizeof(*out));
     if(!o || !o->initialized || o->failed)return false;
     if(!out || o->collecting || query<=o->last_query ||
        (phase!=OHC_OBSERVE_PREARM && phase!=OHC_OBSERVE_RUNNING && phase!=OHC_OBSERVE_FINAL) ||
        (phase==OHC_OBSERVE_PREARM ? o->has_baseline : !o->has_baseline) ||
        (o->recovering && phase!=OHC_OBSERVE_FINAL))goto fail;
-    o->last_query=query;o->collecting=true;
+    o->collecting=true;
     if(!o->source.matches(o->source.context,&o->binding,o->guard))goto fail;
     const int64_t before=o->clock(o->clock_context);
     if(before<o->last_now || before>INT64_MAX-OHC_OBSERVER_WINDOW_MS)goto fail;
@@ -41,7 +41,16 @@ bool ohc_recovery_observer_sample(ohc_recovery_observer *o, uint64_t query,
     /* Cleanup queries must remain possible after the original lease expires.
      * Only PREARM is admission; RUNNING/FINAL convey facts, not permission. */
     if(phase==OHC_OBSERVE_PREARM && limit>o->binding.launch.deadline)limit=o->binding.launch.deadline;
+    if(foreground) {
+        const int64_t baseline_end=o->baseline_at>INT64_MAX-OHC_OBSERVER_WINDOW_MS ?
+            INT64_MAX : o->baseline_at+OHC_OBSERVER_WINDOW_MS;
+        if(limit>baseline_end)limit=baseline_end;
+        if(limit>o->binding.launch.deadline)limit=o->binding.launch.deadline;
+        /* A closed admission window need not destroy the recovery channel. */
+        if(before>=limit) {o->collecting=false;return false;}
+    }
     if(before>=limit)goto fail;
+    o->last_query=query;
     ohc_observer_reply r={0};
     if(!o->source.collect(o->source.context,query,phase,limit,&r) ||
        !o->source.matches(o->source.context,&o->binding,o->guard))goto fail;
@@ -58,9 +67,21 @@ bool ohc_recovery_observer_sample(ohc_recovery_observer *o, uint64_t query,
            r.cleanup_at>before || before-r.cleanup_at>=OHC_OBSERVER_WINDOW_MS || (o->recovering && r.cleanup_at!=o->cleanup_at))goto fail;
         o->cleanup_at=r.cleanup_at;o->recovering=true;
     } else if(r.sample.fence!=OHC_N_FENCE_ARMED)goto fail;
-    o->last_now=after;o->collecting=false;*out=r.sample;return true;
+    o->last_now=after;o->collecting=false;
+    if(foreground && r.sample.original!=OHC_N_CHILD_RUNNING)return false;
+    *out=r.sample;return true;
 fail:
     o->collecting=false;o->failed=true;return false;
+}
+
+bool ohc_recovery_observer_sample(ohc_recovery_observer *o, uint64_t query,
+    ohc_observer_phase phase, ohc_native_sample *out) {
+    return sample(o,query,phase,false,out);
+}
+
+bool ohc_recovery_observer_sample_foreground(ohc_recovery_observer *o, uint64_t query,
+    ohc_native_sample *out) {
+    return sample(o,query,OHC_OBSERVE_RUNNING,true,out);
 }
 
 bool ohc_recovery_observer_admits(const ohc_recovery_observer *o, const ohc_native_binding *b,

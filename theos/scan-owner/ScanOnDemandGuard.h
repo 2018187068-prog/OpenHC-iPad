@@ -1,0 +1,29 @@
+#ifndef OHC_SCAN_ON_DEMAND_GUARD_H
+#define OHC_SCAN_ON_DEMAND_GUARD_H
+#include "ScanOnDemandJournal.h"
+#include "ScanRecoveryObserverChannel.h"
+
+/* Uninstalled candidate. Caller owns the fresh journal and the exclusive,
+ * independently provisioned v2 channel. Neither pointer authorizes effects. */
+typedef struct {
+    ohc_recovery_journal *journal;
+    ohc_recovery_source observer;
+    ohc_native_authority *authority;
+    uint64_t query;
+    bool (*start_live)(void *);
+    void *start_context;
+    bool failed;
+} ohc_on_demand_guard;
+
+bool ohc_on_demand_guard_begin(ohc_on_demand_guard *,ohc_recovery_journal *,
+    ohc_observer_channel *,ohc_native_authority *,bool (*start_live)(void *),void *);
+/* Stop is sticky. One observation per transition and an intent for each
+ * effect. A stop request immediately revokes. Inspect journal for completion. */
+bool ohc_on_demand_guard_tick(ohc_on_demand_guard *,bool stop);
+
+/* Only a separate, sealed target link may supply this backend. It must check
+ * the original authority, stage, exact written intent and current deadline
+ * before mutating; stack effects are for this session's private job only.
+ * START/REVOKE must maintain direct child custody, without a saved PID. */
+bool ohc_on_demand_guard_effect(ohc_native_authority *,const ohc_recovery_journal *,ohc_native_effect);
+#endif

@@ -34,12 +34,20 @@ def main():
     with tempfile.TemporaryDirectory(prefix='ohc-guard-spawn-') as temp:
         guard = Path(temp) / 'guard-candidate'
         fixture = Path(temp) / 'spawn-fixture'
+        on_demand = Path(temp) / 'guard-on-demand-denied'
         # Link the candidate with the production deny provider. Only the
         # separate test driver supplies the fixture authority and collector.
         subprocess.run(cc + common + [str(OWNER / f'{source}.c') for source in (
             'ScanNativeGuardCandidateMain', 'ScanNativeAuthorityUnavailable', 'ScanNativeFixedCandidate',
             'ScanNativeLease',
         )] + [str(ROOT / 'scripts' / 'owner-configuration-inert-denial.c'), '-o', str(guard)],
+                       check=True, cwd=ROOT, timeout=120)
+        subprocess.run(cc + common + ['-DOHC_GUARD_ON_DEMAND_CANDIDATE'] +
+                       [str(OWNER / f'{source}.c') for source in (
+                           'ScanNativeGuardCandidateMain', 'ScanNativeAuthorityUnavailable', 'ScanNativeFixedCandidate',
+                           'ScanNativeLease', 'ScanOnDemandFacts', 'ScanOnDemandJournal', 'ScanOnDemandGuard',
+                           'ScanOnDemandGuardUnavailable',
+                       )] + [str(ROOT / 'scripts' / 'owner-configuration-inert-denial.c'), '-o', str(on_demand)],
                        check=True, cwd=ROOT, timeout=120)
         subprocess.run(cc + common + [str(ROOT / 'scripts' / 'scan-start-guard-spawn-tests.c'),
                                       '-o', str(fixture)], check=True, cwd=ROOT, timeout=120)
@@ -48,6 +56,11 @@ def main():
             bare = subprocess.run([str(guard)], cwd=ROOT, capture_output=True, timeout=5)
             if bare.returncode != 78 or b'DIRECT_EXEC_PROVISION_AUTHORITY_UNAVAILABLE_DENIED' not in bare.stderr:
                 raise SystemExit(f'bare Guard exit={bare.returncode}, stderr={bare.stderr!r}')
+            denied = subprocess.run([str(fixture), str(on_demand), 'pins-on-demand-unavailable'], cwd=ROOT,
+                                    capture_output=True, timeout=15)
+            if denied.returncode or b'DIRECT_EXEC_PROVISION_AUTHORITY_UNAVAILABLE_DENIED' not in denied.stderr:
+                raise SystemExit(f'on-demand Guard denial exit={denied.returncode}, stderr={denied.stderr!r}')
+            print('SCAN_ON_DEMAND_GUARD_EXEC_DENIED;VALID_PINS;NO_OBSERVATION_OR_EFFECTS', flush=True)
             for case in CASES:
                 result = subprocess.run([str(fixture), str(guard), case], cwd=ROOT,
                                         capture_output=True, timeout=15)

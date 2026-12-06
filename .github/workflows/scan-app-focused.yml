@@ -70,15 +70,24 @@ jobs:
           python3 scripts/scan-fixed-owner-spawn-tests.py
           python3 scripts/scan-live-guard-tests.py
           python3 scripts/test-scan-target-recovery-facts.py
+          python3 scripts/test-scan-on-demand-facts.py
           bash theos/mach-receipt-candidate/test-owner-session-reply.sh
           python3 theos/mach-receipt-candidate/test-owner-session-grant.py
+          python3 scripts/scan-fixed-foreground-tests.py
           python3 scripts/test-receiver-native-transaction.py
-          xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=15.0 -std=c11 -Wall -Wextra -Werror -pedantic -c theos/mach-receipt-candidate/OwnerSessionGrant.c -o "$RUNNER_TEMP/OwnerSessionGrant.o"
-          for source in ScanFiniteHandoffAdapter ScanFiniteHandoffUnavailable ScanRecoveryObserverAdapter ScanRecoveryObserverChannel ScanStartRoleIssuer ScanNativeFixedCandidate ScanNativeGuardCandidateMain; do
+          cc -std=c11 -Wall -Wextra -Werror -pedantic \
+            theos/scan-owner/ScanPrivateStackEndpoint.c theos/scan-owner/ScanPrivateStackEndpointPreflight.c \
+            -o "$RUNNER_TEMP/openhc-private-endpoint-preflight"
+          "$RUNNER_TEMP/openhc-private-endpoint-preflight"
+          xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=15.0 -std=c11 -Wall -Wextra -Werror -pedantic -DOPENHC_MACH_RENDEZVOUS_IDENTITY -DOPENHC_MACH_ISSUER_DIAGNOSTIC -DOPENHC_MACH_OWNER_SESSION -c theos/mach-receipt-candidate/OwnerSessionGrant.c -o "$RUNNER_TEMP/OwnerSessionGrant.o"
+          for source in ScanFiniteHandoffAdapter ScanFiniteHandoffUnavailable ScanRecoveryObserverAdapter ScanRecoveryObserverChannel ScanStartRoleIssuer ScanNativeFixedCandidate ScanNativeGuardCandidateMain ScanOnDemandGuard ScanPrivateStackEndpoint ScanPrivateStackEndpointPreflight; do
             xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=15.0 \
               -std=c11 -Wall -Wextra -Werror -pedantic \
               -c "theos/scan-owner/$source.c" -o "$RUNNER_TEMP/$source.o"
           done
+          xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=15.0 \
+            -std=c11 -Wall -Wextra -Werror -pedantic -DOHC_GUARD_ON_DEMAND_CANDIDATE \
+            -c theos/scan-owner/ScanNativeGuardCandidateMain.c -o "$RUNNER_TEMP/ScanOnDemandGuardMain.o"
 
   focused-host:
     if: inputs.validation_scope == 'app' || inputs.validation_scope == 'owner'

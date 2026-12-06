@@ -508,6 +508,19 @@ static fe35_bridge_batch wifiTcpStep(void *p,int fd,const uint8_t *bytes,size_t 
         ticket:ticket complete:YES nowMillis:now];
     return completed && (!completed.count || ([self receiverEvents:completed now:now]!=nil && !_speakerTicket));
 }
+/* Requires _stateLock. Readiness is scoped to the original HiSight socket. */
+- (BOOL)touchReadyLockedForGeneration:(int64_t)generation deadline:(int64_t)deadline now:(int64_t)now {
+    return !_cancelled && _touchAllowed && _tcpStarted && _keyTaken &&
+        _receiverSockets.connected[4] && _receiverSockets.connection[4]>=0 &&
+        generation==_generation && deadline==_deadline && now>=0 && now<_deadline &&
+        [_tcpControl touchReadyGeneration:generation connection:1 nowMillis:now];
+}
+- (BOOL)touchReadyForGeneration:(int64_t)generation deadline:(int64_t)deadline now:(int64_t)now {
+    [_stateLock lock];
+    @try {return [self touchReadyLockedForGeneration:generation deadline:deadline now:now];}
+    @catch(__unused NSException *exception) {return NO;}
+    @finally {[_stateLock unlock];}
+}
 - (BOOL)stageTouchGeneration:(int64_t)generation deadline:(int64_t)deadline
     action:(int32_t)action x:(double)x y:(double)y now:(int64_t)now {
     return [self stageTouchGeneration:generation deadline:deadline action:action x:x y:y now:now completion:nil];
@@ -518,9 +531,7 @@ static fe35_bridge_batch wifiTcpStep(void *p,int fd,const uint8_t *bytes,size_t 
     if(action<0 || action>2 || !isfinite(x) || !isfinite(y) || x<0 || x>1 || y<0 || y>1)return NO;
     [_stateLock lock];
     @try {
-        if(_cancelled || !_touchAllowed || !_tcpStarted || !_keyTaken ||
-           !_receiverSockets.connected[4] || _receiverSockets.connection[4]<0 || generation!=_generation || deadline!=_deadline || now<0 || now>=_deadline ||
-           ![_tcpControl touchReadyGeneration:generation connection:1 nowMillis:now])return NO;
+        if(![self touchReadyLockedForGeneration:generation deadline:deadline now:now])return NO;
         if(_touchPending) {
             /* Abort on the serial turn; submission never calls a sink or
              * owner close callback under this lock. */

@@ -60,6 +60,8 @@ typedef BOOL (^OHCWifiBoundary)(uint64_t, int64_t, int64_t, int, const uint8_t k
  * and audio-session policy before handoff. This transport owns a separate
  * same-peer listener/accepted socket and retires both with the audio ticket. */
 - (BOOL)enableSpeakerPlayback:(OHCAppleSpeakerSink *)sink;
+/* The original owner can observe negotiation without staging an input event. */
+- (BOOL)touchReadyForGeneration:(int64_t)generation deadline:(int64_t)deadline now:(int64_t)now;
 /* Internal original-owner submission only, on its serialized executor. One
  * pending sample (DOWN=0/UP=1/MOVE=2); YES means staged, not sent. The original
  * authorized TCP worker alone consumes it; never retry a rejected sample. */

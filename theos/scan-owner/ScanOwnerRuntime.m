@@ -79,7 +79,7 @@ typedef struct {
     NSData *_videoProfileCommitment;
     OHCScanVideoObservation *_videoObservation;
     int64_t _publicationDeadline;
-    BOOL _authPublished, _networkPublished, _framePublished, _foregroundTouchInFlight;
+    BOOL _authPublished, _networkPublished, _framePublished, _touchPublished, _foregroundTouchInFlight;
     ohc_native_authority *_originalAuthority;
     ohc_native_binding _originalBinding;
     int _originalMedia, _originalLease;
@@ -390,6 +390,7 @@ static bool testAdmission(const ohc_owner_peer *p) { return p->policy_epoch == 0
             if(!_foregroundTouchInFlight && _owner.state==OHC_RUNNING && !_owner.cancelled)
                 [self publishKind:@"TOUCH_REJECTED" generation:generation qr:nil pin:nil];
         }
+        [self publishTouchIfReady];
         if (_output.length) {
             ssize_t written=send(_client,_output.bytes,_output.length,0);
             if(written>0) [_output replaceBytesInRange:NSMakeRange(0,(NSUInteger)written) withBytes:NULL length:0];
@@ -430,7 +431,7 @@ disconnect:
     switch(e) {
     case OHC_ARM_GUARD: {
         _keepAlive=self;
-        _publicationDeadline=_owner.deadline;_authPublished=_networkPublished=_framePublished=NO;
+        _publicationDeadline=_owner.deadline;_authPublished=_networkPublished=_framePublished=_touchPublished=NO;
         [self publishKind:@"STARTED" generation:g qr:nil pin:nil];
         [_lease arm:g deadline:_owner.deadline result:^(BOOL ready) {
             dispatch_async(self->_executor,^{
@@ -563,7 +564,7 @@ disconnect:
                                strong->_owner.cancelled || strong->_videoObservation!=observation ||
                                !strong->_networkPublished || strong->_framePublished)return;
                             strong->_framePublished=YES;
-                            [strong publishFirstFrameForGeneration:ownerGeneration];
+                            [strong publishKind:@"FIRST_FRAME_ENQUEUED" generation:ownerGeneration qr:nil pin:nil];
                         });
                     };
                 }
@@ -701,10 +702,12 @@ disconnect:
         @catch(__unused NSException *e) { }
     }
 }
-- (void)publishFirstFrameForGeneration:(uint64_t)generation {
-    [self publishKind:@"FIRST_FRAME_ENQUEUED" generation:generation qr:nil pin:nil];
-    if(_connection.touch_allowed && _authPublished)
-        [self publishKind:@"TOUCH_READY" generation:generation qr:nil pin:nil];
+- (void)publishTouchIfReady {
+    if(_touchPublished || !_connection.touch_allowed || !_authPublished || !_networkPublished || !_framePublished ||
+       _owner.state!=OHC_RUNNING || _owner.cancelled || _workerGeneration!=_owner.generation)return;
+    if(![_wifiTransport touchReadyForGeneration:_commonGeneration deadline:_publicationDeadline now:ownerNow()])return;
+    _touchPublished=YES;
+    [self publishKind:@"TOUCH_READY" generation:_workerGeneration qr:nil pin:nil];
 }
 - (void)publishForegroundResult:(uint64_t)generation sequence:(uint64_t)sequence
                          decoded:(uint64_t)decoded enqueued:(uint64_t)enqueued
@@ -719,7 +722,7 @@ disconnect:
         [self consume:[_session tickGeneration:_commonGeneration nowMillis:now]];
         if(_owner.state==OHC_RUNNING && !_owner.cancelled) {
             _framePublished=YES;
-            [self publishFirstFrameForGeneration:generation];
+            [self publishKind:@"FIRST_FRAME_ENQUEUED" generation:generation qr:nil pin:nil];
         }
     }
 }

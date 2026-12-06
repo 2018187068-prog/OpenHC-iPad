@@ -355,6 +355,7 @@ static void receiverControllerProjection(void) {
             enum { stopSize=sizeof("STOP\n")-1 };
             __block size_t stopped=0;uint8_t stop[stopSize];uint8_t *stopBytes=stop;
             awaitSocket(^BOOL{
+                if(stopped==stopSize)return YES;
                 ssize_t n=recv(owner,stopBytes+stopped,stopSize-stopped,MSG_DONTWAIT);
                 if(n<0){R(errno==EAGAIN || errno==EWOULDBLOCK || errno==EINTR);return NO;}
                 R(n>0);stopped+=(size_t)n;return stopped==stopSize;

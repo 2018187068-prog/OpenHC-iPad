@@ -476,15 +476,22 @@ void OHCCheckAppleHiSightControlSockets(CALayer *parent){
         sendAll(audioPeer,[NSData dataWithBytes:packet length:sizeof(packet)]);
         while(audio.copies<2){[r pump];T(!r->done && wall()<end);}
         [r pump];
-        AVAudioPCMBuffer *render=[[AVAudioPCMBuffer alloc] initWithPCMFormat:engine.manualRenderingFormat frameCapacity:1024];
-        T([engine renderOffline:1024 toBuffer:render error:NULL]==AVAudioEngineManualRenderingStatusSuccess);
-        T(render.frameLength==1024);
-        const float *left=render.floatChannelData[0];
-        const float steady=left[256];
-        const bool pcmOrdered=steady>.10f && left[500]>.8f*steady && left[524]>.35f*steady &&
-            left[768]>.35f*steady && left[768]<.65f*steady;
+        // Pump and render in packet-sized engine turns, checking both sides
+        // of the boundary without allowing silence or restarting the engine.
+        AVAudioPCMBuffer *render=[[AVAudioPCMBuffer alloc] initWithPCMFormat:engine.manualRenderingFormat frameCapacity:512];
+        T([engine renderOffline:512 toBuffer:render error:NULL]==AVAudioEngineManualRenderingStatusSuccess);
+        T(render.frameLength==512);
+        const float steady=render.floatChannelData[0][256];
+        const float firstTail=render.floatChannelData[0][500];
+        [r pump];
+        T(!r->done && [engine renderOffline:512 toBuffer:render error:NULL]==AVAudioEngineManualRenderingStatusSuccess);
+        T(render.frameLength==512 && engine.manualRenderingSampleTime==1024);
+        const float secondHead=render.floatChannelData[0][12];
+        const float secondSteady=render.floatChannelData[0][256];
+        const bool pcmOrdered=steady>.10f && firstTail>.8f*steady && secondHead>.35f*steady &&
+            secondSteady>.35f*steady && secondSteady<.65f*steady;
         if(!pcmOrdered)fprintf(stderr,"SPEAKER_PCM_OFFLINE_SAMPLES=%.6f,%.6f,%.6f,%.6f;CLOCK=%lld;COPIES=%u\n",
-            steady,left[500],left[524],left[768],(long long)engine.manualRenderingSampleTime,audio.copies);
+            steady,firstTail,secondHead,secondSteady,(long long)engine.manualRenderingSampleTime,audio.copies);
         T(pcmOrdered);
         T(audio.copies==2 && audio.begins==1);
         if(!mode) {

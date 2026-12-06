@@ -274,6 +274,11 @@ int main(int argc,char **argv) {
         char acknowledged=0;
         assert(ohc_fixture_stack_io(14,&acknowledged,1,false) && acknowledged=='G');close(14);
 #endif
+        /* Unlike the actual launcher, this fixture fills the pins pipe after
+         * spawn (after exchanging the real Guard audit token on Darwin).
+         * Let the test issuer finish before entering the nonblocking parser. */
+        struct pollfd ready={.fd=OHC_GUARD_PINS_FD,.events=POLLIN};
+        assert(poll(&ready,1,2000)==1 && (ready.revents&POLLIN));
         return ohc_on_demand_guard_entry(argc,argv);
     }
     assert(argc==1);run_exec(false);run_exec(true);

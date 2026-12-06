@@ -1,6 +1,7 @@
 #include "ScanOnDemandGuard.h"
 #include "ScanLeaseChannel.h"
 #include <limits.h>
+#include <string.h>
 
 static bool append(ohc_on_demand_guard *g,ohc_native_state state,ohc_recovery_child child,
     unsigned intent,bool revoked) {
@@ -118,6 +119,23 @@ static bool owned_stack(ohc_on_demand_guard *g,const ohc_on_demand_facts *f) {
         f->session_inode==g->journal->last.stack_session_inode &&
         f->endpoint_inode==g->journal->last.stack_endpoint_inode;
 }
+bool ohc_on_demand_guard_observe_foreground(ohc_on_demand_guard *g,ohc_native_candidate *view,
+    ohc_native_sample *sample) {
+    if(!view || !sample)return false;
+    *view=(ohc_native_candidate){0};*sample=(ohc_native_sample){0};
+    if(!g || !g->journal || g->failed)return false;
+    const ohc_recovery_record *r=&g->journal->last;
+    ohc_on_demand_facts f;
+    if(r->state!=OHC_N_ACTIVE || r->revoked || r->intent || r->child!=OHC_R_RUNNING ||
+       !r->stack_endpoint_inode || !observe(g,OHC_OBSERVE_RUNNING,true,&f) ||
+       f.sample.fence!=OHC_N_FENCE_ARMED || f.sample.original!=OHC_N_CHILD_RUNNING ||
+       f.competing_session!=OHC_N_ABSENT || f.sample.recovery_helpers!=OHC_N_ABSENT ||
+       !owned_stack(g,&f) || ohc_native_fixed_original_state(g->authority)!=OHC_N_CHILD_RUNNING)return false;
+    view->authority=g->authority;view->state=OHC_N_ACTIVE;view->binding=r->binding;view->query=g->query;
+    memcpy(view->guard_incarnation,r->guard_incarnation,sizeof(view->guard_incarnation));
+    *sample=f.sample;
+    return true;
+}
 /* Reuse the original states; VERIFY_BASELINE does not reload the old/shared
  * daemon in this branch. Grouped Apple effects still get separate intents. */
 bool ohc_on_demand_guard_tick(ohc_on_demand_guard *g,bool stop) {
@@ -145,8 +163,22 @@ bool ohc_on_demand_guard_tick(ohc_on_demand_guard *g,bool stop) {
         return true;
     }
     child=ohc_native_fixed_original_state(g->authority);
-    if(child!=f.sample.original || f.sample.fence!=(final?OHC_N_FENCE_FINALIZED:OHC_N_FENCE_ARMED) ||
+    if(f.sample.fence!=(final?OHC_N_FENCE_FINALIZED:OHC_N_FENCE_ARMED) ||
        f.competing_session!=OHC_N_ABSENT || f.sample.recovery_helpers!=OHC_N_ABSENT)return fail(g);
+    if(child!=f.sample.original) {
+        /* The observer can sample RUNNING immediately before this Guard
+         * reaps its direct child. Do not recover from that stale observation.
+         * Revoke once and require a new independent EXITED observation. */
+        if(f.sample.original!=OHC_N_CHILD_RUNNING || child!=OHC_N_CHILD_EXITED ||
+           r->child!=OHC_R_RUNNING)return fail(g);
+        if(r->state==OHC_N_ACTIVE) {
+            if(!effect(g,OHC_N_REVOKE) || !advance(g,OHC_N_WAIT_EXIT))return fail(g);
+            return true;
+        }
+        if(r->state==OHC_N_WAIT_EXIT && (now<r->binding.launch.deadline ||
+           now-r->binding.launch.deadline<60000))return true;
+        return fail(g);
+    }
     const bool quiet=(r->child==OHC_R_NOT_STARTED && child==OHC_N_NOT_STARTED) ||
         ((r->child==OHC_R_RUNNING || r->child==OHC_R_EXITED) && child==OHC_N_CHILD_EXITED);
     bool ok=false;

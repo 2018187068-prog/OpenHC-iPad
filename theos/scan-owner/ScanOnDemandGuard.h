@@ -21,6 +21,11 @@ bool ohc_on_demand_guard_begin(ohc_on_demand_guard *,ohc_recovery_journal *,
  * effect. A stop request immediately revokes. Inspect journal for completion. */
 bool ohc_on_demand_guard_tick(ohc_on_demand_guard *,bool stop);
 
+/* Collect fresh evidence for the original foreground grant. Caller must
+ * independently hold an armed original Owner lease and live publisher. The
+ * returned view does not convey effect authority or readiness to pair. */
+bool ohc_on_demand_guard_observe_foreground(ohc_on_demand_guard *,ohc_native_candidate *,ohc_native_sample *);
+
 /* Only a separate, sealed target link may supply this backend. It must check
  * the original authority, stage, exact written intent and current deadline
  * before mutating; stack effects operate on this session's direct child only.

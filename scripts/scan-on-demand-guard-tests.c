@@ -65,6 +65,7 @@ struct ohc_native_authority {
     bool missing_executable;
     bool fail_storage_after_spawn;
     bool verify_issuer_fd;
+    unsigned reap_on_state_query;
 #ifdef OHC_ON_DEMAND_TARGET_OBSERVER
     ohc_private_stack_peer_identity daemon_identity;
 #ifdef __APPLE__
@@ -91,7 +92,9 @@ bool ohc_native_authority_sample(ohc_native_authority *a,uint64_t q,ohc_native_s
 bool ohc_native_fixed_apply(ohc_native_authority *a,ohc_native_effect e) {
     (void)a;(void)e;abort(); /* Must not enter the shared BTstack backend. */
 }
+static bool reap(ohc_native_authority *a);
 ohc_native_child ohc_native_fixed_original_state(ohc_native_authority *a) {
+    if(a->reap_on_state_query && !--a->reap_on_state_query)assert(reap(a));
     return a->facts.sample.original;
 }
 static bool reap(ohc_native_authority *a) {
@@ -389,11 +392,27 @@ static void run(unsigned mode) {
     ohc_on_demand_guard g={0};fixture_snapshot(in[1],&a);
     assert(ohc_on_demand_guard_begin(&g,&j,&c,&a,start_live,&a));
     bool done=false;
+    bool exit_race_observed=false,foreground_checked=false;
     for(unsigned loop=0;loop<16;loop++) {
         const ohc_native_state state=j.last.state;
         if(g.failed || state==OHC_N_RESTORED || state==OHC_N_UNRESOLVED) {done=true;break;}
         bool stop=(mode==1 && state==OHC_N_RELEASE_APPLE) ||
-            (mode==9 && state==OHC_N_START) || state==OHC_N_ACTIVE;
+            (mode==9 && state==OHC_N_START) || (mode<15 && state==OHC_N_ACTIVE);
+        if(mode>=16 && state==OHC_N_ACTIVE) {
+            ohc_native_candidate view={0};ohc_native_sample sample={0};
+            uint64_t before=g.query;
+            fixture_snapshot(in[1],&a);
+            if(mode==17)a.reap_on_state_query=1;
+            assert(ohc_on_demand_guard_observe_foreground(&g,&view,&sample)==(mode==16));
+            assert(g.query==before+1 && j.last.state==OHC_N_ACTIVE && !a.effects[OHC_N_REVOKE]);
+            if(mode==16) {
+                assert(view.authority==&a && view.query==g.query && view.state==OHC_N_ACTIVE &&
+                    sample.original==OHC_N_CHILD_RUNNING && ohc_native_sample_matches(&sample,&a.binding,guard,g.query));
+            } else assert(!view.authority && !sample.query && a.facts.sample.original==OHC_N_CHILD_EXITED);
+            foreground_checked=true;stop=true;
+        }
+        const bool exit_race=mode==15 && state==OHC_N_ACTIVE;
+        if(exit_race)a.reap_on_state_query=2;
         if(mode==11 && state==OHC_N_WAIT_EXIT) {
             /* A competing waiter has consumed the child. The old PID must be
              * discarded on ECHILD before any escalation signal can be sent. */
@@ -409,10 +428,19 @@ static void run(unsigned mode) {
         if(!stop)fixture_snapshot(in[1],&a);
         bool ok=ohc_on_demand_guard_tick(&g,stop);
         assert(ok==!g.failed);
+        if(exit_race) {
+            assert(ok && !a.reap_on_state_query && a.facts.sample.original==OHC_N_CHILD_EXITED);
+            assert(j.last.state==OHC_N_WAIT_EXIT && j.last.child==OHC_R_RUNNING && j.last.revoked);
+            assert(a.effects[OHC_N_REVOKE]==1 && !a.effects[OHC_N_UNLOAD_STACK]);
+            exit_race_observed=true;
+        }
     }
     assert(done);
-    if(mode<2 || mode==9) {
-        assert(j.last.state==OHC_N_RESTORED && j.last.child==(mode==0?OHC_R_EXITED:OHC_R_NOT_STARTED));
+    const bool restored=mode<2 || mode==9 || mode>=15;
+    assert(exit_race_observed==(mode==15));
+    assert(foreground_checked==(mode>=16));
+    if(restored) {
+        assert(j.last.state==OHC_N_RESTORED && j.last.child==((mode==0 || mode>=15)?OHC_R_EXITED:OHC_R_NOT_STARTED));
         assert(j.last.stack_child==(mode!=1?OHC_R_EXITED:OHC_R_NOT_STARTED));
         assert(a.effects[OHC_N_LOAD_STACK]==(mode!=1) && a.effects[OHC_N_UNLOAD_STACK]==(mode!=1));
         assert(a.effects[OHC_N_LOAD_DAEMON]==(mode!=1) && a.effects[OHC_N_FINALIZE]==1);
@@ -440,7 +468,7 @@ static void run(unsigned mode) {
     ohc_observer_channel_close(&c);close(in[1]);
     int status;assert(waitpid(pid,&status,0)==pid && WIFEXITED(status) && !WEXITSTATUS(status));
     ohc_recovery_journal_close(&j);
-    assert(ohc_recovery_journal_open(&j,d,&a.binding,guard)==(mode<2 || mode==9?OHC_R_FINALIZED:OHC_R_OUTSTANDING));
+    assert(ohc_recovery_journal_open(&j,d,&a.binding,guard)==(restored?OHC_R_FINALIZED:OHC_R_OUTSTANDING));
     ohc_recovery_journal_close(&j);
     assert(!unlinkat(d,"recovery.lock",0) && !unlinkat(d,"recovery.journal",0));
     struct stat remaining;
@@ -535,8 +563,8 @@ int main(int argc,char **argv) {
        !strcmp(argv[4],"3"))return inert_daemon(argv[2]);
     char executable[PATH_MAX];assert(realpath(argv[0],executable));fixture_executable=executable;
     readiness_cases();
-    for(unsigned mode=0;mode<15;mode++)run(mode);
+    for(unsigned mode=0;mode<18;mode++)run(mode);
     puts("SCAN_PRIVATE_STACK_ISSUER_FD_EXEC_OK;PRIVATE_STREAM;JOURNAL_CUSTODY;NO_RADIO");
-    puts("SCAN_ON_DEMAND_GUARD_OK=15;REAL_IPC_JOURNAL_REAP_PRIVATE_SOCKET;SYNTHETIC_SERVICES;NO_RADIO");
+    puts("SCAN_ON_DEMAND_GUARD_OK=18;REAL_IPC_JOURNAL_REAP_PRIVATE_SOCKET;SYNTHETIC_SERVICES;NO_RADIO");
     return 0;
 }

@@ -332,6 +332,17 @@ static bool testAdmission(const ohc_owner_peer *p) { return p->policy_epoch == 0
 }
 - (int)testHandoffCount { __block int n; dispatch_sync(_executor,^{n=self->_handoffCount;}); return n; }
 - (int64_t)testPublicationDeadline { __block int64_t deadline; dispatch_sync(_executor,^{deadline=self->_publicationDeadline;}); return deadline; }
+- (BOOL)testAwaitingRecovery {
+    __block BOOL waiting;
+    dispatch_sync(_executor,^{waiting=self->_owner.state==OHC_RESTORING &&
+        self->_owner.worker_returned && self->_owner.execution_exited && !self->_owner.recovery_verified;});
+    return waiting;
+}
+- (BOOL)testRecoveryVerified {
+    __block BOOL verified;
+    dispatch_sync(_executor,^{verified=self->_owner.state==OHC_IDLE && self->_owner.recovery_verified;});
+    return verified;
+}
 #ifdef OPENHC_RECEIVER_OWNER_SIM_FIXTURE
 - (void)testReportReadyStop:(BOOL)signalled {
     dispatch_sync(_executor,^{

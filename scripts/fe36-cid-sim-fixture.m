@@ -26,6 +26,12 @@ NSData *openhc_fe36_transport_phone_with_identity(OHCBScanReceiverEvent *,int,in
 @end
 @interface OHCCIDLease : NSObject <OHCScanLeaseAdapter>
 @property(nonatomic,copy) NSString *privateRunDirectory;
+@property(nonatomic) BOOL holdRestore;
+@property(nonatomic) unsigned restores;
+@property(nonatomic) unsigned delegations;
+@property(nonatomic) unsigned completions;
+@property(nonatomic) BOOL cleanWorkerExited;
+@property(nonatomic,copy) void (^pendingRestore)(BOOL);
 @end
 #include <fcntl.h>
 /* Injected local network only. Exercises actual listen/accept ownership; never configures WiFi. */
@@ -64,7 +70,8 @@ NSData *openhc_fe36_transport_phone_with_identity(OHCBScanReceiverEvent *,int,in
 - (BOOL)permitsSpeakerSocket:(int)fd generation:(int64_t)generation deadline:(int64_t)deadline
     ticket:(int32_t)ticket dataSessionId:(NSString *)session listener:(int64_t)listener accepted:(int64_t)accepted {
     if(!([_scenario isEqualToString:@"wifi_live_dmsdp_pcm_stop"] ||
-         [_scenario isEqualToString:@"wifi_live_dmsdp_touch_stop"]) || generation!=1 || deadline<=0)return NO;
+         [_scenario isEqualToString:@"wifi_live_dmsdp_touch_stop"] ||
+         [_scenario isEqualToString:@"wifi_live_dmsdp_touch_eof"]) || generation!=1 || deadline<=0)return NO;
     if(!_speakerDeadline && !ticket)_speakerDeadline=deadline;
     if(deadline!=_speakerDeadline)return NO;
     if(!ticket)return fd==-1 && !session.length && !listener && !accepted;
@@ -119,8 +126,14 @@ NSData *openhc_fe36_transport_phone_with_identity(OHCBScanReceiverEvent *,int,in
 - (void)takeover:(uint64_t)g result:(void (^)(BOOL))r { (void)g;r(YES); }
 - (void)heartbeat:(uint64_t)g { (void)g; }
 - (void)stopHeartbeat:(uint64_t)g { (void)g; }
-- (void)requestRestore:(uint64_t)g result:(void (^)(BOOL))r { (void)g;r(YES); }
-- (void)delegateOnce:(uint64_t)g { (void)g; }
+- (void)requestRestore:(uint64_t)g result:(void (^)(BOOL))r {
+    (void)g;self.restores++;
+    if(self.holdRestore)self.pendingRestore=r;else r(YES);
+}
+- (void)delegateOnce:(uint64_t)g { (void)g;self.delegations++; }
+- (void)workerCompletion:(fe35_scan_completion)c generation:(uint64_t)g executionExited:(BOOL)exited {
+    self.completions++;self.cleanWorkerExited=g==1 && c.returned && c.cleanup_confirmed && exited;
+}
 @end
 #define CID_CHECK(c,label) do { if(!(c)) { invalid=1;fprintf(trace,"CID_ASSERT_FAIL=%s line=%d\n",label,__LINE__);fflush(trace); } } while(0)
 static int rejectSend(void *context,const uint8_t *bytes,size_t size) {
@@ -149,7 +162,8 @@ int openhc_fe36_cid_fixture(const char *run_dir,const char *scenario) {
     NSString *name=[NSString stringWithUTF8String:scenario],*directory=[NSString stringWithUTF8String:run_dir];
     BOOL wifiCase=[name hasPrefix:@"wifi_"];
     BOOL liveCase=[name hasPrefix:@"wifi_live_"];
-    BOOL touchCase=[name isEqualToString:@"wifi_live_dmsdp_touch_stop"];
+    BOOL peerEOFCase=[name isEqualToString:@"wifi_live_dmsdp_touch_eof"];
+    BOOL touchCase=[name isEqualToString:@"wifi_live_dmsdp_touch_stop"] || peerEOFCase;
     BOOL pcmCase=[name isEqualToString:@"wifi_live_dmsdp_pcm_stop"] || touchCase;
     BOOL videoCase=[name isEqualToString:@"wifi_live_dmsdp_video_stop"] || pcmCase;
     BOOL boundaryCase=[@[@"wifi_success",@"wifi_pending",@"wifi_duplicate",@"wifi_cleanup_failure"] containsObject:name];
@@ -157,7 +171,7 @@ int openhc_fe36_cid_fixture(const char *run_dir,const char *scenario) {
     __block _Atomic int invalid=0;
     FILE *trace=fopen([[directory stringByAppendingPathComponent:@"scan-events"] fileSystemRepresentation],"w");
     if(!trace) return 91;
-    OHCCIDLease *lease=[OHCCIDLease new];lease.privateRunDirectory=directory;
+    OHCCIDLease *lease=[OHCCIDLease new];lease.privateRunDirectory=directory;lease.holdRestore=peerEOFCase;
     OHCBHostIdentity *host=[[OHCBHostIdentity alloc] initWithModelId:@"A1B2C3" subModelId:@"D4" brand:@"Synthetic" deviceName:@"Synthetic"];
     /* Expiry cases deliberately run out the common deadline. Other cases need
      * to reach their protocol assertion even if the hosted Simulator stalls
@@ -391,20 +405,33 @@ int openhc_fe36_cid_fixture(const char *run_dir,const char *scenario) {
         [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.005]];
     }
     if(!completed) _exit(95);
+    if(peerEOFCase)[touchSurface revokeInput];
     if(videoCase) {
-        CID_CHECK(frameObserved && stopped && videoSink.closed,"same_fe36_video_stop_closes_sink");
-        fprintf(trace,"FE36_SAME_SESSION_VIDEO_DECODE_ENQUEUE_STOP_OK=%d\n",invalid?0:1);
+        CID_CHECK(frameObserved && stopped==!peerEOFCase && videoSink.closed,"same_fe36_video_terminal_closes_sink");
+        if(!peerEOFCase)fprintf(trace,"FE36_SAME_SESSION_VIDEO_DECODE_ENQUEUE_STOP_OK=%d\n",invalid?0:1);
         if(pcmCase) {
             CID_CHECK(speakerSink.rendered && speakerSink.copies==2 && speakerSink.closed,"same_fe36_pcm_render_stop");
-            fprintf(trace,"FE36_SAME_SESSION_PCM_RENDER_STOP_OK=%d\n",invalid?0:1);
+            if(!peerEOFCase)fprintf(trace,"FE36_SAME_SESSION_PCM_RENDER_STOP_OK=%d\n",invalid?0:1);
         }
         if(touchCase) {
             CID_CHECK(touchCount==3 && touchSubmissions==3 && touchDrained==3 && !touchSurface.userInteractionEnabled &&
                 ![runtime submitTouchGeneration:1 deadline:touchDeadline action:0 x:.25 y:.5 completion:nil],
                 "touch_stop_denies_late_submission");
-            fprintf(trace,"FE36_SAME_SESSION_TOUCH_WIRE_STOP_OK=%d\n",invalid?0:1);
+            if(!peerEOFCase)fprintf(trace,"FE36_SAME_SESSION_TOUCH_WIRE_STOP_OK=%d\n",invalid?0:1);
         }
         videoWindow.hidden=YES;
+    }
+    if(peerEOFCase) {
+        CID_CHECK(access(stop.fileSystemRepresentation,F_OK)!=0,"peer_eof_without_foreground_stop");
+        CID_CHECK(runtime.testAwaitingRecovery && lease.completions==1 && lease.cleanWorkerExited &&
+            lease.restores==1 && lease.delegations==0 && lease.pendingRestore!=nil,
+            "peer_eof_cleanup_before_held_synthetic_restore");
+        CID_CHECK(!runtime.testRecoveryVerified,"worker_return_alone_keeps_recovery_fence");
+        fprintf(trace,"FE36_SAME_SESSION_MEDIA_EOF_CLEANUP_OK=%d\n",invalid?0:1);
+        void (^restore)(BOOL)=[lease.pendingRestore copy];lease.pendingRestore=nil;
+        if(restore)restore(YES);
+        CID_CHECK(runtime.testRecoveryVerified,"synthetic_restore_result_releases_owner");
+        fprintf(trace,"FE36_SAME_SESSION_SYNTHETIC_RESTORE_FENCE_OK=%d\n",invalid?0:1);
     }
     if(cryptoCase) CID_CHECK(!dispatch_semaphore_wait(phoneDone,dispatch_time(DISPATCH_TIME_NOW,8*NSEC_PER_SEC)),"phone_completed");
     CID_CHECK(runtime.testHandoffCount==1,"final_executor_barrier");

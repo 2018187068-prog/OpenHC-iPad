@@ -22,17 +22,18 @@ def main():
         ], cwd=root, check=True, timeout=120)
         subprocess.run([str(fixture)], check=True, timeout=10)
         if os.name == 'posix':
-            journal = Path(temp) / 'journal'
-            subprocess.run([
-                *compiler, '-std=c11', '-Wall', '-Wextra', '-Werror', '-pedantic',
-                'scripts/scan-on-demand-journal-tests.c',
-                *(str(owner / (name + '.c')) for name in (
-                    'ScanOnDemandFacts', 'ScanOnDemandJournal', 'ScanRecoveryJournal',
-                    'ScanRecoveryRecord', 'ScanNativeRecoveryCandidate',
-                    'ScanRecoveryObserverChannel', 'ScanLeaseChannel', 'ScanLeaseProtocol',
-                )), '-o', str(journal),
-            ], cwd=root, check=True, timeout=120)
-            subprocess.run([str(journal)], check=True, timeout=10)
+            common = ('ScanOnDemandFacts', 'ScanOnDemandJournal', 'ScanRecoveryJournal',
+                      'ScanRecoveryRecord', 'ScanNativeRecoveryCandidate',
+                      'ScanRecoveryObserverChannel', 'ScanLeaseChannel', 'ScanLeaseProtocol')
+            for kind, extra in [('journal', ()), ('guard', ('ScanOnDemandGuard',))]:
+                output = Path(temp) / kind
+                subprocess.run([
+                    *compiler, '-std=c11', '-Wall', '-Wextra', '-Werror', '-pedantic',
+                    f'scripts/scan-on-demand-{kind}-tests.c',
+                    *(str(owner / (name + '.c')) for name in (*common, *extra)),
+                    '-o', str(output),
+                ], cwd=root, check=True, timeout=120)
+                subprocess.run([str(output)], check=True, timeout=20)
 
 
 if __name__ == '__main__':

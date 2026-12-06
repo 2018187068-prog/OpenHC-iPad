@@ -59,13 +59,18 @@ int main(void) {
     assert(!matches(released, OHC_OD_BEFORE_LOAD));
 
     ohc_on_demand_facts booted = released;
-    booted.sample.stack_job = OHC_N_PRESENT;
+    booted.sample.stack_job = OHC_N_ABSENT;
     booted.sample.stack_process = OHC_N_PRESENT;
     booted.sample.off = OHC_N_OFF_OBSERVED;
     assert(!matches(booted, OHC_OD_BEFORE_OWNER));
     booted.endpoint = OHC_OD_ENDPOINT_OWNED;
     booted.session_device=1;booted.session_inode=29;booted.endpoint_inode=30;
     assert(matches(booted, OHC_OD_BEFORE_OWNER));
+    booted.sample.stack_job = OHC_N_PRESENT;
+    assert(!matches(booted, OHC_OD_BEFORE_OWNER));
+    booted.sample.stack_job = OHC_N_UNKNOWN;
+    assert(!matches(booted, OHC_OD_BEFORE_OWNER));
+    booted.sample.stack_job = OHC_N_ABSENT;
     booted.endpoint_inode=0;
     assert(!matches(booted,OHC_OD_BEFORE_OWNER));
     booted.endpoint_inode=30;

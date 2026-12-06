@@ -172,7 +172,13 @@ static void scenario(unsigned mode) {
         append(&j,OHC_N_START,child,0,false);
         ohc_on_demand_facts listener=facts;
         listener.sample.query=2;listener.endpoint=OHC_OD_ENDPOINT_OWNED;
+        listener.sample.stack_process=OHC_N_PRESENT;
         listener.session_device=session.device;listener.session_inode=session.inode;listener.endpoint_inode=123;
+        listener.sample.stack_job=OHC_N_PRESENT;
+        assert(!ohc_on_demand_pin_stack_endpoint(&j,&listener));
+        listener.sample.stack_job=OHC_N_UNKNOWN;
+        assert(!ohc_on_demand_pin_stack_endpoint(&j,&listener));
+        listener.sample.stack_job=OHC_N_ABSENT;
         assert(ohc_on_demand_pin_stack_endpoint(&j,&listener));
         assert(!ohc_on_demand_pin_stack_endpoint(&j,&listener));
         uint8_t historical[OHC_RECOVERY_RECORD_SIZE];ohc_recovery_record old_v3;

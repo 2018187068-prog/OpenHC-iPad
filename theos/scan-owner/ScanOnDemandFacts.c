@@ -30,7 +30,7 @@ bool ohc_on_demand_facts_match(const ohc_on_demand_facts *facts,
                 apple_absent && stack_absent;
         case OHC_OD_BEFORE_OWNER:
             return sample->fence == OHC_N_FENCE_ARMED && sample->original == OHC_N_NOT_STARTED &&
-                apple_absent && sample->stack_job == OHC_N_PRESENT && sample->stack_process == OHC_N_PRESENT &&
+                apple_absent && sample->stack_job == OHC_N_ABSENT && sample->stack_process == OHC_N_PRESENT &&
                 facts->endpoint == OHC_OD_ENDPOINT_OWNED && sample->off == OHC_N_OFF_OBSERVED;
         case OHC_OD_BEFORE_FINALIZE:
         case OHC_OD_AFTER_FINALIZE: {

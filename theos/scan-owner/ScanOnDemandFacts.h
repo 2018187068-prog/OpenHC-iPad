@@ -19,7 +19,8 @@ typedef enum {
 
 typedef struct {
     ohc_native_sample sample;
-    /* OWNED requires the reserved job, executable, live daemon incarnation
+    /* The shared launchd stack_job remains ABSENT for this direct-spawn
+     * candidate. OWNED requires the private executable, live daemon incarnation
      * and endpoint peer to match this Guard transaction. */
     ohc_on_demand_endpoint endpoint;
     /* For OWNED, identity captured by the independent observer after peer

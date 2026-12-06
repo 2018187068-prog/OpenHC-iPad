@@ -73,7 +73,8 @@ static void apple(ohc_native_authority *a,ohc_native_presence value) {
     a->facts.sample.apple_jobs=a->facts.sample.apple_processes=a->facts.sample.apple_btserver_le_job=value;
 }
 static void stack(ohc_native_authority *a,bool own) {
-    a->facts.sample.stack_job=a->facts.sample.stack_process=own?OHC_N_PRESENT:OHC_N_ABSENT;
+    a->facts.sample.stack_job=OHC_N_ABSENT;
+    a->facts.sample.stack_process=own?OHC_N_PRESENT:OHC_N_ABSENT;
     a->facts.sample.off=own?OHC_N_OFF_OBSERVED:OHC_N_OFF_UNKNOWN;
     a->facts.endpoint=own?OHC_OD_ENDPOINT_OWNED:OHC_OD_ENDPOINT_ABSENT;
 }
@@ -234,6 +235,8 @@ static void run(unsigned mode) {
         if(mode==3 && state==OHC_N_WAIT_EXIT)a.facts.endpoint=OHC_OD_ENDPOINT_UNKNOWN;
         if(mode==4 && state==OHC_N_WAIT_EXIT)a.facts.sample.off=OHC_N_OFF_UNKNOWN;
         if(mode==5 && state==OHC_N_START)a.facts.endpoint=OHC_OD_ENDPOINT_UNKNOWN;
+        if((mode==13 || mode==14) && state==OHC_N_START)
+            a.facts.sample.stack_job=mode==13?OHC_N_PRESENT:OHC_N_UNKNOWN;
         if(!stop)fixture_snapshot(in[1],&a);
         bool ok=ohc_on_demand_guard_tick(&g,stop);
         assert(ok==!g.failed);
@@ -256,7 +259,7 @@ static void run(unsigned mode) {
         else assert(j.last.stack_child==OHC_R_CHILD_UNKNOWN && j.last.stack_session_inode!=0);
         if(mode==2)assert(j.last.child==OHC_R_SPAWN_INTENT && j.last.intent==OHC_N_START_ORIGINAL+1);
         if(mode==3 || mode==4 || mode==8)assert(j.last.child==OHC_R_EXITED && !a.effects[OHC_N_UNLOAD_STACK]);
-        if(mode==5 || mode==7 || mode==10)assert(j.last.child==OHC_R_NOT_STARTED && !a.effects[OHC_N_START_ORIGINAL]);
+        if(mode==5 || mode==7 || mode==10 || mode==13 || mode==14)assert(j.last.child==OHC_R_NOT_STARTED && !a.effects[OHC_N_START_ORIGINAL]);
     }
     assert(a.owner<0);
     /* Fixture disposal (not a Guard effect): only our own test child. */
@@ -304,7 +307,7 @@ int main(int argc,char **argv) {
     if(argc==5 && !strcmp(argv[1],"--session-dir") && !strcmp(argv[3],"--guard-fd") &&
        !strcmp(argv[4],"3"))return inert_daemon(argv[2]);
     char executable[PATH_MAX];assert(realpath(argv[0],executable));fixture_executable=executable;
-    for(unsigned mode=0;mode<13;mode++)run(mode);
-    puts("SCAN_ON_DEMAND_GUARD_OK=13;REAL_IPC_JOURNAL_REAP_PRIVATE_SOCKET;SYNTHETIC_SERVICES;NO_RADIO");
+    for(unsigned mode=0;mode<15;mode++)run(mode);
+    puts("SCAN_ON_DEMAND_GUARD_OK=15;REAL_IPC_JOURNAL_REAP_PRIVATE_SOCKET;SYNTHETIC_SERVICES;NO_RADIO");
     return 0;
 }

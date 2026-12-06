@@ -93,6 +93,8 @@ bool ohc_on_demand_pin_stack_endpoint(ohc_recovery_journal *journal,const ohc_on
        (r->state!=OHC_N_START && r->state!=OHC_N_WAIT_EXIT) ||
        facts->sample.query<=r->absent_baseline_query ||
        !ohc_native_sample_matches(&facts->sample,&r->binding,r->guard_incarnation,facts->sample.query) ||
+       facts->sample.stack_job!=OHC_N_ABSENT || facts->sample.stack_process!=OHC_N_PRESENT ||
+       facts->sample.recovery_helpers!=OHC_N_ABSENT || facts->competing_session!=OHC_N_ABSENT ||
        facts->endpoint!=OHC_OD_ENDPOINT_OWNED || !facts->endpoint_inode ||
        facts->session_device!=r->stack_session_device || facts->session_inode!=r->stack_session_inode)return false;
     ohc_recovery_record next=*r;next.sequence++;next.stack_endpoint_inode=facts->endpoint_inode;

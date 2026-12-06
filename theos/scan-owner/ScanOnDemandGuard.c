@@ -112,7 +112,7 @@ static bool owned_stack(ohc_on_demand_guard *g,const ohc_on_demand_facts *f) {
     if(!g->journal->last.stack_endpoint_inode &&
        !ohc_on_demand_pin_stack_endpoint(g->journal,f))return false;
     return g->journal->last.stack_child==OHC_R_RUNNING &&
-        f->sample.stack_job==OHC_N_PRESENT && f->sample.stack_process==OHC_N_PRESENT &&
+        f->sample.stack_job==OHC_N_ABSENT && f->sample.stack_process==OHC_N_PRESENT &&
         f->endpoint==OHC_OD_ENDPOINT_OWNED &&
         f->session_device==g->journal->last.stack_session_device &&
         f->session_inode==g->journal->last.stack_session_inode &&

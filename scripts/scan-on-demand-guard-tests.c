@@ -14,6 +14,7 @@
 #include <limits.h>
 #include <poll.h>
 #include <stdio.h>
+#include <spawn.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
@@ -68,6 +69,8 @@ struct ohc_native_authority {
     ohc_private_stack_peer_identity daemon_identity;
 #ifdef __APPLE__
     ohc_private_stack_peer_identity role_issuer_identity,role_observer_identity;
+    ohc_private_stack_owner_channel owner_sender;
+    ohc_start_role_pin owner_pin;
 #endif
 #endif
 };
@@ -111,6 +114,9 @@ static void stack(ohc_native_authority *a,bool own) {
     a->facts.endpoint=own?OHC_OD_ENDPOINT_OWNED:OHC_OD_ENDPOINT_ABSENT;
 }
 static bool stop_stack(ohc_native_authority *a) {
+#if defined(OHC_ON_DEMAND_TARGET_OBSERVER) && defined(__APPLE__)
+    ohc_private_stack_owner_channel_close(&a->owner_sender);
+#endif
     if(!a->stack_child.attempted)return true;
     const bool ok=ohc_private_stack_child_quiesce(&a->stack_child,ohc_lease_now()+2000);
     if(ok)stack(a,false);
@@ -121,6 +127,7 @@ bool ohc_on_demand_guard_quiesce(ohc_native_authority *a) {return stop_stack(a);
 typedef struct {
     ohc_native_authority *authority;
     ohc_private_stack_role_pins roles;
+    int issuer_fd;
 } fixture_stack_start;
 static bool fixture_stack_live(void *context,const ohc_private_stack_start_pins *pins) {
     fixture_stack_start *start=context;
@@ -133,8 +140,58 @@ static bool fixture_stack_provision(void *context,int fd,const ohc_private_stack
     fixture_stack_start *start=context;char byte=0;int enabled=1;
     if(setsockopt(fd,SOL_SOCKET,SO_NOSIGPIPE,&enabled,sizeof(enabled)))return false;
     start->roles.daemon=*identity;
-    return fixture_stack_io_until(fd,&start->roles,sizeof(start->roles),true,end) &&
-        fixture_stack_io_until(fd,&byte,1,false,end) && byte=='A';
+    if(!fixture_stack_io_until(fd,&start->roles,sizeof(start->roles),true,end) ||
+       !fixture_stack_io_until(fd,&byte,1,false,end) || byte!='A')return false;
+    byte=0;
+    if(!fixture_stack_io_until(start->issuer_fd,&byte,1,false,end) || byte!='D')return false;
+    int issuer_fd=start->issuer_fd;start->issuer_fd=-1;
+    return ohc_private_stack_owner_channel_adopt(&start->authority->owner_sender,issuer_fd,&start->roles,
+        start->roles.issuer.code_hash,true);
+}
+static bool owner_start_live(void *unused) {
+    (void)unused;
+    struct pollfd original_lease={.fd=7,.events=POLLIN};
+    return poll(&original_lease,1,0)==0;
+}
+static bool start_owner(ohc_native_authority *a,ohc_recovery_journal *j) {
+    int pair[2];if(socketpair(AF_UNIX,SOCK_STREAM,0,pair))return false;
+    const int child=fcntl(pair[1],F_DUPFD_CLOEXEC,16);
+    close(pair[1]);
+    if(child<0){close(pair[0]);return false;}
+    posix_spawn_file_actions_t actions;posix_spawnattr_t attrs;
+    const bool fa=!posix_spawn_file_actions_init(&actions),at=!posix_spawnattr_init(&attrs);
+    char *const argv[]={(char *)fixture_executable,"--inert-owner",(char *)a->path,NULL};
+    char *const env[]={NULL};
+    const bool spawned=fa && at && !posix_spawnattr_setflags(&attrs,POSIX_SPAWN_CLOEXEC_DEFAULT) &&
+        !posix_spawn_file_actions_adddup2(&actions,child,3) &&
+        !posix_spawn(&a->owner,fixture_executable,&actions,&attrs,argv,env);
+    if(fa)posix_spawn_file_actions_destroy(&actions);
+    if(at)posix_spawnattr_destroy(&attrs);
+    close(child);
+    if(!spawned){close(pair[0]);return false;}
+    a->owner_release=pair[0];
+    int64_t end=ohc_lease_now()+2000;if(end>j->last.binding.launch.deadline)end=j->last.binding.launch.deadline;
+    char byte=0;
+    if(!fixture_stack_io_until(pair[0],&byte,1,false,end) || byte!='R' ||
+       !ohc_private_stack_owner_channel_release(&a->owner_sender,&a->owner_pin,j,a->owner,pair[0],end,owner_start_live,NULL) ||
+       !fixture_stack_io_until(pair[0],&byte,1,false,end) || byte!='C')return false;
+    a->facts.sample.original=OHC_N_CHILD_RUNNING;return true;
+}
+static int inert_owner(const char *path) {
+    char byte='R';alarm(10);
+    if(!ohc_fixture_stack_io(3,&byte,1,true) || !ohc_fixture_stack_io(3,&byte,1,false) || byte!='G')return 2;
+    struct sockaddr_un address={.sun_family=AF_UNIX};
+    int n=snprintf(address.sun_path,sizeof(address.sun_path),"%s/stack.sock",path);
+    if(n<=0 || (size_t)n>=sizeof(address.sun_path))return 2;
+    int fd=socket(AF_UNIX,SOCK_STREAM,0);
+    if(fd<0 || connect(fd,(struct sockaddr *)&address,sizeof(address)))return 2;
+    uint8_t req[]={1,0,0,0,3,0,1,0xf4,0},reply[9]={0};
+    const uint8_t expected[]={4,0,0,0,3,0,0x60,1,0};
+    const bool ok=ohc_fixture_stack_io(fd,req,sizeof(req),true) &&
+        ohc_fixture_stack_io(fd,reply,sizeof(reply),false) && !memcmp(reply,expected,sizeof(reply));
+    close(fd);if(!ok)return 2;
+    byte='C';if(!ohc_fixture_stack_io(3,&byte,1,true))return 2;
+    return read(3,&byte,1)==0?0:2;
 }
 #endif
 static bool start_stack(ohc_native_authority *a,ohc_recovery_journal *j) {
@@ -146,17 +203,20 @@ static bool start_stack(ohc_native_authority *a,ohc_recovery_journal *j) {
     if(!ohc_private_stack_identity_self(&pins.guard))return false;
     memcpy(pins.transaction.guard,j->last.guard_incarnation,sizeof(pins.transaction.guard));
     memcpy(pins.expected_daemon_hash,a->role_issuer_identity.code_hash,sizeof(pins.expected_daemon_hash));
-    fixture_stack_start fixture={.authority=a,.roles={.transaction=pins.transaction,
-        .issuer=a->role_issuer_identity,.guard=pins.guard,.observer=a->role_observer_identity,
+    int issuer[2];if(socketpair(AF_UNIX,SOCK_STREAM,0,issuer))return false;
+    fixture_stack_start fixture={.authority=a,.issuer_fd=issuer[0],.roles={.transaction=pins.transaction,
+        .issuer=pins.guard,.guard=pins.guard,.observer=a->role_observer_identity,
         .recovery_not_after=j->last.binding.launch.deadline+60000}};
     const ohc_private_stack_start_provider provider={.live=fixture_stack_live,.provision=fixture_stack_provision,
-        .context=&fixture};
+        .context=&fixture,.pass_issuer=true,.issuer_fd=issuer[1]};
     ohc_private_stack_peer_identity rejected={0};
     ohc_private_stack_start_pins wrong=pins;wrong.transaction.guard[0]^=1;
     assert(!ohc_private_stack_start(&a->stack_child,j,&a->session,path,&wrong,provider,&rejected));
     assert(!a->stack_child.attempted && j->last.stack_child==OHC_R_NOT_STARTED);
     const bool ok=ohc_private_stack_start(&a->stack_child,j,&a->session,path,&pins,provider,&a->daemon_identity);
+    close(issuer[1]);if(fixture.issuer_fd>=0)close(fixture.issuer_fd);
     if(ok) {
+        a->owner_pin=pins.transaction;
         uint8_t wrong_hash[20];memcpy(wrong_hash,pins.expected_daemon_hash,sizeof(wrong_hash));wrong_hash[0]^=1;
         assert(!ohc_private_stack_child_identity(&a->stack_child,wrong_hash,j->last.binding.launch.deadline,&rejected));
         assert(!memcmp(&rejected,&(ohc_private_stack_peer_identity){0},sizeof(rejected)));
@@ -210,11 +270,15 @@ bool ohc_on_demand_guard_effect(ohc_native_authority *a,ohc_recovery_journal *j,
         case OHC_N_START_ORIGINAL: {
             assert(j->last.child==OHC_R_SPAWN_INTENT);
             if(a->reject_spawn)return false;
+#if defined(OHC_ON_DEMAND_TARGET_OBSERVER) && defined(__APPLE__)
+            return start_owner(a,j);
+#else
             int p[2];assert(!pipe(p));
             a->owner=fork();assert(a->owner>=0);
             if(!a->owner) {char x;close(p[1]);close(a->stack_child.control);close(a->observer_fd);close(a->snapshot_fd);
                 _exit(read(p[0],&x,1)==0?0:1);}
             close(p[0]);a->owner_release=p[1];a->facts.sample.original=OHC_N_CHILD_RUNNING;return true;
+#endif
         }
         case OHC_N_REVOKE:return reap(a);
         case OHC_N_UNLOAD_STACK:
@@ -390,11 +454,13 @@ static int inert_daemon(const char *path) {
     if(!ohc_private_stack_guard_channel_adopt(3))return 2;
     /* No descriptors beyond the fixed Guard and optional issuer slots. */
     assert(fcntl(5,F_GETFD)<0 && errno==EBADF);
+#if !defined(OHC_ON_DEMAND_TARGET_OBSERVER) || !defined(__APPLE__)
     if(fcntl(4,F_GETFD)>=0) {
         char byte=0;
         if(recv(4,&byte,1,MSG_DONTWAIT)!=1 || byte!='I' || write(4,"Y",1)!=1)return 2;
         close(4);
     } else assert(errno==EBADF);
+#endif
     int directory=open(path,O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW);
     if(directory<0)return 2;
     ohc_private_stack_endpoint endpoint={0};
@@ -407,7 +473,13 @@ static int inert_daemon(const char *path) {
 #endif
     for(;;) {
         struct pollfd p[]={{.fd=3,.events=POLLIN},{.fd=endpoint.listener,.events=POLLIN}};
+#if defined(OHC_ON_DEMAND_TARGET_OBSERVER) && defined(__APPLE__)
+        extern bool ohc_inert_state_refresh(void);
+        if(!ohc_inert_state_refresh())break;
+        int polled=poll(p,2,20);if(polled<0)return 2;if(!polled)continue;
+#else
         if(poll(p,2,7000)<=0)return 2;
+#endif
         if(p[0].revents) {assert(!ohc_private_stack_guard_channel_live(3));break;}
         if(p[1].revents&POLLIN) {
             int client=accept(endpoint.listener,NULL,NULL);

@@ -35,6 +35,13 @@ bool ohc_private_stack_owner_channel_publish(ohc_private_stack_owner_channel *,
  * receipt and the original deadline. The issuer must also check its original
  * cancellation and child custody before allowing the child to proceed. */
 ohc_stack_owner_state ohc_private_stack_owner_channel_receipt(ohc_private_stack_owner_channel *);
+/* Start gate on the serial Guard executor. Publish the direct exec child,
+ * wait for admission's receipt, then send one release byte on exec_control.
+ * The owning caller must directly quiesce/reap on failure. live() rechecks
+ * original cancellation; not_after may only shorten the original deadline. */
+bool ohc_private_stack_owner_channel_release(ohc_private_stack_owner_channel *,
+    const ohc_start_role_pin *,const ohc_recovery_journal *,pid_t,int exec_control,
+    int64_t not_after,bool (*live)(void *),void *);
 /* Nonblocking role-source snapshot. EOF, extra input, mismatched pin, identity
  * or expiry permanently revoke owner only; the observer channel is separate. */
 ohc_stack_owner_state ohc_private_stack_owner_channel_lookup(void *,const ohc_private_stack_role_pins *,

@@ -3,6 +3,7 @@
 #include "ScanPrivateStackOwnerChannel.h"
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -108,7 +109,7 @@ bool ohc_private_stack_owner_channel_publish(ohc_private_stack_owner_channel *c,
     for(unsigned i=0;i<8;i++)number(&out,actual.token[i],4);
     block(&out,actual.code_hash,20);
     if(!no_extra_input(c->fd) || !send_record(c->fd,frame,sizeof(frame)) || !current(c))goto deny;
-    c->bound=true;return true;
+    c->owner=actual;c->bound=true;return true;
 deny:
     ohc_private_stack_owner_channel_close(c);return false;
 }
@@ -129,6 +130,37 @@ ohc_stack_owner_state ohc_private_stack_owner_channel_receipt(ohc_private_stack_
     return OHC_STACK_OWNER_BOUND;
 deny:
     ohc_private_stack_owner_channel_close(c);return OHC_STACK_OWNER_REVOKED;
+}
+bool ohc_private_stack_owner_channel_release(ohc_private_stack_owner_channel *c,
+    const ohc_start_role_pin *p,const ohc_recovery_journal *j,pid_t child,int fd,
+    int64_t end,bool (*live)(void *),void *context) {
+    if(!c || !c->writer || !c->active)return false;
+    int64_t now=ohc_private_stack_peer_now();
+    if(!live || now<0 || now>=end || end>c->deadline || !live(context) ||
+       !ohc_private_stack_owner_channel_publish(c,p,j,child,fd))goto deny;
+#ifdef __APPLE__
+    int one=1;
+    if(setsockopt(fd,SOL_SOCKET,SO_NOSIGPIPE,&one,sizeof(one)))goto deny;
+#endif
+    while(live(context) && current(c) && c->last_now<end) {
+        ohc_stack_owner_state state=ohc_private_stack_owner_channel_receipt(c);
+        if(state==OHC_STACK_OWNER_REVOKED)break;
+        if(state==OHC_STACK_OWNER_BOUND) {
+            ohc_private_stack_peer_identity owner={0};
+            if(!ohc_private_stack_peer_identity_read(fd,&owner) ||
+               !ohc_private_stack_peer_identity_equal(&owner,&c->owner) || !live(context) ||
+               !current(c) || c->last_now>=end ||
+               ohc_private_stack_owner_channel_receipt(c)!=OHC_STACK_OWNER_BOUND || c->last_now>=end ||
+               !send_record(fd,"G",1))break;
+            return true;
+        }
+        if(c->last_now>=end)break;
+        const int64_t remaining=end-c->last_now;
+        struct pollfd wait={.fd=c->fd,.events=POLLIN};
+        if(poll(&wait,1,remaining>20?20:(int)remaining)<0 && errno!=EINTR)break;
+    }
+deny:
+    ohc_private_stack_owner_channel_close(c);return false;
 }
 bool ohc_private_stack_owner_channel_matches(const ohc_private_stack_owner_channel *c,const ohc_private_stack_role_pins *pins) {
     uint8_t expected[OHC_STACK_OWNER_PREFIX];

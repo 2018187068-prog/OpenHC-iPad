@@ -197,6 +197,9 @@ static void run_exec(bool eof) {
     assert(ohc_private_stack_session_close_empty(&a.session));close(directory);assert(!rmdir(path));
 }
 int main(int argc,char **argv) {
+#if defined(OHC_ON_DEMAND_TARGET_OBSERVER) && defined(__APPLE__)
+    if(argc==3 && !strcmp(argv[1],"--inert-owner"))return inert_owner(argv[2]);
+#endif
     if(argc==5)return inert_daemon(argv[2]);
     char executable[PATH_MAX];assert(realpath(argv[0],executable));fixture_executable=executable;
     struct stat config;
@@ -212,6 +215,7 @@ int main(int argc,char **argv) {
     assert(argc==1);run_exec(false);run_exec(true);
 #ifdef OHC_ON_DEMAND_TARGET_OBSERVER
 #ifdef __APPLE__
+    puts("SCAN_PRIVATE_STACK_OWNER_RELEASE_EXEC_OK=2;DAEMON_RECEIPT_BEFORE_OWNER_REQUEST;REAL_PARSER;NO_RADIO");
     puts("SCAN_PRIVATE_STACK_GUARD_ROLE_EXEC_OK=2;ORIGINAL_BINDING;KERNEL_IDENTITIES;REAL_PARSER;SYNTHETIC_ISSUER;NO_RADIO");
 #endif
     puts("SCAN_ON_DEMAND_TARGET_GUARD_EXEC_OK=2;REAL_STATE_IO_TARGET_CLASSIFIER;SYNTHETIC_SYSTEM_INVENTORY;NO_RADIO");

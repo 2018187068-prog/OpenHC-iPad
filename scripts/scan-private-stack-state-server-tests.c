@@ -13,6 +13,7 @@ static bool initialized;
 #ifdef __APPLE__
 #include "ScanPrivateStackDaemonAdmission.h"
 static ohc_private_stack_daemon_admission admission;
+static ohc_private_stack_owner_channel owner_receiver;
 static ohc_private_stack_role_pins original;
 extern bool ohc_fixture_stack_io(int,void *,size_t,bool);
 static bool fixture_work(void *context,const ohc_private_stack_role_pins *pins,int64_t now) {
@@ -24,6 +25,10 @@ static bool fixture_recovery(void *context,const ohc_private_stack_role_pins *pi
         now>=original.transaction.binding.launch.deadline && now<original.recovery_not_after &&
         ohc_private_stack_guard_channel_live(3);
 }
+static bool fixture_owner_request(int fd,uint16_t type,uint16_t channel,const uint8_t *bytes,uint16_t size,void *context) {
+    return fd>=0 && context==&original && ohc_private_stack_observer_request(type,channel,bytes,size);
+}
+bool ohc_inert_state_refresh(void) {return ohc_private_stack_daemon_admission_refresh(&admission);}
 bool ohc_inert_state_provision(void) {
     ohc_private_stack_peer_identity parent={0},self={0};
     if(!ohc_private_stack_peer_identity_read(3,&parent) || !ohc_private_stack_identity_self(&self) ||
@@ -32,8 +37,12 @@ bool ohc_inert_state_provision(void) {
        !ohc_private_stack_peer_identity_equal(&parent,&original.guard))return false;
     /* Test-only original launcher/Guard transfer. The same-executable hash pin
      * and synthetic issuer are never linked into the deployment candidate. */
-    return ohc_private_stack_daemon_admission_begin(&admission,3,&original,
-        (ohc_private_stack_role_source){.live=fixture_work,.context=&original,.recovery_live=fixture_recovery});
+    char hello='D';
+    return ohc_fixture_stack_io(4,&hello,1,true) &&
+        ohc_private_stack_owner_channel_adopt(&owner_receiver,4,&original,parent.code_hash,false) &&
+        ohc_private_stack_daemon_admission_begin_with_owner_channel(&admission,3,&original,
+            (ohc_private_stack_role_source){.live=fixture_work,.context=&original,.recovery_live=fixture_recovery,
+                .owner_request=fixture_owner_request},&owner_receiver);
 }
 #else
 static ohc_private_stack_client_role observer_role(int fd,void *context) {

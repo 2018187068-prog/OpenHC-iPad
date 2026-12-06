@@ -164,8 +164,19 @@ static void run_exec(bool eof) {
     assert(write(config[1],&transported,sizeof(transported))==(ssize_t)sizeof(transported));close(config[1]);
     close(observation[0]);close(lease[1]);close(pins_pipe[0]);close(config[0]);close(updates[1]);
     ohc_recovery_record record={0};int64_t end=ohc_lease_now()+5000;
-    while(!read_last(directory,&record) || record.state!=OHC_N_ACTIVE) {
-        assert(ohc_lease_now()<end && record.state!=OHC_N_UNRESOLVED);
+    for(;;) {
+        const bool recorded=read_last(directory,&record);
+        if(recorded && record.state==OHC_N_ACTIVE)break;
+        if((recorded && record.state==OHC_N_UNRESOLVED) || ohc_lease_now()>=end) {
+            int guard_status=0,observer_status=0;
+            const pid_t guard_exit=waitpid(guard_pid,&guard_status,WNOHANG);
+            const pid_t observer_exit=waitpid(observer,&observer_status,WNOHANG);
+            fprintf(stderr,"GUARD_EXEC_NOT_ACTIVE recorded=%d state=%d sequence=%llu intent=%u child=%d stack=%d "
+                "guard_wait=%d guard_status=%d observer_wait=%d observer_status=%d\n",
+                recorded,record.state,(unsigned long long)record.sequence,record.intent,record.child,record.stack_child,
+                guard_exit<0?-1:guard_exit!=0,guard_status,observer_exit<0?-1:observer_exit!=0,observer_status);
+            assert(false);
+        }
         struct timespec pause={.tv_nsec=5000000};nanosleep(&pause,NULL);
     }
     if(!eof) {

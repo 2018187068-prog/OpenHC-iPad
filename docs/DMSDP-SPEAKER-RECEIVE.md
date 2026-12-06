@@ -139,11 +139,17 @@ also close the sink. The setup-only provider remains separate and unchanged.
 
 `OHCScanOwnerRuntime.configureSpeakerPlayback:` accepts the generation-bound
 sink before START after live-video configuration. The caller owns audio-session
-policy. No production attestation provider, admission or capability advertisement
-is enabled by this opt-in.
+policy. After peer device information, this same binding may return the pinned
+speaker1 type-4 service for a type-104 mask including audio, with the single-bus
+PCM profile. The network provider must separately attest advertisement, as
+well as listener and accepted socket use; an unsolicited trigger cannot bypass
+advertisement. Recognized legacy focus notifications confer no system focus or
+new permission. The default and setup-only paths still omit speaker1. There is
+no production attestation provider or change to production admission.
 
 The Apple socket fixture adds four scenarios with the actual listener, parser,
-PCM queue and offline renderer: fragmented receive, matching-200 admission,
+PCM queue and offline renderer: service discovery, phone focus notification,
+fragmented receive, matching-200 admission,
 rendered PCM, video continuing after audio EOF, Stop, expiry and attestation
 revocation. The exact Apple CI result is required before claiming that evidence.
 

@@ -19,7 +19,8 @@ NS_ASSUME_NONNULL_BEGIN
 /* Required for speaker playback, not implied by acceptedPeerIPv4. Attest this
  * borrowed socket against the original authenticated network association.
  * Zero accepted incarnation / -1 FD tests whether that association is live
- * before accept. Nonblocking, no socket ownership or transport reentry. */
+ * before accept. Zero ticket, empty session, zero handles asks whether this
+ * association may advertise PCM. Nonblocking; no FD ownership or reentry. */
 - (BOOL)permitsSpeakerSocket:(int)fd generation:(int64_t)generation deadline:(int64_t)deadline
     ticket:(int32_t)ticket dataSessionId:(NSString *)session listener:(int64_t)listener accepted:(int64_t)accepted;
 @end

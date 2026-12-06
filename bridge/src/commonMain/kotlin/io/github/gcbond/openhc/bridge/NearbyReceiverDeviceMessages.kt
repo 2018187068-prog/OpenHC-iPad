@@ -69,13 +69,14 @@ internal object NearbyDeviceRecords {
     }
 }
 
-/** Device module3/type-1 commands101..105. Command104 can publish only the
- * explicit display binding that is already attached to this live HiSight consumer;
- * absent configuration and non-display masks remain empty, never projection-ready. */
+/** Device module3/type-1 commands101..105. Command104 returns only requested,
+ * authorized service bindings. A declaration is not a readiness receipt. */
 internal class NearbyReceiverDeviceMessages(private val config:NearbyReceiverDeviceConfig) {
     private var peerId:String?=null
     private var localInfoSent=false
-    fun handle(data:ByteArray):List<Fe35SessionEvent> {
+    var speakerAdvertised=false
+        private set
+    fun handle(data:ByteArray, speakerAllowed: () -> Boolean):List<Fe35SessionEvent> {
         val(command,at)=NearbyDeviceRecords.ea(data,0)
         val body=data.copyOfRange(at,data.size)
         try {return when(command) {
@@ -102,22 +103,38 @@ internal class NearbyReceiverDeviceMessages(private val config:NearbyReceiverDev
             104 -> {
                 require(body.size==4)
                 val mask=NearbyDeviceRecords.u32(body,0)
-                val binding=config.display
-                if(binding==null || mask and 8L==0L || peerId==null) listOf(Fe35SessionEvent("DMSDP_SERVICES_EMPTY"))
-                else {
-                    val services=binding.candidate.services(mask,config.deviceId,config.host.deviceName)
-                    require(services.size==1)
-                    val encoded=Ea.encode(102)+services.single().toString().encodeToByteArray()
-                    try {listOf(Fe35SessionEvent("DMSDP_RECORD_REPLY",frame=NearbyDeviceRecords.encode(3,-1,encoded)),
-                        Fe35SessionEvent("DMSDP_SERVICES_SENT"))}
-                    finally {encoded.fill(0)}
+                val services=if(peerId==null) emptyList() else buildList {
+                    config.display?.candidate?.let { addAll(it.services(mask,config.deviceId,config.host.deviceName)) }
+                    if(mask and 4L != 0L && speakerAllowed()) {
+                        add(speakerService())
+                        speakerAdvertised=true
+                    }
+                }
+                if(services.isEmpty()) listOf(Fe35SessionEvent("DMSDP_SERVICES_EMPTY"))
+                else buildList {
+                    for(service in services) {
+                        val encoded=Ea.encode(102)+service.toString().encodeToByteArray()
+                        try { add(Fe35SessionEvent("DMSDP_RECORD_REPLY",frame=NearbyDeviceRecords.encode(3,-1,encoded))) }
+                        finally { encoded.fill(0) }
+                    }
+                    add(Fe35SessionEvent("DMSDP_SERVICES_SENT"))
                 }
             }
             105 -> {require(body.size==4);listOf(Fe35SessionEvent("DMSDP_DISCONNECT_NOTIFIED"))}
             else -> listOf(Fe35SessionEvent("DMSDP_CAPABILITY_REQUIRED"))
         }} finally {body.fill(0)}
     }
-    fun close() {peerId=null}
+    fun close() {peerId=null;speakerAdvertised=false}
+    private fun speakerService()=buildJsonObject {
+        // OpenHC 8132399: service declaration type 4, SETUP type 3.
+        put("deviceId",config.deviceId);put("deviceName",config.host.deviceName)
+        put("serviceType",4);put("serviceId","speaker1")
+        put("properties",buildJsonObject {
+            put("2005","");put("2004","");put("2003","")
+            put("2102","""{"codecs":[1],"currentVolume":{"a":false},"extendInfo":{},"profiles":[{"sampleRate":48000,"channel":12,"format":1}],"soundEffect":0}""")
+        })
+        put("status",JsonObject(emptyMap()))
+    }
     private fun json(bytes:ByteArray):JsonObject=try {
         Json.parseToJsonElement(bytes.decodeToString(throwOnInvalidSequence=true)) as? JsonObject
             ?: error("DMSDP_JSON_REJECTED")

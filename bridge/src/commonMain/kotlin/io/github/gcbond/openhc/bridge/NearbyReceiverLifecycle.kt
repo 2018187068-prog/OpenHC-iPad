@@ -121,7 +121,8 @@ internal class NearbyReceiverLifecycle(private val key: () -> ByteArray,
             ?: (body == 0)
         val first = lines.first()
         if (encrypted) {
-            speaker.message(first, headers, text.substring(split + 4), validLength, generation, connection, now)?.let { events ->
+            speaker.message(first, headers, text.substring(split + 4), validLength, generation, connection, now,
+                devices?.speakerAdvertised==true)?.let { events ->
                 return events.map { event ->
                     if (event.kind == "SPEAKER_REPLY") write(2, seal(checkNotNull(event.frame))) else event
                 }
@@ -156,8 +157,11 @@ internal class NearbyReceiverLifecycle(private val key: () -> ByteArray,
         val parsed=NearbyDeviceRecords.parse(bytes);val out=arrayListOf<Fe35SessionEvent>()
         try {for(record in parsed) {
             val events=when {
-                record.type == -1 && record.module==3L -> devices?.handle(record.data)
+                record.type == -1 && record.module==3L -> devices?.handle(record.data, speaker::mayAdvertise)
                     ?: listOf(Fe35SessionEvent("DMSDP_CONFIG_REQUIRED"))
+                // Pinned phone focus notifications arrive before speaker OPTIONS.
+                // They confer no platform audio focus, authority or speaker readiness.
+                record.module==4L && record.type in 1..5 && devices?.speakerAdvertised==true -> emptyList()
                 record.type == -1 && record.module==5L -> {
                     val(command,at)=NearbyDeviceRecords.ea(record.data,0)
                     if(command==101) {

@@ -29,6 +29,7 @@ internal class SpeakerEndpointConfig(
     val authority: SpeakerSocketAuthority,
     val onFrame: (SpeakerFrame) -> Unit,
     val triggerCodec: SpeakerCodec = profile.codec,
+    val advertise: (() -> Boolean)? = null,
 )
 
 /** One optional speaker endpoint inside the admitted DMSDP control session. */
@@ -36,6 +37,7 @@ internal class NearbySpeakerLifecycle {
     private var config: SpeakerEndpointConfig? = null
     private var current: Attempt? = null
     val ticket: Int get() = current?.ticket ?: 0
+    fun mayAdvertise(): Boolean = config?.advertise?.invoke() == true
     fun canAccept(ticket: Int): Boolean = current?.let { it.ticket == ticket && it.phase == Phase.ACCEPT } == true
     private val issuedSetups = mutableSetOf<String>()
     private var nextTicket = 0
@@ -59,7 +61,7 @@ internal class NearbySpeakerLifecycle {
 
     /** The speaker text is already decoded by the existing DMSDP control parser. */
     fun message(first: String, headers: Map<String, String>, body: String, validLength: Boolean,
-                generation: Long, connection: Long, now: Long): List<Fe35SessionEvent>? {
+                generation: Long, connection: Long, now: Long, advertised: Boolean): List<Fe35SessionEvent>? {
         val seq = headers["cseq"]?.takeIf { it.length in 1..10 && it.all { c -> c in '0'..'9' } }
         val service = headers["serviceid"]
         if (first.startsWith("DMSDP/1.0 ") && seq in issuedSetups) {
@@ -91,6 +93,7 @@ internal class NearbySpeakerLifecycle {
         val ack = "DMSDP/1.0 200 OK\r\nServiceID: speaker1\r\nServiceType: 3\r\nDataSessionID: $id\r\nCSeq: $seq\r\n\r\n"
         return when (trigger?.uppercase()) {
             "OPTIONS" -> {
+                if (configured.advertise != null && (!advertised || !mayAdvertise())) return emptyList()
                 if (headers["simple"] != "1" || !matches(configured, headers["paraaudio"])) return emptyList()
                 if (current?.id == id) return listOf(reply(ack))
                 if (nextTicket >= MAX_ATTEMPTS) return emptyList()

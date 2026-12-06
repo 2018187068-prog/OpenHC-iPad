@@ -564,6 +564,8 @@ class NearbyReceiverLifecycleTest {
             val frames = mutableListOf<ByteArray>()
             var granted = true
             val permission = object : NearbySpeakerPlaybackPermission {
+                override fun permitsSpeakerAdvertisement(generation: Long, connection: Long, deadlineMillis: Long) =
+                    granted && generation == 7L && connection == 9L && deadlineMillis == 50000L
                 override fun permitsSpeakerPlayback(generation: Long, connection: Long, deadlineMillis: Long,
                     ticket: Int, dataSessionId: String, port: Int, listener: Long, accepted: Long): Boolean =
                     granted && generation == 7L && connection == 9L && deadlineMillis == 50000L &&
@@ -582,6 +584,24 @@ class NearbyReceiverLifecycleTest {
                         ticket: Int, dataSessionId: String, port: Int, listener: Long) = true
                 }))
             })
+            val speakerMask = command(104, byteArrayOf(0,0,0,4))
+            assertEquals("DMSDP_SERVICES_EMPTY", cipherFeed(s, speakerMask).single().kind)
+            assertTrue(cipherFeed(s, speakerTrigger()).isEmpty())
+            cipherFeed(s, command(101,info()))
+            granted = false
+            assertEquals("DMSDP_SERVICES_EMPTY", cipherFeed(s, speakerMask).single().kind)
+            granted = true
+            val reply = cipherFeed(s, speakerMask)
+            assertEquals(listOf("DMSDP_WRITE", "DMSDP_SERVICES_SENT"), reply.map { it.kind })
+            val record = NearbyDeviceRecords.parse(open(reply.first())).single()
+            val (command, at) = NearbyDeviceRecords.ea(record.data, 0)
+            assertEquals(102, command)
+            val service = Json.parseToJsonElement(record.data.copyOfRange(at,record.data.size).decodeToString()).jsonObject
+            assertEquals("speaker1", service.getValue("serviceId").jsonPrimitive.content)
+            assertEquals(4, service.getValue("serviceType").jsonPrimitive.int)
+            val profile = service.getValue("properties").jsonObject.getValue("2102").jsonPrimitive.content
+            assertEquals("""{"codecs":[1],"currentVolume":{"a":false},"extendInfo":{},"profiles":[{"sampleRate":48000,"channel":12,"format":1}],"soundEffect":0}""", profile)
+            assertTrue(cipherFeed(s, NearbyDeviceRecords.encode(4, 1, byteArrayOf('1'.code.toByte()))).isEmpty())
             val ticket = startSpeaker(s)
             assertFalse(s.speakerPlaybackReady(7, 9, ticket, 5))
             assertTrue(cipherFeed(s, speakerReply(2)).isEmpty())

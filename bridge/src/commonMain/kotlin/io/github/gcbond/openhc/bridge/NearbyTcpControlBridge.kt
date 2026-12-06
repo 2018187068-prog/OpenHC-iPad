@@ -16,6 +16,7 @@ interface NearbySpeakerSetupPermission {
 /** The original owner attests the listener and accepted socket incarnations on every
  * synchronous turn. Zero handles represent a ticket before listener/accept. */
 interface NearbySpeakerPlaybackPermission {
+    fun permitsSpeakerAdvertisement(generation: Long, connection: Long, deadlineMillis: Long): Boolean
     fun permitsSpeakerPlayback(generation: Long, connection: Long, deadlineMillis: Long,
                                ticket: Int, dataSessionId: String, port: Int,
                                listener: Long, accepted: Long): Boolean
@@ -123,7 +124,7 @@ class NearbyTcpControlBridge(deviceIdText: String, rootKey: ByteArray, constA: B
             permission.permitsSpeakerPlayback(binding.generation, binding.controlConnection, deadline,
                 binding.ticket, binding.dataSessionId, binding.port ?: 0,
                 binding.listener ?: 0L, binding.accepted ?: 0L)
-        }, onFrame = { frame ->
+        }, advertise = { permission.permitsSpeakerAdvertisement(generation, connection, deadline) }, onFrame = { frame ->
             check(frame.route == AudioRoute.MEDIA || frame.route == AudioRoute.NAVIGATION)
             check(consumer.accept(generation, receiver.speaker.ticket, frame.lane,
                 frame.route == AudioRoute.NAVIGATION, frame.data, frame.offset, frame.length))

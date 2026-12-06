@@ -215,6 +215,7 @@ int fe35_scan_notify(void *context, int64_t generation, const char *kind,
 - (void)retireTouch;
 - (BOOL)retireSpeaker;
 - (BOOL)writeSpeakerSetup:(int64_t)now;
+- (BOOL)permitsSpeakerAdvertisementGeneration:(int64_t)generation connection:(int64_t)connection deadlineMillis:(int64_t)deadline;
 - (BOOL)permitsSpeakerGeneration:(int64_t)generation connection:(int64_t)connection deadline:(int64_t)deadline
     ticket:(int32_t)ticket session:(NSString *)session port:(int32_t)port listener:(int64_t)listener accepted:(int64_t)accepted;
 - (BOOL)consumeSpeakerGeneration:(int64_t)generation ticket:(int32_t)ticket lane:(int64_t)lane navigation:(BOOL)navigation
@@ -224,6 +225,9 @@ int fe35_scan_notify(void *context, int64_t generation, const char *kind,
 - (NSArray<OHCBFe35ControlBridgeEvent *> *)driveReceiver:(int)fd now:(int64_t)now;
 @end
 @implementation OHCSpeakerPlaybackAdapter
+- (BOOL)permitsSpeakerAdvertisementGeneration:(int64_t)generation connection:(int64_t)connection deadlineMillis:(int64_t)deadline {
+    return [self.transport permitsSpeakerAdvertisementGeneration:generation connection:connection deadlineMillis:deadline];
+}
 - (BOOL)permitsSpeakerPlaybackGeneration:(int64_t)generation connection:(int64_t)connection deadlineMillis:(int64_t)deadline
     ticket:(int32_t)ticket dataSessionId:(NSString *)session port:(int32_t)port listener:(int64_t)listener accepted:(int64_t)accepted {
     return [self.transport permitsSpeakerGeneration:generation connection:connection deadline:deadline ticket:ticket
@@ -345,6 +349,10 @@ static fe35_bridge_batch wifiTcpStep(void *p,int fd,const uint8_t *bytes,size_t 
         _speakerPlayback=adapter;_speakerSink=sink;return YES;
     } @finally { [_stateLock unlock]; }
 }
+- (BOOL)permitsSpeakerAdvertisementGeneration:(int64_t)g connection:(int64_t)c deadlineMillis:(int64_t)d {
+    return !_cancelled && _speakerPlayback && !_speakerSink.closed && g==_generation && c==1 && d==_deadline &&
+        [_network permitsSpeakerSocket:-1 generation:g deadline:d ticket:0 dataSessionId:@"" listener:0 accepted:0];
+}
 /* These callbacks run inside an already-authorized serialized receiver turn.
  * Incarnations are derived from the monotonically increasing ticket, never FD numbers. */
 - (BOOL)permitsSpeakerGeneration:(int64_t)g connection:(int64_t)c deadline:(int64_t)d
@@ -462,9 +470,11 @@ static fe35_bridge_batch wifiTcpStep(void *p,int fd,const uint8_t *bytes,size_t 
         NSArray<OHCBFe35ControlBridgeEvent *> *events=[_tcpControl consumeSpeakerSetupGeneration:_generation
             connection:1 ticket:ticket nowMillis:now];
         OHCBFe35ControlBridgeEvent *setup=events.firstObject;
+        if(![setup.kind isEqualToString:@"SPEAKER_SETUP"])
+            return [self receiverEvents:events now:now]!=nil && !_speakerTicket;
         OHCBKotlinByteArray *frame=setup.frame;
         @try {
-            if(events.count!=1 || ![setup.kind isEqualToString:@"SPEAKER_SETUP"] || setup.channel!=2 ||
+            if(events.count!=1 || setup.channel!=2 ||
                setup.byteCount!=ticket || frame.size<=0 || (size_t)frame.size>sizeof(_speakerWire))return NO;
             for(int32_t i=0;i<frame.size;i++)_speakerWire[i]=(uint8_t)[frame getIndex:i];
             _speakerSize=(size_t)frame.size;_speakerSetupTaken=YES;
@@ -495,7 +505,7 @@ static fe35_bridge_batch wifiTcpStep(void *p,int fd,const uint8_t *bytes,size_t 
     _speakerOffset=0;
     NSArray *completed=[_tcpControl reportSpeakerSetupWriteGeneration:_generation connection:1
         ticket:ticket complete:YES nowMillis:now];
-    return completed && !completed.count;
+    return completed && (!completed.count || ([self receiverEvents:completed now:now]!=nil && !_speakerTicket));
 }
 - (BOOL)stageTouchGeneration:(int64_t)generation deadline:(int64_t)deadline
     action:(int32_t)action x:(double)x y:(double)y now:(int64_t)now {

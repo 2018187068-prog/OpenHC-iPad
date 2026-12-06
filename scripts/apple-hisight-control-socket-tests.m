@@ -93,7 +93,9 @@ static void closedFD(int fd){if(fd<0)return;errno=0;T(fcntl(fd,F_GETFD)==-1 && e
 - (NSString *)acceptedPeerIPv4{return @"127.0.0.1";}
 - (BOOL)permitsSpeakerSocket:(int)fd generation:(int64_t)generation deadline:(int64_t)deadline
     ticket:(int32_t)ticket dataSessionId:(NSString *)session listener:(int64_t)listener accepted:(int64_t)accepted {
-    if(self.denySpeaker || generation!=1 || deadline!=240010 || ticket!=1 || ![session isEqualToString:@"314"])return NO;
+    if(self.denySpeaker || generation!=1 || deadline!=240010)return NO;
+    if(!ticket)return fd==-1 && !session.length && !listener && !accepted;
+    if(ticket!=1 || ![session isEqualToString:@"314"])return NO;
     if(!accepted)return fd==-1 && (listener==0 || listener==2);
     struct sockaddr_in peer={0};socklen_t size=sizeof(peer);
     return fd>=0 && listener==2 && accepted==3 && !getpeername(fd,(struct sockaddr *)&peer,&size) &&
@@ -277,8 +279,33 @@ static IHRun *beginProfile(CALayer *parent,BOOL throwing,int size,BOOL touchOptI
 static void announcePort(IHRun *r,int port){
     NSMutableData *payload=[NSMutableData data];ea(payload,101);ea(payload,port);NSMutableData *record=[NSMutableData dataWithBytes:(uint8_t[]){0x24,0,0,0,5,0xff,0xff,0xff,0xff} length:9];byte(record,payload.length>>8);byte(record,payload.length&255);[record appendData:payload];sendAll(r->dmsPeer,dmsFrame(seal(record),YES));
 }
-static NSString *readEncryptedDMS(IHRun *r){NSData *head=readN(r,r->dmsPeer,3);const uint8_t *p=head.bytes;
-    T(p[0]==0xab);NSUInteger n=(p[1]<<8)|p[2];T(n>16 && n<=65535);return [[NSString alloc] initWithData:openSeal(readN(r,r->dmsPeer,n)) encoding:NSASCIIStringEncoding];}
+static NSData *readEncryptedDMSBytes(IHRun *r){NSData *head=readN(r,r->dmsPeer,3);const uint8_t *p=head.bytes;
+    T(p[0]==0xab);NSUInteger n=(p[1]<<8)|p[2];T(n>16 && n<=65535);return openSeal(readN(r,r->dmsPeer,n));}
+static NSString *readEncryptedDMS(IHRun *r){return [[NSString alloc] initWithData:readEncryptedDMSBytes(r) encoding:NSASCIIStringEncoding];}
+static NSString *readServiceJSON(IHRun *r){
+    NSData *record=readEncryptedDMSBytes(r);T(record.length>12);
+    const uint8_t *p=record.bytes;T(p[0]==0x24 && p[4]==3 && p[5]==0xff && p[8]==0xff &&
+        (NSUInteger)((p[9]<<8)|p[10])==record.length-11);
+    NSUInteger at=11;unsigned cmd=unea(record,&at);T(cmd==101 || cmd==102);
+    return [[NSString alloc] initWithData:[record subdataWithRange:NSMakeRange(at,record.length-at)] encoding:NSUTF8StringEncoding];
+}
+static void deviceMessage(IHRun *r,uint8_t module,int32_t type,NSData *payload){
+    uint32_t wire=(uint32_t)type;
+    uint8_t header[]={0x24,0,0,0,module,(uint8_t)(wire>>24),(uint8_t)(wire>>16),(uint8_t)(wire>>8),
+        (uint8_t)wire,(uint8_t)(payload.length>>8),(uint8_t)payload.length};
+    NSMutableData *record=[NSMutableData dataWithBytes:header length:sizeof(header)];[record appendData:payload];
+    sendAll(r->dmsPeer,dmsFrame(seal(record),YES));
+}
+static void discoverSpeaker(IHRun *r){
+    NSMutableData *info=[NSMutableData data];ea(info,101);[info appendData:ascii(@"{\"deviceId\":\"MockPhone\",\"deviceType\":1,\"properties\":{}}")];
+    deviceMessage(r,3,-1,info);T([readServiceJSON(r) containsString:@"deviceId"]);
+    NSMutableData *request=[NSMutableData data];ea(request,104);
+    [request appendBytes:(uint8_t[]){0,0,0,4} length:4];deviceMessage(r,3,-1,request);
+    NSString *service=readServiceJSON(r);
+    T([service containsString:@"\"serviceType\":4,\"serviceId\":\"speaker1\""]);
+    T([service containsString:@"sampleRate"] && [service containsString:@"48000"]);
+    deviceMessage(r,4,1,ascii(@"1"));
+}
 static void speakerMessage(IHRun *r,NSString *method){
     NSString *body=[NSString stringWithFormat:@"msdp_trigger_method: %@\r\n",method];
     NSString *message=[NSString stringWithFormat:@"SET_PARAMETER * DMSDP/1.0\r\nCSeq: 21\r\nServiceID: speaker1\r\nServiceType: 3\r\nDataSessionID: 314\r\nSimple: 1\r\nParaAudio: SampleRate=48000;Format=16;ChannelNum=2;Codec=0\r\nContent-Length: %lu\r\n\r\n%@",(unsigned long)ascii(body).length,body];
@@ -407,7 +434,8 @@ void OHCCheckAppleHiSightControlSockets(CALayer *parent){
         speakerCheck(r,0,YES,__LINE__);
         [r.transport testSetSpeakerWriteBlocked:NO maximumBytes:1];[r pump];
         speakerCheck(r,1,YES,__LINE__);
-        [r.transport testSetSpeakerWriteBlocked:YES maximumBytes:0];speakerMessage(r,@"TEARDOWN");[r pump];
+        [r.transport testSetSpeakerWriteBlocked:YES maximumBytes:0];speakerMessage(r,@"TEARDOWN");
+        double settle=wall()+3;while(!r->done){[r pump];T(wall()<settle);}
         speakerTerminalCheck(r,__LINE__);
         struct pollfd prefixReady={r->dmsPeer,POLLIN,0};T(poll(&prefixReady,1,3000)>0 && (prefixReady.revents&POLLIN));
         uint8_t first=0;ssize_t n=recv(r->dmsPeer,&first,1,0);T(n==1 && first==0xab);
@@ -423,6 +451,7 @@ void OHCCheckAppleHiSightControlSockets(CALayer *parent){
         IHPlaybackSink *audio=[[IHPlaybackSink alloc] initWithGeneration:1 engine:engine];T(audio!=nil);
         r=beginProfileWithSpeaker(parent,NO,64,NO,NO,nil,audio);
         play(r,NO);
+        discoverSpeaker(r);
         speakerMessage(r,@"OPTIONS");T([readEncryptedDMS(r) containsString:@"DMSDP/1.0 200 OK"]);
         NSString *setup=readEncryptedDMS(r);
         NSRange range=[setup rangeOfString:@"client_port="];T(range.location!=NSNotFound);

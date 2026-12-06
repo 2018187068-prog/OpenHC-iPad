@@ -10,6 +10,7 @@ def main():
     sockets = (vendor / "platform/daemon/src/socket_connection.c").read_text(encoding="utf-8")
     config = (vendor / "port/ios/btstack_config.h").read_text(encoding="utf-8")
     build = (vendor / "build_openhc_candidate.sh").read_text(encoding="utf-8-sig")
+    assert b"\r" not in (vendor / "build_openhc_candidate.sh").read_bytes(), "candidate shell requires LF"
     provenance = (vendor / "OPENHC-CANDIDATE-PROVENANCE.md").read_text(encoding="utf-8")
     manifest = (vendor / "UPSTREAM-SHA256SUMS.txt").read_text(encoding="utf-8").splitlines()
 

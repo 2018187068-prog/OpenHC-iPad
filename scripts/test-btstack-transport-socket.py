@@ -170,9 +170,10 @@ def run_case(executable, case):
 
 def run_inbound_case(executable, case, authenticated_fd=False):
     with tempfile.TemporaryDirectory(prefix='oh-inbound-') as guard:
-        Path(guard, 'ready').write_text('READY\n', encoding='ascii')
-        Path(guard, 'deadline').write_text(str(int(time.time()) + 120) + '\n', encoding='ascii')
-        Path(guard, 'heartbeat').write_text('POWER_DRIVER_OWNS_THIS\n', encoding='ascii')
+        if not authenticated_fd:
+            Path(guard, 'ready').write_text('READY\n', encoding='ascii')
+            Path(guard, 'deadline').write_text(str(int(time.time()) + 120) + '\n', encoding='ascii')
+            Path(guard, 'heartbeat').write_text('POWER_DRIVER_OWNS_THIS\n', encoding='ascii')
         endpoint = str(Path(guard) / 'btstack.sock')
         errors = []
         server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -206,12 +207,15 @@ def run_inbound_case(executable, case, authenticated_fd=False):
                         wire_check(conn.recv(1) == b'', 'failed_sdp_no_unowned_handle_cleanup')
                         return
                     send_frame(conn, 4, 0, bytes([0x90, 5, 0]) + struct.pack('<I', 0x10001))
-                    if case == 'incoming_timeout':
-                        time.sleep(.3)
+                    if case in ('incoming_timeout', 'original_stop'):
+                        if case == 'incoming_timeout':
+                            time.sleep(.3)
                         command(conn, 0x31, struct.pack('<I', 0x10001))
                         command(conn, 0x43, bytes([16, 0]))
                         command(conn, 1, b'')
                         send_frame(conn, 4, 0, bytes([0x60, 1, 2]))
+                        if case == 'original_stop':
+                            wire_check(conn.recv(1) == b'', 'original_stop_cleanup_eof')
                         return
                     cid = 0x2345
                     incoming = bytes([0x82, 9]) + bytes.fromhex('a1a2a3a4a5a6') + bytes([16]) + struct.pack('<H', cid)
@@ -274,8 +278,10 @@ def run_inbound_case(executable, case, authenticated_fd=False):
             adopted = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             adopted.connect(endpoint)
             try:
-                proc = subprocess.run([executable, '--btstack-control-inbound-fd',
-                                       str(adopted.fileno()), guard],
+                entry = '--btstack-control-inbound-fd'
+                if case == 'original_stop':
+                    entry += '-stop'
+                proc = subprocess.run([executable, entry, str(adopted.fileno()), '5000'],
                                       input=bridge_config(device_id), capture_output=True,
                                       timeout=8, pass_fds=(adopted.fileno(),))
             finally:
@@ -292,7 +298,11 @@ def run_inbound_case(executable, case, authenticated_fd=False):
         success = case == 'success'
         assert proc.returncode == (0 if success else 1), (case, proc.returncode, stdout, stderr)
         wire_check(stdout.count('BTSTACK_TEST_BRIDGE_CLOSE_CALLED') == 1, 'bridge_closed_once')
-        assert Path(guard, 'heartbeat').read_text(encoding='ascii') == 'POWER_DRIVER_OWNS_THIS\n'
+        if authenticated_fd:
+            assert set(p.name for p in Path(guard).iterdir()) == {'btstack.sock'}
+            assert f'BTSTACK_TEST_ORIGINAL_FD_COMPLETION={0 if success else 1},1' in stdout
+        else:
+            assert Path(guard, 'heartbeat').read_text(encoding='ascii') == 'POWER_DRIVER_OWNS_THIS\n'
         assert ('BTSTACK_FE35_BRIDGE_SESSION_OK' in stdout) == success, (case, stdout)
         assert ('BTSTACK_FE35_DISCONNECT_CONFIRMED' in stdout) == success, (case, stdout)
         assert 'BTSTACK_FE35_INBOUND_FAILED=BRIDGE_EVENT_DISPATCH' in stdout if case == 'bridge_exception' else True
@@ -335,14 +345,36 @@ def main():
         print('BTSTACK_INBOUND_WIRE_ASSERTIONS_OK=' + str(WIRE_ASSERTIONS - before_inbound_assertions))
         run_inbound_case(executable, 'success', authenticated_fd=True)
         print('BTSTACK_AUTHENTICATED_FD_FE35_WIRE_OK=RFCOMM_SDP;NO_PATH_FALLBACK')
-        with tempfile.TemporaryDirectory(prefix='oh-inbound-invalid-fd-') as guard:
-            Path(guard, 'ready').write_text('READY\n', encoding='ascii')
-            Path(guard, 'deadline').write_text(str(int(time.time()) + 120) + '\n', encoding='ascii')
-            proc = subprocess.run([executable, '--btstack-control-inbound-fd', '9999', guard],
-                                  input=bridge_config('synthetic-device'), capture_output=True, timeout=4)
-            assert proc.returncode == 1
-            assert b'BTSTACK_FE35_INBOUND_FAILED=AUTHENTICATED_ENDPOINT_INVALID' in proc.stdout
-        print('BTSTACK_AUTHENTICATED_FD_INVALID_FAILS_CLOSED=1')
+        run_inbound_case(executable, 'original_stop', authenticated_fd=True)
+        print('BTSTACK_AUTHENTICATED_FD_STOP_CLEANUP_CONFIRMED=1')
+        proc = subprocess.run([executable, '--btstack-control-inbound-fd', '9999', '5000'],
+                              input=bridge_config('synthetic-device'), capture_output=True, timeout=4)
+        assert proc.returncode == 1
+        assert b'BTSTACK_FE35_INBOUND_FAILED=AUTHENTICATED_ENDPOINT_INVALID' in proc.stdout
+        for budget in ('0', '750'):
+            original, daemon = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+            with original, daemon, subprocess.Popen(
+                [executable, '--btstack-control-inbound-fd', str(original.fileno()), budget],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                pass_fds=(original.fileno(),),
+            ) as worker:
+                original.close()
+                daemon.settimeout(1.7)
+                worker.stdin.write(bridge_config('synthetic-device'))
+                worker.stdin.close()
+                if budget != '0':
+                    # Wait inside an incomplete STATE reply, with the original
+                    # cutoff earlier than the exchange's own timeout.
+                    command(daemon, 1, b'')
+                    daemon.sendall(b'\x04')
+                assert daemon.recv(1) == b'', (budget, 'unexpected daemon write')
+                assert worker.wait(timeout=2) == 1
+                out = worker.stdout.read()
+                assert out.count(b'BTSTACK_TEST_BRIDGE_CLOSE_CALLED') == 1
+                assert b'BTSTACK_TEST_ORIGINAL_FD_COMPLETION=1,' in out
+                if budget != '0':
+                    assert b'BTSTACK_FE35_INBOUND_FAILED=STATE' in out
+        print('BTSTACK_AUTHENTICATED_FD_INVALID_OR_EXPIRED_FAILS_CLOSED=3')
         # Same production C, real socket deadlines/cleanup, fixed diagnostic
         # headers. Runs on existing host/owner routes, no new demo/workflow.
         subprocess.run([sys.executable, str(ROOT / 'scripts/test-fe35-incoming-boundary.py')], check=True)

@@ -47,6 +47,8 @@ static int transfer_guarded(int fd, uint8_t *buf, size_t size, int sending,
 /* Per-thread scoped binding: cancellation/deadline also interrupt fragmented
  * registration replies. Cleared before cleanup so Stop cannot cancel teardown. */
 static _Thread_local fe35_scan_transport *current_scan;
+/* Zero for legacy callers. Only enforced while a scan binding is active. */
+static _Thread_local int64_t current_original_deadline;
 static _Thread_local int scan_ended;
 static _Thread_local int auth_strict_exchange;
 
@@ -83,6 +85,12 @@ static int scan_event(const char *kind, int channel) {
     return result ? -1 : 0;
 }
 
+static int original_cutoff_reached(void) {
+    if (!current_original_deadline) return 0;
+    int64_t now = now_ms();
+    return now < 0 || now >= current_original_deadline;
+}
+
 static int scan_poll(void) {
     if (!current_scan) return 0;
     if (scan_ended) return -1;
@@ -92,7 +100,8 @@ static int scan_poll(void) {
         if (result < 0 && errno != EINTR) return scan_event("FAILED", 0), -1;
         if (result > 0) return scan_event("STOP", 0), -1;
     }
-    return scan_event("TICK", 0);
+    if (original_cutoff_reached() || scan_event("TICK", 0) || original_cutoff_reached()) return -1;
+    return 0;
 }
 
 static int read_bounded(int fd, uint8_t *buf, size_t size, int64_t deadline) {
@@ -1028,7 +1037,8 @@ static const char *inbound_primary_stage(const char *stage) {
 #define OHC_INBOUND_TEST_PEER_WAIT_MS 150
 #endif
 #endif
-static int transport_inbound(int authenticated_fd, const char *path, const char *run_dir, fe35_bridge_handle bridge,
+static int transport_inbound(int authenticated_fd, int64_t original_deadline,
+                              const char *path, const char *run_dir, fe35_bridge_handle bridge,
                               fe35_scan_transport *scan, bool *cleanup_confirmed,fe36_auth_transport *auth,
                               fe35_wifi_transport *wifi) {
     uint8_t state[3], reply[7], owned_channel = 0;
@@ -1062,11 +1072,14 @@ static int transport_inbound(int authenticated_fd, const char *path, const char 
         return 1;
     }
     current_scan = scan;
+    current_original_deadline = original_deadline;
     scan_ended = 0;
 #if defined(OPENHC_BTSTACK_TEST) || defined(OPENHC_FE35_SIMULATOR_TEST)
     fe36_diag_reset();
 #endif
-    if (guard_ready(run_dir) || !bridge) goto done;
+    /* The original lease has already been validated by the Owner. It never
+     * consults the legacy power-driver markers (including during teardown). */
+    if (!bridge || (authenticated_fd < 0 && guard_ready(run_dir))) goto done;
     if (scan_poll()) goto done;
     if (fd < 0) {
         fd = connect_daemon(path);
@@ -1316,6 +1329,10 @@ done:;
         (void)scan->notify(scan->context, scan->generation, result ? "FAILED" : "STOP", 0, now_ms());
         current_scan = NULL;
     }
+    /* Original lease expiry or Stop must not suppress teardown commands. On
+     * success, bind again below before checking whether completion may commit. */
+    bool rebind_original = current_original_deadline && current_scan;
+    if (rebind_original) current_scan = NULL;
     if (fd >= 0) {
         int cleanup_ok = 1;
         int64_t deadline = now_ms() + 4000;
@@ -1404,6 +1421,7 @@ done:;
         incoming_confirmed = confirmed;
 #endif
         if (cleanup_confirmed) *cleanup_confirmed = confirmed;
+        if (rebind_original) current_scan = scan;
         if(auth && !result && (!confirmed || scan_poll() || (!wifi && auth->commit(auth->context,1,now_ms())))) {
             result=1; stage=wifi?"WIFI_COMPLETION_REVOKED":"AUTH_COMMIT_REVOKED";
         }
@@ -1412,7 +1430,7 @@ done:;
         auth->cancel(auth->context);
         if(scan && current_scan) (void)scan->notify(scan->context,scan->generation,result?"FAILED":"STOP",0,now_ms());
     }
-    current_scan=NULL; auth_strict_exchange=0;
+    current_scan=NULL; current_original_deadline=0; auth_strict_exchange=0;
 #if defined(OPENHC_BTSTACK_TEST) || defined(OPENHC_FE35_SIMULATOR_TEST)
     cleanup_end = now_ms();
     if (incoming_start >= 0) {
@@ -1478,7 +1496,7 @@ static int inbound_with_bridge(const char *path, const char *run_dir) {
         puts("BTSTACK_FE35_INBOUND_FAILED=BRIDGE_CREATE");
         return 1;
     }
-    return transport_inbound(-1, path, run_dir, bridge, NULL, NULL,NULL,NULL);
+    return transport_inbound(-1, 0, path, run_dir, bridge, NULL, NULL,NULL,NULL);
 }
 
 fe35_scan_completion openhc_btstack_scan_inbound(const char *run_dir, fe35_bridge_handle bridge,
@@ -1499,7 +1517,7 @@ fe35_scan_completion openhc_btstack_scan_wifi_inbound(const char *run_dir, fe35_
 #else
     const char *path = "/tmp/BTstack";
 #endif
-    completion.status = transport_inbound(-1, path, run_dir, bridge, scan, &completion.cleanup_confirmed,auth,wifi);
+    completion.status = transport_inbound(-1, 0, path, run_dir, bridge, scan, &completion.cleanup_confirmed,auth,wifi);
     return completion;
 }
 
@@ -1599,37 +1617,64 @@ done:
  * Unix stream. The caller must establish original Guard/session/daemon identity
  * and owner role before entry; this function only validates transport shape.
  * Never falls back to a pathname if the supplied stream is invalid. */
-fe35_scan_completion openhc_btstack_scan_wifi_authenticated_fd(int daemon_fd, const char *run_dir,
+fe35_scan_completion openhc_btstack_scan_wifi_authenticated_fd(int daemon_fd, int64_t original_deadline_ms,
     fe35_bridge_handle bridge, fe35_scan_transport *scan, fe36_auth_transport *auth,
     fe35_wifi_transport *wifi) {
     fe35_scan_completion completion = { .returned = true, .cleanup_confirmed = false, .status = 1 };
-    if (daemon_fd < 0 || !scan) {
+    int64_t now = now_ms();
+    if (daemon_fd < 0 || !scan || now < 0 || original_deadline_ms <= now) {
         if (daemon_fd >= 0) close(daemon_fd);
         if (bridge) fe35_bridge_close(bridge);
         return completion;
     }
-    completion.status = transport_inbound(daemon_fd, NULL, run_dir, bridge, scan,
+    completion.status = transport_inbound(daemon_fd, original_deadline_ms, NULL, NULL, bridge, scan,
         &completion.cleanup_confirmed, auth, wifi);
     return completion;
 }
 
 #ifdef OPENHC_BTSTACK_TEST
+#ifndef OPENHC_WINDOWS_SOCKET_TEST
+static int original_fd_test_notify(void *context, int64_t generation, const char *kind,
+                                   int channel, int64_t now) {
+    (void)generation; (void)channel; (void)now;
+    if (context && !strcmp(kind, "SDP_READY")) {
+        char stop = 1;
+        return write(*(int *)context, &stop, sizeof(stop)) == sizeof(stop) ? 0 : -1;
+    }
+    return 0;
+}
+#endif
+
 int main(int argc, char **argv) {
     if (argc == 2) return probe(argv[1]);
     if (argc == 3 && strcmp(argv[2], "--services") == 0) return services_probe(argv[1]);
     if (argc == 4 && strcmp(argv[2], "--btstack-control-inbound") == 0)
         return inbound_with_bridge(argv[1], argv[3]);
-    if (argc == 4 && strcmp(argv[1], "--btstack-control-inbound-fd") == 0) {
+#ifndef OPENHC_WINDOWS_SOCKET_TEST
+    if (argc == 4 && (!strcmp(argv[1], "--btstack-control-inbound-fd") ||
+                      !strcmp(argv[1], "--btstack-control-inbound-fd-stop"))) {
         char *end = NULL;
         long inherited = strtol(argv[2], &end, 10);
         if (!end || *end || inherited < 0 || inherited > INT_MAX) return 2;
+        errno = 0;
+        long lease_ms = strtol(argv[3], &end, 10);
+        if (!end || end == argv[3] || *end || errno || lease_ms < 0 || lease_ms > 5000) return 2;
         fe35_bridge_input input;
-        if (guard_ready(argv[3]) || read_bridge_input(&input)) return 1;
+        if (read_bridge_input(&input)) return 1;
         fe35_bridge_handle bridge = fe35_bridge_create(&input);
         memset(&input, 0, sizeof(input));
         if (!bridge) return 1;
-        return transport_inbound((int)inherited, NULL, argv[3], bridge, NULL, NULL, NULL, NULL);
+        int stop[2] = {-1, -1};
+        bool stop_after_sdp = !strcmp(argv[1], "--btstack-control-inbound-fd-stop");
+        if (stop_after_sdp && pipe(stop)) { fe35_bridge_close(bridge); return 1; }
+        fe35_scan_transport scan = {stop_after_sdp ? &stop[1] : NULL, 1, stop[0], original_fd_test_notify};
+        fe35_scan_completion result = openhc_btstack_scan_wifi_authenticated_fd((int)inherited,
+            now_ms() + lease_ms, bridge, &scan, NULL, NULL);
+        if (stop_after_sdp) { close(stop[0]); close(stop[1]); }
+        printf("BTSTACK_TEST_ORIGINAL_FD_COMPLETION=%d,%d\n", result.status, result.cleanup_confirmed);
+        return result.status;
     }
+#endif
     if (argc == 4 && strcmp(argv[2], "--btstack-local-address") == 0)
         return transport_local_address(argv[1], argv[3]);
     if (argc == 7 && strcmp(argv[2], "--transport") == 0) {

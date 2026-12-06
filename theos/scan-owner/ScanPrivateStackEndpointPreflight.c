@@ -74,7 +74,7 @@ int main(int argc,char **argv) {
     if(argc==3 && !strcmp(argv[1],"--endpoint-child"))return child(argv[2]);
     if(argc!=1 || argv[0][0]!='/')return 64;
     if(signal(SIGCHLD,SIG_DFL)==SIG_ERR){perror("signal");return 1;}
-    char executable[PATH_MAX],path[]="/private/tmp/ohc-ep-abi-XXXXXX";
+    char executable[PATH_MAX],path[]="/private/var/tmp/ohc-ep-abi-XXXXXX";
     if(!realpath(argv[0],executable)){perror("realpath");return 1;}
     if(!mkdtemp(path)){perror("mkdtemp");return 1;}
     fprintf(stderr,"PREFLIGHT_STAGE=prepared\n");

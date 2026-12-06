@@ -59,8 +59,9 @@ typedef void (^OHCScanOwnerVideoResult)(uint64_t generation, uint64_t sequence,
 /* Internal H264-only candidate assembly, before START. Reuses the SAME auth,
  * network, generation, original absolute deadline and lease; no raw-key export.
  * The actual sink must belong to this process and an attached display layer.
- * Does not transfer a UIKit layer across a root/mobile process boundary, declare
- * DMSDP services, enable audio/UIBC, or grant production caller admission. */
+ * Explicit touchInput opts into the trusted in-process submission method below.
+ * Speaker playback requires separate configuration. The sink remains local to
+ * this process and production caller admission remains separately enforced. */
 - (BOOL)configureVideoAuthentication:(OHCBFe36AuthConfig *)config trust:(id<OHCBTrustStore>)trust
     network:(id<OHCNearbyNetwork>)network profile:(OHCBHiSightConfig *)profile
     sink:(OHCAppleVideoSink *)sink;
@@ -80,6 +81,16 @@ typedef void (^OHCScanOwnerVideoResult)(uint64_t generation, uint64_t sequence,
  * Original owner supplies the generation-bound sink and audio-session policy
  * before START. Audio shares the authenticated network and original deadline. */
 - (BOOL)configureSpeakerPlayback:(OHCAppleSpeakerSink *)sink;
+/* Trusted in-process input route for an explicitly touch-enabled profile.
+ * Calls originate outside the owner executor. Uses the original foreground
+ * generation/deadline, admits only after actual first-frame publication, and
+ * stages on the serialized owner turn. An accepted submission settles once on
+ * main after actual drain/discard and another owner-fence check. Rejection has
+ * no callback. No endpoint admission is supplied here. */
+- (BOOL)submitTouchGeneration:(uint64_t)generation deadline:(int64_t)deadline
+    action:(int32_t)action x:(double)x y:(double)y
+    completion:(void (^ _Nullable)(BOOL drained))completion;
+
 /* Ownership of accepted fd transfers here. Nonblocking read, fresh kernel and
  * endpoint sampling each tick, fixed bounded grammar. No claimed identity. */
 - (void)acceptConnectedDescriptor:(int)fd;
@@ -103,6 +114,7 @@ typedef void (^OHCScanOwnerVideoResult)(uint64_t generation, uint64_t sequence,
 #ifdef OPENHC_SCAN_OWNER_TEST
 - (void)acceptTestDescriptor:(int)fd evidence:(ohc_owner_peer)evidence;
 @property(nonatomic, readonly) int testHandoffCount;
+@property(nonatomic, readonly) int64_t testPublicationDeadline;
 @property(nonatomic, copy) void (^testNativeCallback)(NSString *kind);
 #ifdef OPENHC_RECEIVER_OWNER_SIM_FIXTURE
 @property(nonatomic) BOOL testWaitForReadyStop;

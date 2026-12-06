@@ -4,6 +4,7 @@
 #import "../theos/scan-owner/ScanOwnerForeground.h"
 #import "../theos/OHCAppleVideoSink.h"
 #import "../theos/OHCAppleSpeakerSink.h"
+#import "../theos/scan-ui/OHCProjectionSurface.h"
 #import <UIKit/UIKit.h>
 extern NSData *OHCAppleVideoTestAnnexB(void);
 #include <arpa/inet.h>
@@ -15,6 +16,14 @@ extern NSData *OHCAppleVideoTestAnnexB(void);
 #include <string.h>
 NSData *openhc_fe36_transport_phone(OHCBScanReceiverEvent *,int,int);
 NSData *openhc_fe36_transport_phone_with_identity(OHCBScanReceiverEvent *,int,int,NSString *);
+/* Controlled locations through the actual UIView responder entry points. */
+@interface OHCCIDTouchPoint : NSObject
+@property(nonatomic) CGPoint point;
+- (CGPoint)locationInView:(UIView *)view;
+@end
+@implementation OHCCIDTouchPoint
+- (CGPoint)locationInView:(UIView *)view {(void)view;return self.point;}
+@end
 @interface OHCCIDLease : NSObject <OHCScanLeaseAdapter>
 @property(nonatomic,copy) NSString *privateRunDirectory;
 @end
@@ -54,7 +63,8 @@ NSData *openhc_fe36_transport_phone_with_identity(OHCBScanReceiverEvent *,int,in
 }
 - (BOOL)permitsSpeakerSocket:(int)fd generation:(int64_t)generation deadline:(int64_t)deadline
     ticket:(int32_t)ticket dataSessionId:(NSString *)session listener:(int64_t)listener accepted:(int64_t)accepted {
-    if(![_scenario isEqualToString:@"wifi_live_dmsdp_pcm_stop"] || generation!=1 || deadline<=0)return NO;
+    if(!([_scenario isEqualToString:@"wifi_live_dmsdp_pcm_stop"] ||
+         [_scenario isEqualToString:@"wifi_live_dmsdp_touch_stop"]) || generation!=1 || deadline<=0)return NO;
     if(!_speakerDeadline && !ticket)_speakerDeadline=deadline;
     if(deadline!=_speakerDeadline)return NO;
     if(!ticket)return fd==-1 && !session.length && !listener && !accepted;
@@ -139,7 +149,8 @@ int openhc_fe36_cid_fixture(const char *run_dir,const char *scenario) {
     NSString *name=[NSString stringWithUTF8String:scenario],*directory=[NSString stringWithUTF8String:run_dir];
     BOOL wifiCase=[name hasPrefix:@"wifi_"];
     BOOL liveCase=[name hasPrefix:@"wifi_live_"];
-    BOOL pcmCase=[name isEqualToString:@"wifi_live_dmsdp_pcm_stop"];
+    BOOL touchCase=[name isEqualToString:@"wifi_live_dmsdp_touch_stop"];
+    BOOL pcmCase=[name isEqualToString:@"wifi_live_dmsdp_pcm_stop"] || touchCase;
     BOOL videoCase=[name isEqualToString:@"wifi_live_dmsdp_video_stop"] || pcmCase;
     BOOL boundaryCase=[@[@"wifi_success",@"wifi_pending",@"wifi_duplicate",@"wifi_cleanup_failure"] containsObject:name];
     BOOL cryptoCase=wifiCase || [@[@"success",@"wrong_pin",@"forged_signature",@"cleanup_failure",@"pending_stop",@"late_cleanup_data"] containsObject:name];
@@ -177,15 +188,23 @@ int openhc_fe36_cid_fixture(const char *run_dir,const char *scenario) {
     };
     UIWindow *videoWindow=nil;
     OHCAppleVideoSink *videoSink=nil;
+    OHCProjectionSurface *touchSurface=nil;
     OHCCIDPlaybackSink *speakerSink=nil;
     if(videoCase) {
         CID_CHECK(NSThread.isMainThread,"video_fixture_main_thread");
         videoWindow=[[UIWindow alloc] initWithFrame:CGRectMake(0,0,64,64)];
         videoWindow.rootViewController=[UIViewController new];
         [videoWindow makeKeyAndVisible];
-        AVSampleBufferDisplayLayer *layer=[AVSampleBufferDisplayLayer new];
-        layer.frame=CGRectMake(0,0,64,64);
-        [videoWindow.rootViewController.view.layer addSublayer:layer];
+        AVSampleBufferDisplayLayer *layer;
+        if(touchCase) {
+            touchSurface=[[OHCProjectionSurface alloc] initWithFrame:CGRectMake(0,0,64,64)];
+            [videoWindow.rootViewController.view addSubview:touchSurface];
+            layer=(AVSampleBufferDisplayLayer *)touchSurface.layer;
+        } else {
+            layer=[AVSampleBufferDisplayLayer new];
+            layer.frame=CGRectMake(0,0,64,64);
+            [videoWindow.rootViewController.view.layer addSublayer:layer];
+        }
         videoSink=[[OHCAppleVideoSink alloc] initWithLayer:layer maximumWidth:64 maximumHeight:64];
         CID_CHECK(videoSink!=nil,"actual_video_sink");
         CID_CHECK([OHCAppleVideoTestAnnexB() writeToFile:[directory stringByAppendingPathComponent:@"phone-video-annexb"] atomically:YES],"synthetic_phone_encoded_frame");
@@ -196,7 +215,7 @@ int openhc_fe36_cid_fixture(const char *run_dir,const char *scenario) {
             if(videoCase) {
                 OHCBHiSightConfig *profile=[[OHCBHiSightConfig alloc] initWithScreenWidth:64 screenHeight:64
                     videoWidth:64 videoHeight:64 fps:30 dpi:160 gop:nil bitrate:nil
-                    touchInput:NO keyInput:NO mediaKeyInput:NO textInput:NO deviceType:4];
+                    touchInput:touchCase keyInput:NO mediaKeyInput:NO textInput:NO deviceType:4];
                 CID_CHECK([runtime configureVideoAuthentication:auth trust:trust network:network
                     profile:profile sink:videoSink],"same_fe36_owner_video_configuration");
             } else CID_CHECK([runtime configureLiveAuthentication:auth trust:trust network:network],"explicit_live_configuration");
@@ -308,19 +327,62 @@ int openhc_fe36_cid_fixture(const char *run_dir,const char *scenario) {
     OHCScanOwnerForeground *foreground=[[OHCScanOwnerForeground alloc] initWithConnectedDescriptor:fds[1]];
     ohc_owner_peer peer={0};peer.connection=1;peer.endpoint_device=1;peer.endpoint_inode=1;peer.policy_epoch=0x54455354;
     peer.kernel_verified=peer.endpoint_verified=true;peer.token[1]=peer.token[2]=501;peer.token[5]=123;peer.token[7]=10;
-    [runtime acceptTestDescriptor:fds[0] evidence:peer];[foreground start];
+    [runtime acceptTestDescriptor:fds[0] evidence:peer];
+    int64_t touchDeadline=0;
+    CID_CHECK(![runtime submitTouchGeneration:1 deadline:1 action:0 x:.25 y:.5 completion:nil],"touch_before_start_denied");
+    [foreground start];
     NSDate *limit=[NSDate dateWithTimeIntervalSinceNow:videoCase?25:15];
-    BOOL frameObserved=NO;
+    BOOL frameObserved=NO,touchEvidence=NO;unsigned touchCount=0;
+    __block unsigned touchSubmissions=0,touchDrained=0;
+    __block BOOL touchActive=NO;
+    OHCCIDTouchPoint *finger=[OHCCIDTouchPoint new];
+    NSSet *gesture=(NSSet *)[NSSet setWithObject:finger];
     NSString *stop=[directory stringByAppendingPathComponent:@"stop"];BOOL stopped=NO;
     while(dispatch_semaphore_wait(done,DISPATCH_TIME_NOW) && limit.timeIntervalSinceNow>0) {
         if(videoCase && !frameObserved && videoSink.enqueuedFrames) {
             CID_CHECK(videoSink.decodedFrames==1 && videoSink.enqueuedFrames==1 &&
                 videoSink.lastWidth==32 && videoSink.lastHeight==32 && !videoSink.failed,"same_fe36_actual_decode_enqueue");
             frameObserved=YES;
+            if(touchCase) {
+                touchDeadline=runtime.testPublicationDeadline;touchActive=YES;
+                const int64_t originalTouchDeadline=touchDeadline;
+                CID_CHECK([touchSurface bindInputWithRect:^CGRect{return CGRectMake(0,0,64,64);}
+                    ready:^BOOL{return touchActive;}
+                    submit:^(int32_t action,double x,double y,void (^complete)(BOOL)) {
+                        touchSubmissions++;
+                        BOOL staged=[runtime submitTouchGeneration:1 deadline:originalTouchDeadline
+                            action:action x:x y:y completion:^(BOOL drained) {
+                                if(drained)touchDrained++;
+                                complete(drained);
+                            }];
+                        if(!staged)complete(NO);
+                    } revoke:^{touchActive=NO;}],"same_fe36_bind_actual_projection_input");
+            }
             CID_CHECK([@"FRAME_ENQUEUED\n" writeToFile:[directory stringByAppendingPathComponent:@"video-enqueued"]
                 atomically:YES encoding:NSASCIIStringEncoding error:NULL],"video_evidence_write");
         }
+        if(touchCase && touchCount<3 && !access([[directory stringByAppendingPathComponent:
+            [NSString stringWithFormat:@"touch-request-%u",touchCount]] fileSystemRepresentation],F_OK)) {
+            touchDeadline=runtime.testPublicationDeadline;
+            CID_CHECK(touchDeadline>0 &&
+                ![runtime submitTouchGeneration:2 deadline:touchDeadline action:0 x:.25 y:.5 completion:nil] &&
+                ![runtime submitTouchGeneration:1 deadline:touchDeadline+1 action:0 x:.25 y:.5 completion:nil] &&
+                ![runtime submitTouchGeneration:1 deadline:touchDeadline action:3 x:.25 y:.5 completion:nil] &&
+                ![runtime submitTouchGeneration:1 deadline:touchDeadline action:0 x:-.25 y:.5 completion:nil],
+                "touch_original_owner_fences");
+            finger.point=CGPointMake(16*(touchCount+1),32);
+            if(touchCount==0)[touchSurface touchesBegan:gesture withEvent:nil];
+            else if(touchCount==1)[touchSurface touchesMoved:gesture withEvent:nil];
+            else [touchSurface touchesEnded:gesture withEvent:nil];
+            touchCount++;
+        }
+        if(touchCase && touchDrained==3 && !touchEvidence) {
+            touchEvidence=YES;
+            CID_CHECK([@"TOUCH_DRAINED\n" writeToFile:[directory stringByAppendingPathComponent:@"touch-drained"]
+                atomically:YES encoding:NSASCIIStringEncoding error:NULL],"same_fe36_actual_touch_drain_evidence");
+        }
         if(!stopped && !access(stop.fileSystemRepresentation,F_OK)) {
+            [touchSurface revokeInput];
             if([name isEqualToString:@"background"] || [name isEqualToString:@"wifi_live_background"]) [foreground background];
             else if([name isEqualToString:@"wifi_live_owner_eof"]) shutdown(fds[1],SHUT_RDWR);
             else [foreground stop];
@@ -335,6 +397,12 @@ int openhc_fe36_cid_fixture(const char *run_dir,const char *scenario) {
         if(pcmCase) {
             CID_CHECK(speakerSink.rendered && speakerSink.copies==2 && speakerSink.closed,"same_fe36_pcm_render_stop");
             fprintf(trace,"FE36_SAME_SESSION_PCM_RENDER_STOP_OK=%d\n",invalid?0:1);
+        }
+        if(touchCase) {
+            CID_CHECK(touchCount==3 && touchSubmissions==3 && touchDrained==3 && !touchSurface.userInteractionEnabled &&
+                ![runtime submitTouchGeneration:1 deadline:touchDeadline action:0 x:.25 y:.5 completion:nil],
+                "touch_stop_denies_late_submission");
+            fprintf(trace,"FE36_SAME_SESSION_TOUCH_WIRE_STOP_OK=%d\n",invalid?0:1);
         }
         videoWindow.hidden=YES;
     }

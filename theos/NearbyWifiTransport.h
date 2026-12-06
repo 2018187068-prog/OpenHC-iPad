@@ -65,6 +65,12 @@ typedef BOOL (^OHCWifiBoundary)(uint64_t, int64_t, int64_t, int, const uint8_t k
  * authorized TCP worker alone consumes it; never retry a rejected sample. */
 - (BOOL)stageTouchGeneration:(int64_t)generation deadline:(int64_t)deadline
     action:(int32_t)action x:(double)x y:(double)y now:(int64_t)now;
+/* Accepted submissions settle once, asynchronously, after a complete original
+ * socket write or terminal discard. Rejected submissions have no callback. */
+- (BOOL)stageTouchGeneration:(int64_t)generation deadline:(int64_t)deadline
+    action:(int32_t)action x:(double)x y:(double)y now:(int64_t)now
+    completion:(void (^ _Nullable)(BOOL drained))completion;
+
 - (BOOL)deliverTo:(OHCWifiBoundary)sink owner:(uint64_t)owner descriptor:(int)fd;
 - (fe35_wifi_transport)binding;
 - (void)revoke;

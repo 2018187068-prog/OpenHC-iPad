@@ -394,13 +394,17 @@ void OHCCheckAppleHiSightControlSockets(CALayer *parent){
     T(![r.transport stageTouchGeneration:1 deadline:r->owner.deadline+1 action:0 x:.25 y:.5 now:r->now]);
     const int actions[]={0,2,1};
     for(int i=0;i<3;i++){
-        BOOL staged=[r.transport stageTouchGeneration:1 deadline:r->owner.deadline action:actions[i] x:.25*(i+1) y:.5 now:r->now];
+        dispatch_semaphore_t settled=dispatch_semaphore_create(0);__block BOOL drained=NO;
+        BOOL staged=[r.transport stageTouchGeneration:1 deadline:r->owner.deadline action:actions[i] x:.25*(i+1) y:.5 now:r->now
+            completion:^(BOOL success){drained=success;dispatch_semaphore_signal(settled);}];
         if(!staged)fprintf(stderr,"HISIGHT_APPLE_TOUCH_STAGE_REJECTED index=%d;action=%d\n",i,actions[i]);
         T(staged);
         NSData *wire=readN(r,r->remotePeer,36);T(!memcmp(wire.bytes,(uint8_t[]){0,0,0,36},4));
         NSData *plain=openSeal([wire subdataWithRange:NSMakeRange(4,32)]);
         const uint8_t expected[]={255,255,255,255,255,255,(uint8_t)actions[i],0,7,1,0,0,(uint8_t)(8*(i+1)),0,16,0};
         T(plain.length==sizeof(expected) && !memcmp(plain.bytes,expected,sizeof(expected)));
+        T(!dispatch_semaphore_wait(settled,dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC)) && drained);
+        T(dispatch_semaphore_wait(settled,DISPATCH_TIME_NOW)!=0);
     }
     [r stop:"STOP\n"];releasePeers(r);
     caseName="speaker-no-provider-denies-setup-keeps-control-live";r=begin(parent,NO,64);speakerMessage(r,@"OPTIONS");
@@ -506,7 +510,9 @@ void OHCCheckAppleHiSightControlSockets(CALayer *parent){
     const char *touchCases[]={"touch-default-off","touch-not-selected","touch-staged-stop","touch-staged-expiry","touch-staged-eof","touch-write-error-no-retry","touch-overflow-no-synchronous-close"};
     for(int i=0;i<7;i++){
         caseName=touchCases[i];r=beginProfile(parent,NO,64,i!=0,i>=2);play(r,YES);
-        T([r.transport stageTouchGeneration:1 deadline:r->owner.deadline action:0 x:.25 y:.5 now:r->now]==(i>=2));
+        dispatch_semaphore_t settled=dispatch_semaphore_create(0);__block BOOL drained=YES;
+        T([r.transport stageTouchGeneration:1 deadline:r->owner.deadline action:0 x:.25 y:.5 now:r->now
+            completion:^(BOOL success){drained=success;dispatch_semaphore_signal(settled);}] == (i>=2));
         if(i<=2)[r stop:"STOP\n"];
         else if(i==3){r->now=r->owner.deadline;[r pump];T(r->done && r->owner.cancelled);}
         else if(i==4){
@@ -523,6 +529,8 @@ void OHCCheckAppleHiSightControlSockets(CALayer *parent){
             T(!r->done && r->sinkCloses==0);ended(r,@"NATIVE_REJECTED");
         }
         T(![r.transport stageTouchGeneration:1 deadline:r->owner.deadline action:0 x:.25 y:.5 now:r->now]);
+        if(i>=2)T(!dispatch_semaphore_wait(settled,dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC)) && !drained);
+        T(dispatch_semaphore_wait(settled,DISPATCH_TIME_NOW)!=0);
         releasePeers(r);
     }
     T(cases==29 && decodeEnqueue==5);printf("HISIGHT_APPLE_CONTROL_SOCKET_ASSERTIONS_OK=%u\nHISIGHT_APPLE_CONTROL_SOCKET_CASES_OK=%u\nHISIGHT_APPLE_CONTROL_SOCKET_DECODE_ENQUEUE_OK=%u\n",assertions,cases,decodeEnqueue);fflush(stdout);

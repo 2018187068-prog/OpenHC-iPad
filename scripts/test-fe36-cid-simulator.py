@@ -35,7 +35,7 @@ LIVE_CASES = ('wifi_live_disconnect', 'wifi_live_remote_close', 'wifi_live_peer_
               'wifi_live_stop', 'wifi_live_background', 'wifi_live_owner_eof',
               'wifi_live_expiry', 'wifi_live_malformed', 'wifi_live_dmsdp_setup',
               'wifi_live_dmsdp_stop', 'wifi_live_dmsdp_malformed', 'wifi_live_dmsdp_duplicate',
-              'wifi_live_dmsdp_video_stop', 'wifi_live_dmsdp_pcm_stop')
+              'wifi_live_dmsdp_video_stop', 'wifi_live_dmsdp_pcm_stop', 'wifi_live_dmsdp_touch_stop')
 SIMCTL_LAUNCH_TIMEOUT_SECONDS = 30
 PROCESS_EXIT_WAIT_ATTEMPTS = 80
 PROCESS_EXIT_WAIT_INTERVAL_SECONDS = 0.25
@@ -555,7 +555,7 @@ def live_control(tcp, daemon, h, guard, case, control_cid, phase, receiver_key=N
         h.check(read_tcp_frame(tcp,h)==(2,1,expected),'live TCP encrypted business rejection')
     phase('live-tcp-handshake-and-encrypted-rejection-validated')
     if case.startswith('wifi_live_dmsdp_'):
-        if case in ('wifi_live_dmsdp_setup', 'wifi_live_dmsdp_video_stop', 'wifi_live_dmsdp_pcm_stop') and key_receipt is not None:
+        if case in ('wifi_live_dmsdp_setup', 'wifi_live_dmsdp_video_stop', 'wifi_live_dmsdp_pcm_stop', 'wifi_live_dmsdp_touch_stop') and key_receipt is not None:
             phase('fe36-session-key-receipt-before')
             receiver_key = receive_synthetic_phone_key(key_receipt, h)
             phase('fe36-session-key-received-privately')
@@ -651,7 +651,7 @@ def same_session_pcm(h, guard, key, send_payload, record, control, read_control)
         raise
 
 
-def hisight_video_stop(h, guard, phase, key, send_payload, record, dms_control, read_control, pcm=False):
+def hisight_video_stop(h, guard, phase, key, send_payload, record, dms_control, read_control, pcm=False, touch=False):
     """Independent phone wire peer, using this synthetic FE36 session's key."""
     next_dms_sequence = 3
     def request(method, sequence, body):
@@ -669,6 +669,12 @@ def hisight_video_stop(h, guard, phase, key, send_payload, record, dms_control, 
             server.bind(('127.0.0.1', 0))
             server.listen(1)
             server.settimeout(4)
+        remote_listener = None
+        if touch:
+            remote_listener = peers.enter_context(socket.socket(socket.AF_INET, socket.SOCK_STREAM))
+            remote_listener.bind(('127.0.0.1', 0))
+            remote_listener.listen(1)
+            remote_listener.settimeout(4)
         send_payload(record(5, h.ea(101) + h.ea(listener.getsockname()[1])), 5)
         control, _ = listener.accept()
         with control:
@@ -702,17 +708,29 @@ def hisight_video_stop(h, guard, phase, key, send_payload, record, dms_control, 
             ack(10, False)
             send_hs(request('GET_PARAMETER', 11, 'his_version\r\nhis_video_formats\r\nhis_audio_codecs\r\nhis_uibc_capability\r\n'))
             caps = b'his_version: 1.1\r\nhis_video_formats: codecs 1;fps 30;dpi 160;scr-w 64;scr-h 64;width 64;height 64\r\n'
+            touch_caps = 'his_uibc_capability: input_category_list=GENERIC;generic_cap_list=left_point_down, left_point_up, left_move;\r\n'
+            if touch:
+                caps += touch_caps.encode('ascii')
             expected = (f'RTSP/1.0 200 OK\r\nCseq: 11\r\nContent-Type: text/parameters\r\nContent-Length: {len(caps)}\r\n\r\n').encode('ascii') + caps
             h.check(read_hs() == expected, 'same FE36 explicit video capabilities')
-            send_hs(request('SET_PARAMETER', 12, 'his_video_formats: codecs 1;width 32;height 32;fps 30\r\n'))
+            selection = 'his_video_formats: codecs 1;width 32;height 32;fps 30\r\n'
+            if touch:
+                selection += touch_caps
+            send_hs(request('SET_PARAMETER', 12, selection))
             ack(12)
             send_hs(request('SET_PARAMETER', 13, 'his_trigger_method: SETUP\r\n'))
             ack(13)
             h.check(read_hs() == b'SETUP * RTSP/1.0\r\nCSeq: 2\r\nTransport: RTP/AVP/UDP;unicast;client_port=0\r\n\r\n', 'same FE36 video SETUP')
-            send_hs((f'RTSP/1.0 200 OK\r\nCSeq: 2\r\nTransport: RTP/AVP/UDP;unicast;server_port={video_listener.getsockname()[1]};remotectl_port=-1\r\n\r\n').encode('ascii'))
+            remote_port = remote_listener.getsockname()[1] if touch else -1
+            send_hs((f'RTSP/1.0 200 OK\r\nCSeq: 2\r\nTransport: RTP/AVP/UDP;unicast;server_port={video_listener.getsockname()[1]};remotectl_port={remote_port}\r\n\r\n').encode('ascii'))
             video, _ = video_listener.accept()
             with video:
                 video.settimeout(4)
+                remote = None
+                if touch:
+                    remote, _ = remote_listener.accept()
+                    peers.enter_context(remote)
+                    remote.settimeout(4)
                 h.check(read_hs() == b'PLAY * RTSP/1.0\r\nCSeq: 3\r\nTransport: RTP/AVP/UDP;unicast;client_port=-1\r\n\r\n', 'same FE36 video PLAY')
                 send_hs(b'RTSP/1.0 200 OK\r\nCSeq: 3\r\n\r\n')
                 send_hs(request('GET_PARAMETER', 14, ''))
@@ -736,7 +754,25 @@ def hisight_video_stop(h, guard, phase, key, send_payload, record, dms_control, 
                     audio, next_dms_sequence = same_session_pcm(h, guard, key, send_payload, record, dms_control, read_control)
                     peers.enter_context(audio)
                     phase('same-fe36-pcm-offline-render-validated')
+                if touch:
+                    for index, action in enumerate((0, 2, 1)):
+                        (guard / f'touch-request-{index}').write_text('TOUCH\n', encoding='ascii')
+                        frame = h.exact(remote, 36)
+                        h.check(frame[:4] == struct.pack('!I', 36), 'same FE36 touch frame length')
+                        plain = h.aes_ctr(frame[20:], bytes(key), frame[4:20])
+                        expected = bytes([255, 255, 255, 255, 255, 255, action, 0, 7, 1,
+                                          0, 0, 8 * (index + 1), 0, 16, 0])
+                        h.check(plain == expected, 'same FE36 ordered owner touch wire')
+                    evidence = guard / 'touch-drained'
+                    deadline = time.monotonic() + 4
+                    while not evidence.exists() and time.monotonic() < deadline:
+                        time.sleep(0.01)
+                    h.check(evidence.is_file() and evidence.read_text() == 'TOUCH_DRAINED\n',
+                            'same FE36 owner confirmed actual touch drain')
+                    phase('same-fe36-touch-down-move-up-wire-validated')
                 (guard / 'stop').write_text('STOP\n', encoding='ascii')
+                if remote is not None:
+                    h.check(remote.recv(1) == b'', 'same FE36 Stop closes touch socket')
                 if audio is not None:
                     h.check(audio.recv(1) == b'', 'same FE36 Stop closes PCM socket')
                 h.check(video.recv(1) == b'', 'same FE36 Stop closes video socket')
@@ -815,7 +851,7 @@ def dmsdp_control(tcp,h,guard,case,phase,key=None):
                         return b'$'+struct.pack('!IiH',module,-1,len(data))+data
                     # Existing authorized synthetic identity; no Native key export.
                     info=h.ea(101)+json.dumps({'deviceId':'SYNTHETIC_PHONE','deviceType':3},separators=(',',':')).encode()
-                    discovery = b'' if case == 'wifi_live_dmsdp_pcm_stop' else record(3,h.ea(104)+struct.pack('!I',0xffffffff))
+                    discovery = b'' if case in ('wifi_live_dmsdp_pcm_stop', 'wifi_live_dmsdp_touch_stop') else record(3,h.ea(104)+struct.pack('!I',0xffffffff))
                     send_payload(record(3,info)+discovery,2)
                     flag,payload=read_control(control);plain=ctr(payload[16:],payload[:16])
                     command,at=h.read_ea(plain,11)
@@ -829,9 +865,10 @@ def dmsdp_control(tcp,h,guard,case,phase,key=None):
                     send_payload(record(3,info),3);send_payload(sync,4)
                     flag,payload=read_control(control)
                     h.check(flag==0xab and ctr(payload[16:],payload[:16])==b'DMSDP/1.0 200 OK\r\nCSeq: 8\r\n\r\n','DMSDP encrypted time sync ACK')
-                    if case in ('wifi_live_dmsdp_video_stop', 'wifi_live_dmsdp_pcm_stop'):
+                    if case in ('wifi_live_dmsdp_video_stop', 'wifi_live_dmsdp_pcm_stop', 'wifi_live_dmsdp_touch_stop'):
                         terminal_sequence=hisight_video_stop(h, guard, phase, key, send_payload, record, control, read_control,
-                                           pcm=case == 'wifi_live_dmsdp_pcm_stop')
+                                           pcm=case in ('wifi_live_dmsdp_pcm_stop', 'wifi_live_dmsdp_touch_stop'),
+                                           touch=case == 'wifi_live_dmsdp_touch_stop')
                     else:
                         send_payload(record(5,h.ea(101)+h.ea(7236)),5)
                 control.shutdown(socket.SHUT_WR)
@@ -1058,7 +1095,7 @@ def _run_prepared_case(args, h, case, isolation, request, timing, resources, evi
     phone.settimeout(6)
     (guard / 'phone-port').write_text(str(phone.getsockname()[1]), encoding='ascii')
     key_receipt = None
-    if case in ('wifi_live_dmsdp_setup', 'wifi_live_dmsdp_video_stop', 'wifi_live_dmsdp_pcm_stop'):
+    if case in ('wifi_live_dmsdp_setup', 'wifi_live_dmsdp_video_stop', 'wifi_live_dmsdp_pcm_stop', 'wifi_live_dmsdp_touch_stop'):
         key_receipt = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         resources.callback(key_receipt.close)
         key_receipt.bind(('127.0.0.1', 0))
@@ -1382,9 +1419,11 @@ def _run_prepared_case(args, h, case, isolation, request, timing, resources, evi
     h.check(result.exists() and result.read_text().strip() == '0', 'CID production-code assertions ' + case)
     trace = (guard / 'scan-events').read_text()
     h.check('CID_ASSERT_FAIL=' not in trace, 'all named CID assertions passed')
-    if case == 'wifi_live_dmsdp_pcm_stop':
+    if case == 'wifi_live_dmsdp_touch_stop':
+        h.check('FE36_SAME_SESSION_TOUCH_WIRE_STOP_OK=1' in trace, 'same FE36 native touch wire Stop marker')
+    if case in ('wifi_live_dmsdp_pcm_stop', 'wifi_live_dmsdp_touch_stop'):
         h.check('FE36_SAME_SESSION_PCM_RENDER_STOP_OK=1' in trace, 'same FE36 native PCM render and Stop evidence')
-    if case in ('wifi_live_dmsdp_video_stop', 'wifi_live_dmsdp_pcm_stop'):
+    if case in ('wifi_live_dmsdp_video_stop', 'wifi_live_dmsdp_pcm_stop', 'wifi_live_dmsdp_touch_stop'):
         h.check('FE36_SAME_SESSION_VIDEO_DECODE_ENQUEUE_STOP_OK=1' in trace,
                 'same FE36 native decode enqueue and Stop evidence')
     expected_cleanup_facts = {

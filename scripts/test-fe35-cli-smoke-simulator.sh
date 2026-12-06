@@ -51,6 +51,7 @@ xcrun --sdk iphonesimulator clang -arch arm64 -mios-simulator-version-min=15.0 \
   "$repo_root/theos/scan-owner/OHCForegroundVideoPipe.m" "$repo_root/theos/scan-owner/ScanVideoChannel.c" \
   "$repo_root/theos/OHCAppleVideoSink.m" "$repo_root/scripts/owner-assembly-sim-tests.m" \
   "$repo_root/theos/scan-owner/ScanOwnerForeground.m" \
+  "$repo_root/theos/scan-ui/OHCProjectionSurface.m" \
   "$repo_root/theos/scan-ui/ReceiverController.m" "$repo_root/theos/scan-ui/HotspotReadiness.c" \
   "$repo_root/theos/scan-owner/ScanProcessLeaseAdapter.m" \
   "$repo_root/theos/scan-owner/ScanLeaseProtocol.c" \
@@ -121,6 +122,9 @@ if [[ "$mode" == --fe36-only-case ]]; then
   python3 "$repo_root/scripts/test-fe35-cli-inbound-simulator.py" \
     --udid "$udid" --bundle-id "$bundle_id" --data-dir "$data_dir" \
     --fe36-only-case wifi_live_dmsdp_pcm_stop
+  python3 "$repo_root/scripts/test-fe35-cli-inbound-simulator.py" \
+    --udid "$udid" --bundle-id "$bundle_id" --data-dir "$data_dir" \
+    --fe36-only-case wifi_live_dmsdp_touch_stop
   exit 0
 fi
 python3 "$repo_root/scripts/test-fe35-cli-inbound-simulator.py" \

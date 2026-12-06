@@ -189,6 +189,7 @@ int fe35_scan_notify(void *context, int64_t generation, const char *kind,
     void (^_closeMediaSink)(void);
     BOOL _mediaCleanupFailed;
     BOOL _touchAllowed, _touchPending, _touchFailed;
+    void (^_touchCompletion)(BOOL drained);
     int32_t _touchAction;
     int64_t _touchNow;
     double _touchX, _touchY;
@@ -509,6 +510,11 @@ static fe35_bridge_batch wifiTcpStep(void *p,int fd,const uint8_t *bytes,size_t 
 }
 - (BOOL)stageTouchGeneration:(int64_t)generation deadline:(int64_t)deadline
     action:(int32_t)action x:(double)x y:(double)y now:(int64_t)now {
+    return [self stageTouchGeneration:generation deadline:deadline action:action x:x y:y now:now completion:nil];
+}
+- (BOOL)stageTouchGeneration:(int64_t)generation deadline:(int64_t)deadline
+    action:(int32_t)action x:(double)x y:(double)y now:(int64_t)now
+    completion:(void (^)(BOOL))completion {
     if(action<0 || action>2 || !isfinite(x) || !isfinite(y) || x<0 || x>1 || y<0 || y>1)return NO;
     [_stateLock lock];
     @try {
@@ -520,12 +526,20 @@ static fe35_bridge_batch wifiTcpStep(void *p,int fd,const uint8_t *bytes,size_t 
              * owner close callback under this lock. */
             _touchFailed=YES;[self retireTouch];return NO;
         }
-        _touchPending=YES;_touchAction=action;_touchNow=now;_touchX=x;_touchY=y;return YES;
+        _touchPending=YES;_touchAction=action;_touchNow=now;_touchX=x;_touchY=y;
+        _touchCompletion=[completion copy];return YES;
     } @catch(__unused NSException *e) { _touchFailed=YES;[self retireTouch];return NO; }
     @finally { [_stateLock unlock]; }
 }
 /* Called with _stateLock held. Never retain an unsent touch suffix. */
+- (void)settleTouch:(BOOL)drained {
+    void (^completion)(BOOL)=_touchCompletion;
+    _touchCompletion=nil;
+    // Never run consumer code under the transport state lock.
+    if(completion)dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{completion(drained);});
+}
 - (void)retireTouch {
+    [self settleTouch:NO];
     _touchAllowed=_touchPending=NO;
     if(_receiverSockets.at[4]!=_receiverSockets.count[4])
         memset(_receiverSockets.pending[4],0,_receiverSockets.count[4]);
@@ -542,7 +556,9 @@ static fe35_bridge_batch wifiTcpStep(void *p,int fd,const uint8_t *bytes,size_t 
     NSArray<OHCBFe35ControlBridgeEvent *> *events=[_tcpControl touchGeneration:_generation connection:1
         action:_touchAction x:_touchX y:_touchY nowMillis:now];
     if(events.count!=1 || ![events[0].kind isEqualToString:@"HISIGHT_WRITE"] || events[0].channel!=5)return NO;
-    return [self receiverEvents:events now:now] && ohc_receiver_flush_once_complete(&_receiverSockets,5);
+    BOOL drained=[self receiverEvents:events now:now] && ohc_receiver_flush_once_complete(&_receiverSockets,5);
+    [self settleTouch:drained];
+    return drained;
 }
 - (fe35_wifi_transport)binding {
     return (fe35_wifi_transport){(__bridge void *)self,wifiStep,wifiCancel,_tcpControl?wifiTcpStep:NULL};

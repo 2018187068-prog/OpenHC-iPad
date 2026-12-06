@@ -241,7 +241,7 @@ static bool testAdmission(const ohc_owner_peer *p) { return p->policy_epoch == 0
     network:(id<OHCNearbyNetwork>)network profile:(OHCBHiSightConfig *)profile sink:(OHCAppleVideoSink *)sink {
     if(!config || !trust || !network || !profile || !sink || sink.closed || sink.failed ||
        sink.enqueuedFrames || profile.videoWidth>sink.maximumWidth || profile.videoHeight>sink.maximumHeight ||
-       profile.touchInput || profile.keyInput || profile.mediaKeyInput || profile.textInput ||
+       profile.keyInput || profile.mediaKeyInput || profile.textInput ||
        !memchr(_input.device_id,0,sizeof(_input.device_id)) ||
        ![config.selfAuthId isEqualToString:[NSString stringWithUTF8String:_input.device_id]])return NO;
     __block BOOL configured=NO;
@@ -261,6 +261,38 @@ static bool testAdmission(const ohc_owner_peer *p) { return p->policy_epoch == 0
         self->_speakerSink=sink;configured=YES;
     });
     return configured;
+}
+- (BOOL)submitTouchGeneration:(uint64_t)generation deadline:(int64_t)deadline
+    action:(int32_t)action x:(double)x y:(double)y completion:(void (^)(BOOL))completion {
+    __block BOOL staged=NO;
+    dispatch_sync(_executor, ^{
+        [self pollConnection];
+        int64_t now=ownerNow();
+        if(self->_owner.state!=OHC_RUNNING || self->_owner.cancelled ||
+           generation!=self->_owner.generation || generation!=self->_workerGeneration ||
+           deadline!=self->_publicationDeadline || now<0 || now>=deadline ||
+           !self->_authPublished || !self->_networkPublished || !self->_framePublished ||
+           !self->_videoConfig.touchInput || !self->_wifiTransport || !self->_session)return;
+        [self consume:[self->_session tickGeneration:self->_commonGeneration nowMillis:now]];
+        if(self->_owner.state!=OHC_RUNNING || self->_owner.cancelled)return;
+        __weak OHCScanOwnerRuntime *weak=self;
+        staged=[self->_wifiTransport stageTouchGeneration:self->_commonGeneration deadline:deadline
+            action:action x:x y:y now:now completion:^(BOOL drained) {
+                OHCScanOwnerRuntime *runtime=weak;
+                if(!runtime) {
+                    if(completion)dispatch_async(dispatch_get_main_queue(),^{completion(NO);});
+                    return;
+                }
+                dispatch_async(runtime->_executor, ^{
+                    [runtime pollConnection];
+                    BOOL current=runtime->_owner.state==OHC_RUNNING && !runtime->_owner.cancelled &&
+                        generation==runtime->_owner.generation && generation==runtime->_workerGeneration &&
+                        deadline==runtime->_publicationDeadline && ownerNow()<deadline;
+                    if(completion)dispatch_async(dispatch_get_main_queue(),^{completion(drained && current);});
+                });
+            }];
+    });
+    return staged;
 }
 - (BOOL)configureForegroundVideoAuthentication:(OHCBFe36AuthConfig *)config
     trust:(id<OHCBTrustStore>)trust network:(id<OHCNearbyNetwork>)network
@@ -299,6 +331,7 @@ static bool testAdmission(const ohc_owner_peer *p) { return p->policy_epoch == 0
     });
 }
 - (int)testHandoffCount { __block int n; dispatch_sync(_executor,^{n=self->_handoffCount;}); return n; }
+- (int64_t)testPublicationDeadline { __block int64_t deadline; dispatch_sync(_executor,^{deadline=self->_publicationDeadline;}); return deadline; }
 #ifdef OPENHC_RECEIVER_OWNER_SIM_FIXTURE
 - (void)testReportReadyStop:(BOOL)signalled {
     dispatch_sync(_executor,^{

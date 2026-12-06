@@ -17,11 +17,21 @@ typedef struct {
     ohc_recovery_child child;
     unsigned intent; /* zero or fixed effect + 1; written BEFORE effects */
     bool revoked;
+    /* Nonzero only for a validated on-demand absent baseline; immutable after pin. */
+    uint64_t absent_baseline_query;
+    /* Separate direct-child custody for the private BTstack daemon. The directory
+     * inode is persisted with SPAWN_INTENT before exec; never recover by PID. */
+    ohc_recovery_child stack_child;
+    uint64_t stack_session_device,stack_session_inode;
+    /* Decode-only marker: OHCRJ002 had no stack-child field. It may
+     * continue as legacy UNKNOWN, but cannot be treated as a new unresolved
+     * record or silently upgraded into custody. */
+    bool legacy_stack_unknown;
 } ohc_recovery_record;
 bool ohc_recovery_record_encode(const ohc_recovery_record *,uint8_t[OHC_RECOVERY_RECORD_SIZE]);
 bool ohc_recovery_record_decode(ohc_recovery_record *,const uint8_t[OHC_RECOVERY_RECORD_SIZE]);
 /* Exact original binding/incarnation, contiguous sequence, monotonic child
- * knowledge/revocation. RESTORED cannot follow unresolved or unexited work. */
+ * knowledge/revocation. Only the absent baseline may restore without a spawn. */
 bool ohc_recovery_record_follows(const ohc_recovery_record *,const ohc_recovery_record *);
 typedef enum { OHC_R_STORAGE_ERROR, OHC_R_FRESH, OHC_R_OUTSTANDING,
     OHC_R_FINALIZED } ohc_recovery_open_result;

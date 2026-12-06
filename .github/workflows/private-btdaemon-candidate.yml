@@ -1,0 +1,39 @@
+name: private-btdaemon-candidate
+on:
+  push:
+    branches: [main, stage0-auth-validation, openhc-start-handoff-validation, openhc-private-btdaemon-validation]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  isolated-linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run isolated lifecycle fixtures
+        run: |
+          python3 scripts/test-private-btdaemon-candidate.py
+          python3 scripts/test-scan-private-stack-session.py
+          python3 scripts/test-scan-private-stack-admission.py
+          python3 scripts/test-scan-on-demand-facts.py
+  candidate:
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify source guardrails
+        run: |
+          python3 scripts/test-private-btdaemon-candidate.py
+          python3 scripts/test-scan-private-stack-session.py
+          python3 scripts/test-scan-private-stack-admission.py
+          python3 scripts/test-scan-on-demand-facts.py
+      - name: Build unsigned arm64 candidate
+        env:
+          OUT: ${{ runner.temp }}/OpenHC-BTdaemon-candidate
+        run: |
+          SDK="$(xcrun --sdk iphoneos --show-sdk-path)" zsh vendor/btstack-personal/build_openhc_candidate.sh
+          test -x "$OUT"
+          shasum -a 256 "$OUT"
+          otool -L "$OUT"

@@ -71,13 +71,20 @@ bool ohc_guard_foreground_live(const ohc_guard_foreground_receiver *r) {
     if(!r || !r->accepted || !pin_live(&r->pin))return false;
     return recv(r->fd,&extra,1,MSG_DONTWAIT|MSG_PEEK)<0 && (errno==EAGAIN || errno==EWOULDBLOCK);
 }
-bool ohc_guard_foreground_receive(ohc_guard_foreground_receiver *r) {
+ohc_guard_foreground_result ohc_guard_foreground_poll(ohc_guard_foreground_receiver *r) {
     uint8_t actual[FRAME_SIZE],expected[FRAME_SIZE];
-    if(!r || r->attempted)return false;
+    if(!r || r->attempted)return OHC_GUARD_FOREGROUND_DENIED;
+    if(!frame(&r->pin,expected)) {
+        r->attempted=true;
+        return OHC_GUARD_FOREGROUND_DENIED;
+    }
+    ssize_t got=recv(r->fd,actual,sizeof(actual),MSG_DONTWAIT);
+    if(got<0 && (errno==EAGAIN || errno==EWOULDBLOCK) && pin_live(&r->pin))
+        return OHC_GUARD_FOREGROUND_PENDING;
     r->attempted=true;
-    if(!frame(&r->pin,expected) || recv(r->fd,actual,sizeof(actual),MSG_DONTWAIT)!=(ssize_t)sizeof(actual) ||
-       memcmp(actual,expected,sizeof(actual)))return false;
+    if(got!=(ssize_t)sizeof(actual) || memcmp(actual,expected,sizeof(actual)))
+        return OHC_GUARD_FOREGROUND_DENIED;
     r->accepted=true;
     r->accepted=ohc_guard_foreground_live(r);
-    return r->accepted;
+    return r->accepted?OHC_GUARD_FOREGROUND_ACCEPTED:OHC_GUARD_FOREGROUND_DENIED;
 }

@@ -341,6 +341,7 @@ static void guard_handoff_round_trip(bool guard_closed) {
     assert(!socketpair(AF_UNIX,SOCK_STREAM,0,fd));
     assert(ohc_guard_foreground_prepare(fd[0]) && ohc_guard_foreground_prepare(fd[1]));
     ohc_guard_foreground_receiver receiver={.fd=fd[1],.pin=pin};
+    assert(ohc_guard_foreground_poll(&receiver)==OHC_GUARD_FOREGROUND_PENDING && !receiver.attempted);
     assert(!ohc_owner_grant_init_guard_handoff(&t.grant,&t.authority,t.issuer,original,
         &receiver,&policy,&sender,t.deadline));
     ohc_native_candidate active={.authority=&t.authority,.binding=original->binding,.state=OHC_N_ACTIVE,.query=2};
@@ -352,7 +353,7 @@ static void guard_handoff_round_trip(bool guard_closed) {
         .state=OHC_N_ACTIVE,.child=OHC_R_RUNNING}};
     memcpy(journal.last.guard_incarnation,original->guard,16);
     assert(ohc_guard_foreground_publish(fd[0],&pin,&active,&journal,&sample));
-    assert(ohc_guard_foreground_receive(&receiver));
+    assert(ohc_guard_foreground_poll(&receiver)==OHC_GUARD_FOREGROUND_ACCEPTED);
     ohc_start_role_pin wrong=*original;
     ++wrong.attempt;
     assert(!ohc_owner_grant_init_guard_handoff(&t.grant,&t.authority,t.issuer,&wrong,

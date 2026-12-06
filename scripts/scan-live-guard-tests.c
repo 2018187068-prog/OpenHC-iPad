@@ -452,6 +452,12 @@ int main(int argc,char **argv) {
     int admission_source=admission[0]>=0?map(&actions,admission[0],FOREGROUND):-1;
     char *const args[]={argv[1],NULL},*const env[]={NULL};
     pid_t guard;
+    if(admission_source>=0) {
+        /* The real Guard cannot publish before exec. A launcher may already
+         * poll here; that must not burn its only transaction. */
+        assert(ohc_guard_foreground_poll(&c.foreground)==OHC_GUARD_FOREGROUND_PENDING &&
+            !c.foreground.attempted && !ohc_guard_foreground_live(&c.foreground));
+    }
     assert(posix_spawn(&guard,args[0],&actions,NULL,args,env)==0);
     assert(!posix_spawn_file_actions_destroy(&actions));
     for(size_t i=0;i<sizeof(sources)/sizeof(*sources);++i)assert(close(sources[i])==0);
@@ -473,9 +479,10 @@ int main(int argc,char **argv) {
         }
         assert(c.active || mode==FOREGROUND_MACH);
         audit_checkpoint(&c,OHC_N_ACTIVE,OHC_R_RUNNING);
-        bool admitted=ohc_guard_foreground_receive(&c.foreground);
-        assert(admitted==(mode!=FOREGROUND_WRONG_PIN));
-        assert(!ohc_guard_foreground_receive(&c.foreground));
+        ohc_guard_foreground_result result=ohc_guard_foreground_poll(&c.foreground);
+        bool admitted=mode!=FOREGROUND_WRONG_PIN;
+        assert(result==(admitted?OHC_GUARD_FOREGROUND_ACCEPTED:OHC_GUARD_FOREGROUND_DENIED));
+        assert(ohc_guard_foreground_poll(&c.foreground)==OHC_GUARD_FOREGROUND_DENIED);
         assert(ohc_guard_foreground_live(&c.foreground)==admitted);
 #ifdef OHC_LIVE_GUARD_MACH_DRIVER
         if(mode==FOREGROUND_MACH) {

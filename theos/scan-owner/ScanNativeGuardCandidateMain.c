@@ -170,7 +170,9 @@ static int run_guard(ohc_native_authority *a,const ohc_guard_provision_pins *pin
     if(checked<before || checked>=binding.launch.deadline)return 78;
 #ifdef OHC_GUARD_FOREGROUND_HANDOFF
     ohc_guard_foreground_pin foreground_pin={0};
-    int foreground=ohc_native_authority_take_guard_foreground(a,pins,&foreground_pin);
+    int foreground=-1;
+    if(ohc_native_authority_verify_guard_foreground(a,pins,OHC_GUARD_FOREGROUND_FD,&foreground_pin))
+        foreground=OHC_GUARD_FOREGROUND_FD;
     bool published=false,foreground_failed=false;
 #ifndef OHC_GUARD_FOREGROUND_FIXTURE
     if(foreground<0) {

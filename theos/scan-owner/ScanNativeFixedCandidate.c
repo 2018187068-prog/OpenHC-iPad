@@ -165,7 +165,7 @@ static bool refresh_spawn_time(int64_t *checkedAt,int64_t deadline) {
     *checkedAt=t;return true;
 }
 static bool spawnFixed(const char *const *args,const ohc_start_owner_roles *owner,pid_t *child,
-    int64_t *checkedAt,int64_t deadline,const ohc_start_guard_roles *guard_roles) {
+    int64_t *checkedAt,int64_t deadline,const ohc_start_guard_roles *guard_roles,int publisher) {
     posix_spawn_file_actions_t f;posix_spawnattr_t attr;
     bool actionsReady=false,attrReady=false,ok=true;
     if(owner && (owner->control<=5 || owner->media<=5 || owner->lease<=5 ||
@@ -192,6 +192,8 @@ static bool spawnFixed(const char *const *args,const ohc_start_owner_roles *owne
     if(guard_roles && (posix_spawn_file_actions_adddup2(&f,guard_roles->observer,OHC_GUARD_OBSERVER_FD) ||
                        posix_spawn_file_actions_adddup2(&f,guard_roles->lease,OHC_GUARD_LEASE_FD) ||
                        posix_spawn_file_actions_adddup2(&f,guard_roles->pins_fd,OHC_GUARD_PINS_FD)))ok=false;
+    if(publisher>=0 && (!guard_roles || publisher<=OHC_GUARD_FOREGROUND_FD ||
+            posix_spawn_file_actions_adddup2(&f,publisher,OHC_GUARD_FOREGROUND_FD)))ok=false;
     char *const env[]={"PATH=/var/jb/usr/bin:/var/jb/bin:/usr/bin:/bin:/usr/sbin:/sbin",NULL};
     if(ok)ok=(!owner || start_roles_live()) && refresh_spawn_time(checkedAt,deadline) &&
         posix_spawn(child,args[0],&f,&attr,(char *const *)args,env)==0;
@@ -203,7 +205,7 @@ cleanup:
 static bool command(const char *const *args,int64_t checkedAt,int64_t deadline) {
     if(!refresh_spawn_time(&checkedAt,deadline))return false;
     pid_t child=-1;bool killed=false;int64_t begin=checkedAt;
-    if(!spawnFixed(args,NULL,&child,&checkedAt,deadline,NULL))return false;
+    if(!spawnFixed(args,NULL,&child,&checkedAt,deadline,NULL,-1))return false;
     for(;;) {
         int status=0;pid_t r=waitpid(child,&status,WNOHANG);
         if(r==child)return !killed&&WIFEXITED(status)&&WEXITSTATUS(status)==0;
@@ -365,7 +367,7 @@ bool ohc_native_fixed_apply(ohc_native_authority *a,ohc_native_effect e) {
         if(owner.lease<0)goto denied;
         originalAuthority=a;
         pid_t child=-1;
-        bool spawned=spawnFixed(original,&owner,&child,&t,workDeadline,NULL);
+        bool spawned=spawnFixed(original,&owner,&child,&t,workDeadline,NULL,-1);
         /* take_owner transferred all three sources. Even setup failure or a
          * deadline crossed during setup leaves no parent copy behind. */
         close_owner(&owner);
@@ -427,14 +429,20 @@ static bool launch_guard(ohc_native_authority *a
     if(roles.pins_fd<0)goto denied;
     ohc_start_owner_roles original_owner={-1,-1,-1};
     const ohc_start_owner_roles *for_guard=NULL;
+    int publisher=-1;
 #ifdef OHC_FIXED_LAUNCHER_FOREGROUND
     if(foreground) {
         original_owner=ohc_start_role_take_owner(startIssuer,a,&startPin);
-        if(original_owner.lease>=0)for_guard=&original_owner;
-        else {ohc_start_guard_roles_close(&roles);goto denied;}
+        publisher=ohc_fixed_launcher_foreground_take_publisher(foreground);
+        if(original_owner.lease>=0 && publisher>=0)for_guard=&original_owner;
+        else {
+            if(publisher>=0)(void)close(publisher);
+            close_owner(&original_owner);ohc_start_guard_roles_close(&roles);goto denied;
+        }
     }
 #endif
-    bool spawned=spawnFixed(guard,for_guard,&child,&t,roles.pins.binding.launch.deadline,&roles);
+    bool spawned=spawnFixed(guard,for_guard,&child,&t,roles.pins.binding.launch.deadline,&roles,publisher);
+    if(publisher>=0)(void)close(publisher);
     close_owner(&original_owner);
     ohc_start_guard_roles_close(&roles);
     if(!spawned)goto denied;

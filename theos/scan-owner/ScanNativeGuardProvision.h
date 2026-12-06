@@ -12,6 +12,7 @@
 #define OHC_GUARD_OBSERVER_FD 6
 #define OHC_GUARD_LEASE_FD 7
 #define OHC_GUARD_PINS_FD 8
+#define OHC_GUARD_FOREGROUND_FD 12
 #define OHC_GUARD_PROVISION_VERSION 1u
 typedef struct {
     uint32_t version, size;

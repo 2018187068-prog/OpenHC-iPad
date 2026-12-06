@@ -27,7 +27,7 @@
 
 /* Private ABI of the separately linked inert fixture. None of these test
  * descriptors, synthetic facts or native effect substitutes are in the package. */
-enum { TRUST=9, STORAGE=10, OWNER_TRANSFER=11, FOREGROUND=12, TEST_OWNER_ROLE=1 };
+enum { TRUST=9, STORAGE=10, OWNER_TRANSFER=11, TEST_OWNER_ROLE=1 };
 enum { EOF_STOP, FRAME_STOP, NO_PREARM, BAD_OBSERVER, OLD_FINAL, NO_FINAL,
     BAD_ATTEMPT, NO_CUSTODY, BAD_CUSTODY, BAD_CONFIG, OLD_JOURNAL, FOREGROUND_MISSING, FOREGROUND_OWNER_SWAPPED, FOREGROUND_CANCEL,
     FOREGROUND_WRONG_PIN, FOREGROUND_CANCEL_DURING_SAMPLE, FOREGROUND_MACH };
@@ -110,16 +110,16 @@ ohc_native_authority *ohc_native_authority_provision_guard(const ohc_guard_provi
     issued=true;
     return &fixture;
 }
-int ohc_native_authority_take_guard_foreground(ohc_native_authority *a,
-    const ohc_guard_provision_pins *guard,ohc_guard_foreground_pin *pin) {
+bool ohc_native_authority_verify_guard_foreground(ohc_native_authority *a,
+    const ohc_guard_provision_pins *guard,int publisher,ohc_guard_foreground_pin *pin) {
     static bool taken;
     if(!issued || taken || a!=&fixture || !a->trust.foreground_deadline_ns ||
-       !same_endpoint(FOREGROUND,&a->trust.endpoints[2]))return -1;
+       publisher!=OHC_GUARD_FOREGROUND_FD || !same_endpoint(publisher,&a->trust.endpoints[2]))return false;
     const ohc_guard_foreground_pin original={.guard=a->trust.pins,.deadline_ns=a->trust.foreground_deadline_ns};
-    if(!ohc_guard_foreground_pin_matches(&original,guard))return -1;
+    if(!ohc_guard_foreground_pin_matches(&original,guard))return false;
     taken=true;
     *pin=original;
-    return FOREGROUND;
+    return true;
 }
 bool ohc_native_authority_verify_guard_owner(ohc_native_authority *a,
     const ohc_guard_provision_pins *pins,int control,int media,int lease) {
@@ -457,16 +457,18 @@ int main(int argc,char **argv) {
         direct_sources[1]=map(&actions,transferred[swapped?0:1],OHC_GUARD_OWNER_MEDIA_FD);
         direct_sources[2]=map(&actions,transferred[2],OHC_GUARD_OWNER_LEASE_FD);
     }
-    int admission_source=admission[0]>=0?map(&actions,admission[0],FOREGROUND):-1;
+    int admission_source=-1;
     char *const args[]={argv[1],NULL},*const env[]={NULL};
     pid_t guard;
 #ifdef OHC_LIVE_GUARD_MACH_DRIVER
     if(issuer) {
         service=capture_launcher_token();
-        ohc_fixed_launcher_foreground_input input={.proof=c.foreground,.receive=service,
+        ohc_fixed_launcher_foreground_input input={.proof=c.foreground,.receive=service,.publisher=admission[0],
             .identity={.configured=true,.hash={42}},.sender=launcher_token};
         assert(ohc_fixed_launcher_foreground_adopt(&transaction,&launcher,issuer,&launcher.pin,&input));
-        assert(input.proof.fd<0 && !MACH_PORT_VALID(input.receive));
+        assert(input.proof.fd<0 && input.publisher<0 && !MACH_PORT_VALID(input.receive));
+        admission[0]=ohc_fixed_launcher_foreground_take_publisher(&transaction);
+        assert(admission[0]>OHC_GUARD_FOREGROUND_FD && ohc_fixed_launcher_foreground_take_publisher(&transaction)<0);
         c.foreground=(ohc_guard_foreground_receiver){.fd=-1};
         ohc_guard_foreground_receiver *proof=&transaction.input.proof;
         assert(ohc_owner_begin(&client,service,launcher.pin.attempt,proof->pin.deadline_ns,true,
@@ -476,12 +478,13 @@ int main(int argc,char **argv) {
         assert(ohc_owner_poll(&client,launcher.pin.attempt,true,&empty)==OHC_OWNER_PENDING);
     } else
 #endif
-    if(admission_source>=0) {
+    if(admission[0]>=0) {
         /* The real Guard cannot publish before exec. A launcher may already
          * poll here; that must not burn its only transaction. */
         assert(ohc_guard_foreground_poll(&c.foreground)==OHC_GUARD_FOREGROUND_PENDING &&
             !c.foreground.attempted && !ohc_guard_foreground_live(&c.foreground));
     }
+    if(admission[0]>=0)admission_source=map(&actions,admission[0],OHC_GUARD_FOREGROUND_FD);
     assert(posix_spawn(&guard,args[0],&actions,NULL,args,env)==0);
     assert(!posix_spawn_file_actions_destroy(&actions));
     for(size_t i=0;i<sizeof(sources)/sizeof(*sources);++i)assert(close(sources[i])==0);

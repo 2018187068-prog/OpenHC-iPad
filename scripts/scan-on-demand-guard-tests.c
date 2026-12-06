@@ -163,6 +163,7 @@ static void fixture_snapshot(int fd,const ohc_native_authority *a) {
         .stack_pid=a->facts.endpoint==OHC_OD_ENDPOINT_UNKNOWN?-1:a->stack_pid};
     assert(write(fd,&data,sizeof(data))==(ssize_t)sizeof(data));
 }
+static bool start_live(void *context) {return context!=NULL;}
 static void run(unsigned mode) {
 #ifdef __APPLE__
     char dir[]="/private/tmp/ohc-guard-inert-XXXXXX";
@@ -199,7 +200,7 @@ static void run(unsigned mode) {
     assert(ohc_observer_channel_adopt_on_demand(&c,pair[0],&a.binding,guard));
     ohc_recovery_journal j;assert(ohc_recovery_journal_open(&j,d,&a.binding,guard)==OHC_R_FRESH);
     ohc_on_demand_guard g={0};fixture_snapshot(in[1],&a);
-    assert(ohc_on_demand_guard_begin(&g,&j,&c,&a));
+    assert(ohc_on_demand_guard_begin(&g,&j,&c,&a,start_live,&a));
     bool done=false;
     for(unsigned loop=0;loop<16;loop++) {
         const ohc_native_state state=j.last.state;

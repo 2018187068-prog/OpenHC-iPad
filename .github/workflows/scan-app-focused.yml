@@ -81,6 +81,9 @@ jobs:
               -std=c11 -Wall -Wextra -Werror -pedantic \
               -c "theos/scan-owner/$source.c" -o "$RUNNER_TEMP/$source.o"
           done
+          xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=15.0 \
+            -std=c11 -Wall -Wextra -Werror -pedantic -DOHC_GUARD_ON_DEMAND_CANDIDATE \
+            -c theos/scan-owner/ScanNativeGuardCandidateMain.c -o "$RUNNER_TEMP/ScanOnDemandGuardMain.o"
 
   focused-host:
     if: inputs.validation_scope == 'app' || inputs.validation_scope == 'owner'

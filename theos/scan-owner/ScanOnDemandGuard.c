@@ -48,11 +48,12 @@ static bool observe(ohc_on_demand_guard *g,ohc_observer_phase phase,bool startin
 }
 static bool effect(ohc_on_demand_guard *g,ohc_native_effect e) {
     const ohc_recovery_record r=g->journal->last;
-    if(r.intent || !bound(g) || !append(g,r.state,e==OHC_N_START_ORIGINAL?OHC_R_SPAWN_INTENT:r.child,
+    if(r.intent || !bound(g) || (r.state<OHC_N_WAIT_EXIT && e!=OHC_N_REVOKE &&
+        !g->start_live(g->start_context)) || !append(g,r.state,e==OHC_N_START_ORIGINAL?OHC_R_SPAWN_INTENT:r.child,
         (unsigned)e+1,r.revoked || e==OHC_N_REVOKE))return false;
     const int64_t now=ohc_lease_now(),deadline=r.binding.launch.deadline;
     const bool starting=r.state<OHC_N_WAIT_EXIT && e!=OHC_N_REVOKE;
-    if(now<0 || (starting && now>=deadline) ||
+    if(now<0 || (starting && (now>=deadline || !g->start_live(g->start_context))) ||
        (e!=OHC_N_REVOKE && now>=deadline && now-deadline>=60000) ||
        !bound(g) || !ohc_on_demand_guard_effect(g->authority,g->journal,e))return false;
     return append(g,r.state,e==OHC_N_START_ORIGINAL?OHC_R_RUNNING:r.child,0,r.revoked || e==OHC_N_REVOKE);
@@ -66,10 +67,10 @@ static bool advance(ohc_on_demand_guard *g,ohc_native_state state) {
     return !r->intent && append(g,state,r->child,0,r->revoked);
 }
 bool ohc_on_demand_guard_begin(ohc_on_demand_guard *g,ohc_recovery_journal *j,
-    ohc_observer_channel *channel,ohc_native_authority *a) {
-    if(!g || g->journal || !j || !channel || !channel->active || !channel->on_demand || !a ||
+    ohc_observer_channel *channel,ohc_native_authority *a,bool (*start_live)(void *),void *context) {
+    if(!g || g->journal || !j || !channel || !channel->active || !channel->on_demand || !a || !start_live ||
        !j->writable || j->failed || j->last.sequence!=1)return false;
-    g->journal=j;g->authority=a;
+    g->journal=j;g->authority=a;g->start_live=start_live;g->start_context=context;
     ohc_on_demand_facts f;
     if(!ohc_observer_channel_source(channel,&g->observer) ||
        !observe(g,OHC_OBSERVE_PREARM,true,&f) ||
@@ -114,6 +115,10 @@ bool ohc_on_demand_guard_tick(ohc_on_demand_guard *g,bool stop) {
     const bool final=r->state==OHC_N_VERIFY_FINAL;
     ohc_on_demand_facts f;
     if(!observe(g,final?OHC_OBSERVE_FINAL:OHC_OBSERVE_RUNNING,r->state<OHC_N_WAIT_EXIT,&f))return fail(g);
+    if(r->state<OHC_N_ACTIVE && !g->start_live(g->start_context)) {
+        if(!effect(g,OHC_N_REVOKE) || !advance(g,OHC_N_WAIT_EXIT))return fail(g);
+        return true;
+    }
     child=ohc_native_fixed_original_state(g->authority);
     if(child!=f.sample.original || f.sample.fence!=(final?OHC_N_FENCE_FINALIZED:OHC_N_FENCE_ARMED) ||
        f.competing_session!=OHC_N_ABSENT || f.sample.recovery_helpers!=OHC_N_ABSENT)return fail(g);

@@ -10,11 +10,13 @@ typedef struct {
     ohc_recovery_source observer;
     ohc_native_authority *authority;
     uint64_t query;
+    bool (*start_live)(void *);
+    void *start_context;
     bool failed;
 } ohc_on_demand_guard;
 
 bool ohc_on_demand_guard_begin(ohc_on_demand_guard *,ohc_recovery_journal *,
-    ohc_observer_channel *,ohc_native_authority *);
+    ohc_observer_channel *,ohc_native_authority *,bool (*start_live)(void *),void *);
 /* Stop is sticky. One observation per transition and an intent for each
  * effect. A stop request immediately revokes. Inspect journal for completion. */
 bool ohc_on_demand_guard_tick(ohc_on_demand_guard *,bool stop);

@@ -75,14 +75,20 @@ int main(void) {
 
     ohc_on_demand_facts restored = baseline;
     restored.sample.fence = OHC_N_FENCE_ARMED;
+    assert(!matches(restored, OHC_OD_BEFORE_FINALIZE));
+    restored.child_proof = OHC_OD_CHILD_PROOF_NOT_SPAWNED;
     assert(matches(restored, OHC_OD_BEFORE_FINALIZE)); /* Cancelled before spawn. */
     assert(!matches(restored, OHC_OD_AFTER_FINALIZE));
     restored.sample.fence = OHC_N_FENCE_FINALIZED;
     assert(matches(restored, OHC_OD_AFTER_FINALIZE));
     restored.sample.original = OHC_N_CHILD_EXITED;
+    assert(!matches(restored, OHC_OD_AFTER_FINALIZE));
+    restored.child_proof = OHC_OD_CHILD_PROOF_DIRECTLY_REAPED;
     assert(matches(restored, OHC_OD_AFTER_FINALIZE));
     restored.sample.original = OHC_N_CHILD_UNKNOWN;
     assert(!matches(restored, OHC_OD_AFTER_FINALIZE));
+    restored.sample.original = OHC_N_NOT_STARTED;
+    assert(!matches(restored, OHC_OD_AFTER_FINALIZE)); /* Cannot relabel a reaped child. */
     restored.sample.original = OHC_N_CHILD_EXITED;
     restored.endpoint = OHC_OD_ENDPOINT_OWNED;
     assert(!matches(restored, OHC_OD_AFTER_FINALIZE));
@@ -91,6 +97,9 @@ int main(void) {
     assert(!matches(restored, OHC_OD_AFTER_FINALIZE));
     restored.sample.stack_process = OHC_N_ABSENT;
     restored.sample.apple_btserver_le_job = OHC_N_UNKNOWN;
+    assert(!matches(restored, OHC_OD_AFTER_FINALIZE));
+    restored.sample.apple_btserver_le_job = OHC_N_PRESENT;
+    restored.sample.apple_btserver_le_job = OHC_N_ABSENT;
     assert(!matches(restored, OHC_OD_AFTER_FINALIZE));
     restored.sample.apple_btserver_le_job = OHC_N_PRESENT;
     restored.sample.recovery_helpers = OHC_N_PRESENT;

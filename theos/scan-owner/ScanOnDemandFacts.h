@@ -11,11 +11,19 @@ typedef enum {
     OHC_OD_ENDPOINT_OWNED
 } ohc_on_demand_endpoint;
 
+typedef enum {
+    OHC_OD_CHILD_PROOF_UNKNOWN,
+    OHC_OD_CHILD_PROOF_NOT_SPAWNED,
+    OHC_OD_CHILD_PROOF_DIRECTLY_REAPED
+} ohc_on_demand_child_proof;
+
 typedef struct {
     ohc_native_sample sample;
     /* OWNED requires the reserved job, executable, live daemon incarnation
      * and endpoint peer to match this Guard transaction. */
     ohc_on_demand_endpoint endpoint;
+    /* Durable journal says spawn never started, or this Guard directly reaped it. */
+    ohc_on_demand_child_proof child_proof;
     /* Independent inventory covers competing jobs, processes and clients. */
     ohc_native_presence competing_session;
 } ohc_on_demand_facts;

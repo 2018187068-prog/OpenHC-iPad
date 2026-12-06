@@ -30,13 +30,15 @@ bool ohc_on_demand_facts_match(const ohc_on_demand_facts *facts,
                 apple_absent && sample->stack_job == OHC_N_PRESENT && sample->stack_process == OHC_N_PRESENT &&
                 facts->endpoint == OHC_OD_ENDPOINT_OWNED && sample->off == OHC_N_OFF_OBSERVED;
         case OHC_OD_BEFORE_FINALIZE:
-        case OHC_OD_AFTER_FINALIZE:
-            /* NOT_STARTED requires durable proof that spawn was never attempted.
-             * EXITED requires the original Guard's direct wait/reap. */
+        case OHC_OD_AFTER_FINALIZE: {
+            const bool unspawned = sample->original == OHC_N_NOT_STARTED &&
+                facts->child_proof == OHC_OD_CHILD_PROOF_NOT_SPAWNED;
+            const bool reaped = sample->original == OHC_N_CHILD_EXITED &&
+                facts->child_proof == OHC_OD_CHILD_PROOF_DIRECTLY_REAPED;
             return sample->fence == (checkpoint == OHC_OD_BEFORE_FINALIZE ?
-                OHC_N_FENCE_ARMED : OHC_N_FENCE_FINALIZED) &&
-                (sample->original == OHC_N_NOT_STARTED || sample->original == OHC_N_CHILD_EXITED) &&
+                OHC_N_FENCE_ARMED : OHC_N_FENCE_FINALIZED) && (unspawned || reaped) &&
                 apple_present && stack_absent;
+        }
     }
     return false;
 }

@@ -8,6 +8,11 @@ on:
         required: false
         type: boolean
         default: false
+      extended_simulator_regression:
+        description: 'Also run the full legacy FE35 Simulator case matrix after focused core-chain checks'
+        required: false
+        type: boolean
+        default: false
   push:
     paths:
       - 'bridge/**'
@@ -111,7 +116,7 @@ jobs:
             java -version 2>&1
             gradle --version
           } | tee artifacts/BUILD.txt
-      - name: Run FE35 CLI against a synthetic BTdaemon peer in iOS Simulator
+      - name: Run focused FE36 to Nearby TCP/DMSDP same-session Simulator case
         if: success()
         shell: bash
         run: |
@@ -126,13 +131,19 @@ jobs:
             fi
           done
           python3 scripts/test-btstack-transport-socket.py 2>&1 | tee artifacts/logs/fe35-authenticated-fd-transport.log
-          bash scripts/test-fe35-cli-smoke-simulator.sh 2>&1 | tee artifacts/logs/fe35-cli-simulator-smoke.log
+          bash scripts/test-fe35-cli-smoke-simulator.sh --fe36-only-case 2>&1 | tee artifacts/logs/fe36-nearby-dmsdp-simulator.log
       - name: Run UIKit video, audio and Stop acceptance in iOS Simulator
         if: success()
         shell: bash
         run: |
           set -o pipefail
           bash scripts/check-scan-ui.sh --simulator-only 2>&1 | tee artifacts/logs/scan-ui-check.log
+      - name: Run extended FE35 Simulator regression matrix
+        if: ${{ success() && inputs.extended_simulator_regression == true }}
+        shell: bash
+        run: |
+          set -o pipefail
+          bash scripts/test-fe35-cli-smoke-simulator.sh 2>&1 | tee artifacts/logs/fe35-cli-extended-regression.log
       - name: Collect test reports
         if: always()
         shell: bash

@@ -1338,7 +1338,16 @@ def main():
     parser.add_argument("--udid", required=True)
     parser.add_argument("--bundle-id", required=True)
     parser.add_argument("--data-dir", required=True)
+    parser.add_argument("--fe36-only-case", choices=("wifi_live_dmsdp_setup",))
     args = parser.parse_args()
+    if args.fe36_only_case:
+        cid_spec = importlib.util.spec_from_file_location('fe36_cid_io', ROOT / 'scripts/test-fe36-cid-simulator.py')
+        cid = importlib.util.module_from_spec(cid_spec)
+        cid_spec.loader.exec_module(cid)
+        if cid.run_case(args, sys.modules[__name__], args.fe36_only_case) is not True:
+            raise AssertionError("focused FE36 same-session case did not pass")
+        print("FE36_SAME_SESSION_DMSDP_SETUP_OK=1")
+        return
     for case in ("success", "listener_registration_failure", "incoming_timeout"):
         run_case(args, case)
     print("FE35_KN_INBOUND_ASSERTIONS=" + str(ASSERTIONS))

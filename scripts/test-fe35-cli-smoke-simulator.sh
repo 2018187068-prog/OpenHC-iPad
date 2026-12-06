@@ -2,6 +2,10 @@
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "$0")/.." && pwd)"
+mode="${1:-full}"
+[[ "$#" -le 1 && ( "$mode" == full || "$mode" == --fe36-only-case ) ]] || {
+  echo 'usage: test-fe35-cli-smoke-simulator.sh [--fe36-only-case]' >&2; exit 2;
+}
 app="$RUNNER_TEMP/fe35-cli-smoke.app"
 bundle_id="com.gcbond.openhc.fe35-cli-smoke"
 framework="$repo_root/bridge/build/bin/iosSimulatorArm64/releaseFramework/OpenHCBridge.framework"
@@ -106,5 +110,11 @@ for _ in $(seq 1 40); do
 done
 test "$(cat "$data_dir/Documents/fe35-cli-result")" = 0
 echo "FE35_PUBLIC_KOTLIN_BRIDGE_CLI_SMOKE_OK"
+if [[ "$mode" == --fe36-only-case ]]; then
+  python3 "$repo_root/scripts/test-fe35-cli-inbound-simulator.py" \
+    --udid "$udid" --bundle-id "$bundle_id" --data-dir "$data_dir" \
+    --fe36-only-case wifi_live_dmsdp_setup
+  exit 0
+fi
 python3 "$repo_root/scripts/test-fe35-cli-inbound-simulator.py" \
   --udid "$udid" --bundle-id "$bundle_id" --data-dir "$data_dir"

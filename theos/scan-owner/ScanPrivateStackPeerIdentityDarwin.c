@@ -4,7 +4,7 @@
 #include <string.h>
 #include <time.h>
 #if defined(__APPLE__)
-#include <mach/message.h>
+#include <mach/mach.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
@@ -28,6 +28,18 @@ bool ohc_private_stack_identity_from_token(const uint32_t token[8],
            identity.code_hash,sizeof(identity.code_hash),&audit) ||
        !ohc_private_stack_peer_identity_valid(&identity))return false;
     *out=identity;return true;
+#else
+    return false;
+#endif
+}
+bool ohc_private_stack_identity_self(ohc_private_stack_peer_identity *out) {
+    if(!out)return false;
+    *out=(ohc_private_stack_peer_identity){0};
+#if defined(__APPLE__)
+    audit_token_t token={{0}};
+    mach_msg_type_number_t count=TASK_AUDIT_TOKEN_COUNT;
+    return task_info(mach_task_self(),TASK_AUDIT_TOKEN,(task_info_t)&token,&count)==KERN_SUCCESS &&
+        count==TASK_AUDIT_TOKEN_COUNT && ohc_private_stack_identity_from_token(token.val,out);
 #else
     return false;
 #endif

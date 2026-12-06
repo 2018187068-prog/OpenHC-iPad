@@ -100,6 +100,8 @@
 #include "socket_connection.h"
 #include "ScanPrivateStackSession.h"
 #include "ScanPrivateStackGuardChannel.h"
+#include "ScanPrivateStackDaemonAdmission.h"
+static ohc_private_stack_daemon_admission openhc_admission;
 
 #ifdef HAVE_INTEL_USB
 #include "btstack_chipset_intel_firmware.h"
@@ -1761,7 +1763,10 @@ static void daemon_sigint_handler(int param){
 static btstack_data_source_t openhc_guard_source;
 static void openhc_guard_handler(btstack_data_source_t *source,btstack_data_source_callback_type_t type){
     (void)type;
-    if (!ohc_private_stack_guard_channel_live(source->source.fd)) daemon_sigint_handler(0);
+    if (!ohc_private_stack_guard_channel_live(source->source.fd)) {
+        ohc_private_stack_daemon_admission_revoke(&openhc_admission);
+        daemon_sigint_handler(0);
+    }
 }
 
 // MARK: manage power off timer
@@ -2187,7 +2192,13 @@ int main (int argc,  char * const * argv){
         fprintf(stderr, "refusing to start without a canonical, owned, mode-0700 session directory\n");
         return 2;
     }
-    return btstack_server_run(0);
+    if (!ohc_private_stack_daemon_provision(&openhc_admission,3)) {
+        fprintf(stderr, "original issuer provisioning unavailable; refusing transport initialization\n");
+        return 78;
+    }
+    int result = btstack_server_run(0);
+    ohc_private_stack_daemon_admission_revoke(&openhc_admission);
+    return result;
 }
 
 void btstack_server_set_storage_path(const char * path){

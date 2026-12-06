@@ -63,17 +63,21 @@ def main():
             native_sources.extend(["scripts/scan-private-stack-peer-abi-tests.c",
                               "theos/scan-owner/ScanPrivateStackPeerIdentity.c",
                               "theos/scan-owner/ScanPrivateStackPeerIdentityDarwin.c",
-                              "theos/scan-owner/ScanPrivateStackPeerRoles.c"])
+                              "theos/scan-owner/ScanPrivateStackPeerRoles.c",
+                              "theos/scan-owner/ScanPrivateStackDaemonAdmission.c",
+                              "theos/scan-owner/ScanPrivateStackGuardChannel.c"])
             abi = Path(tmp) / "peer-abi"
             strict = ["-std=c11", "-Wall", "-Wextra", "-Werror", "-pedantic"]
             for source in ["ScanPrivateStackPeerIdentity", "ScanPrivateStackPeerIdentityDarwin",
-                           "ScanPrivateStackPeerRoles"]:
+                           "ScanPrivateStackPeerRoles", "ScanPrivateStackDaemonAdmission",
+                           "ScanPrivateStackDaemonProvisionUnavailable"]:
                 subprocess.run(["cc", *strict, "-c", str(root / "theos/scan-owner" / (source + ".c")),
                                 "-o", str(Path(tmp) / (source + ".o"))], cwd=root, check=True, timeout=120)
             native_flags = ["-std=c11", "-DHAVE_UNIX_SOCKETS", *("-I" + str(path) for path in includes)]
             subprocess.run(["cc", *native_flags, *native_sources, "-o", str(abi)],
                            cwd=root, check=True, timeout=120)
-            subprocess.run([str(abi)], check=True, timeout=10)
+            for mode in ["issuer", "eof", "input", "revoke"]:
+                subprocess.run([str(abi), mode], check=True, timeout=10)
             sdk = subprocess.check_output(["xcrun", "--sdk", "iphoneos", "--show-sdk-path"],
                                           text=True).strip()
             subprocess.run(["xcrun", "--sdk", "iphoneos", "clang", "-arch", "arm64",

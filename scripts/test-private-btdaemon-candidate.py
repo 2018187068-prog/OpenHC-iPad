@@ -53,6 +53,12 @@ def main():
     assert "ldid" not in build and "codesign" not in build and "dpkg" not in build
     assert "ScanPrivateStackEndpoint.c" in build and "ScanPrivateStackSession.c" in build
     assert "ScanPrivateStackClientAdmission.c" in build
+    assert "ScanPrivateStackDaemonAdmission.c" in build
+    assert "ScanPrivateStackDaemonProvisionUnavailable.c" in build
+    main_body = daemon[daemon.index("int main ("):]
+    assert main_body.index("ohc_private_stack_daemon_provision(") < main_body.index("btstack_server_run(0)")
+    unavailable = (root / "theos/scan-owner/ScanPrivateStackDaemonProvisionUnavailable.c").read_text(encoding="utf-8")
+    assert "ohc_private_stack_daemon_admission_revoke(admission);" in unavailable and "return false;" in unavailable
     assert "ce9d1d50758f67307deb3f00c901a8e82894930c" in provenance
     admission = (root / "theos/scan-owner/ScanPrivateStackClientAdmission.c").read_text(encoding="utf-8")
     assert "ohc_private_stack_client_role_for(fd)!=OHC_PRIVATE_STACK_DENIED" in admission

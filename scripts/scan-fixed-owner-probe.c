@@ -53,6 +53,8 @@ int main(int argc,char **argv) {
     send_bytes(6,"E",1);
     receive_tag(6,'Q');
 #else
+    /* A gated Owner cannot start its lease or media before explicit release. */
+    if(fcntl(6,F_GETFD)>=0) {send_bytes(6,"R",1);receive_tag(6,'G');close(6);}
     /* No inherited guard pins, lease peer, or parent copies of source FDs. */
     for(int fd=6;fd<256;fd++)assert(fcntl(fd,F_GETFD)<0 && errno==EBADF);
     for(int fd=3;fd<=5;fd++)assert((fcntl(fd,F_GETFL)&O_NONBLOCK)!=0);

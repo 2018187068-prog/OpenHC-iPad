@@ -179,6 +179,18 @@ static void reap(pid_t pid,int code) {
     int status;
     assert(pid>0 && waitpid(pid,&status,0)==pid && WIFEXITED(status) && WEXITSTATUS(status)==code);
 }
+static bool gated_mode(void) {return is("on-demand-owner-release") || is("on-demand-owner-release-denied");}
+static bool demand_mode(void) {return is("on-demand-owner") || gated_mode();}
+static bool release_owner(ohc_native_authority *a,const ohc_recovery_journal *j,pid_t child,int gate,
+    int64_t deadline,void *context) {
+    assert(a==&authority && j->last.intent==OHC_N_START_ORIGINAL+1 && j->last.child==OHC_R_SPAWN_INTENT);
+    assert(child==originalChild && child>0 && now()<deadline && j->last.binding.launch.deadline==deadline);
+    int peer=*(int *)context;
+    struct pollfd radio={.fd=peer,.events=POLLIN};
+    tag(gate,'R');assert(poll(&radio,1,0)==0);
+    if(is("on-demand-owner-release-denied"))return false;
+    put(gate,'G');return true;
+}
 static void on_demand_owner(ohc_recovery_journal *j,int lease_peer) {
     ohc_start_owner_roles transfer=ohc_start_role_take_owner(authority.issuer,&authority,&authority.pin);
     assert(transfer.lease>=0);
@@ -199,7 +211,16 @@ static void on_demand_owner(ohc_recovery_journal *j,int lease_peer) {
      * later moves its directly owned child to RUNNING. */
     r=j->last;r.child=OHC_R_SPAWN_INTENT;r.intent=OHC_N_START_ORIGINAL+1;assert(checkpoint(r));
     const uint64_t before=j->last.sequence;
-    assert(ohc_native_fixed_start_on_demand_owner(&authority,j));
+    if(gated_mode()) {
+        const bool released=ohc_native_fixed_start_on_demand_owner_released(&authority,j,release_owner,&lease_peer);
+        assert(released!=is("on-demand-owner-release-denied"));
+        if(!released) {
+            assert(originalChild<0 && j->last.child==OHC_R_SPAWN_INTENT && j->last.sequence==before);
+            assert_sources_closed(3,6);
+            return;
+        }
+        assert_sources_closed(6,6);
+    } else assert(ohc_native_fixed_start_on_demand_owner(&authority,j));
     assert(j->last.sequence==before && owner_grants==1 && !ohc_native_fixed_start_on_demand_owner(&authority,j));
     r=j->last;r.child=OHC_R_RUNNING;r.intent=0;assert(checkpoint(r));
     tag(lease_peer,'L');
@@ -225,7 +246,7 @@ int main(int argc,char **argv) {
     assert(ohc_native_fixed_attach_recovery(&authority,&journal));
     int lease_pair[2],observer_pair[2];pair(lease_pair);pair(observer_pair);observer=observer_pair[0];
     ohc_lease_channel lease={.fd=lease_pair[0],.generation=4,.deadline=deadline};
-    if(is("on-demand-owner")) {
+    if(demand_mode()) {
         /* The fixture itself is the Guard peer; keep its lease end rather
          * than transferring it to a launcher issuer, which may move the FD. */
         authority.issuer=ohc_start_role_issuer_create(&authority,&authority.pin,&lease);
@@ -239,7 +260,7 @@ int main(int argc,char **argv) {
         foreground=ohc_start_role_take_foreground(authority.issuer,&authority,&authority.pin);
         assert(foreground.control>=0 && foreground.media>=0);
     }
-    if(is("on-demand-owner")) {
+    if(demand_mode()) {
         on_demand_owner(&journal,lease_pair[1]);
         eof(lease_pair[1]);assert(!close(lease_pair[1]));
         assert_no_children();
@@ -248,7 +269,8 @@ int main(int argc,char **argv) {
         ohc_recovery_journal_close(&journal);
         assert(!unlinkat(authority.directory,"recovery.journal",0) && !unlinkat(authority.directory,"recovery.lock",0));
         assert(!close(authority.directory) && !rmdir(path));
-        puts("FIXED_ON_DEMAND_OWNER_EXEC_OK;STAGED_ROLES;OWNED_INTENT;DIRECT_REAP;NO_RADIO");
+        puts(gated_mode()?"FIXED_ON_DEMAND_OWNER_RELEASE_GATE_OK;BEFORE_ARM;DIRECT_REAP;SYNTHETIC_RELEASE;NO_RADIO":
+            "FIXED_ON_DEMAND_OWNER_EXEC_OK;STAGED_ROLES;OWNED_INTENT;DIRECT_REAP;NO_RADIO");
         return 0;
     }
     if(is("cancel-before-guard")) {

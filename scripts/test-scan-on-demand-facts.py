@@ -25,7 +25,7 @@ def main():
             common = ('ScanOnDemandFacts', 'ScanOnDemandJournal', 'ScanRecoveryJournal',
                       'ScanRecoveryRecord', 'ScanNativeRecoveryCandidate', 'ScanPrivateStackSessionCreate',
                       'ScanRecoveryObserverChannel', 'ScanLeaseChannel', 'ScanLeaseProtocol')
-            for kind, extra in [('journal', ()), ('guard', ('ScanOnDemandGuard', 'ScanPrivateStackEndpoint', 'ScanPrivateStackChild', 'ScanPrivateStackGuardChannel'))]:
+            for kind, extra in [('journal', ()), ('guard', ('ScanOnDemandGuard', 'ScanPrivateStackEndpoint', 'ScanPrivateStackChild', 'ScanPrivateStackGuardChannel', 'ScanPrivateStackObservation'))]:
                 output = Path(temp) / kind
                 subprocess.run([
                     *compiler, '-std=c11', '-Wall', '-Wextra', '-Werror', '-pedantic',
@@ -38,7 +38,8 @@ def main():
             subprocess.run([
                 *compiler, '-std=c11', '-Wall', '-Wextra', '-Werror', '-pedantic',
                 'scripts/scan-private-stack-endpoint-tests.c',
-                str(owner / 'ScanPrivateStackEndpoint.c'), '-o', str(endpoint),
+                str(owner / 'ScanPrivateStackEndpoint.c'),
+                str(owner / 'ScanPrivateStackObservation.c'), '-o', str(endpoint),
             ], cwd=root, check=True, timeout=120)
             subprocess.run([str(endpoint)], check=True, timeout=20)
 

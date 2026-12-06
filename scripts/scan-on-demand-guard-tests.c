@@ -7,6 +7,7 @@
 #include "../theos/scan-owner/ScanPrivateStackSessionCreate.h"
 #include "../theos/scan-owner/ScanPrivateStackChild.h"
 #include "../theos/scan-owner/ScanPrivateStackGuardChannel.h"
+#include "../theos/scan-owner/ScanPrivateStackObservation.h"
 #include <assert.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -123,7 +124,7 @@ bool ohc_on_demand_guard_effect(ohc_native_authority *a,ohc_recovery_journal *j,
     }
 }
 typedef struct {ohc_observer_reply reply;pid_t stack_pid;} snapshot;
-typedef struct {int input,directory;const char *path;bool wrong_session,wrong_endpoint;} observer_context;
+typedef struct {int input,directory;const char *path;bool wrong_session,wrong_endpoint;uint64_t device,inode;} observer_context;
 static bool peer_is(int fd,void *context) {
     const pid_t pid=*(pid_t *)context;
 #ifdef __APPLE__
@@ -135,30 +136,17 @@ static bool peer_is(int fd,void *context) {
         actual.pid==pid && actual.uid==geteuid();
 #endif
 }
-static ohc_on_demand_endpoint endpoint(const observer_context *c,pid_t pid,
-    uint64_t *session_device,uint64_t *session_inode,uint64_t *endpoint_inode) {
-    struct stat s,directory;
-    *session_device=*session_inode=*endpoint_inode=0;
-    if(fstatat(c->directory,"stack.sock",&s,AT_SYMLINK_NOFOLLOW))
-        return errno==ENOENT && pid<=0?OHC_OD_ENDPOINT_ABSENT:OHC_OD_ENDPOINT_UNKNOWN;
-    if(pid<=0 || !S_ISSOCK(s.st_mode) || s.st_uid!=geteuid() || (s.st_mode&07777)!=0600)
-        return OHC_OD_ENDPOINT_UNKNOWN;
-    const int fd=ohc_private_stack_endpoint_probe(c->directory,c->path,peer_is,&pid);
-    if(fd<0)return OHC_OD_ENDPOINT_UNKNOWN;
-    close(fd);
-    if(fstat(c->directory,&directory))return OHC_OD_ENDPOINT_UNKNOWN;
-    *session_device=(uint64_t)directory.st_dev;*session_inode=(uint64_t)directory.st_ino;
-    *endpoint_inode=(uint64_t)s.st_ino;
-    return OHC_OD_ENDPOINT_OWNED;
-}
 static bool collect(void *context,uint64_t q,ohc_observer_phase phase,int64_t end,ohc_observer_reply *reply) {
     const observer_context *c=context;
     snapshot frame;
     const int64_t now=ohc_lease_now();
     if(read(c->input,&frame,sizeof(frame))!=(ssize_t)sizeof(frame) || now<0 || now>=end ||
        (phase==OHC_OBSERVE_FINAL)!=(frame.reply.sample.fence==OHC_N_FENCE_FINALIZED))return false;
-    frame.reply.endpoint=endpoint(c,frame.stack_pid,&frame.reply.session_device,
-        &frame.reply.session_inode,&frame.reply.endpoint_inode);
+    ohc_on_demand_facts observed={0};
+    ohc_private_stack_observe_endpoint(&observed,c->directory,c->path,c->device,c->inode,
+        peer_is,&frame.stack_pid);
+    frame.reply.endpoint=observed.endpoint;frame.reply.session_device=observed.session_device;
+    frame.reply.session_inode=observed.session_inode;frame.reply.endpoint_inode=observed.endpoint_inode;
     if(c->wrong_session && frame.reply.endpoint==OHC_OD_ENDPOINT_OWNED)frame.reply.session_inode++;
     if(c->wrong_endpoint && frame.reply.endpoint==OHC_OD_ENDPOINT_OWNED &&
        frame.reply.sample.original==OHC_N_CHILD_EXITED)frame.reply.endpoint_inode++;
@@ -203,7 +191,7 @@ static void run(unsigned mode) {
         close(pair[0]);close(in[1]);
         /* The independent observer gets the pinned private-session directory,
          * not the journal directory; it resolves the daemon endpoint there. */
-        observer_context context={.input=in[0],.directory=a.directory,.path=a.path,.wrong_session=mode==7,.wrong_endpoint=mode==8};
+        observer_context context={.input=in[0],.directory=a.directory,.path=a.path,.wrong_session=mode==7,.wrong_endpoint=mode==8,.device=a.session.device,.inode=a.session.inode};
         ohc_observer_channel c={0};
         assert(ohc_observer_channel_adopt_on_demand(&c,pair[1],&a.binding,guard));
         while(ohc_observer_channel_serve(&c,ohc_lease_now()+7000,collect,&context)){}

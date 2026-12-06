@@ -2,6 +2,7 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include "../theos/scan-owner/ScanPrivateStackEndpoint.h"
+#include "../theos/scan-owner/ScanPrivateStackObservation.h"
 #include <assert.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -14,6 +15,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+static bool refuse_peer(int fd,void *context) {(void)fd;(void)context;return false;}
 int main(void) {
 #ifdef __APPLE__
     char dir[]="/private/tmp/ohc-private-endpoint-XXXXXX";
@@ -23,8 +25,16 @@ int main(void) {
     assert(mkdtemp(dir));
     int d=open(dir,O_RDONLY|O_DIRECTORY|O_CLOEXEC);assert(d>=0);
     ohc_private_stack_endpoint e={0};
+    struct stat pinned;assert(!fstat(d,&pinned));
+    ohc_on_demand_facts observed={.sample={.query=91}};
+    ohc_private_stack_observe_endpoint(&observed,d,dir,pinned.st_dev,pinned.st_ino,refuse_peer,NULL);
+    assert(observed.endpoint==OHC_OD_ENDPOINT_ABSENT && !observed.session_inode && observed.sample.query==91);
+    ohc_private_stack_observe_endpoint(&observed,d,dir,pinned.st_dev,pinned.st_ino+1,refuse_peer,NULL);
+    assert(observed.endpoint==OHC_OD_ENDPOINT_UNKNOWN && !observed.endpoint_inode);
     assert(!fchmod(d,0755));
     assert(!ohc_private_stack_endpoint_open(&e,d,dir));
+    ohc_private_stack_observe_endpoint(&observed,d,dir,pinned.st_dev,pinned.st_ino,refuse_peer,NULL);
+    assert(observed.endpoint==OHC_OD_ENDPOINT_UNKNOWN && !observed.session_inode);
     assert(!fchmod(d,0700));
     assert(!symlinkat("not ours",d,"stack.sock"));
     assert(!ohc_private_stack_endpoint_open(&e,d,dir));

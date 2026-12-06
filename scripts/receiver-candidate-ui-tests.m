@@ -26,9 +26,14 @@ static int64_t socketNow(void) {
 static void awaitSocket(BOOL (^done)(void)) {
     /* Test watchdog only; no product deadline, retry or admission changes. */
     CFTimeInterval end=CACurrentMediaTime()+2;
-    while(!done() && CACurrentMediaTime()<end)
+    // A successful predicate may consume the last bytes of a frame. Do not
+    // call it again after success (recv with a zero-length buffer returns 0).
+    BOOL complete=done();
+    while(!complete && CACurrentMediaTime()<end) {
         [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.002]];
-    R(done());
+        complete=done();
+    }
+    R(complete);
 }
 static void bindPipe(OHCForegroundVideoPipe *pipe, ohc_video_binding binding) {
     NSData *commitment=[NSData dataWithBytes:binding.profile length:32];

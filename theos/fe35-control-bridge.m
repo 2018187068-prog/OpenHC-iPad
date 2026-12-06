@@ -670,7 +670,7 @@ static fe35_bridge_batch wifiTcpStep(void *p,int fd,const uint8_t *bytes,size_t 
             BOOL ok=ohc_receiver_queue(&_receiverSockets,event.channel,p,copy.length);
             memset(p,0,copy.length);wipeKotlinBytes(data);if(!ok)return nil;
         } else if(![@[@"DMSDP_ENCRYPTED",@"DMSDP_PEER_DEVICE_INFO",@"DMSDP_PEER_SERVICE_INFO",
-                      @"DMSDP_SERVICE_STATUS",@"DMSDP_SERVICES_EMPTY",@"DMSDP_DISCONNECT_NOTIFIED",
+                      @"DMSDP_SERVICE_STATUS",@"DMSDP_SERVICES_EMPTY",@"DMSDP_SERVICES_SENT",@"DMSDP_DISCONNECT_NOTIFIED",
                       @"DMSDP_TIME_SYNC_ACKED",@"HISIGHT_NEGOTIATED",@"HISIGHT_PLAY_ACCEPTED"] containsObject:event.kind]) {
             if(( [event.kind isEqualToString:@"TCP_DISCONNECT"] || [event.kind isEqualToString:@"TCP_REJECTED"] ) && _closeMediaSink) {
                 // Best-effort reference TEARDOWN, one nonblocking authorized turn.

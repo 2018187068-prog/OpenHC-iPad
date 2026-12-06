@@ -602,13 +602,24 @@ def require_dmsdp_terminal_eof(control,h,decrypt=None,first_sequence=3):
     h.check(control.recv(1)==b'','DMSDP owned endpoints close')
 
 
-def same_session_pcm(h, guard, key, send_payload, record, control, read_control):
+def same_session_pcm(h, guard, key, send_payload, record, control, read_control, phase):
     """Return the owned audio peer after actual native offline PCM rendering."""
-    def read_dms():
-        flag, payload = read_control(control)
-        h.check(flag == 0xab and len(payload) > 16, 'same FE36 encrypted speaker control')
-        return h.aes_ctr(payload[16:], bytes(key), payload[:16])
+    next_sequence = 3  # OPTIONS used 1 and the initial encrypted keepalive used 2.
 
+    def read_dms():
+        nonlocal next_sequence
+        for _ in range(8):
+            flag, payload = read_control(control)
+            h.check(flag == 0xab and len(payload) > 16, 'same FE36 encrypted speaker control')
+            plain = h.aes_ctr(payload[16:], bytes(key), payload[:16])
+            if not plain.startswith(b'GET_PARAMETER '):
+                return plain
+            expected = f'GET_PARAMETER * DMSDP/1.0\r\nCSeq: {next_sequence}\r\n\r\n'.encode('ascii')
+            h.check(plain == expected, 'same FE36 ordered speaker keepalive')
+            next_sequence += 1
+        raise AssertionError('same FE36 speaker control keepalive bound')
+
+    phase('same-fe36-speaker-discovery')
     send_payload(record(3, h.ea(104) + struct.pack('!I', 4)), 6)
     service = read_dms()
     h.check(service[:1] == b'$' and struct.unpack('!IiH', service[1:11]) == (3, -1, len(service)-11),
@@ -617,6 +628,7 @@ def same_session_pcm(h, guard, key, send_payload, record, control, read_control)
     info = json.loads(service[at:])
     h.check(command == 102 and info['serviceType'] == 4 and info['serviceId'] == 'speaker1',
             'same FE36 explicit PCM speaker discovery')
+    phase('same-fe36-speaker-options')
     send_payload(record(4, b'1', message_type=1), 7)
     body = b'msdp_trigger_method: OPTIONS\r\n'
     message = (b'SET_PARAMETER * DMSDP/1.0\r\nCSeq: 21\r\nServiceID: speaker1\r\nServiceType: 3\r\n'
@@ -624,6 +636,7 @@ def same_session_pcm(h, guard, key, send_payload, record, control, read_control)
                f'Content-Length: {len(body)}\r\n\r\n'.encode('ascii') + body)
     send_payload(message, 8)
     h.check(read_dms().startswith(b'DMSDP/1.0 200 OK\r\n'), 'same FE36 speaker OPTIONS ACK')
+    phase('same-fe36-speaker-setup')
     setup = read_dms()
     match = re.search(rb'client_port=([0-9]{1,5})', setup)
     h.check(setup.startswith(b'SETUP * DMSDP/1.0\r\n') and match is not None, 'same FE36 PCM SETUP')
@@ -634,6 +647,8 @@ def same_session_pcm(h, guard, key, send_payload, record, control, read_control)
         sequence = re.search(rb'\r\nCSeq: ([0-9]{1,10})\r\n', setup)
         h.check(sequence is not None, 'same FE36 speaker SETUP sequence')
         setup_sequence = int(sequence[1])
+        h.check(setup_sequence == next_sequence, 'same FE36 ordered speaker SETUP')
+        phase('same-fe36-speaker-pcm-render')
         send_payload(f'DMSDP/1.0 200 OK\r\nCSeq: {setup_sequence}\r\n\r\n'.encode('ascii'), 9)
         for sequence, amplitude in ((1, 0x4000), (2, 0x2000)):
             rtp = struct.pack('!BBHII', 0x80, 96, sequence, 0, 1008)
@@ -751,7 +766,7 @@ def hisight_video_stop(h, guard, phase, key, send_payload, record, dms_control, 
                         'same FE36 actual native decode and enqueue')
                 audio = None
                 if pcm:
-                    audio, next_dms_sequence = same_session_pcm(h, guard, key, send_payload, record, dms_control, read_control)
+                    audio, next_dms_sequence = same_session_pcm(h, guard, key, send_payload, record, dms_control, read_control, phase)
                     peers.enter_context(audio)
                     phase('same-fe36-pcm-offline-render-validated')
                 if touch:

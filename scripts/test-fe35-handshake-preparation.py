@@ -136,7 +136,7 @@ def preparation_failure():
         return value
 
 
-def c_deadline(executable, pre_delay, live_delay, late_data=False, prompt_cleanup=False):
+def c_deadline(executable, pre_delay, await_deadline, late_data=False, withhold_ack=False):
     # Actual production transport session loop and cleanup; existing bridge stub
     # only. No decoding/handshake-success claim. Do not change its invalid start.
     timing = peer.HandshakeTiming()
@@ -171,20 +171,19 @@ def c_deadline(executable, pre_delay, live_delay, late_data=False, prompt_cleanu
                     peer.send_event(conn, 0x80, b'\x00' + bytes.fromhex('010203040506') + struct.pack('<H',0x5678) + bytes([16]) + struct.pack('<HHB',0x2345,512,1))
                     assert peer.read_packet(conn) == (7,0x2345,b'\x7f\x80\x80\x80')
                     start = time.monotonic_ns()
-                    if not prompt_cleanup:
-                        time.sleep(live_delay)
-                    if late_data:
-                        # The same fixed bytes now arrive after the unchanged C
-                        # 2500ms test deadline. Late data cannot reopen session.
-                        peer.send_packet(conn,7,0x2345,peer.PHONE_FIRST + request)
-                    elif not live_delay:
+                    if not await_deadline:
                         peer.send_event(conn,0x81,struct.pack('<H',0x2345))
                     def observed(k,c,s,o,n):
                         if o is not None:
                             headers.append(dict(kind=k,channel=c,size=s,opcode=o,length=n,
                                                 elapsed_ns=time.monotonic_ns()-start))
                     peer.read_command(conn,0x41,struct.pack('<HB',0x2345,0),observed)
-                    peer.send_event(conn,0x81,struct.pack('<H',0x2345))
+                    # The close command is the causal boundary: no comparison
+                    # between a sleep on this thread and the worker's deadline.
+                    if late_data:
+                        peer.send_packet(conn,7,0x2345,peer.PHONE_FIRST + request)
+                    if not withhold_ack:
+                        peer.send_event(conn,0x81,struct.pack('<H',0x2345))
                     peer.read_command(conn,0x31,struct.pack('<I',0x10001))
                     peer.read_command(conn,0x43,bytes([16,0]))
                     peer.read_command(conn,1,b''); peer.send_event(conn,0x60,b'\x02')
@@ -198,23 +197,23 @@ def c_deadline(executable, pre_delay, live_delay, late_data=False, prompt_cleanu
             thread.join(7)
             assert not thread.is_alive() and not errors, (errors,proc.stdout)
             assert proc.returncode == 0
-            # A blocked peer misses the unchanged 150ms test close ACK budget;
-            # silence with an active cleanup responder can still confirm cleanup.
-            cleanup = not live_delay or prompt_cleanup
+            # On the negative path the peer never acknowledges close, but
+            # still responds to the final barrier. EOF cannot confer certainty.
+            cleanup = not withhold_ack
             assert 'FE35_INCOMING_C_COMPLETION=1,'+str(int(cleanup))+',1\n' in proc.stdout, proc.stdout
-            stage = 'SESSION_DEADLINE' if live_delay else 'CONTROL_DISCONNECTED_EARLY'
+            stage = 'SESSION_DEADLINE' if await_deadline else 'CONTROL_DISCONNECTED_EARLY'
             assert 'BTSTACK_FE35_INBOUND_PRIMARY_STAGE='+stage+'\n' in proc.stdout,proc.stdout
             certificate = peer.IncomingBoundary().finish(proc.stdout,True)
             expected = [1,1,0,0,1,1,1,0,0,0] if cleanup else [0,1,0,0,1,1,0,0,0,7]
             assert certificate['cleanup_facts'] == expected, certificate
             assert headers[0]['opcode'] == 0xf441
-            if live_delay:
+            if await_deadline:
                 # Existing native clock: this interval includes OPEN/start
                 # dispatch as well as the loop; do not label it exact loop time.
                 assert certificate['native_ms'][4] - certificate['native_ms'][2] >= 2500
             return dict(pre_delay_ms=int(pre_delay*1000),
-                blocked_peer_ms=0 if prompt_cleanup else int(live_delay*1000),
-                late_data=late_data,prompt_cleanup=prompt_cleanup,cleanup_confirmed=cleanup,
+                await_deadline=await_deadline, withhold_ack=withhold_ack,
+                late_data=late_data,cleanup_confirmed=cleanup,
                 events=timing.events,headers=headers,certificate=certificate,stage=stage,
                 native_stdout=proc.stdout)
         finally:
@@ -250,9 +249,10 @@ def run_suite(executable, output=None):
     else:
         raise AssertionError('fixed stage allowlist required')
     assert 'KEY!' not in json.dumps(bounded.events)
-    c_cases = [c_deadline(executable,0,0), c_deadline(executable,2.8,0),
-               c_deadline(executable,0,2.8,prompt_cleanup=True),
-               c_deadline(executable,0,2.8), c_deadline(executable,0,2.8,late_data=True)]
+    c_cases = [c_deadline(executable,0,False), c_deadline(executable,2.8,False),
+               c_deadline(executable,0,True),
+               c_deadline(executable,0,True,withhold_ack=True),
+               c_deadline(executable,0,True,withhold_ack=True,late_data=True)]
     result = dict(boundary='fixture-and-actual-production-C-transport;injected-bridge;not-Kotlin-or-device',
         wire_equal=True,wire_size=len(before),prepared=timing,bad_start=bad,
         preparation_failure=failed,typed_header=header.events,c_cases=c_cases)

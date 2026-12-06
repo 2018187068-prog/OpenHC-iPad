@@ -1294,7 +1294,7 @@ done:;
             if(FE36_AUTH_CLOSE_COMMAND(fd,0x41,params,sizeof(params),deadline)) { cleanup_ok=0; cleanup_failure_stage=4; }
             else {
                 int confirmed=0; int64_t close_deadline=now_ms()+5000;
-#if defined(OPENHC_TRANSPORT_TEST_TIMEOUTS) && defined(OPENHC_FE35_SIMULATOR_TEST)
+#if defined(OPENHC_TRANSPORT_TEST_TIMEOUTS) && defined(OPENHC_FE35_SIMULATOR_TEST) && !defined(OPENHC_BTSTACK_TEST)
                 /* Unlike the virtual-clock fixture, the peer runs in another
                  * process and CI can stop scheduling it for >150 ms. Still
                  * require the actual ACK within one fixed fixture bound. */
@@ -1330,7 +1330,7 @@ done:;
             if (command(fd, 0x41, params, sizeof(params), deadline)) { cleanup_ok = 0; if (!cleanup_failure_stage) cleanup_failure_stage=6; }
             else {
                 int64_t close_deadline = now_ms() + 5000;
-#if defined(OPENHC_TRANSPORT_TEST_TIMEOUTS) && defined(OPENHC_FE35_SIMULATOR_TEST)
+#if defined(OPENHC_TRANSPORT_TEST_TIMEOUTS) && defined(OPENHC_FE35_SIMULATOR_TEST) && !defined(OPENHC_BTSTACK_TEST)
                 close_deadline = now_ms() + 1500;
 #elif defined(OPENHC_TRANSPORT_TEST_TIMEOUTS)
                 close_deadline = now_ms() + 150;

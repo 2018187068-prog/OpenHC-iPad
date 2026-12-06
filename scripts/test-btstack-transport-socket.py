@@ -168,7 +168,7 @@ def run_case(executable, case):
         return proc.stdout
 
 
-def run_inbound_case(executable, case):
+def run_inbound_case(executable, case, authenticated_fd=False):
     with tempfile.TemporaryDirectory(prefix='oh-inbound-') as guard:
         Path(guard, 'ready').write_text('READY\n', encoding='ascii')
         Path(guard, 'deadline').write_text(str(int(time.time()) + 120) + '\n', encoding='ascii')
@@ -268,8 +268,21 @@ def run_inbound_case(executable, case):
         thread = threading.Thread(target=serve, daemon=True)
         thread.start()
         device_id = 'synthetic-exception' if case == 'bridge_exception' else 'synthetic-device'
-        proc = subprocess.run([executable, endpoint, '--btstack-control-inbound', guard],
-                              input=bridge_config(device_id), capture_output=True, timeout=8)
+        if authenticated_fd:
+            # The harness authenticates/adopts the connected stream before the
+            # real FE35 C transport starts; no endpoint path reaches that code.
+            adopted = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            adopted.connect(endpoint)
+            try:
+                proc = subprocess.run([executable, '--btstack-control-inbound-fd',
+                                       str(adopted.fileno()), guard],
+                                      input=bridge_config(device_id), capture_output=True,
+                                      timeout=8, pass_fds=(adopted.fileno(),))
+            finally:
+                adopted.close()
+        else:
+            proc = subprocess.run([executable, endpoint, '--btstack-control-inbound', guard],
+                                  input=bridge_config(device_id), capture_output=True, timeout=8)
         stdout = proc.stdout.decode('utf-8', errors='replace')
         stderr = proc.stderr.decode('utf-8', errors='replace')
         thread.join(5)
@@ -320,6 +333,16 @@ def main():
             print('BTSTACK_INBOUND_SOCKET_CASE_OK=' + case)
         print('BTSTACK_INBOUND_SOCKET_TESTS_OK=7')
         print('BTSTACK_INBOUND_WIRE_ASSERTIONS_OK=' + str(WIRE_ASSERTIONS - before_inbound_assertions))
+        run_inbound_case(executable, 'success', authenticated_fd=True)
+        print('BTSTACK_AUTHENTICATED_FD_FE35_WIRE_OK=RFCOMM_SDP;NO_PATH_FALLBACK')
+        with tempfile.TemporaryDirectory(prefix='oh-inbound-invalid-fd-') as guard:
+            Path(guard, 'ready').write_text('READY\n', encoding='ascii')
+            Path(guard, 'deadline').write_text(str(int(time.time()) + 120) + '\n', encoding='ascii')
+            proc = subprocess.run([executable, '--btstack-control-inbound-fd', '9999', guard],
+                                  input=bridge_config('synthetic-device'), capture_output=True, timeout=4)
+            assert proc.returncode == 1
+            assert b'BTSTACK_FE35_INBOUND_FAILED=AUTHENTICATED_ENDPOINT_INVALID' in proc.stdout
+        print('BTSTACK_AUTHENTICATED_FD_INVALID_FAILS_CLOSED=1')
         # Same production C, real socket deadlines/cleanup, fixed diagnostic
         # headers. Runs on existing host/owner routes, no new demo/workflow.
         subprocess.run([sys.executable, str(ROOT / 'scripts/test-fe35-incoming-boundary.py')], check=True)

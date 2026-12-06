@@ -15,6 +15,7 @@
 #endif
 #include <stddef.h>
 #include <stdint.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1017,7 +1018,17 @@ static const char *inbound_primary_stage(const char *stage) {
     return "UNCLASSIFIED";
 }
 
-static int transport_inbound(const char *path, const char *run_dir, fe35_bridge_handle bridge,
+#ifdef OPENHC_TRANSPORT_TEST_TIMEOUTS
+/* Hosted Simulator and its synthetic peer are scheduled independently. Give
+ * actual responses to ACCEPT/close finite scheduling slack, keeping the
+ * standalone fault fixtures at their original timeout and owner clocks unchanged. */
+#if defined(OPENHC_FE35_SIMULATOR_TEST) && !defined(OPENHC_BTSTACK_TEST)
+#define OHC_INBOUND_TEST_PEER_WAIT_MS 1500
+#else
+#define OHC_INBOUND_TEST_PEER_WAIT_MS 150
+#endif
+#endif
+static int transport_inbound(int authenticated_fd, const char *path, const char *run_dir, fe35_bridge_handle bridge,
                               fe35_scan_transport *scan, bool *cleanup_confirmed,fe36_auth_transport *auth,
                               fe35_wifi_transport *wifi) {
     uint8_t state[3], reply[7], owned_channel = 0;
@@ -1028,7 +1039,7 @@ static int transport_inbound(const char *path, const char *run_dir, fe35_bridge_
     uint8_t peer[6]={0}; uint16_t acl=0, auth_cid=0;
     int auth_opened=0, auth_disconnected=0, auth_verified=0;
     size_t size = 0;
-    int fd = -1, result = 1, accepted = 0, opened = 0, disconnected = 0;
+    int fd = authenticated_fd, result = 1, accepted = 0, opened = 0, disconnected = 0;
     int tcp=-1;
     int tcp_control_settled=0;
     int listener_ready = 0, session_started = 0;
@@ -1046,6 +1057,7 @@ static int transport_inbound(const char *path, const char *run_dir, fe35_bridge_
     if (current_scan || (scan && (!scan->notify || scan->generation <= 0)) ||
         (auth && (!scan || !auth->context || !auth->step || !auth->commit || !auth->cancel)) ||
         (wifi && (!auth || !wifi->context || !wifi->step || !wifi->cancel))) {
+        if (authenticated_fd >= 0) close(authenticated_fd);
         if (bridge) fe35_bridge_close(bridge);
         return 1;
     }
@@ -1056,8 +1068,28 @@ static int transport_inbound(const char *path, const char *run_dir, fe35_bridge_
 #endif
     if (guard_ready(run_dir) || !bridge) goto done;
     if (scan_poll()) goto done;
-    fd = connect_daemon(path);
-    if (fd < 0) { stage = "CONNECT"; goto done; }
+    if (fd < 0) {
+        fd = connect_daemon(path);
+        if (fd < 0) { stage = "CONNECT"; goto done; }
+    } else {
+        /* Ownership transfers on entry. Authentication is the caller's
+         * responsibility; enforce the connected Unix-stream shape and the
+         * transport's nonblocking/CLOEXEC/SIGPIPE invariants before any I/O. */
+        struct sockaddr_un peer;
+        socklen_t peer_size = sizeof(peer);
+        int socket_type = 0;
+        socklen_t socket_type_size = sizeof(socket_type);
+        int flags = fcntl(fd, F_GETFL, 0);
+        int descriptor_flags = fcntl(fd, F_GETFD, 0);
+        if (getsockopt(fd, SOL_SOCKET, SO_TYPE, &socket_type, &socket_type_size) ||
+            socket_type != SOCK_STREAM || getpeername(fd, (struct sockaddr *)&peer, &peer_size) ||
+            peer.sun_family != AF_UNIX || flags < 0 || descriptor_flags < 0 ||
+            fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0 ||
+            fcntl(fd, F_SETFD, descriptor_flags | FD_CLOEXEC) < 0 || protect_socket_sigpipe(fd)) {
+            stage = "AUTHENTICATED_ENDPOINT_INVALID";
+            goto done;
+        }
+    }
     stage = "STATE";
     if (query(fd, 1, 0x60, state, sizeof(state)) || state[2] != 2) goto done;
 
@@ -1137,7 +1169,7 @@ static int transport_inbound(const char *path, const char *run_dir, fe35_bridge_
     {
         int64_t deadline = now_ms() + 10000;
 #ifdef OPENHC_TRANSPORT_TEST_TIMEOUTS
-        deadline = now_ms() + 150;
+        deadline = now_ms() + OHC_INBOUND_TEST_PEER_WAIT_MS;
 #endif
 #if defined(OPENHC_BTSTACK_TEST) || defined(OPENHC_FE35_SIMULATOR_TEST)
         fe35_open_diag.active=true;
@@ -1295,7 +1327,7 @@ done:;
             else {
                 int confirmed=0; int64_t close_deadline=now_ms()+5000;
 #ifdef OPENHC_TRANSPORT_TEST_TIMEOUTS
-                close_deadline=now_ms()+150;
+                close_deadline=now_ms()+OHC_INBOUND_TEST_PEER_WAIT_MS;
 #endif
                 for(unsigned i=0;i<64;i++) {
                     if(FE36_AUTH_CLOSE_RECEIVE(fd,auth_cid,&packet_type,&packet_channel,body,&size,close_deadline,run_dir)) break;
@@ -1326,7 +1358,7 @@ done:;
             else {
                 int64_t close_deadline = now_ms() + 5000;
 #ifdef OPENHC_TRANSPORT_TEST_TIMEOUTS
-                close_deadline = now_ms() + 150;
+                close_deadline = now_ms() + OHC_INBOUND_TEST_PEER_WAIT_MS;
 #endif
                 int confirmed = 0;
                 for (unsigned i = 0; i < 64; ++i) {
@@ -1446,7 +1478,7 @@ static int inbound_with_bridge(const char *path, const char *run_dir) {
         puts("BTSTACK_FE35_INBOUND_FAILED=BRIDGE_CREATE");
         return 1;
     }
-    return transport_inbound(path, run_dir, bridge, NULL, NULL,NULL,NULL);
+    return transport_inbound(-1, path, run_dir, bridge, NULL, NULL,NULL,NULL);
 }
 
 fe35_scan_completion openhc_btstack_scan_inbound(const char *run_dir, fe35_bridge_handle bridge,
@@ -1467,7 +1499,7 @@ fe35_scan_completion openhc_btstack_scan_wifi_inbound(const char *run_dir, fe35_
 #else
     const char *path = "/tmp/BTstack";
 #endif
-    completion.status = transport_inbound(path, run_dir, bridge, scan, &completion.cleanup_confirmed,auth,wifi);
+    completion.status = transport_inbound(-1, path, run_dir, bridge, scan, &completion.cleanup_confirmed,auth,wifi);
     return completion;
 }
 
@@ -1563,12 +1595,41 @@ done:
     return result;
 }
 
+/* Takes ownership of an already authenticated, exclusive private BTdaemon
+ * Unix stream. The caller must establish original Guard/session/daemon identity
+ * and owner role before entry; this function only validates transport shape.
+ * Never falls back to a pathname if the supplied stream is invalid. */
+fe35_scan_completion openhc_btstack_scan_wifi_authenticated_fd(int daemon_fd, const char *run_dir,
+    fe35_bridge_handle bridge, fe35_scan_transport *scan, fe36_auth_transport *auth,
+    fe35_wifi_transport *wifi) {
+    fe35_scan_completion completion = { .returned = true, .cleanup_confirmed = false, .status = 1 };
+    if (daemon_fd < 0 || !scan) {
+        if (daemon_fd >= 0) close(daemon_fd);
+        if (bridge) fe35_bridge_close(bridge);
+        return completion;
+    }
+    completion.status = transport_inbound(daemon_fd, NULL, run_dir, bridge, scan,
+        &completion.cleanup_confirmed, auth, wifi);
+    return completion;
+}
+
 #ifdef OPENHC_BTSTACK_TEST
 int main(int argc, char **argv) {
     if (argc == 2) return probe(argv[1]);
     if (argc == 3 && strcmp(argv[2], "--services") == 0) return services_probe(argv[1]);
     if (argc == 4 && strcmp(argv[2], "--btstack-control-inbound") == 0)
         return inbound_with_bridge(argv[1], argv[3]);
+    if (argc == 4 && strcmp(argv[1], "--btstack-control-inbound-fd") == 0) {
+        char *end = NULL;
+        long inherited = strtol(argv[2], &end, 10);
+        if (!end || *end || inherited < 0 || inherited > INT_MAX) return 2;
+        fe35_bridge_input input;
+        if (guard_ready(argv[3]) || read_bridge_input(&input)) return 1;
+        fe35_bridge_handle bridge = fe35_bridge_create(&input);
+        memset(&input, 0, sizeof(input));
+        if (!bridge) return 1;
+        return transport_inbound((int)inherited, NULL, argv[3], bridge, NULL, NULL, NULL, NULL);
+    }
     if (argc == 4 && strcmp(argv[2], "--btstack-local-address") == 0)
         return transport_local_address(argv[1], argv[3]);
     if (argc == 7 && strcmp(argv[2], "--transport") == 0) {

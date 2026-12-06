@@ -25,10 +25,15 @@ def main():
         r=subprocess.run([str(p)],capture_output=True,timeout=5)
         assert r.returncode==78 and b'PLATFORM_BACKEND_UNPROVEN_DENIED' in r.stderr
         print('RECEIVER_CANDIDATE_DEPLOYMENT_DENY_OK=1;NO_RUNTIME_ADMISSION_SWITCH')
-    # Uninstalled candidates cannot accidentally enter the production package.
-    for p in ['theos/scan-owner/Makefile','theos/scan-ui/Makefile']:
-        text=(ROOT/p).read_text()
-        assert 'ScanLaunchCandidate' not in text and 'ScanVideoChannel' not in text and 'OHCForegroundVideoPipe' not in text
+    # A passive foreground consumer is not a launch authority. Keep the
+    # original daemon package free of candidate roles and the UI free of any
+    # native launcher, experimental issuer transport or simulator authority.
+    owner_package=(ROOT/'theos/scan-owner/Makefile').read_text()
+    ui_package=(ROOT/'theos/scan-ui/Makefile').read_text()
+    assert all(name not in owner_package for name in ('ScanLaunchCandidate','ScanVideoChannel','OHCForegroundVideoPipe'))
+    assert all(name in ui_package for name in ('ScanVideoChannel.c','OHCForegroundVideoPipe.m','OPENHC_RECEIVER_PROJECTION_CONSUMER'))
+    assert all(name not in ui_package for name in ('ScanLaunchCandidate','ScanNativeFixedCandidate',
+        'ScanOwnerForegroundMach','OwnerSessionGrant','OwnerSessionReply','OPENHC_RECEIVER_OWNER_SIM_FIXTURE'))
     text=(ROOT/'theos/scan-owner/ScanOwnerForeground.m').read_text()
     production = text.split('+ (dispatch_block_t)connectProductionWithCompletion:',1)[1].split('#ifdef OPENHC_RECEIVER_OWNER_SIM_FIXTURE',1)[0]
     assert '[pending deliver:nil]' in production and 'socket(' not in production

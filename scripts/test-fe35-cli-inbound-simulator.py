@@ -1340,7 +1340,7 @@ def main():
     parser.add_argument("--data-dir", required=True)
     parser.add_argument("--fe36-only-case", choices=("wifi_live_dmsdp_setup", "wifi_live_dmsdp_video_stop", "wifi_live_dmsdp_pcm_stop", "wifi_live_dmsdp_touch_stop", "wifi_live_dmsdp_touch_eof"))
     args = parser.parse_args()
-    if args.fe36_only_case:
+    if getattr(args, "fe36_only_case", None):
         cid_spec = importlib.util.spec_from_file_location('fe36_cid_io', ROOT / 'scripts/test-fe36-cid-simulator.py')
         cid = importlib.util.module_from_spec(cid_spec)
         cid_spec.loader.exec_module(cid)

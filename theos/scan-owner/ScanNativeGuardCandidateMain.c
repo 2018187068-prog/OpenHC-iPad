@@ -19,6 +19,9 @@ int main(void) { return ohc_issuer_child_main(OHC_ISSUER_GUARD_ENTRY); }
 #include "ScanRecoveryObserverChannel.h"
 #ifdef OHC_GUARD_ON_DEMAND_CANDIDATE
 #include "ScanOnDemandGuard.h"
+#ifdef OHC_GUARD_PRIVATE_OWNER_RELEASE
+#include "ScanOwnerExecRelease.h"
+#endif
 #endif
 #include <errno.h>
 #include <fcntl.h>
@@ -276,7 +279,12 @@ static bool lease_quiet(void *context) {
 #ifdef OHC_GUARD_DIRECT_OWNER
 static bool direct_owner_effect(ohc_native_authority *a,const ohc_recovery_journal *j,ohc_native_effect effect) {
     switch(effect) {
-        case OHC_N_START_ORIGINAL:return ohc_native_fixed_start_on_demand_owner(a,j);
+        case OHC_N_START_ORIGINAL:
+#ifdef OHC_GUARD_PRIVATE_OWNER_RELEASE
+            return ohc_native_fixed_start_on_demand_owner_released(a,j,ohc_owner_exec_release_guard,NULL);
+#else
+            return ohc_native_fixed_start_on_demand_owner(a,j);
+#endif
         case OHC_N_REVOKE:return ohc_native_fixed_revoke_on_demand_owner(a,j);
         default:return false;
     }

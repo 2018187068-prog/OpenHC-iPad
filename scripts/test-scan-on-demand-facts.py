@@ -155,6 +155,7 @@ def main():
                 str(owner / 'ScanPrivateStackPeerRoles.c'),
                 str(owner / 'ScanPrivateStackDaemonAdmission.c'),
                 str(owner / 'ScanPrivateStackOwnerChannel.c'),
+                *([str(owner / 'ScanOwnerExecRelease.c')] if os.uname().sysname == 'Darwin' else []),
                 *(str(owner / (name + '.c')) for name in (*common,
                     'ScanOnDemandGuard', 'ScanPrivateStackEndpoint', 'ScanPrivateStackChild',
                     'ScanPrivateStackGuardChannel', 'ScanPrivateStackObservation',

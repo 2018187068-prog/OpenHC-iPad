@@ -112,7 +112,7 @@ static bool refresh_spawn_time(int64_t *checkedAt,int64_t deadline) {
     *checkedAt=t;return true;
 }
 static bool spawnFixed(const char *const *args,const ohc_start_owner_roles *owner,pid_t *child,
-    int64_t *checkedAt,int64_t deadline,const ohc_start_guard_roles *guard_roles) {
+    int64_t *checkedAt,int64_t deadline,const ohc_start_guard_roles *guard_roles,int release) {
     posix_spawn_file_actions_t f;posix_spawnattr_t attr;
     bool actionsReady=false,attrReady=false,ok=true;
     if(owner && (owner->control<=5 || owner->media<=5 || owner->lease<=5 ||
@@ -139,6 +139,8 @@ static bool spawnFixed(const char *const *args,const ohc_start_owner_roles *owne
     if(guard_roles && (posix_spawn_file_actions_adddup2(&f,guard_roles->observer,OHC_GUARD_OBSERVER_FD) ||
                        posix_spawn_file_actions_adddup2(&f,guard_roles->lease,OHC_GUARD_LEASE_FD) ||
                        posix_spawn_file_actions_adddup2(&f,guard_roles->pins_fd,OHC_GUARD_PINS_FD)))ok=false;
+    if(release>=0 && (!owner || guard_roles || release<=OHC_OWNER_EXEC_RELEASE_FD))ok=false;
+    if(release>=0 && ok && posix_spawn_file_actions_adddup2(&f,release,OHC_OWNER_EXEC_RELEASE_FD))ok=false;
     char *const env[]={"PATH=/var/jb/usr/bin:/var/jb/bin:/usr/bin:/bin:/usr/sbin:/sbin",NULL};
     if(ok)ok=(!owner || start_roles_live()) && refresh_spawn_time(checkedAt,deadline) &&
         posix_spawn(child,args[0],&f,&attr,(char *const *)args,env)==0;
@@ -150,7 +152,7 @@ cleanup:
 static bool command(const char *const *args,int64_t checkedAt,int64_t deadline) {
     if(!refresh_spawn_time(&checkedAt,deadline))return false;
     pid_t child=-1;bool killed=false;int64_t begin=checkedAt;
-    if(!spawnFixed(args,NULL,&child,&checkedAt,deadline,NULL))return false;
+    if(!spawnFixed(args,NULL,&child,&checkedAt,deadline,NULL,-1))return false;
     for(;;) {
         int status=0;pid_t r=waitpid(child,&status,WNOHANG);
         if(r==child)return !killed&&WIFEXITED(status)&&WEXITSTATUS(status)==0;
@@ -252,13 +254,13 @@ static bool guard_take_start_custody(ohc_native_authority *a,ohc_start_role_issu
     guardReady=stagedOwner.lease>=0;
     return guardReady;
 }
-static bool spawn_staged_original(ohc_native_authority *a,int64_t *checked_at,int64_t deadline) {
+static bool spawn_staged_original(ohc_native_authority *a,int64_t *checked_at,int64_t deadline,int release) {
     ohc_start_owner_roles owner=guardPins.attempt?stagedOwner:ohc_start_role_take_owner(startIssuer,a,&startPin);
     stagedOwner=(ohc_start_owner_roles){-1,-1,-1};
     if(owner.lease<0)return false;
     originalAuthority=a;
     pid_t child=-1;
-    const bool spawned=spawnFixed(original,&owner,&child,checked_at,deadline,NULL);
+    const bool spawned=spawnFixed(original,&owner,&child,checked_at,deadline,NULL,release);
     close_owner(&owner);
     if(!spawned) {originalState=OHC_N_CHILD_UNKNOWN;return false;}
     originalChild=child;originalState=OHC_N_CHILD_RUNNING;
@@ -287,7 +289,8 @@ bool ohc_native_fixed_revoke_on_demand_owner(ohc_native_authority *a,const ohc_r
     if(t<0 || !ohc_native_authority_effect(a,OHC_N_REVOKE))return false;
     return request_original_stop(t);
 }
-bool ohc_native_fixed_start_on_demand_owner(ohc_native_authority *a,const ohc_recovery_journal *j) {
+static bool start_on_demand_owner(ohc_native_authority *a,const ohc_recovery_journal *j,
+    ohc_owner_exec_release release,void *context) {
     if(!owns_on_demand_journal(a,j) || !guardReady || startCancelled || ownerAttempted ||
        originalAuthority || originalState!=OHC_N_NOT_STARTED)return false;
     const ohc_recovery_record *r=&j->last;
@@ -295,15 +298,35 @@ bool ohc_native_fixed_start_on_demand_owner(ohc_native_authority *a,const ohc_re
        r->intent!=OHC_N_START_ORIGINAL+1)return false;
     ownerAttempted=true;
     int64_t t=now(),deadline=r->binding.launch.deadline;
-    if(t<0 || t>=deadline || !start_roles_live() ||
-       !ohc_native_authority_effect(a,OHC_N_START_ORIGINAL) ||
-       !spawn_staged_original(a,&t,deadline) || !start_roles_live() || !refresh_spawn_time(&t,deadline)) {
+    int rendezvous[2]={-1,-1},child_end=-1;
+    bool ok=t>=0 && t<deadline && start_roles_live() && ohc_native_authority_effect(a,OHC_N_START_ORIGINAL);
+    if(ok && release) {
+        ok=socketpair(AF_UNIX,SOCK_STREAM,0,rendezvous)==0;
+        if(ok) {
+            child_end=fcntl(rendezvous[1],F_DUPFD_CLOEXEC,OHC_GUARD_PINS_FD+1);
+            close(rendezvous[1]);
+            ok=child_end>=0 && fcntl(rendezvous[0],F_SETFD,FD_CLOEXEC)==0;
+        }
+    }
+    if(ok)ok=spawn_staged_original(a,&t,deadline,child_end);
+    if(child_end>=0)close(child_end);
+    if(ok && release)ok=release(a,j,originalChild,rendezvous[0],deadline,context);
+    if(rendezvous[0]>=0)close(rendezvous[0]);
+    if(!ok || !start_roles_live() || !refresh_spawn_time(&t,deadline)) {
         (void)ohc_native_fixed_quiesce(a);
         return false;
     }
     /* Unlike the shared effects path, the on-demand Guard owns the matching
      * RUNNING checkpoint and quiesces this same child if that write fails. */
     return true;
+}
+
+bool ohc_native_fixed_start_on_demand_owner(ohc_native_authority *a,const ohc_recovery_journal *j) {
+    return start_on_demand_owner(a,j,NULL,NULL);
+}
+bool ohc_native_fixed_start_on_demand_owner_released(ohc_native_authority *a,const ohc_recovery_journal *j,
+    ohc_owner_exec_release release,void *context) {
+    return release && start_on_demand_owner(a,j,release,context);
 }
 
 bool ohc_native_fixed_apply(ohc_native_authority *a,ohc_native_effect e) {
@@ -358,7 +381,7 @@ bool ohc_native_fixed_apply(ohc_native_authority *a,ohc_native_effect e) {
         ok=request_original_stop(t);
     }
     else if(e==OHC_N_START_ORIGINAL) {
-        if(!spawn_staged_original(a,&t,workDeadline))goto denied;
+        if(!spawn_staged_original(a,&t,workDeadline,-1))goto denied;
         record.child=OHC_R_RUNNING;ok=true;
     } else {
         const char *const *args=ohc_native_fixed_argv(e);ok=args && command(args,t,workDeadline);
@@ -397,7 +420,7 @@ bool ohc_native_fixed_launch_guard(ohc_native_authority *a) {
        memcmp(startPin.guard,incarnation,sizeof(incarnation)))goto denied;
     ohc_start_guard_roles roles=ohc_start_role_take_guard(startIssuer,a,&startPin);
     if(roles.pins_fd<0)goto denied;
-    bool spawned=spawnFixed(guard,NULL,&child,&t,roles.pins.binding.launch.deadline,&roles);
+    bool spawned=spawnFixed(guard,NULL,&child,&t,roles.pins.binding.launch.deadline,&roles,-1);
     ohc_start_guard_roles_close(&roles);
     if(!spawned)goto denied;
     /* Spawn success is not an armed guard receipt. The sealed issuer must
@@ -422,6 +445,10 @@ bool ohc_native_fixed_checkpoint(ohc_native_authority *a,const ohc_native_candid
 bool ohc_native_fixed_quiesce(ohc_native_authority *a) {(void)a;return false;}
 bool ohc_native_fixed_start_on_demand_owner(ohc_native_authority *a,const ohc_recovery_journal *j) {
     (void)a;(void)j;return false;
+}
+bool ohc_native_fixed_start_on_demand_owner_released(ohc_native_authority *a,const ohc_recovery_journal *j,
+    ohc_owner_exec_release release,void *context) {
+    (void)a;(void)j;(void)release;(void)context;return false;
 }
 bool ohc_native_fixed_revoke_on_demand_owner(ohc_native_authority *a,const ohc_recovery_journal *j) {
     (void)a;(void)j;return false;

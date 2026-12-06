@@ -28,6 +28,7 @@
 #include <mach/mach.h>
 #include "../theos/scan-owner/ScanPrivateStackDaemonAdmission.h"
 #include "../theos/scan-owner/ScanPrivateStackLifecycle.h"
+#include "../theos/scan-owner/ScanOwnerExecRelease.h"
 
 static bool fixture_stack_io_until(int fd,void *data,size_t size,bool sending,int64_t end) {
     uint8_t *bytes=data;
@@ -159,6 +160,16 @@ static bool owner_start_live(void *unused) {
     struct pollfd original_lease={.fd=7,.events=POLLIN};
     return poll(&original_lease,1,0)==0;
 }
+bool ohc_native_authority_owner_release_source(ohc_native_authority *a,const ohc_recovery_journal *j,
+    ohc_owner_release_source *out) {
+    if(!a || !j || !out || !ohc_native_bindings_equal(&a->owner_pin.binding,&j->last.binding))return false;
+    *out=(ohc_owner_release_source){.pin=a->owner_pin,.channel=&a->owner_sender,.live=owner_start_live};
+    return true;
+}
+bool ohc_native_authority_owner_release_guard(ohc_native_authority *a,const ohc_native_binding *b,
+    ohc_private_stack_peer_identity *out) {
+    (void)a;(void)b;(void)out;return false; /* This fixture exercises Guard side. */
+}
 static bool start_owner(ohc_native_authority *a,ohc_recovery_journal *j) {
     int pair[2];if(socketpair(AF_UNIX,SOCK_STREAM,0,pair))return false;
     const int child=fcntl(pair[1],F_DUPFD_CLOEXEC,16);
@@ -178,8 +189,7 @@ static bool start_owner(ohc_native_authority *a,ohc_recovery_journal *j) {
     a->owner_release=pair[0];
     int64_t end=ohc_lease_now()+2000;if(end>j->last.binding.launch.deadline)end=j->last.binding.launch.deadline;
     char byte=0;
-    if(!fixture_stack_io_until(pair[0],&byte,1,false,end) || byte!='R' ||
-       !ohc_private_stack_owner_channel_release(&a->owner_sender,&a->owner_pin,j,a->owner,pair[0],end,owner_start_live,NULL) ||
+    if(!ohc_owner_exec_release_guard(a,j,a->owner,pair[0],j->last.binding.launch.deadline,NULL) ||
        !fixture_stack_io_until(pair[0],&byte,1,false,end) || byte!='C')return false;
     a->facts.sample.original=OHC_N_CHILD_RUNNING;return true;
 }

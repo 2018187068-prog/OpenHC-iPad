@@ -122,6 +122,11 @@ def safe_label(value):
         'DMSDP frame bound': 'dmsdp-frame-bound',
         'DMSDP device info response': 'dmsdp-device-info',
         'DMSDP encrypted time sync ACK': 'dmsdp-time-sync',
+        'same FE36 full media peer EOF cleanup': 'same-session-media-eof-cleanup',
+        'same FE36 held synthetic recovery fence': 'same-session-synthetic-recovery',
+        'same FE36 native touch wire Stop marker': 'same-session-touch-stop',
+        'same FE36 native PCM render and Stop evidence': 'same-session-pcm-stop',
+        'same FE36 native decode enqueue and Stop evidence': 'same-session-video-stop',
     }
     # Dynamic assertion families emit only fixed tokens, never their suffix.
     if value.startswith('CID daemon completed: '):

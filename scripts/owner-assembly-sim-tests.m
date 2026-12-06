@@ -454,6 +454,27 @@ BOOL OHCCheckOwnerAssembly(void) {
         videoWidth:32 videoHeight:32 fps:30 dpi:160 gop:nil bitrate:nil touchInput:NO keyInput:NO
         mediaKeyInput:NO textInput:NO deviceType:4];
     VERIFY(checkConfigFD(receiver, auth, trust, profile));
+    /* The asset adapter supplies one coherent tuple, not caller-provided selfAuthId. */
+    const char asset[]="{\"format\":1,\"host\":{\"modelId\":\"A1B2C3\",\"subModelId\":\"D4\","
+        "\"brand\":\"Synthetic\",\"deviceName\":\"Synthetic\"},"
+        "\"nearbyKeys\":{\"rootKey\":\"AQIDBAU=\",\"constA\":\"BgcICQo=\",\"constB\":\"CwwNDg8=\"},"
+        "\"authService\":{\"packageName\":\"org.example.auth\",\"serviceType\":\"EXAMPLE\","
+        "\"envelopeVersion\":\"X_0@00000000000000\"}}";
+    ohc_native_binding original={0};memset(original.video.profile,5,sizeof(original.video.profile));
+    NSData *commitment=[NSData dataWithBytes:original.video.profile length:sizeof(original.video.profile)];
+    OHCAssemblyNetwork *assetNetwork=[OHCAssemblyNetwork new];
+    OHCScanOwnerConfiguration *assetConfig=ohc_owner_configuration_from_identity_asset(original,
+        (const uint8_t *)asset,sizeof(asset)-1,receiver.bluetoothAddress,240000,trust,assetNetwork,profile,commitment);
+    VERIFY(assetConfig!=nil && assetConfig.network==assetNetwork && assetConfig.trust==trust);
+    fe35_bridge_input parsed=assetConfig.input;
+    VERIFY(parsed.root_key_size==5 && parsed.const_a_size==5 && parsed.const_b_size==5 &&
+        !strcmp(parsed.device_id,"22483783410B375A1451DE4C0E537E6BFC8C4BEB0F8737444E26CDE90F5BA08E") &&
+        [assetConfig.authentication.selfAuthId isEqualToString:[NSString stringWithUTF8String:parsed.device_id]]);
+    fe35_bridge_input_wipe(&parsed,sizeof(parsed));
+    VERIFY(!ohc_owner_configuration_from_identity_asset(original,(const uint8_t *)asset,sizeof(asset)-1,
+        @"02:00:00:00:00:00",240000,trust,assetNetwork,profile,commitment));
+    VERIFY(!ohc_owner_configuration_from_identity_asset(original,(const uint8_t *)asset,sizeof(asset)-1,
+        receiver.bluetoothAddress,240000,trust,assetNetwork,profile,[NSData data]));
     const SEL requiredNetworkSelectors[]={@selector(poll),@selector(openListener),
         @selector(acceptedPeerIPv4),@selector(permitsNearbySocket:generation:deadline:),
         @selector(permitsSpeakerSocket:generation:deadline:ticket:dataSessionId:listener:accepted:),@selector(close)};

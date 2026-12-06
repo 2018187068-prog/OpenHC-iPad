@@ -32,6 +32,13 @@ OHCScanOwnerConfiguration * _Nullable ohc_owner_configuration_from_bridge_record
     OHCBFe36AuthConfig * _Nullable authentication,id<OHCBTrustStore> _Nullable trust,
     id<OHCNearbyNetwork> _Nullable network,OHCBHiSightConfig * _Nullable profile,
     NSData * _Nullable profileCommitment);
+/* One coherent immutable configuration from an already authenticated issuer's
+ * asset, independently observed address, and pinned network/profile/trust.
+ * Borrows asset bytes; does not open a path, issue a grant, or prove custody. */
+OHCScanOwnerConfiguration * _Nullable ohc_owner_configuration_from_identity_asset(
+    ohc_native_binding original,const uint8_t *asset,size_t assetSize,NSString *localAddress,
+    int64_t lifetimeMillis,id<OHCBTrustStore> trust,id<OHCNearbyNetwork> network,
+    OHCBHiSightConfig *profile,NSData *profileCommitment);
 /* Consumes an exclusive, issuer-selected AF_UNIX stream FD on every result.
  * The issuer authenticates the role, original binding, and other fields,
  * and queues the complete record and EOF before transfer. This is only the

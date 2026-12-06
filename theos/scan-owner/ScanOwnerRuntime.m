@@ -535,7 +535,9 @@ disconnect:
                         }
                     });return accepted;
                 }];
-            if(!_wifiTransport) {[self failedLaunch:93];return;}
+            if(!_wifiTransport || (_originalAuthority && ![_wifiTransport requireOriginalNetworkAssociation])) {
+                [self failedLaunch:93];return;
+            }
             if(_liveControl && ![_wifiTransport enableLiveControl:&_input receiverConfig:_config]) {[self failedLaunch:93];return;}
             if(_videoConfig) {
                 _videoObservation=[OHCScanVideoObservation new];

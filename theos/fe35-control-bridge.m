@@ -177,7 +177,7 @@ int fe35_scan_notify(void *context, int64_t generation, const char *kind,
     id<OHCNearbyNetwork> _network;
     BOOL (^_accept)(OHCNearbyWifiTransport *,int,int64_t);
     int64_t _generation, _deadline;
-    BOOL _cancelled, _keyStored, _keyTaken, _ready, _begun;
+    BOOL _cancelled, _keyStored, _keyTaken, _ready, _begun, _requireOriginalAssociation;
     OHCBWifiNetworkConfig *_networkConfig;
     uint8_t _key[16];
     OHCBNearbyTcpControlBridge *_tcpControl;
@@ -290,6 +290,23 @@ static fe35_bridge_batch wifiTcpStep(void *p,int fd,const uint8_t *bytes,size_t 
         _network=network; _accept=[accept copy]; _stateLock=[NSRecursiveLock new]; _networkLock=[NSLock new];
         ohc_receiver_init(&_receiverSockets);_receiverInitialized=YES;
     } return self;
+}
+- (BOOL)requireOriginalNetworkAssociation {
+    [_stateLock lock];
+    @try {
+        if(_generation || _cancelled || _requireOriginalAssociation ||
+           ![_network respondsToSelector:@selector(permitsNearbySocket:generation:deadline:)])return NO;
+        _requireOriginalAssociation=YES;
+        return YES;
+    } @finally { [_stateLock unlock]; }
+}
+- (BOOL)permitsOriginalSocket:(int)fd now:(int64_t)now {
+    [_stateLock lock];
+    @try {
+        return !_requireOriginalAssociation || (!_cancelled && _generation>0 && fd>=0 &&
+            now>=0 && now<_deadline && [_network permitsNearbySocket:fd generation:_generation deadline:_deadline]);
+    } @catch(__unused NSException *e) { return NO; }
+    @finally { [_stateLock unlock]; }
 }
 - (BOOL)handoffGeneration:(int64_t)g deadline:(int64_t)d {
     [_stateLock lock];
@@ -579,7 +596,8 @@ static fe35_bridge_batch wifiTcpStep(void *p,int fd,const uint8_t *bytes,size_t 
 - (fe35_bridge_batch)tcpStep:(int)fd bytes:(const uint8_t *)bytes size:(size_t)size now:(int64_t)now {
     @autoreleasepool {
     BOOL eof=!bytes && size==SIZE_MAX;
-    if(!_tcpControl || fd<0 || (!eof && (size>65536 || (!bytes && size))) || !_accept(self,fd,now)) {
+    if(!_tcpControl || fd<0 || (!eof && (size>65536 || (!bytes && size))) ||
+       ![self permitsOriginalSocket:fd now:now] || !_accept(self,fd,now)) {
         [_stateLock lock];[self retireTouch];[_stateLock unlock];return NULL;
     }
     NSMutableArray<OHCBFe35ControlBridgeEvent *> *result=[NSMutableArray array];
@@ -774,6 +792,7 @@ static fe35_bridge_batch wifiTcpStep(void *p,int fd,const uint8_t *bytes,size_t 
         @try {
             if(event==FE35_WIFI_BEGIN) return retainEvents([b authenticatedGeneration:_generation connection:1 deadlineMillis:_deadline nowMillis:now]);
             if(event==FE35_WIFI_ACCEPT) {
+                if(![self permitsOriginalSocket:fd now:now])return NULL;
                 NSArray<OHCBFe35ControlBridgeEvent *> *events=[b tcpAcceptedGeneration:_generation connection:1 nowMillis:now];
                 if(events.count!=1 || ![events[0].kind isEqualToString:@"TCP_CONTROL_ACCEPTED"] ||
                     !_accept(self,fd,now)) return NULL;

@@ -85,12 +85,18 @@ static void closedFD(int fd){if(fd<0)return;errno=0;T(fcntl(fd,F_GETFD)==-1 && e
 @interface IHNetwork:NSObject<OHCNearbyNetwork>
 @property(nonatomic) int fd;
 @property(nonatomic) unsigned closes;
-@property(nonatomic) BOOL denySpeaker;
+@property(nonatomic) BOOL denySpeaker, denyAssociation;
 @end
 @implementation IHNetwork
 - (OHCBWifiNetworkConfig *)poll{return nil;}
 - (int)openListener{return self.fd;}
 - (NSString *)acceptedPeerIPv4{return @"127.0.0.1";}
+- (BOOL)permitsNearbySocket:(int)fd generation:(int64_t)generation deadline:(int64_t)deadline {
+    struct sockaddr_in peer={0};socklen_t size=sizeof(peer);
+    return !self.denyAssociation && fd>=0 && generation==1 && deadline==240010 &&
+        !getpeername(fd,(struct sockaddr *)&peer,&size) && size==sizeof(peer) &&
+        peer.sin_family==AF_INET && peer.sin_addr.s_addr==htonl(INADDR_LOOPBACK);
+}
 - (BOOL)permitsSpeakerSocket:(int)fd generation:(int64_t)generation deadline:(int64_t)deadline
     ticket:(int32_t)ticket dataSessionId:(NSString *)session listener:(int64_t)listener accepted:(int64_t)accepted {
     if(self.denySpeaker || generation!=1 || deadline!=240010)return NO;
@@ -253,6 +259,7 @@ static IHRun *beginProfileWithSpeaker(CALayer *parent,BOOL throwing,int size,BOO
     OHCBHostIdentity *host=[[OHCBHostIdentity alloc] initWithModelId:@"A1B2C3" subModelId:@"D4" brand:@"Synthetic" deviceName:@"Synthetic"];
     OHCBScanReceiverConfig *config=[[OHCBScanReceiverConfig alloc] initWithHost:host bluetoothAddress:@"A0:B1:C2:D3:E4:F5" supportsUsb:NO lifetimeMillis:240000];
     T([r.transport enableLiveControl:&input receiverConfig:config]);
+    T([r.transport requireOriginalNetworkAssociation]);
     if(speakerProvider){speakerProvider.deadline=r->owner.deadline;r.speakerProvider=speakerProvider;T([r.transport enableSpeakerSetup:speakerProvider]);}
     if(playback)T([r.transport enableSpeakerPlayback:playback]);
     AVSampleBufferDisplayLayer *layer=[AVSampleBufferDisplayLayer new];layer.frame=CGRectMake(0,0,32,32);[parent addSublayer:layer];r.sink=[[IHSink alloc] initWithLayer:layer maximumWidth:size maximumHeight:size];T(r.sink!=nil);
@@ -365,6 +372,11 @@ void OHCCheckAppleHiSightControlSockets(CALayer *parent){
     T(shutdown(r->controlPeer,SHUT_WR)==0);double controlEnd=wall()+3;
     while([[r.transport testSocketState][@"endpoints"][2][@"fd"] intValue]>=0){[r pump];T(!r->done && wall()<controlEnd);}
     T(!r->done && !r.sink.calls);decoded(r,annex);T(shutdown(r->videoPeer,SHUT_WR)==0);ended(r,@"TCP_DISCONNECT");fin(r,r->controlPeer);releasePeers(r);
+    caseName="original-association-revoked-stops-media";r=begin(parent,NO,64);play(r,NO);
+    T(!r->done && r->mainEOF && !r.sink.calls);
+    r.network.denyAssociation=YES;
+    sendAll(r->videoPeer,OHCAppleVideoTestPacket(annex,1));
+    ended(r,@"NATIVE_REJECTED");T(!r.sink.calls && r->cleanupOK);releasePeers(r);
     caseName="required-remote-decode-teardown-order";r=begin(parent,NO,64);play(r,YES);decoded(r,annex);teardown(r,15);releasePeers(r);
     const char *commands[]={"STOP\n","BACKGROUND\n",NULL};const char *names[]={"original-owner-stop","original-owner-background","original-owner-absolute-expiry"};
     for(int i=0;i<3;i++){caseName=names[i];r=begin(parent,NO,64);play(r,NO);if(commands[i])[r stop:commands[i]];else{r->now=r->owner.deadline;ohc_owner_tick(&r->owner,r->now);T(r->owner.cancelled && r->owner.deadline==240010);[r pump];T(r->done);}T(r.sink.calls==0);fin(r,r->controlPeer);releasePeers(r);}
@@ -540,5 +552,5 @@ void OHCCheckAppleHiSightControlSockets(CALayer *parent){
         T(dispatch_semaphore_wait(settled,DISPATCH_TIME_NOW)!=0);
         releasePeers(r);
     }
-    T(cases==29 && decodeEnqueue==5);printf("HISIGHT_APPLE_CONTROL_SOCKET_ASSERTIONS_OK=%u\nHISIGHT_APPLE_CONTROL_SOCKET_CASES_OK=%u\nHISIGHT_APPLE_CONTROL_SOCKET_DECODE_ENQUEUE_OK=%u\n",assertions,cases,decodeEnqueue);fflush(stdout);
+    T(cases==30 && decodeEnqueue==5);printf("HISIGHT_APPLE_CONTROL_SOCKET_ASSERTIONS_OK=%u\nHISIGHT_APPLE_CONTROL_SOCKET_CASES_OK=%u\nHISIGHT_APPLE_CONTROL_SOCKET_DECODE_ENQUEUE_OK=%u\n",assertions,cases,decodeEnqueue);fflush(stdout);
 }

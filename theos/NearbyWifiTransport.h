@@ -16,6 +16,12 @@ NS_ASSUME_NONNULL_BEGIN
 - (NSString *)acceptedPeerIPv4;
 - (BOOL)close;
 @optional
+/* Required for the original Owner path. Independently revalidate the
+ * FE36-bound network association and this borrowed Nearby bootstrap socket.
+ * Still called after bootstrap FIN while its descriptor remains in custody.
+ * This is a read-only, nonblocking check; matching an IPv4 alone is not proof.
+ * No FD ownership or reentry. */
+- (BOOL)permitsNearbySocket:(int)fd generation:(int64_t)generation deadline:(int64_t)deadline;
 /* Required for speaker playback, not implied by acceptedPeerIPv4. Attest this
  * borrowed socket against the original authenticated network association.
  * Zero accepted incarnation / -1 FD tests whether that association is live
@@ -60,6 +66,9 @@ typedef BOOL (^OHCWifiBoundary)(uint64_t, int64_t, int64_t, int, const uint8_t k
  * and audio-session policy before handoff. This transport owns a separate
  * same-peer listener/accepted socket and retires both with the audio ticket. */
 - (BOOL)enableSpeakerPlayback:(OHCAppleSpeakerSink *)sink;
+/* Before handoff only. The original owner requires the platform attestation
+ * for bootstrap accept and every subsequent TCP/media turn. */
+- (BOOL)requireOriginalNetworkAssociation;
 /* The original owner can observe negotiation without staging an input event. */
 - (BOOL)touchReadyForGeneration:(int64_t)generation deadline:(int64_t)deadline now:(int64_t)now;
 /* Internal original-owner submission only, on its serialized executor. One

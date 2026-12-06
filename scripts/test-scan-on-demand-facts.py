@@ -34,6 +34,13 @@ def main():
                     '-o', str(output),
                 ], cwd=root, check=True, timeout=120)
                 subprocess.run([str(output)], check=True, timeout=20)
+            endpoint = Path(temp) / 'endpoint'
+            subprocess.run([
+                *compiler, '-std=c11', '-Wall', '-Wextra', '-Werror', '-pedantic',
+                'scripts/scan-private-stack-endpoint-tests.c',
+                str(owner / 'ScanPrivateStackEndpoint.c'), '-o', str(endpoint),
+            ], cwd=root, check=True, timeout=120)
+            subprocess.run([str(endpoint)], check=True, timeout=20)
 
 
 if __name__ == '__main__':

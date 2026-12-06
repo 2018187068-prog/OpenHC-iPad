@@ -61,7 +61,7 @@ xcrun --sdk "$sdk" clang -arch arm64 "$minimum" \
   ${candidate_flags[@]+"${candidate_flags[@]}"} \
   -F"$(dirname "$framework")" -framework OpenHCBridge -framework UIKit \
   -framework Foundation -framework CoreFoundation -framework CoreImage -framework CoreGraphics -framework QuartzCore \
-  -framework VideoToolbox -framework CoreMedia -framework CoreVideo -framework AVFoundation \
+  -framework VideoToolbox -framework CoreMedia -framework CoreVideo -framework AVFoundation -framework AudioToolbox \
   "$repo_root/theos/scan-ui/main.m" "$repo_root/theos/scan-ui/ScanDemo.m" \
   -DOPENHC_SCAN_UI_TEST -DOPENHC_RECEIVER_PROJECTION_CONSUMER -I"$repo_root/theos/platform-status-plugin" \
   "$repo_root/theos/scan-ui/ReceiverController.m" "$repo_root/theos/scan-ui/OHCProjectionSurface.m" "$repo_root/theos/scan-ui/HotspotReadiness.c" "$repo_root/theos/scan-owner/ScanOwnerForeground.m" \
@@ -74,7 +74,7 @@ xcrun --sdk "$sdk" clang -arch arm64 "$minimum" \
   "$repo_root/scripts/scan-ui-tests.m" \
   "$repo_root/scripts/apple-video-sink-tests.m" "$repo_root/theos/OHCAppleVideoSink.m" \
   "$repo_root/scripts/apple-hisight-control-socket-tests.m" \
-  "$repo_root/theos/fe35-control-bridge.m" "$test_root/HiSightScanOwner.o" \
+  "$repo_root/theos/fe35-control-bridge.m" "$repo_root/theos/OHCAppleSpeakerSink.m" "$test_root/HiSightScanOwner.o" \
   ${candidate_sources[@]+"${candidate_sources[@]}"} -o "$app/OpenHCScanProbe"
 if [[ "$mode" == compile-only ]]; then
   # Exact existing carrier and current generated framework/header; no simctl,
@@ -195,10 +195,11 @@ grep -q '^RECEIVER_FOREGROUND_DEADLINE_REVOKE_OK=1;SAME_GENERATION=1;NO_READ_AFT
 grep -q '^RECEIVER_FOREGROUND_PUMP_BACKPRESSURE_OK=1;ONE_SLOT_REJECTED=1;EOF=1;NO_BUFFER_RETAINED=1$' "$stdout_log"
 grep -Eq '^RECEIVER_FOREGROUND_SOCKET_ASSERTIONS_OK=[1-9][0-9]*$' "$stdout_log"
 grep -q '^HISIGHT_APPLE_ACTUAL_DECODE_ENQUEUE_OK=1$' "$stdout_log"
-grep -q '^HISIGHT_APPLE_CONTROL_SOCKET_CASES_OK=25$' "$stdout_log"
+grep -qx 'SPEAKER_NATIVE_PCM_RENDER_CASES_OK=4' "$stdout_log"
+grep -q '^HISIGHT_APPLE_CONTROL_SOCKET_CASES_OK=29$' "$stdout_log"
 grep -Eq '^HISIGHT_APPLE_CONTROL_SOCKET_ASSERTIONS_OK=[1-9][0-9]*$' "$stdout_log"
-grep -q '^HISIGHT_APPLE_CONTROL_SOCKET_DECODE_ENQUEUE_OK=4$' "$stdout_log"
-test "$(grep -c '^HISIGHT_APPLE_CONTROL_SOCKET_CASE_OK=' "$stdout_log")" = 25
+grep -q '^HISIGHT_APPLE_CONTROL_SOCKET_DECODE_ENQUEUE_OK=5$' "$stdout_log"
+test "$(grep -c '^HISIGHT_APPLE_CONTROL_SOCKET_CASE_OK=' "$stdout_log")" = 29
 test "$(cat "$data_dir/Documents/scan-ui-result")" = PASS
 cp "$data_dir/Documents/scan-ui-"*.png "$repo_root/artifacts/scan-ui/"
 cp "$stdout_log" "$stderr_log" "$repo_root/artifacts/scan-ui/"

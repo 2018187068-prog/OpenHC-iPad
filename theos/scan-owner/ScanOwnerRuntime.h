@@ -7,6 +7,7 @@
 #import "../NearbyWifiTransport.h"
 NS_ASSUME_NONNULL_BEGIN
 @class OHCAppleVideoSink;
+@class OHCAppleSpeakerSink;
 typedef void (^OHCScanOwnerKeySink)(uint64_t ownerGeneration, int64_t commonGeneration,
                                     int64_t incarnation, const uint8_t key[_Nonnull 16]);
 typedef void (^OHCScanOwnerVideoResult)(uint64_t generation, uint64_t sequence,
@@ -75,6 +76,10 @@ typedef void (^OHCScanOwnerVideoResult)(uint64_t generation, uint64_t sequence,
     profile:(OHCBHiSightConfig *)profile
     profileCommitment:(NSData *)profileCommitment
     consumer:(id<OHCScanOwnerVideoConsumer>)consumer;
+/* Optional 48 kHz stereo PCM playback for a configured live video session.
+ * Original owner supplies the generation-bound sink and audio-session policy
+ * before START. Audio shares the authenticated network and original deadline. */
+- (BOOL)configureSpeakerPlayback:(OHCAppleSpeakerSink *)sink;
 /* Ownership of accepted fd transfers here. Nonblocking read, fresh kernel and
  * endpoint sampling each tick, fixed bounded grammar. No claimed identity. */
 - (void)acceptConnectedDescriptor:(int)fd;

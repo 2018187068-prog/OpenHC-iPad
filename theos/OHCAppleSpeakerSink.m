@@ -146,6 +146,8 @@ static AVAudioPCMBuffer *prepareBuffer(OHCSpeakerPlayer *player, const OHCAudioL
     return YES;
 }
 
+- (BOOL)isClosed { return _queue.closed; }
+
 - (BOOL)beginGeneration:(uint64_t)generation ticket:(uint64_t)ticket {
     return [self isUsable] && ohc_audio_begin(&_queue, generation, ticket);
 }

@@ -35,6 +35,8 @@ internal class SpeakerEndpointConfig(
 internal class NearbySpeakerLifecycle {
     private var config: SpeakerEndpointConfig? = null
     private var current: Attempt? = null
+    val ticket: Int get() = current?.ticket ?: 0
+    fun canAccept(ticket: Int): Boolean = current?.let { it.ticket == ticket && it.phase == Phase.ACCEPT } == true
     private val issuedSetups = mutableSetOf<String>()
     private var nextTicket = 0
 

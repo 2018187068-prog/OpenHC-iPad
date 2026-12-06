@@ -121,27 +121,31 @@ lanes and resets the engine. Owner Stop calls idempotent `close`, following the
 existing `OHCAppleVideoSink` owner cleanup pattern. Samples already rendered
 into system output can remain audible for the system's output latency.
 
-## iOS integration gap
+## iOS receiver integration
 
-- `OHCNearbyWifiTransport.receiverEvents:now:` in `theos/fe35-control-bridge.m`
-  needs the verified profile and a ticket-owned audio listener branch. The
-  existing `ohc_receiver_listen` and `ohc_receiver_accept` in
-  `theos/NearbyReceiverSockets.h` cover endpoints 1 and 2 and use an IPv4
-  address check for inbound acceptance. The missing primitive is a proof that
-  a separate accepted audio FD belongs to the same authenticated peer and lease
-  generation. Listener and accepted FD incarnations must carry that binding.
-- `driveReceiver:now:` needs the ticket-specific SETUP write and completion
-  calls, and a bounded read, EOF and revoke path for the audio endpoint. These
-  calls belong to the existing owner, alongside the endpoint 2 control stream
-  and separate from endpoints 1–5. The adapter must implement the endpoint 2
-  partial-SETUP framing-failure teardown above before production use.
-- After socket admission, the existing owner's `SpeakerFrame` callback can
-  pass its exact borrowed slice, format, route and lane to `OHCAppleSpeakerSink`
-  under the same generation/ticket. The owner supplies the platform audio
-  session policy, starts a ticket when admitted, pumps the sink in its
-  bounded I/O turn, and closes it on Stop. Default discovery continues to omit
-  `speaker1` and multi-bus capability pending native admission and end-to-end
-  iPad playback and teardown validation.
+The playback opt-in uses LENGTH32, BARE, PCM16 little-endian, stereo 48 kHz.
+The original owner attests generation, connection, deadline, data session, port
+and socket incarnations. Raw FD numbers never become incarnation handles. This
+outlet supports media/navigation; it is not an implicit AAC or call-audio grant.
+
+The existing Wi-Fi worker runs a separate ticket-owned nonblocking listener.
+It waits for a complete SETUP write and matching DMSDP 200 before accepting.
+The authenticated network adapter must explicitly attest the audio FD against
+its original peer association; the transport IPv4 check alone does not grant
+admission. Each owner turn rechecks the live lease and association, reads at
+most 4,096 bytes and pumps `OHCAppleSpeakerSink`. Audio EOF/revoke retires the
+socket and queues without tearing down valid video. Whole-owner Stop and expiry
+also close the sink. The setup-only provider remains separate and unchanged.
+
+`OHCScanOwnerRuntime.configureSpeakerPlayback:` accepts the generation-bound
+sink before START after live-video configuration. The caller owns audio-session
+policy. No production attestation provider, admission or capability advertisement
+is enabled by this opt-in.
+
+The Apple socket fixture adds four scenarios with the actual listener, parser,
+PCM queue and offline renderer: fragmented receive, matching-200 admission,
+rendered PCM, video continuing after audio EOF, Stop, expiry and attestation
+revocation. The exact Apple CI result is required before claiming that evidence.
 
 ## Verification
 

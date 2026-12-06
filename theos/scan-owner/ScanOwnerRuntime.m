@@ -1,3 +1,4 @@
+#import "../OHCAppleSpeakerSink.h"
 #import "ScanOwnerRuntime.h"
 #import "../OHCAppleVideoSink.h"
 #include "ScanReceiverViewState.h"
@@ -73,6 +74,7 @@ typedef struct {
     OHCNearbyWifiTransport *_wifiTransport;
     OHCBHiSightConfig *_videoConfig;
     OHCAppleVideoSink *_videoSink;
+    OHCAppleSpeakerSink *_speakerSink;
     id<OHCScanOwnerVideoConsumer> _videoConsumer;
     NSData *_videoProfileCommitment;
     OHCScanVideoObservation *_videoObservation;
@@ -248,6 +250,17 @@ static bool testAdmission(const ohc_owner_peer *p) { return p->policy_epoch == 0
         self->_authConfig=config;self->_authTrust=trust;self->_network=network;
         self->_liveControl=YES;self->_videoConfig=profile;self->_videoSink=sink;configured=YES;
     });return configured;
+}
+- (BOOL)configureSpeakerPlayback:(OHCAppleSpeakerSink *)sink {
+    if(!sink || sink.closed)return NO;
+    __block BOOL configured=NO;
+    dispatch_sync(_executor, ^{
+        if(self->_owner.state!=OHC_IDLE || !self->_liveControl || !self->_videoConfig ||
+           ![self->_network respondsToSelector:@selector(permitsSpeakerSocket:generation:deadline:ticket:dataSessionId:listener:accepted:)] ||
+           self->_speakerSink || self->_client>=0)return;
+        self->_speakerSink=sink;configured=YES;
+    });
+    return configured;
 }
 - (BOOL)configureForegroundVideoAuthentication:(OHCBFe36AuthConfig *)config
     trust:(id<OHCBTrustStore>)trust network:(id<OHCNearbyNetwork>)network
@@ -487,6 +500,7 @@ disconnect:
                         });
                     };
                 }
+                if(_speakerSink && ![_wifiTransport enableSpeakerPlayback:_speakerSink]) { [self failedLaunch:95]; return; }
                 OHCAppleVideoSink *sink=_videoSink;
                 if(![_wifiTransport enableHiSight:_videoConfig consumer:_videoObservation closeSink:^{
                     if(self->_videoConsumer) [self->_videoConsumer revokeOwnerGeneration:ownerGeneration];
@@ -590,8 +604,11 @@ disconnect:
 }
 - (BOOL)closeUnstartedVideo {
     [self revokeForegroundVideo];
-    if(!_videoSink)return YES;
-    @try {[_videoSink close];return _videoSink.closed;}
+    @try {
+        [_speakerSink close];
+        if(!_videoSink)return !_speakerSink || _speakerSink.closed;
+        [_videoSink close];return _videoSink.closed && (!_speakerSink || _speakerSink.closed);
+    }
     @catch(__unused NSException *e) {return NO;}
 }
 - (void)revokeForegroundVideo {
@@ -691,7 +708,7 @@ disconnect:
 - (void)dealloc {
     /* Unstarted configuration has no transport owner to close its sink. */
     [self revokeForegroundVideo];
-    @try {[_videoSink close];} @catch(__unused NSException *e) { }
+    @try {[_videoSink close];[_speakerSink close];} @catch(__unused NSException *e) { }
     if(_timer) dispatch_source_cancel(_timer);
     if(_client>=0) close(_client);
     if(_stop[0]>=0) close(_stop[0]); if(_stop[1]>=0) close(_stop[1]);

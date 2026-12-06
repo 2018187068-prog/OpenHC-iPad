@@ -19,7 +19,7 @@ def main():
         roles = [d / role for role in ('ui', 'launcher', 'guard')]
         cc = ('xcrun', '--sdk', 'macosx', 'clang', '-std=c11', '-Wall', '-Wextra', '-Werror', '-pedantic')
         common = [str(OWNER / (unit + '.c')) for unit in (
-            'ScanGuardExecBootstrap', 'ScanPrivateStackPeerIdentityDarwin', 'ScanPrivateStackPeerIdentity',
+            'ScanGuardExecBootstrap', 'ScanGuardExecCustody', 'ScanPrivateStackPeerIdentityDarwin', 'ScanPrivateStackPeerIdentity',
             'ScanStartRoleIssuer', 'ScanPrivateDescriptors', 'ScanNativeRecoveryCandidate',
             'ScanNativeAuthorityUnavailable', 'ScanNativeFixedCandidate', 'ScanRecoveryJournal', 'ScanRecoveryRecord', 'ScanLeaseChannel', 'ScanLeaseProtocol')]
         for exe, extra in zip(roles, (['-DOHC_EXEC_BOOTSTRAP_UI_PROBE'], [], ['-DOHC_EXEC_BOOTSTRAP_GUARD_PROBE'])):
@@ -35,8 +35,13 @@ def main():
         pins = d / 'pins'
         pins.write_bytes(hashes[0]+bytes(20)+hashes[1]+hashes[2])
         sp.run([roles[1], roles[0], roles[2], pins], check=True, timeout=25)
-        sp.run(['xcrun', '--sdk', 'iphoneos', 'clang', '-arch', 'arm64', '-miphoneos-version-min=15.0',
-                *cc[4:], '-c', common[0], '-o', str(d / 'ipad.o')], check=True, timeout=60)
+        ipad = ('xcrun', '--sdk', 'iphoneos', 'clang', '-arch', 'arm64', '-miphoneos-version-min=15.0', *cc[4:])
+        for source in common[:2]:
+            sp.run([*ipad, '-c', source, '-o', str(d / (Path(source).stem + '.o'))], check=True, timeout=60)
+        definitions = ['-D' + name for name in ('OHC_GUARD_ON_DEMAND_CANDIDATE', 'OHC_GUARD_DIRECT_OWNER',
+                       'OHC_GUARD_FOREGROUND_HANDOFF', 'OHC_GUARD_PRIVATE_OWNER_RELEASE', 'OHC_GUARD_EXEC_CUSTODY')]
+        sp.run([*ipad, *definitions, '-c', str(OWNER / 'ScanNativeGuardCandidateMain.c'),
+                '-o', str(d / 'ipad-guard.o')], check=True, timeout=60)
         print('GUARD_EXEC_BOOTSTRAP_IPADOS_ARM64_OBJECT_OK;NOT_DEPLOYED')
 
 

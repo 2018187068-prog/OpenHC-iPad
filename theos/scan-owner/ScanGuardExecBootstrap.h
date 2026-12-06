@@ -10,11 +10,13 @@
  * `draft` is its independently formed attempt/config/binding with BOTH audit
  * token slots zero. No issuer, journal, or recovery authority exists yet. */
 typedef struct {
-    ohc_guard_provision_pins draft;
-    ohc_private_stack_peer_identity caller,launcher;
+    ohc_guard_provision_pins draft,final;
+    ohc_private_stack_peer_identity caller,launcher,guard;
+    int rendezvous;
+    uint64_t device,inode;
     uint8_t guard_hash[OHC_START_CDHASH_SIZE];
     uint64_t deadline_ns;
-    bool attempted,seeded,captured;
+    bool attempted,seeded,captured,offered;
 } ohc_guard_exec_bootstrap;
 
 bool ohc_guard_exec_begin(ohc_guard_exec_bootstrap *,const ohc_start_trust_policy *,

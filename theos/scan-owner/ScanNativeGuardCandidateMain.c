@@ -32,6 +32,12 @@ int main(void) { return ohc_issuer_child_main(OHC_ISSUER_GUARD_ENTRY); }
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#ifdef OHC_GUARD_EXEC_CUSTODY
+#if !defined(OHC_GUARD_DIRECT_OWNER) || !defined(OHC_GUARD_ON_DEMAND_CANDIDATE) || !defined(OHC_GUARD_FOREGROUND_HANDOFF)
+#error Exec custody is for the private on-demand Guard with foreground handoff only.
+#endif
+#include "ScanGuardExecCustody.h"
+#endif
 #if defined(OHC_GUARD_ON_DEMAND_CANDIDATE) && defined(OHC_GUARD_FOREGROUND_FIXTURE)
 #error the on-demand Guard may not use the existing foreground fixture
 #endif
@@ -52,6 +58,29 @@ static void close_foreground(int *fd) {
 }
 #endif
 
+#ifdef OHC_GUARD_EXEC_CUSTODY
+static bool install_custody(ohc_guard_exec_custody *custody) {
+    const int slots[OHC_EXEC_ROLE_COUNT]={OHC_GUARD_OWNER_CONTROL_FD,OHC_GUARD_OWNER_MEDIA_FD,
+        OHC_GUARD_OWNER_LEASE_FD,OHC_GUARD_OBSERVER_FD,OHC_GUARD_LEASE_FD,OHC_GUARD_FOREGROUND_FD};
+    ohc_guard_exec_roles staged=OHC_GUARD_EXEC_ROLES_EMPTY;
+    for(size_t i=0;i<OHC_EXEC_ROLE_COUNT;i++) {
+        staged.fd[i]=fcntl(custody->roles.fd[i],F_DUPFD_CLOEXEC,OHC_GUARD_FOREGROUND_FD+1);
+        if(staged.fd[i]<0)goto denied;
+    }
+    ohc_guard_exec_roles_close(&custody->roles);
+    for(size_t i=0;i<OHC_EXEC_ROLE_COUNT;i++) {
+        if(dup2(staged.fd[i],slots[i])!=slots[i])goto denied;
+        custody->roles.fd[i]=slots[i];
+        if(fcntl(slots[i],F_SETFD,FD_CLOEXEC)<0)goto denied;
+    }
+    ohc_guard_exec_roles_close(&staged);
+    return true;
+denied:
+    ohc_guard_exec_roles_close(&staged);
+    ohc_guard_exec_roles_close(&custody->roles);
+    return false;
+}
+#else
 static bool read_pins(ohc_guard_provision_pins *pins) {
     const int fd=OHC_GUARD_PINS_FD;
     struct stat st;
@@ -65,6 +94,7 @@ static bool read_pins(ohc_guard_provision_pins *pins) {
     do n=read(fd,&extra,1);while(n<0 && errno==EINTR);
     return n==0 && ohc_guard_provision_pins_valid(pins,ohc_lease_now());
 }
+#endif
 #ifndef OHC_GUARD_ON_DEMAND_CANDIDATE
 static int64_t observer_now(void *context) {
     (void)context;return ohc_lease_now();
@@ -391,7 +421,18 @@ int main(int argc,char **argv) {
     ohc_observer_channel channel={0};
     bool observer_consumed=false,lease_open=true,pins_open=true;
     int result=78;
-    if(argc!=1 || fcntl(OHC_GUARD_OBSERVER_FD,F_SETFD,FD_CLOEXEC)<0 ||
+    if(argc!=1)goto end;
+#ifdef OHC_GUARD_EXEC_CUSTODY
+    ohc_guard_exec_custody custody=OHC_GUARD_EXEC_CUSTODY_EMPTY;
+    ohc_start_trust_policy policy;
+    if(!ohc_start_trust_policy_load(&policy))goto end;
+    pins_open=false; /* accept consumes the rendezvous, including on failure */
+    if(!ohc_guard_exec_accept(OHC_GUARD_PINS_FD,&policy,&custody) || !install_custody(&custody))goto end;
+    pins=custody.pins;
+    if(!prepare_lease())goto end;
+    ohc_native_authority *a=ohc_native_authority_provision_guard_custody(&custody);
+#else
+    if(fcntl(OHC_GUARD_OBSERVER_FD,F_SETFD,FD_CLOEXEC)<0 ||
        fcntl(OHC_GUARD_LEASE_FD,F_SETFD,FD_CLOEXEC)<0 ||
        fcntl(OHC_GUARD_PINS_FD,F_SETFD,FD_CLOEXEC)<0 || !read_pins(&pins) || !prepare_lease())goto end;
     (void)close(OHC_GUARD_PINS_FD);pins_open=false;
@@ -400,6 +441,7 @@ int main(int argc,char **argv) {
         if(fcntl(fd,F_SETFD,FD_CLOEXEC)<0)goto end;
 #endif
     ohc_native_authority *a=ohc_native_authority_provision_guard(&pins,OHC_GUARD_LEASE_FD,OHC_GUARD_OBSERVER_FD);
+#endif
 #ifdef OHC_GUARD_ON_DEMAND_CANDIDATE
     /* The linked candidate is never selected by argv, env, or wire. */
     if(!a)goto end;

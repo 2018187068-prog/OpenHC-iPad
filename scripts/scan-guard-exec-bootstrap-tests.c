@@ -1,8 +1,9 @@
 #define _DARWIN_C_SOURCE 1
-#include "../theos/scan-owner/ScanGuardExecBootstrap.h"
+#include "../theos/scan-owner/ScanGuardExecCustody.h"
 #include "../theos/scan-owner/ScanLeaseChannel.h"
 #include <assert.h>
 #include <fcntl.h>
+#include <errno.h>
 #include <poll.h>
 #include <spawn.h>
 #include <stdio.h>
@@ -10,6 +11,8 @@
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <unistd.h>
+
+typedef struct {ohc_start_trust_policy policy;int transfer;} test_config;
 
 #ifdef OHC_EXEC_BOOTSTRAP_UI_PROBE
 int main(void) {
@@ -23,10 +26,29 @@ int main(void) {
     alarm(8);
     /* Fixture-only source. An installed Guard must load its own independent
      * signed policy, never select expected identities from inherited bytes. */
-    ohc_start_trust_policy policy;
+    test_config config;
     ohc_private_stack_peer_identity launcher;
-    assert(read(4,&policy,sizeof(policy))==(ssize_t)sizeof(policy) && !close(4));
-    assert(ohc_guard_exec_announce(3,&policy,&launcher));
+    assert(read(4,&config,sizeof(config))==(ssize_t)sizeof(config) && !close(4));
+    if(config.transfer) {
+        ohc_guard_exec_custody offer=OHC_GUARD_EXEC_CUSTODY_EMPTY;
+        assert(ohc_guard_exec_accept(3,&config.policy,&offer)==(config.transfer==1));
+        if(config.transfer==2) {
+            assert(!offer.pins.attempt && !offer.deadline_ns);
+            for(int i=0;i<OHC_EXEC_ROLE_COUNT;i++)assert(offer.roles.fd[i]==-1);
+            return 0;
+        }
+        assert(offer.pins.attempt==42 && offer.pins.binding.launch.guard_token[5]==(uint32_t)getpid());
+        for(int i=0;i<OHC_EXEC_ROLE_COUNT;i++) {
+            char byte=0;
+            assert(fcntl(offer.roles.fd[i],F_GETFD)&FD_CLOEXEC);
+            assert(read(offer.roles.fd[i],&byte,1)==1 && byte=='a'+i);
+            byte='A'+i;
+            assert(write(offer.roles.fd[i],&byte,1)==1);
+        }
+        ohc_guard_exec_roles_close(&offer.roles);
+        return 0;
+    }
+    assert(ohc_guard_exec_announce(3,&config.policy,&launcher));
     char byte=0;
     return read(3,&byte,1)==1 && byte=='S'?0:78;
 }
@@ -64,7 +86,7 @@ static ohc_private_stack_peer_identity ui_ready(int fd) {
     assert(ohc_private_stack_peer_identity_read(fd,&peer));
     return peer;
 }
-enum { GOOD, PREFILLED, WRONG_IMAGE, WRONG_CHILD, CALLER_EXITED, WRONG_DEADLINE, WRONG_EPOCH, MODES };
+enum { GOOD, PREFILLED, WRONG_IMAGE, WRONG_CHILD, CALLER_EXITED, WRONG_DEADLINE, WRONG_EPOCH, TRANSFER, TRANSFER_DUP, MODES };
 static void run(int mode,const char *ui,const char *guard,const ohc_start_trust_policy *verified) {
     int stream[2],exec_pair[2],pipefd[2];
     assert(!socketpair(AF_UNIX,SOCK_STREAM,0,stream));
@@ -89,11 +111,13 @@ static void run(int mode,const char *ui,const char *guard,const ohc_start_trust_
     if(!can_seed){stop(ui_pid,stream[0]);return;}
     if(mode==CALLER_EXITED)stop(ui_pid,stream[0]);
     assert(!socketpair(AF_UNIX,SOCK_STREAM,0,exec_pair) && !pipe(pipefd));
-    assert(write(pipefd[1],verified,sizeof(*verified))==(ssize_t)sizeof(*verified));close(pipefd[1]);
+    const int transfer=mode==TRANSFER?1:mode==TRANSFER_DUP?2:0;
+    const test_config config={.policy=*verified,.transfer=transfer};
+    assert(write(pipefd[1],&config,sizeof(config))==(ssize_t)sizeof(config));close(pipefd[1]);
     pid_t child=start(guard,exec_pair[1],pipefd[0]);close(pipefd[0]);close(exec_pair[1]);
     ohc_guard_provision_pins final={0};
-    assert(ohc_guard_exec_capture(&b,exec_pair[0],mode==WRONG_CHILD?ui_pid:child,&final)==(mode==GOOD));
-    if(mode==GOOD) {
+    assert(ohc_guard_exec_capture(&b,exec_pair[0],mode==WRONG_CHILD?ui_pid:child,&final)==(mode==GOOD || transfer));
+    if(mode==GOOD || transfer) {
         assert(final.attempt==draft.attempt && b.deadline_ns==ns && final.binding.launch.deadline==end);
         assert(final.binding.video.deadline==end && final.binding.launch.policy_epoch==verified->epoch &&
             final.binding.launch.guard_token[5]==(uint32_t)child &&
@@ -101,7 +125,32 @@ static void run(int mode,const char *ui,const char *guard,const ohc_start_trust_
             !memcmp(final.guard_incarnation,draft.guard_incarnation,sizeof(final.guard_incarnation)));
     } else assert(!final.attempt);
     assert(!ohc_guard_exec_capture(&b,exec_pair[0],child,&final) && !final.attempt);
-    stop(child,exec_pair[0]);
+    if(transfer) {
+        ohc_guard_exec_roles roles=OHC_GUARD_EXEC_ROLES_EMPTY;
+        int peers[OHC_EXEC_ROLE_COUNT];
+        for(int i=0;i<OHC_EXEC_ROLE_COUNT;i++) {
+            int endpoints[2];
+            assert(!socketpair(AF_UNIX,SOCK_STREAM,0,endpoints));
+            roles.fd[i]=endpoints[0];peers[i]=endpoints[1];
+            char byte='a'+i;
+            assert(write(peers[i],&byte,1)==1);
+        }
+        if(transfer==2) {close(roles.fd[1]);roles.fd[1]=roles.fd[0];}
+        const ohc_guard_exec_roles original=roles;
+        assert(ohc_guard_exec_offer(&b,&roles)==(transfer==1));
+        for(int i=0;i<OHC_EXEC_ROLE_COUNT;i++)assert(roles.fd[i]<0 && fcntl(original.fd[i],F_GETFD)<0 && errno==EBADF);
+        assert(!ohc_guard_exec_offer(&b,&roles));
+        close(exec_pair[0]);
+        for(int i=0;i<OHC_EXEC_ROLE_COUNT;i++) {
+            if(transfer==1) {
+                struct pollfd read_ack={.fd=peers[i],.events=POLLIN};char byte=0;
+                assert(poll(&read_ack,1,1000)==1 && read(peers[i],&byte,1)==1 && byte=='A'+i);
+            }
+            close(peers[i]);
+        }
+        int status=0;
+        assert(waitpid(child,&status,0)==child && WIFEXITED(status) && WEXITSTATUS(status)==0);
+    } else stop(child,exec_pair[0]);
     if(mode!=CALLER_EXITED)stop(ui_pid,stream[0]);
 }
 int main(int argc,char **argv) {
@@ -112,7 +161,7 @@ int main(int argc,char **argv) {
         assert(fread(policy.hash[role],1,OHC_START_CDHASH_SIZE,p)==OHC_START_CDHASH_SIZE);
     assert(fgetc(p)==EOF && !fclose(p));
     for(int mode=0;mode<MODES;mode++)run(mode,argv[1],argv[2],&policy);
-    puts("GUARD_EXEC_AUTHENTICATED_FINAL_BINDING_OK=7;REAL_DARWIN_PEERTOKEN_DIRECT_CHILD;NO_AUTHORITY_OR_RADIO");
+    puts("GUARD_EXEC_AUTHENTICATED_FINAL_BINDING_OK=9;SIX_ORIGINAL_ROLES_ONE_SHOT;REAL_DARWIN_PEERTOKEN_DIRECT_CHILD;NO_AUTHORITY_OR_RADIO");
     return 0;
 }
 #endif

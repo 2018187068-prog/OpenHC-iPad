@@ -1,0 +1,185 @@
+#define _DARWIN_C_SOURCE 1
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE 1
+#endif
+#include "ScanGuardExecCustody.h"
+#include "ScanLeaseChannel.h"
+#include "ScanPrivateDescriptors.h"
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <poll.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#define OHC_EXEC_OFFER_MS 2000
+#define OHC_NS_PER_MS UINT64_C(1000000)
+
+typedef struct {
+    char tag[8];
+    uint64_t deadline_ns;
+    ohc_guard_provision_pins pins;
+} offer_frame;
+static const char offer_tag[8]={'O','H','C','E','X','E','0','1'};
+
+void ohc_guard_exec_roles_close(ohc_guard_exec_roles *roles) {
+    if(!roles)return;
+    for(size_t i=0;i<OHC_EXEC_ROLE_COUNT;i++) {
+        const int fd=roles->fd[i];
+        if(fd<0)continue;
+        for(size_t j=i;j<OHC_EXEC_ROLE_COUNT;j++)if(roles->fd[j]==fd)roles->fd[j]=-1;
+        (void)close(fd);
+    }
+}
+static bool check_roles(const ohc_guard_exec_roles *roles,int stream) {
+    for(size_t i=0;i<OHC_EXEC_ROLE_COUNT;i++) {
+        const int fd=roles->fd[i];
+        if(fd<=2 || fd==stream || !ohc_private_connected_stream(fd))return false;
+        for(size_t j=0;j<i;j++)if(roles->fd[j]==fd)return false;
+    }
+    return true;
+}
+static bool until(int64_t start,int64_t end) {
+    const int64_t now=ohc_lease_now();return now>=start && now<end;
+}
+static bool wait_for(int fd,short events,int64_t start,int64_t end) {
+    for(;;) {
+        const int64_t now=ohc_lease_now();
+        if(now<start || now>=end)return false;
+        struct pollfd p={.fd=fd,.events=events};
+        const int n=poll(&p,1,(int)(end-now));
+        if(n<0 && errno==EINTR)continue;
+        return n==1 && !!(p.revents&(events|POLLHUP));
+    }
+}
+static int transmit_flags(int fd) {
+#ifdef __APPLE__
+    const int one=1;
+    return setsockopt(fd,SOL_SOCKET,SO_NOSIGPIPE,&one,sizeof(one))?-1:MSG_DONTWAIT;
+#elif defined(MSG_NOSIGNAL)
+    (void)fd;
+    return MSG_DONTWAIT|MSG_NOSIGNAL;
+#else
+    (void)fd;return -1;
+#endif
+}
+static bool write_frame(int fd,const offer_frame *frame,int flags,int64_t start,int64_t end) {
+    for(size_t pos=0;pos<sizeof(*frame);) {
+        if(!wait_for(fd,POLLOUT,start,end))return false;
+        const ssize_t n=send(fd,(const uint8_t *)frame+pos,sizeof(*frame)-pos,flags);
+        if(n<0 && (errno==EINTR || errno==EAGAIN || errno==EWOULDBLOCK))continue;
+        if(n<=0)return false;
+        pos+=(size_t)n;
+    }
+    return until(start,end);
+}
+static bool write_rights(int fd,const ohc_guard_exec_roles *roles,int flags) {
+    char marker='F';
+    struct iovec fragment={.iov_base=&marker,.iov_len=1};
+    union { struct cmsghdr align; uint8_t bytes[CMSG_SPACE(sizeof(roles->fd))]; } control={0};
+    struct msghdr m={.msg_iov=&fragment,.msg_iovlen=1,.msg_control=control.bytes,.msg_controllen=sizeof(control.bytes)};
+    struct cmsghdr *c=CMSG_FIRSTHDR(&m);
+    c->cmsg_len=CMSG_LEN(sizeof(roles->fd));c->cmsg_level=SOL_SOCKET;c->cmsg_type=SCM_RIGHTS;
+    memcpy(CMSG_DATA(c),roles->fd,sizeof(roles->fd));
+    /* Do not retry an uncertain rights send. */
+    return sendmsg(fd,&m,flags)==1;
+}
+static bool same_socket(const ohc_guard_exec_bootstrap *b) {
+    struct stat s;
+    return fstat(b->rendezvous,&s)==0 && S_ISSOCK(s.st_mode) &&
+        (uint64_t)s.st_dev==b->device && (uint64_t)s.st_ino==b->inode &&
+        ohc_private_stack_peer_identity_matches(b->rendezvous,(void *)&b->guard);
+}
+bool ohc_guard_exec_offer(ohc_guard_exec_bootstrap *b,ohc_guard_exec_roles *roles) {
+    if(!roles)return false;
+    bool ok=false;
+    if(b && b->final.attempt && !b->offered) {
+        b->offered=true;
+        const int64_t start=ohc_lease_now(),deadline=b->final.binding.launch.deadline;
+        const int64_t end=start>=0 && deadline>start && deadline-start>OHC_EXEC_OFFER_MS?start+OHC_EXEC_OFFER_MS:deadline;
+        ohc_private_stack_peer_identity caller={0};
+        const int fd=b->rendezvous;
+        if(start>=0 && start<end && same_socket(b) && check_roles(roles,fd) &&
+           ohc_private_stack_identity_from_token(b->caller.token,&caller) &&
+           ohc_private_stack_peer_identity_equal(&caller,&b->caller)) {
+            offer_frame frame={.deadline_ns=b->deadline_ns,.pins=b->final};
+            memcpy(frame.tag,offer_tag,sizeof(frame.tag));
+            const int flags=transmit_flags(fd);
+            ok=flags>=0 && write_frame(fd,&frame,flags,start,end) && same_socket(b) &&
+                until(start,end) && write_rights(fd,roles,flags) && shutdown(fd,SHUT_WR)==0;
+        }
+    }
+    ohc_guard_exec_roles_close(roles);
+    return ok;
+}
+
+/* recvmsg also on the plain framing and EOF turns. Account for and close any
+ * unexpected rights instead of letting read/recv silently discard a cmsg. */
+static ssize_t receive(int fd,void *data,size_t size,ohc_guard_exec_roles *roles,
+    size_t expected,int64_t start,int64_t end) {
+    for(;;) {
+        if(!wait_for(fd,POLLIN,start,end))return -1;
+        struct iovec fragment={.iov_base=data,.iov_len=size};
+        union {struct cmsghdr align;uint8_t bytes[CMSG_SPACE((OHC_EXEC_ROLE_COUNT+1)*sizeof(int))];} control={0};
+        struct msghdr m={.msg_iov=&fragment,.msg_iovlen=1,.msg_control=control.bytes,.msg_controllen=sizeof(control.bytes)};
+        const ssize_t n=recvmsg(fd,&m,MSG_DONTWAIT);
+        if(n<0 && (errno==EINTR || errno==EAGAIN || errno==EWOULDBLOCK))continue;
+        if(n<0)return -1;
+        bool ok=!(m.msg_flags&(MSG_CTRUNC|MSG_TRUNC));size_t received=0,headers=0;
+        for(struct cmsghdr *c=CMSG_FIRSTHDR(&m);c;c=CMSG_NXTHDR(&m,c)) {
+            ++headers;
+            const size_t available=m.msg_controllen-(size_t)((uint8_t *)c-control.bytes);
+            if(c->cmsg_len<CMSG_LEN(0) || c->cmsg_len>available) {ok=false;break;}
+            if(c->cmsg_level!=SOL_SOCKET || c->cmsg_type!=SCM_RIGHTS) {ok=false;continue;}
+            const size_t bytes=c->cmsg_len-CMSG_LEN(0);
+            if(bytes%sizeof(int))ok=false;
+            for(size_t pos=0;pos+sizeof(int)<=bytes;pos+=sizeof(int)) {
+                int right=-1;
+                memcpy(&right,CMSG_DATA(c)+pos,sizeof(right));
+                if(received<expected && roles) {
+                    roles->fd[received]=right;
+                    if(fcntl(right,F_SETFD,FD_CLOEXEC)<0)ok=false;
+                } else {close(right);ok=false;}
+                received++;
+            }
+        }
+        return ok && received==expected && headers==(expected?1u:0u) && until(start,end)?n:-1;
+    }
+}
+static bool read_frame(int fd,offer_frame *frame,int64_t start,int64_t end) {
+    for(size_t pos=0;pos<sizeof(*frame);) {
+        const ssize_t n=receive(fd,(uint8_t *)frame+pos,sizeof(*frame)-pos,NULL,0,start,end);
+        if(n<=0)return false;
+        pos+=(size_t)n;
+    }
+    return true;
+}
+bool ohc_guard_exec_accept(int fd,const ohc_start_trust_policy *policy,ohc_guard_exec_custody *out) {
+    ohc_guard_exec_custody offer=OHC_GUARD_EXEC_CUSTODY_EMPTY;
+    ohc_private_stack_peer_identity caller={0},self={0};
+    offer_frame frame={0};char marker=0;
+    const int64_t start=ohc_lease_now();
+    int64_t end=start>=0 && start<=INT64_MAX-OHC_EXEC_OFFER_MS?start+OHC_EXEC_OFFER_MS:-1;
+    bool ok=out && start>=0 && end>start && ohc_guard_exec_announce(fd,policy,&offer.launcher) &&
+        read_frame(fd,&frame,start,end) && !memcmp(frame.tag,offer_tag,sizeof(offer_tag)) &&
+        ohc_guard_provision_pins_valid(&frame.pins,ohc_lease_now()) &&
+        frame.pins.binding.launch.policy_epoch==policy->epoch &&
+        frame.deadline_ns/OHC_NS_PER_MS==(uint64_t)frame.pins.binding.launch.deadline &&
+        ohc_private_stack_identity_self(&self) &&
+        !memcmp(self.token,frame.pins.binding.launch.guard_token,sizeof(self.token)) &&
+        ohc_private_stack_identity_from_token(frame.pins.binding.launch.caller_token,&caller) &&
+        !memcmp(caller.code_hash,policy->hash[OHC_START_UI],sizeof(caller.code_hash));
+    if(ok) {
+        if(end>frame.pins.binding.launch.deadline)end=frame.pins.binding.launch.deadline;
+        ok=receive(fd,&marker,1,&offer.roles,OHC_EXEC_ROLE_COUNT,start,end)==1 && marker=='F' &&
+            check_roles(&offer.roles,fd) && receive(fd,&marker,1,NULL,0,start,end)==0 &&
+            ohc_private_stack_peer_identity_matches(fd,&offer.launcher) && until(start,end);
+    }
+    if(fd>=0)(void)close(fd);
+    if(ok) {offer.pins=frame.pins;offer.deadline_ns=frame.deadline_ns;}
+    else ohc_guard_exec_roles_close(&offer.roles);
+    if(out)*out=offer;
+    return ok;
+}

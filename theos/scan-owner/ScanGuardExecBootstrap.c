@@ -10,6 +10,7 @@
 #include <poll.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -79,7 +80,7 @@ static bool ready(int fd,int64_t begin,int64_t cutoff) {
     }
 }
 bool ohc_guard_exec_capture(ohc_guard_exec_bootstrap *b,int fd,pid_t child,ohc_guard_provision_pins *final) {
-    if(!b || !final || final==&b->draft)return false;
+    if(!b || !final || (final==&b->draft || final==&b->final))return false;
     *final=(ohc_guard_provision_pins){0};
     if(!b->seeded || b->captured)return false;
     b->captured=true;
@@ -99,7 +100,11 @@ bool ohc_guard_exec_capture(ohc_guard_exec_bootstrap *b,int fd,pid_t child,ohc_g
     memcpy(pinned.binding.launch.guard_token,guard.token,sizeof(guard.token));
     const int64_t now=ohc_lease_now();
     if(now<start || now>=cutoff || !ohc_guard_provision_pins_valid(&pinned,now))return false;
-    *final=pinned;
+    struct stat identity;
+    if(fstat(fd,&identity) || !S_ISSOCK(identity.st_mode))return false;
+    b->guard=guard;b->rendezvous=fd;
+    b->device=(uint64_t)identity.st_dev;b->inode=(uint64_t)identity.st_ino;
+    b->final=*final=pinned;
     return true;
 }
 bool ohc_guard_exec_announce(int fd,const ohc_start_trust_policy *policy,ohc_private_stack_peer_identity *launcher) {

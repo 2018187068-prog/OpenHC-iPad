@@ -1,12 +1,45 @@
 /* Read-only local Darwin kernel ABI fixture. No HCI or authority is linked. */
 #define _DARWIN_C_SOURCE 1
-#include "../theos/scan-owner/ScanPrivateStackPeerIdentity.h"
+#define main native_legacy_dispatch_main
+#include "scan-private-stack-dispatch-tests.c"
+#undef main
+#include "../theos/scan-owner/ScanPrivateStackPeerRoles.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
 #include <mach/mach.h>
 #include <sys/socket.h>
 #include <unistd.h>
+static bool issuer_live=true;
+static ohc_private_stack_role_pins issuer_pins;
+static bool original_source(void *context,const ohc_private_stack_role_pins *pins,int64_t now) {
+    return context==&issuer_pins && issuer_live &&
+        now<issuer_pins.transaction.binding.launch.deadline && !memcmp(pins,&issuer_pins,sizeof(*pins));
+}
+static void actual_bound_parser(const ohc_private_stack_peer_identity *identity) {
+    issuer_pins=(ohc_private_stack_role_pins){.issuer=*identity,.guard=*identity,
+        .daemon=*identity,.observer=*identity};
+    issuer_pins.transaction.attempt=1;issuer_pins.transaction.guard[0]=1;
+    issuer_pins.transaction.binding.launch.deadline=ohc_private_stack_peer_now()+1000;
+    memcpy(issuer_pins.transaction.binding.launch.guard_token,identity->token,sizeof(identity->token));
+    ohc_private_stack_peer_roles roles={0};
+    assert(ohc_private_stack_peer_roles_begin(&roles,&issuer_pins,
+        (ohc_private_stack_role_source){.live=original_source,.context=&issuer_pins}));
+    assert(ohc_private_stack_client_admission_install_roles(ohc_private_stack_peer_role,NULL,&roles));
+    btstack_run_loop_init(btstack_run_loop_posix_get_instance());
+    socket_connection_init();socket_connection_register_packet_callback(receive_packet);
+    int sender,receiver;connection_t *connection=stream(&sender,&receiver);
+    assert(ohc_private_stack_peer_daemon(receiver,identity->token[5],
+        issuer_pins.transaction.binding.launch.deadline,&roles));
+    const uint8_t state[]={1,0,0,0,3,0,1,0xf4,0};
+    park=true;
+    assert(write(sender,state,sizeof(state))==(ssize_t)sizeof(state));tick(connection);tick(connection);
+    assert(dispatched==1 && !opened && !closed && socket_connection_has_parked_connections());
+    issuer_live=false;socket_connection_retry_parked();
+    assert(!roles.active && !connections && !parked && !opened && !closed);
+    assert(fcntl(receiver,F_GETFD)<0 && errno==EBADF);close(sender);
+    puts("SCAN_PRIVATE_STACK_NATIVE_BOUND_PARSER_OK;REAL_KERNEL_IDENTITY_AND_PARSER;SYNTHETIC_ISSUER;NO_RADIO");
+}
 int main(void) {
     audit_token_t token={{0}};
     mach_msg_type_number_t count=TASK_AUDIT_TOKEN_COUNT;
@@ -35,6 +68,7 @@ int main(void) {
     assert(!ohc_private_stack_peer_identity_read(-1,&peer));
     assert(!memcmp(&peer,&(ohc_private_stack_peer_identity){0},sizeof(peer)));
     close(pair[0]);close(pair[1]);
+    actual_bound_parser(&original);
     puts("SCAN_PRIVATE_STACK_PEER_ABI_OK;LOCAL_PEERTOKEN;CSOPS_AUDITTOKEN;STALE_INCARNATION_DENIED;READ_ONLY");
     return 0;
 }

@@ -30,6 +30,7 @@ bool ohc_private_stack_peer_roles_begin(ohc_private_stack_peer_roles *roles,
     if(!transaction->attempt || !ohc_guard_incarnation_valid(transaction->guard) ||
        !ohc_private_stack_peer_identity_valid(&pins->issuer) ||
        !ohc_private_stack_peer_identity_valid(&pins->guard) ||
+       !ohc_private_stack_peer_identity_valid(&pins->daemon) ||
        !ohc_private_stack_peer_identity_valid(&pins->observer) ||
        memcmp(pins->guard.token,transaction->binding.launch.guard_token,sizeof(pins->guard.token)) ||
        (source.owner_request && (!ohc_private_stack_peer_identity_valid(&pins->owner) ||
@@ -52,4 +53,14 @@ bool ohc_private_stack_peer_owner_request(int fd,uint16_t type,uint16_t channel,
     return payload && ohc_private_stack_peer_role(fd,roles)==OHC_PRIVATE_STACK_OWNER &&
         roles->source.owner_request(fd,type,channel,payload,length,roles->source.context) &&
         ohc_private_stack_peer_role(fd,roles)==OHC_PRIVATE_STACK_OWNER;
+}
+
+bool ohc_private_stack_peer_daemon(int fd,uint32_t pid,int64_t not_after,void *context) {
+    ohc_private_stack_peer_roles *roles=context;
+    const int64_t before=ohc_private_stack_peer_now();
+    if(before<0 || before>=not_after || !live(roles) ||
+       pid!=roles->pins.daemon.token[5] ||
+       !ohc_private_stack_peer_identity_matches(fd,&roles->pins.daemon) || !live(roles))return false;
+    const int64_t after=ohc_private_stack_peer_now();
+    return after>=roles->last_now && after>=before && after<not_after;
 }

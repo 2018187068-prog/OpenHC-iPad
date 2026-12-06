@@ -40,6 +40,12 @@ static ohc_private_stack_peer_roles begin(void) {
 static void policy(void) {
     const uint8_t state[]={1,0xf4,0};
     ohc_private_stack_peer_roles roles=begin();
+    kernel_peer=original.daemon;
+    assert(ohc_private_stack_peer_daemon(7,14,900,&roles));
+    assert(!ohc_private_stack_peer_daemon(7,15,900,&roles));
+    assert(!ohc_private_stack_peer_daemon(7,14,100,&roles));
+    kernel_peer.token[7]++;
+    assert(!ohc_private_stack_peer_daemon(7,14,900,&roles));
     kernel_peer=original.observer;
     assert(ohc_private_stack_peer_role(7,&roles)==OHC_PRIVATE_STACK_OBSERVER);
     assert(!ohc_private_stack_peer_owner_request(7,1,0,state,3,&roles));
@@ -87,7 +93,7 @@ static void policy(void) {
 int main(int argc,char **argv) {
     (void)argv;
     original=(ohc_private_stack_role_pins){.issuer=identity(10),.guard=identity(11),
-        .observer=identity(12),.owner=identity(13)};
+        .daemon=identity(14),.observer=identity(12),.owner=identity(13)};
     original.transaction.attempt=1;original.transaction.guard[0]=1;
     original.transaction.binding.launch.deadline=1000;
     memcpy(original.transaction.binding.launch.guard_token,original.guard.token,sizeof(original.guard.token));

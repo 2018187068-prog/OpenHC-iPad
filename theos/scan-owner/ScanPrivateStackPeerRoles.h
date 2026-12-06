@@ -8,7 +8,7 @@
  * installed by this module. Identity observation alone cannot create a pin. */
 typedef struct {
     ohc_start_role_pin transaction;
-    ohc_private_stack_peer_identity issuer,guard,observer,owner;
+    ohc_private_stack_peer_identity issuer,guard,daemon,observer,owner;
 } ohc_private_stack_role_pins;
 typedef struct {
     /* Must recheck the SAME original issuer, Guard incarnation, transaction,
@@ -35,6 +35,11 @@ void ohc_private_stack_peer_roles_revoke(ohc_private_stack_peer_roles *);
 ohc_private_stack_client_role ohc_private_stack_peer_role(int fd,void *roles);
 bool ohc_private_stack_peer_owner_request(int fd,uint16_t type,uint16_t channel,
     const uint8_t *payload,uint16_t length,void *roles);
+/* Existing target collector callback. Independently enumerated PID must match
+ * the issuer-pinned daemon incarnation. Query budget and original transaction
+ * are rechecked around the kernel identity read. */
+bool ohc_private_stack_peer_daemon(int fd,uint32_t independently_observed_pid,
+    int64_t not_after,void *roles);
 /* Fixed OS clock, separately linked by inert policy tests. */
 int64_t ohc_private_stack_peer_now(void);
 #endif

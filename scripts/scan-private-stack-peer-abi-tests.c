@@ -124,6 +124,12 @@ static void actual_bound_parser(const ohc_private_stack_peer_identity *identity,
     else if(!strcmp(mode,"input"))assert(write(guard[0],"X",1)==1);
     else if(!strcmp(mode,"revoke"))ohc_private_stack_daemon_admission_revoke(&admission);
     else issuer_live=false;
+    if(!strcmp(mode,"idle")) {
+        assert(!ohc_private_stack_daemon_admission_refresh(&admission) && !roles->active);
+        issuer_live=true;
+        assert(!ohc_private_stack_daemon_admission_refresh(&admission));
+        puts("SCAN_PRIVATE_STACK_IDLE_REVOCATION_OK;NO_CLIENT_REQUEST;PERMANENT;NO_RADIO");
+    }
     socket_connection_retry_parked();
     assert(!roles->active && !connections && !parked && !opened && !closed);
     assert(!ohc_private_stack_client_admission_allows(guard[1]));

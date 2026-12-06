@@ -31,6 +31,9 @@ static bool live(ohc_private_stack_peer_roles *roles,bool owner) {
     }
     return true;
 }
+bool ohc_private_stack_peer_roles_refresh(ohc_private_stack_peer_roles *roles) {
+    return live(roles,false);
+}
 void ohc_private_stack_peer_roles_revoke(ohc_private_stack_peer_roles *roles) {
     if(roles){roles->attempted=true;roles->active=false;}
 }

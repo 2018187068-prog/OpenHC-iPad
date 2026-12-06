@@ -55,6 +55,8 @@ def main():
     assert "ScanPrivateStackEndpoint.c" in build and "ScanPrivateStackSession.c" in build
     assert "ScanPrivateStackClientAdmission.c" in build
     assert "ScanPrivateStackDaemonAdmission.c" in build
+    assert "btstack_run_loop_set_timer_handler(&openhc_admission_timer,openhc_admission_tick)" in daemon
+    assert "ohc_private_stack_daemon_admission_refresh(&openhc_admission)" in daemon
     assert "ScanPrivateStackDaemonProvisionUnavailable.c" in build
     main_body = daemon[daemon.index("int main ("):]
     assert main_body.index("ohc_private_stack_daemon_provision(") < main_body.index("btstack_server_run(0)")

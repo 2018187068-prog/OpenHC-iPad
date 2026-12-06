@@ -1769,6 +1769,18 @@ static void openhc_guard_handler(btstack_data_source_t *source,btstack_data_sour
     }
 }
 
+/* Recheck original authority even when no client sends data. All callbacks
+ * execute on the same BTstack run loop as request admission. */
+static btstack_timer_source_t openhc_admission_timer;
+static void openhc_admission_tick(btstack_timer_source_t *timer){
+    if (!ohc_private_stack_daemon_admission_refresh(&openhc_admission)) {
+        daemon_sigint_handler(0);
+        return;
+    }
+    btstack_run_loop_set_timer(timer,100);
+    btstack_run_loop_add_timer(timer);
+}
+
 // MARK: manage power off timer
 
 #define USE_POWER_OFF_TIMER
@@ -2106,7 +2118,10 @@ int btstack_server_run(int tcp_flag){
     btstack_run_loop_init(btstack_run_loop_posix_get_instance());
 #endif
 
-    if (!ohc_private_stack_guard_channel_live(3)) return -1;
+    if (!ohc_private_stack_daemon_admission_refresh(&openhc_admission)) return -1;
+    btstack_run_loop_set_timer_handler(&openhc_admission_timer,openhc_admission_tick);
+    btstack_run_loop_set_timer(&openhc_admission_timer,100);
+    btstack_run_loop_add_timer(&openhc_admission_timer);
     btstack_run_loop_set_data_source_fd(&openhc_guard_source,3);
     btstack_run_loop_set_data_source_handler(&openhc_guard_source,openhc_guard_handler);
     btstack_run_loop_enable_data_source_callbacks(&openhc_guard_source,DATA_SOURCE_CALLBACK_READ);

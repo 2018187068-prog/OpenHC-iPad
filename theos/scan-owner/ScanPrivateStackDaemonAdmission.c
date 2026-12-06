@@ -14,6 +14,12 @@ static bool guard_live(ohc_private_stack_daemon_admission *admission) {
     ohc_private_stack_daemon_admission_revoke(admission);
     return false;
 }
+bool ohc_private_stack_daemon_admission_refresh(ohc_private_stack_daemon_admission *admission) {
+    if(guard_live(admission) && ohc_private_stack_peer_roles_refresh(&admission->roles) &&
+       guard_live(admission))return true;
+    ohc_private_stack_daemon_admission_revoke(admission);
+    return false;
+}
 static ohc_private_stack_client_role client_role(int fd,void *context) {
     ohc_private_stack_daemon_admission *admission=context;
     if(!guard_live(admission))return OHC_PRIVATE_STACK_DENIED;

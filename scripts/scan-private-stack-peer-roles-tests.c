@@ -107,6 +107,16 @@ static void policy(void) {
     clock_now=2000;kernel_peer=original.observer;
     assert(ohc_private_stack_peer_role(7,&roles)==OHC_PRIVATE_STACK_DENIED && !roles.active);
     original.recovery_not_after=0;clock_now=100;source_live=true;
+    roles=begin();assert(ohc_private_stack_peer_roles_refresh(&roles));
+    clock_now=1000;
+    assert(!ohc_private_stack_peer_roles_refresh(&roles) && !roles.active);
+    clock_now=100;
+    assert(!ohc_private_stack_peer_roles_refresh(&roles));
+    roles=begin();source_live=false;
+    assert(!ohc_private_stack_peer_roles_refresh(&roles) && !roles.active);
+    source_live=true;
+    assert(!ohc_private_stack_peer_roles_refresh(&roles));
+    puts("SCAN_PRIVATE_STACK_IDLE_DEADLINE_OK;NO_CLIENT_REQUEST;REVOCATION_LATCHED");
     puts("SCAN_PRIVATE_STACK_RECOVERY_ROLE_OK;OWNER_FENCED;OBSERVER_BOUNDED;ORIGINAL_CUTOFF");
     puts("SCAN_PRIVATE_STACK_PEER_ROLES_OK;FULL_TOKEN_HASH;ORIGINAL_ISSUER_GUARD;DEADLINE_LATCHED;SYNTHETIC_AUTHORITY");
 }

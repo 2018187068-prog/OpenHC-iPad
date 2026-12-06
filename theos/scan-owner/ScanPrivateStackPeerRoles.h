@@ -35,6 +35,8 @@ typedef struct {
 bool ohc_private_stack_peer_roles_begin(ohc_private_stack_peer_roles *,
     const ohc_private_stack_role_pins *,ohc_private_stack_role_source);
 void ohc_private_stack_peer_roles_revoke(ohc_private_stack_peer_roles *);
+/* Idle run-loop check, including the original separately bounded recovery role. */
+bool ohc_private_stack_peer_roles_refresh(ohc_private_stack_peer_roles *);
 /* Install these callbacks with admission_install_roles after begin. Each
  * request, parked retry and event rechecks kernel identity and original pins.
  * Callbacks never consume client-supplied role or renewal data. */

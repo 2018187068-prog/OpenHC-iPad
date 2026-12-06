@@ -82,7 +82,7 @@ def main():
             native_flags = ["-std=c11", "-DHAVE_UNIX_SOCKETS", *("-I" + str(path) for path in includes)]
             subprocess.run(["cc", *native_flags, *native_sources, "-o", str(abi)],
                            cwd=root, check=True, timeout=120)
-            for mode in ["issuer", "eof", "input", "revoke", "exec"]:
+            for mode in ["issuer", "eof", "input", "revoke", "idle", "exec"]:
                 subprocess.run([str(abi), mode], check=True, timeout=10)
             sdk = subprocess.check_output(["xcrun", "--sdk", "iphoneos", "--show-sdk-path"],
                                           text=True).strip()

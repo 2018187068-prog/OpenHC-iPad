@@ -12,6 +12,8 @@ typedef struct {
 bool ohc_private_stack_daemon_admission_begin(ohc_private_stack_daemon_admission *,int guard,
     const ohc_private_stack_role_pins *,ohc_private_stack_role_source);
 void ohc_private_stack_daemon_admission_revoke(ohc_private_stack_daemon_admission *);
+/* Serial run-loop tick. Failure permanently revokes this admission. */
+bool ohc_private_stack_daemon_admission_refresh(ohc_private_stack_daemon_admission *);
 /* Fixed deployment link. Authenticate the original issuer/Guard and provision
  * this daemon before any transport initialization. The current deployment link
  * refuses, while isolated links supply an inert original issuer fixture. */

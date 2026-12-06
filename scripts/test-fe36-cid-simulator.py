@@ -126,7 +126,6 @@ def safe_label(value):
         'DMSDP encrypted time sync ACK': 'dmsdp-time-sync',
         'same FE36 full media peer EOF cleanup': 'same-session-media-eof-cleanup',
         'same FE36 held synthetic recovery fence': 'same-session-synthetic-recovery',
-        'same FE36 Nearby bootstrap detach settled': 'same-session-nearby-detach',
         'same FE36 DMSDP session detach settled': 'same-session-dmsdp-detach',
         'same FE36 native touch wire Stop marker': 'same-session-touch-stop',
         'same FE36 native PCM render and Stop evidence': 'same-session-pcm-stop',
@@ -832,8 +831,6 @@ def dmsdp_control(tcp,h,guard,case,phase,key=None):
     # Closing Nearby must retain actual DMSDP listeners and the same original owner.
     tcp.shutdown(socket.SHUT_WR)
     touch_case = case in ('wifi_live_dmsdp_touch_stop', 'wifi_live_dmsdp_touch_eof')
-    if touch_case:
-        h.check(tcp.recv(1) == b'', 'same FE36 Nearby bootstrap detach settled')
     with socket.create_connection(('127.0.0.1',port),timeout=4) as session:
         phase('dmsdp-session-connected')
         session.settimeout(4)

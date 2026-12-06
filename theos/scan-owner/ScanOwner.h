@@ -43,6 +43,9 @@ typedef struct {
     ohc_owner_peer peer;
     char frame[12]; size_t used;
     bool connected, clock_set, started;
+    bool touch_allowed, touch_pending;
+    uint8_t touch_action;
+    uint16_t touch_x, touch_y;
     int64_t opened_at, partial_at;
 } ohc_owner_connection;
 void ohc_owner_init(ohc_owner *, ohc_owner_emit, void *);

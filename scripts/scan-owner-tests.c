@@ -75,6 +75,22 @@ int main(void) {
     for (unsigned i=0;i<sizeof(forged)/sizeof(*forged);++i) {
         init(&o,&l); CHECK(ohc_owner_open(&c,&p)); CHECK(!frame(&o,&c,&p,forged[i],100)); CHECK(!l.used);
     }
+    /* One touch in flight under the exact existing control connection only. */
+    running(&o,&c,&l,&p);
+    CHECK(!frame(&o,&c,&p,"T040008000\n",103));
+    CHECK(!c.touch_pending && o.cancelled);
+    running(&o,&c,&l,&p); c.touch_allowed=true;
+    CHECK(frame(&o,&c,&p,"T040",103) && !c.touch_pending);
+    CHECK(frame(&o,&c,&p,"008000\n",104));
+    CHECK(c.touch_pending && c.touch_action==0 && c.touch_x==0x4000 && c.touch_y==0x8000);
+    c.touch_pending=false;
+    CHECK(frame(&o,&c,&p,"T2c0008000\nSTOP\n",105));
+    CHECK(c.touch_pending && c.touch_action==2 && o.cancelled);
+    CHECK(!frame(&o,&c,&p,"T1ffff8000\n",106));
+    running(&o,&c,&l,&p); c.touch_allowed=true;
+    CHECK(!frame(&o,&c,&p,"T04000800g\n",103) && !c.touch_pending);
+    running(&o,&c,&l,&p); c.touch_allowed=true;
+    CHECK(!frame(&o,&c,&p,"T040008000\nT1ffff8000\n",103) && o.cancelled);
     /* Connection, process incarnation, complete token and endpoint policy freshness. */
     for (int i=0;i<6;i++) {
         running(&o,&c,&l,&p); ohc_owner_peer fresh=p;

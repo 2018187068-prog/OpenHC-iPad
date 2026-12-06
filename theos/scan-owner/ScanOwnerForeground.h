@@ -44,6 +44,10 @@ typedef dispatch_block_t _Nullable (^OHCScanOwnerFixtureSource)(OHCScanOwnerConn
 - (void)start;
 - (void)stop;
 - (void)background;
+/* One gesture event at a time on the same private foreground connection. */
+- (BOOL)canSubmitTouchForGeneration:(uint64_t)generation deadline:(int64_t)deadline;
+- (void)submitTouchForGeneration:(uint64_t)generation deadline:(int64_t)deadline
+    action:(int32_t)action x:(double)x y:(double)y completion:(void (^)(BOOL drained))completion;
 @end
 @interface OHCScanOwnerForeground (TrustedVideoDelivery)
 /* The existing trusted connection issuer may attach its original foreground

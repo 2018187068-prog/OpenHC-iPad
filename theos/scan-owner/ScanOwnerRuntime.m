@@ -79,7 +79,7 @@ typedef struct {
     NSData *_videoProfileCommitment;
     OHCScanVideoObservation *_videoObservation;
     int64_t _publicationDeadline;
-    BOOL _authPublished, _networkPublished, _framePublished;
+    BOOL _authPublished, _networkPublished, _framePublished, _foregroundTouchInFlight;
     ohc_native_authority *_originalAuthority;
     ohc_native_binding _originalBinding;
     int _originalMedia, _originalLease;
@@ -187,7 +187,8 @@ static bool testAdmission(const ohc_owner_peer *p) { return p->policy_epoch == 0
         self->_originalMedia=media;self->_originalLease=lease;self->_client=control;
         started=ohc_owner_start_original(&self->_owner,&self->_connection,authority,&binding,
             control,media,lease,ownerNow());
-        if(!started) {self->_client=-1;self->_originalAuthority=NULL;}
+        if(started)self->_connection.touch_allowed=self->_videoConfig.touchInput;
+        else {self->_client=-1;self->_originalAuthority=NULL;}
     });
     if(!started && control>=0)close(control);return started;
 }
@@ -265,41 +266,44 @@ static bool testAdmission(const ohc_owner_peer *p) { return p->policy_epoch == 0
 - (BOOL)submitTouchGeneration:(uint64_t)generation deadline:(int64_t)deadline
     action:(int32_t)action x:(double)x y:(double)y completion:(void (^)(BOOL))completion {
     __block BOOL staged=NO;
+    void (^onOwner)(BOOL)=nil;
+    if(completion)onOwner=^(BOOL drained){dispatch_async(dispatch_get_main_queue(),^{completion(drained);});};
     dispatch_sync(_executor, ^{
         [self pollConnection];
-        int64_t now=ownerNow();
-        if(self->_owner.state!=OHC_RUNNING || self->_owner.cancelled ||
-           generation!=self->_owner.generation || generation!=self->_workerGeneration ||
-           deadline!=self->_publicationDeadline || now<0 || now>=deadline ||
-           !self->_authPublished || !self->_networkPublished || !self->_framePublished ||
-           !self->_videoConfig.touchInput || !self->_wifiTransport || !self->_session)return;
-        [self consume:[self->_session tickGeneration:self->_commonGeneration nowMillis:now]];
-        if(self->_owner.state!=OHC_RUNNING || self->_owner.cancelled)return;
-        __weak OHCScanOwnerRuntime *weak=self;
-        staged=[self->_wifiTransport stageTouchGeneration:self->_commonGeneration deadline:deadline
-            action:action x:x y:y now:now completion:^(BOOL drained) {
-                OHCScanOwnerRuntime *runtime=weak;
-                if(!runtime) {
-                    if(completion)dispatch_async(dispatch_get_main_queue(),^{completion(NO);});
-                    return;
-                }
-                dispatch_async(runtime->_executor, ^{
-                    [runtime pollConnection];
-                    BOOL current=runtime->_owner.state==OHC_RUNNING && !runtime->_owner.cancelled &&
-                        generation==runtime->_owner.generation && generation==runtime->_workerGeneration &&
-                        deadline==runtime->_publicationDeadline && ownerNow()<deadline;
-                    if(completion)dispatch_async(dispatch_get_main_queue(),^{completion(drained && current);});
-                });
-            }];
+        staged=[self stageOwnerTouch:generation deadline:deadline action:action x:x y:y completion:onOwner];
     });
     return staged;
+}
+/* Runs on the owner executor after the original foreground has been checked. */
+- (BOOL)stageOwnerTouch:(uint64_t)generation deadline:(int64_t)deadline action:(int32_t)action
+    x:(double)x y:(double)y completion:(void (^)(BOOL))completion {
+    int64_t now=ownerNow();
+    if(_owner.state!=OHC_RUNNING || _owner.cancelled || generation!=_owner.generation ||
+       generation!=_workerGeneration || deadline!=_publicationDeadline || now<0 || now>=deadline ||
+       !_authPublished || !_networkPublished || !_framePublished ||
+       !_videoConfig.touchInput || !_wifiTransport || !_session)return NO;
+    [self consume:[_session tickGeneration:_commonGeneration nowMillis:now]];
+    if(_owner.state!=OHC_RUNNING || _owner.cancelled)return NO;
+    __weak OHCScanOwnerRuntime *weak=self;
+    dispatch_queue_t executor=_executor;
+    return [_wifiTransport stageTouchGeneration:_commonGeneration deadline:deadline
+        action:action x:x y:y now:now completion:^(BOOL drained) {
+            dispatch_async(executor,^{
+                OHCScanOwnerRuntime *runtime=weak;
+                [runtime pollConnection];
+                BOOL current=runtime && runtime->_owner.state==OHC_RUNNING && !runtime->_owner.cancelled &&
+                    generation==runtime->_owner.generation && generation==runtime->_workerGeneration &&
+                    deadline==runtime->_publicationDeadline && ownerNow()<deadline;
+                if(completion)completion(drained && current);
+            });
+        }];
 }
 - (BOOL)configureForegroundVideoAuthentication:(OHCBFe36AuthConfig *)config
     trust:(id<OHCBTrustStore>)trust network:(id<OHCNearbyNetwork>)network
     profile:(OHCBHiSightConfig *)profile profileCommitment:(NSData *)profileCommitment
     consumer:(id<OHCScanOwnerVideoConsumer>)consumer {
     if(!config || !trust || !network || !profile || !consumer || profileCommitment.length!=32 ||
-       profile.touchInput || profile.keyInput || profile.mediaKeyInput || profile.textInput ||
+       profile.keyInput || profile.mediaKeyInput || profile.textInput ||
        !memchr(_input.device_id,0,sizeof(_input.device_id)) ||
        ![config.selfAuthId isEqualToString:[NSString stringWithUTF8String:_input.device_id]] ||
        ![consumer respondsToSelector:@selector(acceptUnit:)] ||
@@ -327,6 +331,7 @@ static bool testAdmission(const ohc_owner_peer *p) { return p->policy_epoch == 0
         int one=1;
         NSAssert(!setsockopt(fd,SOL_SOCKET,SO_NOSIGPIPE,&one,sizeof(one)),@"test SIGPIPE");
         NSAssert(ohc_owner_open(&self->_connection,&evidence),@"test evidence");
+        self->_connection.touch_allowed=self->_videoConfig.touchInput;
         self->_client=fd;
     });
 }
@@ -367,13 +372,31 @@ static bool testAdmission(const ohc_owner_peer *p) { return p->policy_epoch == 0
         char frame[64]; ssize_t n=recv(_client,frame,sizeof(frame),0);
         if (n==0 || (n<0 && errno!=EAGAIN && errno!=EWOULDBLOCK && errno!=EINTR)) goto disconnect;
         if (n>0 && !ohc_owner_feed(&_owner,&_connection,&p,frame,(size_t)n,now)) goto disconnect;
+        if(_connection.touch_pending) {
+            _connection.touch_pending=false;
+            if(_foregroundTouchInFlight)goto disconnect;
+            uint64_t generation=_owner.generation;
+            __weak OHCScanOwnerRuntime *weak=self;
+            _foregroundTouchInFlight=[self stageOwnerTouch:generation deadline:_publicationDeadline
+                action:_connection.touch_action x:_connection.touch_x/65536.0 y:_connection.touch_y/65536.0
+                completion:^(BOOL drained) {
+                    OHCScanOwnerRuntime *runtime=weak;if(!runtime)return;
+                    runtime->_foregroundTouchInFlight=NO;
+                    if(runtime->_owner.state==OHC_RUNNING && !runtime->_owner.cancelled &&
+                       generation==runtime->_owner.generation)
+                        [runtime publishKind:drained?@"TOUCH_DRAINED":@"TOUCH_REJECTED"
+                            generation:generation qr:nil pin:nil];
+                }];
+            if(!_foregroundTouchInFlight && _owner.state==OHC_RUNNING && !_owner.cancelled)
+                [self publishKind:@"TOUCH_REJECTED" generation:generation qr:nil pin:nil];
+        }
         if (_output.length) {
             ssize_t written=send(_client,_output.bytes,_output.length,0);
             if(written>0) [_output replaceBytesInRange:NSMakeRange(0,(NSUInteger)written) withBytes:NULL length:0];
             else if(written==0 || (errno!=EAGAIN && errno!=EWOULDBLOCK && errno!=EINTR)) goto disconnect;
         }
     }
-    ohc_owner_tick(&_owner,now); return;
+    ohc_owner_tick(&_owner,ownerNow()); return;
 disconnect:
     ohc_owner_disconnect(&_owner,&_connection,now); close(_client); _client=-1;
     [_output setLength:0];
@@ -540,7 +563,7 @@ disconnect:
                                strong->_owner.cancelled || strong->_videoObservation!=observation ||
                                !strong->_networkPublished || strong->_framePublished)return;
                             strong->_framePublished=YES;
-                            [strong publishKind:@"FIRST_FRAME_ENQUEUED" generation:ownerGeneration qr:nil pin:nil];
+                            [strong publishFirstFrameForGeneration:ownerGeneration];
                         });
                     };
                 }
@@ -678,6 +701,11 @@ disconnect:
         @catch(__unused NSException *e) { }
     }
 }
+- (void)publishFirstFrameForGeneration:(uint64_t)generation {
+    [self publishKind:@"FIRST_FRAME_ENQUEUED" generation:generation qr:nil pin:nil];
+    if(_connection.touch_allowed && _authPublished)
+        [self publishKind:@"TOUCH_READY" generation:generation qr:nil pin:nil];
+}
 - (void)publishForegroundResult:(uint64_t)generation sequence:(uint64_t)sequence
                          decoded:(uint64_t)decoded enqueued:(uint64_t)enqueued
                         displayed:(uint64_t)displayed terminal:(BOOL)terminal {
@@ -691,7 +719,7 @@ disconnect:
         [self consume:[_session tickGeneration:_commonGeneration nowMillis:now]];
         if(_owner.state==OHC_RUNNING && !_owner.cancelled) {
             _framePublished=YES;
-            [self publishKind:@"FIRST_FRAME_ENQUEUED" generation:generation qr:nil pin:nil];
+            [self publishFirstFrameForGeneration:generation];
         }
     }
 }

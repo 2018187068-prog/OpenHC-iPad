@@ -612,6 +612,17 @@ static bool verifyReceiptResponder(const audit_token_t *sender, void *context) {
     if(client && client==_client && generation==_ownerFence.generation && deadline==_projectionDeadline)
         [_projectionView revokeInput];
 }
+- (void)enableProjectionInputForGeneration:(uint64_t)generation {
+    __weak OHCScanOwnerForeground *client=_client;
+    int64_t deadline=_projectionDeadline;
+    [self bindProjectionInputForClient:client generation:generation deadline:deadline ready:^BOOL{
+        return [client canSubmitTouchForGeneration:generation deadline:deadline];
+    } submit:^(int32_t action,double x,double y,void (^completion)(BOOL)) {
+        OHCScanOwnerForeground *strong=client;
+        if(strong)[strong submitTouchForGeneration:generation deadline:deadline action:action x:x y:y completion:completion];
+        else completion(NO);
+    } revoke:^{}];
+}
 - (void)attachProjectionForGeneration:(uint64_t)generation attempt:(NSUInteger)attempt {
     if(_projectionPipe || !_accepting || !_foreground || _attempt!=attempt ||
        _ownerFence.generation!=generation || self.qrView.image || !_receiverStack)return;
@@ -636,7 +647,11 @@ static bool verifyReceiptResponder(const audit_token_t *sender, void *context) {
             if(terminal || ![client authorizesTakenVideoGeneration:g deadline:binding.deadline]) {
                 [strong removeProjection];return;
             }
-            if(enqueued)strong->_projectionView.hidden=NO;
+            if(enqueued && strong->_projectionView.hidden) {
+                strong->_projectionView.hidden=NO;
+                [strong.view layoutIfNeeded];
+                [strong enableProjectionInputForGeneration:g];
+            }
         }];
     if(!pipe || ![pipe bindOwnerGeneration:generation deadline:binding.deadline
                     profileCommitment:[NSData dataWithBytes:binding.profile length:sizeof(binding.profile)]]){
@@ -694,6 +709,12 @@ static bool verifyReceiptResponder(const audit_token_t *sender, void *context) {
             strong.statusLabel.text=@"FE35 控制已接入；未确认 FE36 认证";
             return; /* The existing CLEAR_PAIRING path owns QR/PIN revocation. */
         }
+#ifdef OHC_RECEIVER_PROJECTION
+        if([kind isEqualToString:@"TOUCH_READY"]) {
+            [strong enableProjectionInputForGeneration:generation];
+            return;
+        }
+#endif
         if([kind isEqualToString:@"FE36_AUTHENTICATED"]) {
             NSLog(@"FE35_SCAN_PHASE phase=FE36_AUTHENTICATED generation=%llu",(unsigned long long)generation);
             strong.statusLabel.text=@"FE36 认证已通过；尚未确认 Wi-Fi/TCP 接入";

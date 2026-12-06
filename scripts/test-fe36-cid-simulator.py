@@ -36,7 +36,9 @@ LIVE_CASES = ('wifi_live_disconnect', 'wifi_live_remote_close', 'wifi_live_peer_
               'wifi_live_expiry', 'wifi_live_malformed', 'wifi_live_dmsdp_setup',
               'wifi_live_dmsdp_stop', 'wifi_live_dmsdp_malformed', 'wifi_live_dmsdp_duplicate',
               'wifi_live_dmsdp_video_stop', 'wifi_live_dmsdp_pcm_stop', 'wifi_live_dmsdp_touch_stop', 'wifi_live_dmsdp_touch_eof')
-SIMCTL_LAUNCH_TIMEOUT_SECONDS = 30
+# Hosted Simulator launch has been observed to start the fixture after 30 s.
+# Retain the independent PID certification and application/protocol deadlines.
+SIMCTL_LAUNCH_TIMEOUT_SECONDS = 60
 PROCESS_EXIT_WAIT_ATTEMPTS = 80
 PROCESS_EXIT_WAIT_INTERVAL_SECONDS = 0.25
 DAEMON_SOCKET_TIMEOUT_SECONDS = 6

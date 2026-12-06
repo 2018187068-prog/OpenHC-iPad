@@ -7,6 +7,8 @@
 #include <errno.h>
 #include <string.h>
 #include <time.h>
+#include <math.h>
+#include <stdio.h>
 #include "ScanReceiverViewState.h"
 static int64_t foregroundNow(void) {
     struct timespec t={0};if(clock_gettime(CLOCK_MONOTONIC,&t))return -1;
@@ -60,7 +62,9 @@ static BOOL frameInteger(id value) {
     dispatch_queue_t _io;
     dispatch_source_t _timer;
     NSMutableData *_input;
-    BOOL _started, _invalidated;
+    BOOL _started, _invalidated, _touchReady;
+    uint64_t _touchTicket;
+    void (^_touchCompletion)(BOOL);
     ohc_receiver_view _view;
     int _videoFD, _videoWidth, _videoHeight;
     ohc_video_binding _videoBinding;
@@ -144,6 +148,9 @@ static BOOL frameInteger(id value) {
     NSAssert(NSThread.isMainThread,@"foreground lifecycle on main");
     if(_invalidated)return;
     _invalidated=YES;
+    _touchReady=NO;
+    void (^touchCompletion)(BOOL)=_touchCompletion;_touchCompletion=nil;
+    if(touchCompletion)touchCompletion(NO);
     @synchronized(self){_videoAuthorized=NO;}
     [self discardPendingVideo];
     [NSNotificationCenter.defaultCenter removeObserver:self];
@@ -165,6 +172,36 @@ static BOOL frameInteger(id value) {
 - (void)discardUnstartedConnection {
     NSAssert(!_started,@"only an unstarted delivery can be discarded");
     [self invalidate:NULL];
+}
+- (BOOL)canSubmitTouchForGeneration:(uint64_t)generation deadline:(int64_t)deadline {
+    NSAssert(NSThread.isMainThread,@"foreground input on main");
+    int64_t now=foregroundNow();
+    return _touchReady && _view.accepting && _view.auth_seen && _view.network && _view.frame &&
+        generation==_view.generation && deadline==_view.deadline && now>=_view.last_now && now<deadline;
+}
+- (void)submitTouchForGeneration:(uint64_t)generation deadline:(int64_t)deadline
+    action:(int32_t)action x:(double)x y:(double)y completion:(void (^)(BOOL))completion {
+    NSAssert(NSThread.isMainThread,@"foreground input on main");
+    if(!_touchCompletion && completion && _touchTicket<UINT64_MAX &&
+       [self canSubmitTouchForGeneration:generation deadline:deadline] &&
+       action>=0 && action<=2 && isfinite(x) && isfinite(y) && x>=0 && x<=1 && y>=0 && y<=1) {
+        unsigned px=(unsigned)fmin(x*65536,65535),py=(unsigned)fmin(y*65536,65535);
+        _touchCompletion=[completion copy];
+        uint64_t ticket=++_touchTicket;
+        __weak OHCScanOwnerForeground *weak=self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC),dispatch_get_main_queue(),^{
+            OHCScanOwnerForeground *client=weak;
+            if(client && client->_touchCompletion && client->_touchTicket==ticket)[client stop];
+        });
+        dispatch_async(_io,^{
+            char frame[12];
+            int size=snprintf(frame,sizeof(frame),"T%d%04x%04x\n",(int)action,px,py);
+            int64_t now=foregroundNow();
+            if(_fd<0 || now<0 || now>=deadline || size!=11 || send(_fd,frame,(size_t)size,0)!=size)[self fail];
+        });
+        return;
+    }
+    if(completion)completion(NO);
 }
 - (void)stop {[self invalidate:"STOP\n"];}
 - (void)background {[self invalidate:"BACKGROUND\n"];}
@@ -206,9 +243,34 @@ static BOOL frameInteger(id value) {
         id object=[NSJSONSerialization JSONObjectWithData:body options:0 error:NULL];
         if(![object isKindOfClass:NSDictionary.class]){[self fail];return;}
         NSDictionary *e=object; NSString *kind=e[@"kind"];NSNumber *gen=e[@"generation"],*deadline=e[@"deadlineMillis"];
+        BOOL touchReady=[kind isEqual:@"TOUCH_READY"],drained=[kind isEqual:@"TOUCH_DRAINED"],
+            rejected=[kind isEqual:@"TOUCH_REJECTED"];
         if(![kind isKindOfClass:NSString.class] || !frameInteger(gen) || gen.longLongValue<=0 ||
            !frameInteger(deadline) || deadline.longLongValue<=0 ||
-           ![@[@"STARTED",@"PAIRING_READY",@"CLEAR_PAIRING",@"CONTROL_CONNECTED",@"AUTH_HANDOFF",@"FE36_AUTHENTICATED",@"NETWORK_CONNECTED",@"FIRST_FRAME_ENQUEUED"] containsObject:kind]){[self fail];return;}
+           (!touchReady && !drained && !rejected && ![@[@"STARTED",@"PAIRING_READY",@"CLEAR_PAIRING",@"CONTROL_CONNECTED",@"AUTH_HANDOFF",@"FE36_AUTHENTICATED",@"NETWORK_CONNECTED",@"FIRST_FRAME_ENQUEUED"] containsObject:kind])){[self fail];return;}
+        if(touchReady || drained || rejected) {
+            if(e.count!=3){[self fail];return;}
+            dispatch_async(dispatch_get_main_queue(),^{
+                if(!self->_view.accepting)return;
+                uint64_t generation=gen.unsignedLongLongValue;
+                int64_t due=deadline.longLongValue;
+                if(touchReady && !self->_touchReady && generation==self->_view.generation &&
+                   due==self->_view.deadline && self->_view.auth_seen && self->_view.network && self->_view.frame &&
+                   ohc_view_tick(&self->_view,foregroundNow())) {
+                    self->_touchReady=YES;
+                    if(self.publication)self.publication(kind,generation,nil,nil);
+                    return;
+                }
+                if((drained || rejected) && self->_touchCompletion &&
+                   [self canSubmitTouchForGeneration:generation deadline:due]) {
+                    void (^completion)(BOOL)=self->_touchCompletion;self->_touchCompletion=nil;
+                    if(rejected)self->_touchReady=NO;
+                    completion(drained);return;
+                }
+                [self invalidate:"STOP\n"];
+            });
+            continue;
+        }
         NSString *qr=e[@"qr"],*pin=e[@"pin"];
         if([kind isEqualToString:@"CONTROL_CONNECTED"] && (qr || pin)){[self fail];return;}
         if([kind isEqualToString:@"FE36_AUTHENTICATED"] && e.count!=3){[self fail];return;}

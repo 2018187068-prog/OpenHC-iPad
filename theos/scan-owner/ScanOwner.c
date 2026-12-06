@@ -73,6 +73,18 @@ static bool start(ohc_owner *o, const ohc_owner_peer *p, int64_t now) {
     o->deadline = now + 240000; o->last_now = now; o->phase_deadline = now + 3000;
     effect(o, OHC_ARM_GUARD); return true;
 }
+static bool touch_coordinate(const char *digits, uint16_t *coordinate) {
+    uint16_t value=0;
+    for(size_t i=0; i<4; i++) {
+        unsigned char digit=(unsigned char)digits[i];
+        if(digit>='0' && digit<='9') digit-='0';
+        else if(digit>='a' && digit<='f') digit=(unsigned char)(digit-'a'+10);
+        else return false;
+        value=(uint16_t)((value<<4)|digit);
+    }
+    *coordinate=value;
+    return true;
+}
 bool ohc_owner_feed(ohc_owner *o, ohc_owner_connection *c, const ohc_owner_peer *fresh,
                     const void *bytes, size_t size, int64_t now) {
     if (!c->connected) return false;
@@ -95,6 +107,11 @@ bool ohc_owner_feed(ohc_owner *o, ohc_owner_connection *c, const ohc_owner_peer 
         } else if (!strcmp(c->frame, "STOP\n") || !strcmp(c->frame, "BACKGROUND\n")) {
             if (o->state == OHC_IDLE || !same(&o->peer, &c->peer)) goto reject;
             stop(o, now);
+        } else if(c->used==11 && c->frame[0]=='T' && c->frame[1]>='0' && c->frame[1]<='2') {
+            if(!c->started || !c->touch_allowed || c->touch_pending || o->state!=OHC_RUNNING ||
+               o->cancelled || !same(&o->peer,&c->peer) || now>=o->deadline ||
+               !touch_coordinate(c->frame+2,&c->touch_x) || !touch_coordinate(c->frame+6,&c->touch_y))goto reject;
+            c->touch_action=(uint8_t)(c->frame[1]-'0');c->touch_pending=true;
         } else goto reject;
         c->used = 0;
     }

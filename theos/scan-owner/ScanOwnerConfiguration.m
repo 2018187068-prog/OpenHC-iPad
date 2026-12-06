@@ -101,7 +101,7 @@ static OHCScanOwnerConfiguration *configuration_checked(ohc_native_authority *a,
                 fe35_bridge_input_shape_valid(&input) &&
                 [config.authentication.selfAuthId isEqualToString:[NSString stringWithUTF8String:input.device_id]] &&
                 config.profile.videoWidth>0 && config.profile.videoHeight>0 &&
-                !config.profile.touchInput && !config.profile.keyInput &&
+                !config.profile.keyInput &&
                 !config.profile.mediaKeyInput && !config.profile.textInput;
             /* Acquisition can outlive its authority binding. Refuse before
              * the guard takes the lease descriptor or opens the journal. */

@@ -344,9 +344,11 @@ int openhc_fe36_cid_fixture(const char *run_dir,const char *scenario) {
     [runtime acceptTestDescriptor:fds[0] evidence:peer];
     int64_t touchDeadline=0;
     CID_CHECK(![runtime submitTouchGeneration:1 deadline:1 action:0 x:.25 y:.5 completion:nil],"touch_before_start_denied");
+    __block BOOL touchReady=NO;
     if(touchCase)foreground.publication=^(NSString *kind,uint64_t generation,NSString *qr,NSString *pin) {
         (void)generation;(void)qr;(void)pin;
-        if([@[@"CONTROL_CONNECTED",@"FE36_AUTHENTICATED",@"NETWORK_CONNECTED",@"FIRST_FRAME_ENQUEUED"] containsObject:kind]) {
+        if([kind isEqualToString:@"TOUCH_READY"])touchReady=YES;
+        if([@[@"CONTROL_CONNECTED",@"FE36_AUTHENTICATED",@"NETWORK_CONNECTED",@"FIRST_FRAME_ENQUEUED",@"TOUCH_READY"] containsObject:kind]) {
             fprintf(trace,"CID_TOUCH_PUBLICATION=%s\n",kind.UTF8String);fflush(trace);
         }
     };
@@ -359,7 +361,7 @@ int openhc_fe36_cid_fixture(const char *run_dir,const char *scenario) {
     NSSet *gesture=(NSSet *)[NSSet setWithObject:finger];
     NSString *stop=[directory stringByAppendingPathComponent:@"stop"];BOOL stopped=NO;
     while(dispatch_semaphore_wait(done,DISPATCH_TIME_NOW) && limit.timeIntervalSinceNow>0) {
-        if(videoCase && !frameObserved && videoSink.enqueuedFrames) {
+        if(videoCase && !frameObserved && videoSink.enqueuedFrames && (!touchCase || touchReady)) {
             CID_CHECK(videoSink.decodedFrames==1 && videoSink.enqueuedFrames==1 &&
                 videoSink.lastWidth==32 && videoSink.lastHeight==32 && !videoSink.failed,"same_fe36_actual_decode_enqueue");
             frameObserved=YES;
@@ -370,14 +372,12 @@ int openhc_fe36_cid_fixture(const char *run_dir,const char *scenario) {
                     ready:^BOOL{return touchActive;}
                     submit:^(int32_t action,double x,double y,void (^complete)(BOOL)) {
                         touchSubmissions++;
-                        BOOL staged=[runtime submitTouchGeneration:1 deadline:originalTouchDeadline
+                        [foreground submitTouchForGeneration:1 deadline:originalTouchDeadline
                             action:action x:x y:y completion:^(BOOL drained) {
                                 if(drained)touchDrained++;
                                 CID_CHECK(drained,"same_fe36_touch_transport_drain");
                                 complete(drained);
                             }];
-                        CID_CHECK(staged,"same_fe36_touch_transport_stage");
-                        if(!staged)complete(NO);
                     } revoke:^{touchActive=NO;}],"same_fe36_bind_actual_projection_input");
             }
             CID_CHECK([@"FRAME_ENQUEUED\n" writeToFile:[directory stringByAppendingPathComponent:@"video-enqueued"]
@@ -456,7 +456,7 @@ int openhc_fe36_cid_fixture(const char *run_dir,const char *scenario) {
     if(success || liveCase) CID_CHECK(trust.snapshot.peers.count==1 && trust.snapshot.identities.count==1,"verified_pairing_trust_commit");
     if([@[@"wrong_pin",@"forged_signature"] containsObject:name])
         CID_CHECK(trust.snapshot.peers.count==0 && trust.snapshot.identities.count==0,"rejected_peer_not_trusted");
-    runtime.events=nil;runtime.finished=nil;[foreground stop];
+    runtime.events=nil;runtime.finished=nil;foreground.publication=nil;[foreground stop];
     fprintf(trace,"FE36_CID_BOUNDARY=real-owner-C-transport-ObjC-Native-auth;synthetic-daemon-phone-config-admission-lease\n");
     fclose(trace);return invalid?96:0;
 }

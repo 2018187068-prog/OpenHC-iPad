@@ -26,7 +26,7 @@ typedef enum {
     WRONG_PROCESS_PATH, WRONG_PROCESS_PARENT, REUSED_PROCESS, WRONG_PEER_PID, WRONG_PEER_PATH,
     WRONG_PEER_UID, CHANGED_PEER, MALFORMED_EVENT, BAD_CHANNEL, WORKING, EVENT_TIMEOUT,
     EXPIRED_SAMPLE, CONFLICT_SIM, CONFLICT_BT, SUFFIX_HELPER, DUP_STACK, PARTIAL_PIDS, MISSING_PATH,
-    PID_CHURN, LAUNCHD_SOCKET, KERNEL_LISTENER_DENIED, DIFFERENT_STACK_AFTER, PREARM, FINAL, BAD_METADATA
+    PID_CHURN, LAUNCHD_SOCKET, KERNEL_LISTENER_DENIED, DIFFERENT_STACK_AFTER, PREARM, FINAL, FINAL_UNSPAWNED_SHARED, ABSENT_WITH_LE_PROCESS, BAD_METADATA
 } scenario;
 static scenario mode;
 static int private_mode=-1;
@@ -41,7 +41,7 @@ bool ohc_t_os_job(unsigned which,int64_t end,ohc_t_job_output *out) {
     const char *label=labels[which];bool running=which!=OHC_T_JOB_TOOL;
     if(mode==ALIAS_JOB && which==OHC_T_JOB_LE)label="com.apple.BTServer.le.extra";
     bool absent=(private_mode>=0 && which==OHC_T_JOB_STACK && private_mode!=4 &&
-        !(private_mode==9 && jobs[which]>1)) || mode==ABSENT || (mode==NOT_FOUND_WRONG_LABEL && which==OHC_T_JOB_LE);
+        !(private_mode==9 && jobs[which]>1)) || mode==ABSENT || mode==ABSENT_WITH_LE_PROCESS || (mode==NOT_FOUND_WRONG_LABEL && which==OHC_T_JOB_LE);
     int n;
     if(absent) {
         out->status=private_mode==11?1:113;
@@ -71,7 +71,10 @@ bool ohc_t_os_pids(uint32_t pids[OHC_T_PID_LIMIT],size_t *n,int64_t end) {
     lists++;
     if(mode==PARTIAL_PIDS || private_mode==6){*n=OHC_T_PID_LIMIT;return true;}
     pids[0]=1;*n=1;
-    if(mode==ABSENT)return true;
+    if(mode==ABSENT || mode==ABSENT_WITH_LE_PROCESS) {
+        if(mode==ABSENT_WITH_LE_PROCESS)pids[(*n)++]=30;
+        return true;
+    }
     if(private_mode!=0 && !(private_mode==13 && lists>2))pids[(*n)++]=20;
     pids[(*n)++]=10;pids[(*n)++]=30;
     if(private_mode==5 || private_mode==8 || private_mode==14 ||
@@ -142,12 +145,14 @@ static const uint8_t guard[16]={9};
 static void run(scenario s) {
     mode=s;
     int pair[2];assert(!socketpair(AF_UNIX,SOCK_STREAM,0,pair));
-    bool reply=s!=BAD_METADATA && s!=EXPIRED_SAMPLE;
-    ohc_observer_phase phase=s==PREARM?OHC_OBSERVE_PREARM:s==FINAL?OHC_OBSERVE_FINAL:OHC_OBSERVE_RUNNING;
-    ohc_native_child original=s==PREARM?OHC_N_NOT_STARTED:OHC_N_CHILD_EXITED;
-    ohc_native_fence fence=s==PREARM?OHC_N_FENCE_PREARM:s==FINAL?OHC_N_FENCE_FINALIZED:OHC_N_FENCE_ARMED;
+    const bool unspawned=s==FINAL_UNSPAWNED_SHARED;
+    const bool final=s==FINAL || unspawned;
+    bool reply=s!=BAD_METADATA && s!=EXPIRED_SAMPLE && !unspawned;
+    ohc_observer_phase phase=s==PREARM?OHC_OBSERVE_PREARM:final?OHC_OBSERVE_FINAL:OHC_OBSERVE_RUNNING;
+    ohc_native_child original=(s==PREARM || unspawned)?OHC_N_NOT_STARTED:OHC_N_CHILD_EXITED;
+    ohc_native_fence fence=s==PREARM?OHC_N_FENCE_PREARM:final?OHC_N_FENCE_FINALIZED:OHC_N_FENCE_ARMED;
     /* Both processes must use the same original cleanup timestamp. */
-    int64_t cleanup=s==FINAL?ohc_lease_now():0;
+    int64_t cleanup=final?ohc_lease_now():0;
     pid_t child=fork();assert(child>=0);
     if(!child) {
         close(pair[0]);ohc_observer_channel c={0};
@@ -155,8 +160,8 @@ static void run(scenario s) {
         const ohc_target_recovery_transaction tx={.phase=s==BAD_METADATA?OHC_OBSERVE_FINAL:phase,
             .original=original,.fence=fence,.cleanup_at=cleanup};
         assert(ohc_target_recovery_serve(&c,ohc_lease_now()+3000,&tx)==reply);
-        if(s==BAD_METADATA)assert(!jobs[0] && !lists && !connects);
-        if(s==ABSENT || s==LAUNCHD_SOCKET || s==WRONG_STACK_JOB_PID || s==WRONG_STACK_JOB_PROGRAM ||
+        if(s==BAD_METADATA || unspawned)assert(!jobs[0] && !lists && !connects);
+        if(s==ABSENT || s==ABSENT_WITH_LE_PROCESS || s==LAUNCHD_SOCKET || s==WRONG_STACK_JOB_PID || s==WRONG_STACK_JOB_PROGRAM ||
            s==INVALID_STATE || s==CONFLICT_SIM || s==CONFLICT_BT || s==DUP_STACK || s==PARTIAL_PIDS ||
            s==MISSING_PATH || s==PID_CHURN || s==WRONG_PROCESS_PATH || s==WRONG_PROCESS_PARENT)assert(!connects);
         if(s==WRONG_PEER_PID || s==WRONG_PEER_PATH || s==WRONG_PEER_UID || s==REUSED_PROCESS)
@@ -174,14 +179,15 @@ static void run(scenario s) {
         bool off=s==GOOD || s==PREARM || s==FINAL || s==SUFFIX_HELPER || s==ALIAS_JOB || s==WRONG_DOMAIN || s==NOT_FOUND_WRONG_LABEL ||
             s==WRONG_EXIT || s==TRUNCATED_JOB || s==JOB_TIMEOUT || s==WRONG_DAEMON_JOB_PID;
         assert(r.sample.off==(off?OHC_N_OFF_OBSERVED:OHC_N_OFF_UNKNOWN));
-        assert(r.sample.apple_jobs==(s==ABSENT?OHC_N_ABSENT:OHC_N_PRESENT));
-        assert(r.sample.apple_btserver_le_job==(s==ABSENT?OHC_N_ABSENT:
+        const bool jobs_absent=s==ABSENT || s==ABSENT_WITH_LE_PROCESS;
+        assert(r.sample.apple_jobs==(jobs_absent?OHC_N_ABSENT:OHC_N_PRESENT));
+        assert(r.sample.apple_btserver_le_job==(jobs_absent?OHC_N_ABSENT:
             (s>=ALIAS_JOB && s<=JOB_TIMEOUT)?OHC_N_UNKNOWN:OHC_N_PRESENT));
         assert(r.sample.apple_processes==(s==ABSENT?OHC_N_ABSENT:
-            (s==WRONG_DAEMON_JOB_PID || s==PARTIAL_PIDS || s==MISSING_PATH || s==PID_CHURN)?OHC_N_UNKNOWN:OHC_N_PRESENT));
-        assert(r.sample.stack_job==(s==ABSENT?OHC_N_ABSENT:
+            (s==ABSENT_WITH_LE_PROCESS || s==WRONG_DAEMON_JOB_PID || s==PARTIAL_PIDS || s==MISSING_PATH || s==PID_CHURN)?OHC_N_UNKNOWN:OHC_N_PRESENT));
+        assert(r.sample.stack_job==(jobs_absent?OHC_N_ABSENT:
             (s==INVALID_STATE || s==WRONG_STACK_JOB_PROGRAM)?OHC_N_UNKNOWN:OHC_N_PRESENT));
-        assert(r.sample.stack_process==(s==ABSENT?OHC_N_ABSENT:
+        assert(r.sample.stack_process==(jobs_absent?OHC_N_ABSENT:
             (s==PARTIAL_PIDS || s==MISSING_PATH || s==PID_CHURN)?OHC_N_UNKNOWN:OHC_N_PRESENT));
         assert(r.sample.recovery_helpers==((s==CONFLICT_SIM || s==CONFLICT_BT)?OHC_N_PRESENT:
             (s==PARTIAL_PIDS || s==MISSING_PATH || s==PID_CHURN)?OHC_N_UNKNOWN:OHC_N_ABSENT));
@@ -199,7 +205,11 @@ static bool verify_private(int fd,uint32_t pid,int64_t end,void *context) {
     return private_mode!=3 && !(private_mode==10 && peers>1);
 }
 static void run_private(int which) {
-    private_mode=which;
+    const bool final=which>=16;
+    const bool accepted=which!=17 && which!=18 && which!=19;
+    private_mode=final?0:which;
+    const ohc_observer_phase phase=final?OHC_OBSERVE_FINAL:OHC_OBSERVE_RUNNING;
+    const int64_t cleanup=final && which!=19?ohc_lease_now():0;
 #ifdef __APPLE__
     char path[]="/private/tmp/ohc-private-facts-XXXXXX";
 #else
@@ -209,21 +219,23 @@ static void run_private(int which) {
     int directory=open(path,O_RDONLY|O_DIRECTORY|O_CLOEXEC);assert(directory>=0);
     struct stat st;assert(!fstat(directory,&st));
     ohc_private_stack_endpoint endpoint={0};
-    if(which)assert(ohc_private_stack_endpoint_open(&endpoint,directory,path));
+    if(private_mode)assert(ohc_private_stack_endpoint_open(&endpoint,directory,path));
     int pair[2];assert(!socketpair(AF_UNIX,SOCK_STREAM,0,pair));
     pid_t child=fork();assert(child>=0);
     if(!child) {
         close(pair[0]);if(endpoint.active)close(endpoint.listener);
         ohc_observer_channel channel={0};
         assert(ohc_observer_channel_adopt_on_demand(&channel,pair[1],&binding,guard));
-        ohc_target_recovery_transaction tx={.phase=OHC_OBSERVE_RUNNING,
-            .original=OHC_N_NOT_STARTED,.fence=OHC_N_FENCE_ARMED};
+        ohc_target_recovery_transaction tx={.phase=phase,.cleanup_at=cleanup,
+            .original=which==17?OHC_N_CHILD_RUNNING:which==18?OHC_N_CHILD_UNKNOWN:OHC_N_NOT_STARTED,
+            .fence=final?OHC_N_FENCE_FINALIZED:OHC_N_FENCE_ARMED};
         ohc_target_private_stack stack={.directory=directory,.canonical_directory=path,
             .device=(uint64_t)st.st_dev,.inode=(uint64_t)st.st_ino+(which==7),
             .authenticated_program=which==15?"/protected/OpenHC-BTdaemon-candidate":OHC_T_STACK_PROGRAM,
             .verify_peer=verify_private,.context=&binding};
         assert(!ohc_target_recovery_serve(&channel,ohc_lease_now()+2000,&tx));
-        assert(ohc_target_recovery_serve_on_demand(&channel,ohc_lease_now()+2000,&tx,&stack));
+        assert(ohc_target_recovery_serve_on_demand(&channel,ohc_lease_now()+2000,&tx,&stack)==accepted);
+        if(!accepted)assert(!jobs[0] && !lists);
         assert(!connects); /* The shared /tmp/BTstack transport is never used. */
         bool queried=which==1 || which==2 || which==9 || which==10 || which==12 || which==13 || which==15;
         assert(sends==(unsigned)queried && reads==(unsigned)queried);
@@ -233,13 +245,17 @@ static void run_private(int which) {
     assert(ohc_observer_channel_adopt_on_demand(&channel,pair[0],&binding,guard));
     ohc_recovery_source source;assert(ohc_observer_channel_source(&channel,&source));
     ohc_observer_reply reply={0};
-    assert(source.collect(source.context,1,OHC_OBSERVE_RUNNING,ohc_lease_now()+1000,&reply));
-    bool owned=which==1 || which==2 || which==12 || which==15;
-    assert(reply.endpoint==(which==0?OHC_OD_ENDPOINT_ABSENT:owned?OHC_OD_ENDPOINT_OWNED:OHC_OD_ENDPOINT_UNKNOWN));
-    assert(reply.competing_session==((which==0 || owned)?OHC_N_ABSENT:OHC_N_UNKNOWN));
-    assert(reply.sample.off==((which==1 || which==15)?OHC_N_OFF_OBSERVED:OHC_N_OFF_UNKNOWN));
-    if(owned)assert(reply.session_device==(uint64_t)st.st_dev && reply.session_inode==(uint64_t)st.st_ino && reply.endpoint_inode);
-    else assert(!reply.session_device && !reply.session_inode && !reply.endpoint_inode);
+    assert(source.collect(source.context,1,phase,ohc_lease_now()+1000,&reply)==accepted);
+    if(accepted) {
+        if(final)assert(reply.sample.original==OHC_N_NOT_STARTED && reply.sample.fence==OHC_N_FENCE_FINALIZED &&
+            reply.cleanup_at==cleanup && reply.sample.stack_process==OHC_N_ABSENT);
+        bool owned=which==1 || which==2 || which==12 || which==15;
+        assert(reply.endpoint==(private_mode==0?OHC_OD_ENDPOINT_ABSENT:owned?OHC_OD_ENDPOINT_OWNED:OHC_OD_ENDPOINT_UNKNOWN));
+        assert(reply.competing_session==((private_mode==0 || owned)?OHC_N_ABSENT:OHC_N_UNKNOWN));
+        assert(reply.sample.off==((which==1 || which==15)?OHC_N_OFF_OBSERVED:OHC_N_OFF_UNKNOWN));
+        if(owned)assert(reply.session_device==(uint64_t)st.st_dev && reply.session_inode==(uint64_t)st.st_ino && reply.endpoint_inode);
+        else assert(!reply.session_device && !reply.session_inode && !reply.endpoint_inode);
+    }
     ohc_observer_channel_close(&channel);
     int status;assert(waitpid(child,&status,0)==child && WIFEXITED(status) && WEXITSTATUS(status)==0);
     if(endpoint.active)assert(ohc_private_stack_endpoint_close(&endpoint));
@@ -257,10 +273,10 @@ int main(void) {
     }
     printf("SCAN_TARGET_RECOVERY_FACTS_OK=%d;OS_FIXTURE_ONLY;NO_RADIO\n",BAD_METADATA+1);
     mode=GOOD;
-    for(int which=0;which<16;which++) {
+    for(int which=0;which<20;which++) {
         binding.launch.deadline=binding.video.deadline=ohc_lease_now()+2000;
         run_private(which);
     }
-    puts("SCAN_TARGET_PRIVATE_STACK_FACTS_OK=16;REAL_OHCO03_SOCKET;OS_FIXTURE_ONLY;NO_RADIO");
+    puts("SCAN_TARGET_PRIVATE_STACK_FACTS_OK=20;FINAL_UNSPAWNED;REAL_OHCO03_SOCKET;OS_FIXTURE_ONLY;NO_RADIO");
     return 0;
 }

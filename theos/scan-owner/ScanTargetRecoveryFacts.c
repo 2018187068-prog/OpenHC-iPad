@@ -124,7 +124,7 @@ static inventory read_inventory(const char *private_program,int64_t end) {
         }
         const char *name=strrchr(path,'/')+1;
         if(!*name){complete=false;continue;}
-        if(!strcmp(name,"bluetoothd") || !strcmp(name,"BlueTool"))apple=true;
+        if(!strcmp(name,"bluetoothd") || !strcmp(name,"BlueTool") || !strcmp(name,"BTLEServer"))apple=true;
         if(!strcmp(path,programs[OHC_T_JOB_DAEMON])){daemons++;daemon_pid=pids[i];}
         if(!strcmp(name,"BTdaemon") || (private_program && !strcmp(path,private_program)))
             {stacks++;stack_pid=pids[i];}
@@ -239,10 +239,15 @@ static bool collect(void *p,uint64_t query,ohc_observer_phase phase,int64_t end,
     const target_context *ctx=p;
     const ohc_target_recovery_transaction *t=&ctx->transaction;
     int64_t before=ohc_lease_now();
+    /* A private transaction can be revoked before any Owner exec. The
+     * Guard separately proves NOT_STARTED from its own durable journal. The
+     * shared path still requires a directly reaped child for final evidence. */
+    const bool final_child=t->original==OHC_N_CHILD_EXITED ||
+        (ctx->private_stack && t->original==OHC_N_NOT_STARTED);
     if(before<0 || before>=end || phase!=t->phase || (unsigned)t->original>OHC_N_CHILD_EXITED ||
        (phase==OHC_OBSERVE_PREARM && (t->fence!=OHC_N_FENCE_PREARM || t->original!=OHC_N_NOT_STARTED)) ||
        (phase==OHC_OBSERVE_RUNNING && t->fence!=OHC_N_FENCE_ARMED) ||
-       (phase==OHC_OBSERVE_FINAL && (t->fence!=OHC_N_FENCE_FINALIZED || t->original!=OHC_N_CHILD_EXITED ||
+       (phase==OHC_OBSERVE_FINAL && (t->fence!=OHC_N_FENCE_FINALIZED || !final_child ||
         t->cleanup_at<=0 || t->cleanup_at>before)) ||
        (phase!=OHC_OBSERVE_FINAL && t->cleanup_at!=0))return false;
     /* Reserve time for the authenticated reply even after an OS timeout.

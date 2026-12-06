@@ -277,7 +277,8 @@ int main(int argc,char **argv) {
         /* Unlike the actual launcher, this fixture fills the pins pipe after
          * spawn (after exchanging the real Guard audit token on Darwin).
          * Let the test issuer finish before entering the nonblocking parser. */
-        struct pollfd ready={.fd=OHC_GUARD_PINS_FD,.events=POLLIN};
+        /* Config is written only after the parent has sealed and closed pins. */
+        struct pollfd ready={.fd=9,.events=POLLIN};
         assert(poll(&ready,1,2000)==1 && (ready.revents&POLLIN));
         return ohc_on_demand_guard_entry(argc,argv);
     }

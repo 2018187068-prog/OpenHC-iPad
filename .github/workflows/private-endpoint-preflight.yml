@@ -1,5 +1,9 @@
 name: Private endpoint preflight (build only, no radio)
-on: workflow_dispatch
+on:
+  push:
+    branches: [openhc-start-handoff-validation]
+    paths:
+      - '.github/workflows/private-endpoint-preflight.yml'
 permissions:
   contents: read
 jobs:

@@ -28,9 +28,9 @@ jobs:
         run: |
           python3 scripts/test-private-btdaemon-candidate.py
           python3 scripts/test-scan-private-stack-session.py
-          python3 scripts/test-scan-private-stack-admission.py
+          python3 scripts/test-scan-private-stack-admission.py --export-dir "$RUNNER_TEMP/openhc-diagnostics"
           python3 scripts/test-scan-on-demand-facts.py
-          python3 scripts/test-scan-target-recovery-facts.py --inventory-root
+          python3 scripts/test-scan-target-recovery-facts.py --inventory-root --export-dir "$RUNNER_TEMP/openhc-diagnostics"
       - name: Build unsigned arm64 candidate
         env:
           OUT: ${{ runner.temp }}/OpenHC-BTdaemon-candidate
@@ -48,3 +48,41 @@ jobs:
           xcrun --sdk iphoneos clang -arch arm64 -isysroot "$(xcrun --sdk iphoneos --show-sdk-path)" \
             -mios-version-min=15.0 -std=c11 -Wall -Wextra -Werror -pedantic \
             -c theos/scan-owner/ScanPrivateStackChildIdentity.c -o "$RUNNER_TEMP/ScanPrivateStackChildIdentity.o"
+      - name: Record diagnostic provenance
+        run: |
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import subprocess
+          directory = Path(os.environ["RUNNER_TEMP"]) / "openhc-diagnostics"
+          descriptions = {
+              "target-inventory-abi": "Read-only root process inventory and self executable path ABI",
+              "peer-abi-arm64": "Local socketpair identity and inert parser cancellation fixture with synthetic issuer",
+          }
+          files = []
+          for name, purpose in descriptions.items():
+              binary = directory / name
+              data = binary.read_bytes()
+              assert data, name
+              files.append({"name": name, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(), "purpose": purpose})
+          manifest = {
+              "schema": 1,
+              "commit": os.environ["GITHUB_SHA"],
+              "run_id": os.environ["GITHUB_RUN_ID"],
+              "run_attempt": os.environ["GITHUB_RUN_ATTEMPT"],
+              "target": "iOS arm64, minimum iOS 15.0",
+              "sdk": subprocess.check_output(["xcrun", "--sdk", "iphoneos", "--show-sdk-version"], text=True).strip(),
+              "explicit_signing_actions": [],
+              "target_execution": "pending",
+              "files": files,
+          }
+          (directory / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: openhc-no-radio-diagnostics-${{ github.sha }}
+          path: ${{ runner.temp }}/openhc-diagnostics/
+          if-no-files-found: error
+          retention-days: 14

@@ -1,4 +1,5 @@
 """Compile and run default-deny BTdaemon socket admission tests."""
+import argparse
 import os
 from pathlib import Path
 import shutil
@@ -7,6 +8,11 @@ import tempfile
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--export-dir", type=Path, help="retain the iOS arm64 diagnostic executable")
+    args = parser.parse_args()
+    if args.export_dir and (os.name != "posix" or os.uname().sysname != "Darwin"):
+        parser.error("--export-dir requires the native iPhoneOS SDK compiler")
     root = Path(__file__).resolve().parents[1]
     if os.name == "nt":
         if not shutil.which("zig"):
@@ -84,6 +90,9 @@ def main():
                             "-isysroot", sdk, "-mios-version-min=15.0", *native_flags, *native_sources,
                             "-o", str(Path(tmp) / "peer-abi-arm64")],
                            cwd=root, check=True, timeout=120)
+            if args.export_dir:
+                args.export_dir.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(Path(tmp) / "peer-abi-arm64", args.export_dir / "peer-abi-arm64")
             print("SCAN_PRIVATE_STACK_PEER_IOS_LINK_OK;BUILD_ONLY;NOT_DEVICE_EXECUTED")
 
 

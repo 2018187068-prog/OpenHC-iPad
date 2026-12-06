@@ -3,6 +3,7 @@ import argparse
 import os
 from pathlib import Path
 import shlex
+import shutil
 import subprocess
 import tempfile
 
@@ -13,7 +14,10 @@ def main():
     parser.add_argument('--target-cc', help='override production compiler (e.g. zig cc -target aarch64-macos.11.0)')
     parser.add_argument('--compile-only', action='store_true', help='link but do not run the POSIX fixture')
     parser.add_argument('--inventory-root', action='store_true', help='run read-only Darwin inventory ABI check via sudo -n')
+    parser.add_argument("--export-dir", type=Path, help="retain the iOS arm64 diagnostic executable")
     args = parser.parse_args()
+    if args.export_dir and (os.sys.platform != "darwin" or args.target_cc):
+        parser.error("--export-dir requires the native iPhoneOS SDK compiler")
     root = Path(__file__).resolve().parents[1]
     owner = root / 'theos' / 'scan-owner'
     strict = ['-std=c11', '-Wall', '-Wextra', '-Werror', '-pedantic']
@@ -52,6 +56,9 @@ def main():
                     'ScanPrivateStackEndpoint', 'ScanPrivateStackObservation')),
                 '-o', str(out / 'target-inventory-abi'),
             ], check=True, timeout=120)
+            if args.export_dir:
+                args.export_dir.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(out / 'target-inventory-abi', args.export_dir / 'target-inventory-abi')
             print('SCAN_TARGET_RECOVERY_DARWIN_BUILD_OK;INVENTORY_ABI_LINKED;NOT_DEVICE_EXECUTED', flush=True)
         fixture = out / 'fixture'
         subprocess.run([

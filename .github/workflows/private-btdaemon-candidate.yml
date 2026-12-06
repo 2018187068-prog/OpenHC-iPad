@@ -48,6 +48,9 @@ jobs:
           xcrun --sdk iphoneos clang -arch arm64 -isysroot "$(xcrun --sdk iphoneos --show-sdk-path)" \
             -mios-version-min=15.0 -std=c11 -Wall -Wextra -Werror -pedantic \
             -c theos/scan-owner/ScanPrivateStackChildIdentity.c -o "$RUNNER_TEMP/ScanPrivateStackChildIdentity.o"
+          xcrun --sdk iphoneos clang -arch arm64 -isysroot "$(xcrun --sdk iphoneos --show-sdk-path)" \
+            -mios-version-min=15.0 -std=c11 -Wall -Wextra -Werror -pedantic \
+            -c theos/scan-owner/ScanPrivateStackLifecycle.c -o "$RUNNER_TEMP/ScanPrivateStackLifecycle.o"
       - name: Record diagnostic provenance
         run: |
           python3 - <<'PY'

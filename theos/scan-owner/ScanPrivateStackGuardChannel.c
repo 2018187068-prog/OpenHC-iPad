@@ -26,7 +26,9 @@ bool ohc_private_stack_guard_channel_ready(int fd) {
     const char marker='R';
     ssize_t sent;
     do {sent=send(fd,&marker,1,flags);}while(sent<0 && errno==EINTR);
-    return sent==1 && ohc_private_stack_guard_channel_live(fd);
+    /* After R, input may already be the first provisioning bytes. The
+     * authenticated provisioner, not the idle peek, owns that phase. */
+    return sent==1;
 }
 bool ohc_private_stack_guard_channel_adopt(int fd) {
     if(fd!=3)return false;

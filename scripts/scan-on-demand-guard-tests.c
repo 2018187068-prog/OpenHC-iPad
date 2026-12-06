@@ -25,18 +25,26 @@
 #if defined(OHC_ON_DEMAND_TARGET_OBSERVER) && defined(__APPLE__)
 #include <mach/mach.h>
 #include "../theos/scan-owner/ScanPrivateStackDaemonAdmission.h"
+#include "../theos/scan-owner/ScanPrivateStackLifecycle.h"
 
-bool ohc_fixture_stack_io(int fd,void *data,size_t size,bool sending) {
-    uint8_t *bytes=data;const int64_t end=ohc_lease_now()+2000;
-    while(size && ohc_lease_now()<end) {
+static bool fixture_stack_io_until(int fd,void *data,size_t size,bool sending,int64_t end) {
+    uint8_t *bytes=data;
+    while(size) {
+        const int64_t now=ohc_lease_now();
+        if(now<0 || now>=end)return false;
         struct pollfd p={.fd=fd,.events=sending?POLLOUT:POLLIN};
-        if(poll(&p,1,100)<=0)continue;
-        ssize_t n=sending?write(fd,bytes,size):read(fd,bytes,size);
-        if(n<0 && errno==EINTR)continue;
+        const int ready=poll(&p,1,end-now>100?100:(int)(end-now));
+        if(!ready || (ready<0 && errno==EINTR))continue;
+        if(ready<0)return false;
+        ssize_t n=sending?send(fd,bytes,size,MSG_DONTWAIT):recv(fd,bytes,size,MSG_DONTWAIT);
+        if(n<0 && (errno==EINTR || errno==EAGAIN || errno==EWOULDBLOCK))continue;
         if(n<=0)return false;
         bytes+=(size_t)n;size-=(size_t)n;
     }
     return size==0 && ohc_lease_now()<end;
+}
+bool ohc_fixture_stack_io(int fd,void *data,size_t size,bool sending) {
+    return fixture_stack_io_until(fd,data,size,sending,ohc_lease_now()+2000);
 }
 #endif
 static const char *fixture_executable;
@@ -108,43 +116,56 @@ static bool stop_stack(ohc_native_authority *a) {
     return ok;
 }
 bool ohc_on_demand_guard_quiesce(ohc_native_authority *a) {return stop_stack(a);}
+#if defined(OHC_ON_DEMAND_TARGET_OBSERVER) && defined(__APPLE__)
+typedef struct {
+    ohc_native_authority *authority;
+    ohc_private_stack_role_pins roles;
+} fixture_stack_start;
+static bool fixture_stack_live(void *context,const ohc_private_stack_start_pins *pins) {
+    fixture_stack_start *start=context;
+    return ohc_native_bindings_equal(&start->authority->binding,&pins->transaction.binding) &&
+        start->roles.transaction.attempt==pins->transaction.attempt &&
+        ohc_private_stack_peer_identity_equal(&start->roles.guard,&pins->guard) &&
+        !memcmp(start->roles.transaction.guard,pins->transaction.guard,sizeof(pins->transaction.guard));
+}
+static bool fixture_stack_provision(void *context,int fd,const ohc_private_stack_peer_identity *identity,int64_t end) {
+    fixture_stack_start *start=context;char byte=0;int enabled=1;
+    if(setsockopt(fd,SOL_SOCKET,SO_NOSIGPIPE,&enabled,sizeof(enabled)))return false;
+    start->roles.daemon=*identity;
+    return fixture_stack_io_until(fd,&start->roles,sizeof(start->roles),true,end) &&
+        fixture_stack_io_until(fd,&byte,1,false,end) && byte=='A';
+}
+#endif
 static bool start_stack(ohc_native_authority *a,ohc_recovery_journal *j) {
-    if(!ohc_private_stack_child_spawn(&a->stack_child,j,&a->session,a->missing_executable?"/openhc-fixture-nonexistent/daemon":fixture_executable))return false;
-    int64_t readiness_end=ohc_lease_now()+2000;
-    if(readiness_end>j->last.binding.launch.deadline)readiness_end=j->last.binding.launch.deadline;
-    bool ok=ohc_private_stack_child_ready(&a->stack_child,readiness_end);
+    const char *path=a->missing_executable?"/openhc-fixture-nonexistent/daemon":fixture_executable;
 #if defined(OHC_ON_DEMAND_TARGET_OBSERVER) && defined(__APPLE__)
-    char byte;
-#endif
-#if defined(OHC_ON_DEMAND_TARGET_OBSERVER) && defined(__APPLE__)
-    /* Test-only fixed executable code pin. Production pins must instead come
-     * from the authenticated original issuer's configured daemon identity. */
-    audit_token_t self={{0}};mach_msg_type_number_t count=TASK_AUDIT_TOKEN_COUNT;
-    ohc_private_stack_peer_identity executable_identity={0},rejected={0};
-    ok=ok && task_info(mach_task_self(),TASK_AUDIT_TOKEN,(task_info_t)&self,&count)==KERN_SUCCESS &&
-        count==TASK_AUDIT_TOKEN_COUNT && ohc_private_stack_identity_from_token(self.val,&executable_identity) &&
-        ohc_private_stack_child_identity(&a->stack_child,executable_identity.code_hash,
-            j->last.binding.launch.deadline,&a->daemon_identity);
+    /* The test issuer pins this exact executable; the deployment link does
+     * not delegate identity selection to the daemon or use these fixture pins. */
+    ohc_private_stack_start_pins pins={.transaction={.binding=j->last.binding,.attempt=42}};
+    if(!ohc_private_stack_identity_self(&pins.guard))return false;
+    memcpy(pins.transaction.guard,j->last.guard_incarnation,sizeof(pins.transaction.guard));
+    memcpy(pins.expected_daemon_hash,a->role_issuer_identity.code_hash,sizeof(pins.expected_daemon_hash));
+    fixture_stack_start fixture={.authority=a,.roles={.transaction=pins.transaction,
+        .issuer=a->role_issuer_identity,.guard=pins.guard,.observer=a->role_observer_identity,
+        .recovery_not_after=j->last.binding.launch.deadline+60000}};
+    const ohc_private_stack_start_provider provider={.live=fixture_stack_live,.provision=fixture_stack_provision,
+        .context=&fixture};
+    ohc_private_stack_peer_identity rejected={0};
+    ohc_private_stack_start_pins wrong=pins;wrong.transaction.guard[0]^=1;
+    assert(!ohc_private_stack_start(&a->stack_child,j,&a->session,path,&wrong,provider,&rejected));
+    assert(!a->stack_child.attempted && j->last.stack_child==OHC_R_NOT_STARTED);
+    const bool ok=ohc_private_stack_start(&a->stack_child,j,&a->session,path,&pins,provider,&a->daemon_identity);
     if(ok) {
-        uint8_t wrong_code_hash[20];memcpy(wrong_code_hash,executable_identity.code_hash,sizeof(wrong_code_hash));
-        wrong_code_hash[0]^=1;
-        assert(!ohc_private_stack_child_identity(&a->stack_child,wrong_code_hash,
-            j->last.binding.launch.deadline,&rejected));
+        uint8_t wrong_hash[20];memcpy(wrong_hash,pins.expected_daemon_hash,sizeof(wrong_hash));wrong_hash[0]^=1;
+        assert(!ohc_private_stack_child_identity(&a->stack_child,wrong_hash,j->last.binding.launch.deadline,&rejected));
         assert(!memcmp(&rejected,&(ohc_private_stack_peer_identity){0},sizeof(rejected)));
-        assert(!ohc_private_stack_child_identity(&a->stack_child,a->daemon_identity.code_hash,
-            ohc_lease_now(),&rejected));
+        assert(!ohc_private_stack_child_identity(&a->stack_child,a->daemon_identity.code_hash,ohc_lease_now(),&rejected));
     }
-#endif
-#if defined(OHC_ON_DEMAND_TARGET_OBSERVER) && defined(__APPLE__)
-    if(ok) {
-        ohc_private_stack_role_pins roles={.transaction={.binding=j->last.binding,.attempt=42},
-            .issuer=a->role_issuer_identity,.guard=executable_identity,.daemon=a->daemon_identity,
-            .observer=a->role_observer_identity,
-            .recovery_not_after=j->last.binding.launch.deadline+60000};
-        memcpy(roles.transaction.guard,j->last.guard_incarnation,16);
-        ok=ohc_fixture_stack_io(a->stack_child.control,&roles,sizeof(roles),true) &&
-            ohc_fixture_stack_io(a->stack_child.control,&byte,1,false) && byte=='A';
-    }
+#else
+    if(!ohc_private_stack_child_spawn(&a->stack_child,j,&a->session,path))return false;
+    int64_t end=ohc_lease_now()+2000;
+    if(end>j->last.binding.launch.deadline)end=j->last.binding.launch.deadline;
+    const bool ok=ohc_private_stack_child_ready(&a->stack_child,end);
 #endif
     if(ok)stack(a,true);
     if(ok && a->fail_storage_after_spawn) {

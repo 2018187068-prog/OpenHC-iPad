@@ -7,7 +7,9 @@
 bool ohc_private_stack_guard_channel_adopt(int fd);
 /* One fixed exec-readiness byte to the original Guard, before issuer
  * provisioning. It only permits identity capture, never authorizes work or
- * claims an endpoint/controller state. Nonblocking, with SIGPIPE suppressed. */
+ * claims an endpoint/controller state. Nonblocking, with SIGPIPE suppressed.
+ * After R the provisioning phase owns input; use live() again only once
+ * that protocol has consumed its message. EOF remains a provisioning failure. */
 bool ohc_private_stack_guard_channel_ready(int fd);
 /* EOF, unexpected input, or any error cancels. EAGAIN is the live idle state. */
 bool ohc_private_stack_guard_channel_live(int fd);

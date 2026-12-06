@@ -20,6 +20,9 @@ static bool valid(const ohc_recovery_record *r) {
          (r->stack_child==OHC_R_CHILD_UNKNOWN) ||
          (r->stack_child>=OHC_R_SPAWN_INTENT && r->stack_session_inode)) &&
         (!r->stack_endpoint_inode || (r->stack_session_inode && r->stack_child>=OHC_R_RUNNING)) &&
+        (!r->apple_baseline_absent || (r->absent_baseline_query &&
+            r->intent!=OHC_N_UNLOAD_DAEMON+1 && r->intent!=OHC_N_UNLOAD_TOOL+1 &&
+            r->intent!=OHC_N_LOAD_TOOL+1 && r->intent!=OHC_N_LOAD_DAEMON+1)) &&
         (!r->absent_baseline_query || r->state!=OHC_N_ACTIVE || r->legacy_stack_unknown ||
          r->legacy_endpoint_unknown || r->stack_endpoint_inode) &&
         r->intent<=OHC_N_EFFECT_COUNT && any(r->guard_incarnation,16) &&
@@ -41,7 +44,8 @@ bool ohc_recovery_record_encode(const ohc_recovery_record *r,uint8_t out[OHC_REC
      * unknown be reserialized as v3, which would falsely label it as a new
      * custody failure (or drop the legacy distinction). */
     if(!r || !out || r->legacy_stack_unknown || r->legacy_endpoint_unknown || !valid(r))return false;
-    memset(out,0,OHC_RECOVERY_RECORD_SIZE);memcpy(out,"OHCRJ004",8);
+    memset(out,0,OHC_RECOVERY_RECORD_SIZE);
+    memcpy(out,r->apple_baseline_absent?"OHCRJ005":"OHCRJ004",8);
     put64(out+8,r->sequence);memcpy(out+16,r->binding.launch.instance,16);
     for(unsigned i=0;i<8;i++) {
         for(unsigned j=0;j<4;j++) {
@@ -62,16 +66,17 @@ bool ohc_recovery_record_encode(const ohc_recovery_record *r,uint8_t out[OHC_REC
 }
 bool ohc_recovery_record_decode(ohc_recovery_record *out,const uint8_t in[OHC_RECOVERY_RECORD_SIZE]) {
     if(!out || !in || get64(in+120)>INT64_MAX || in[211]>1)return false;
+    const bool v5=!memcmp(in,"OHCRJ005",8);
     const bool v4=!memcmp(in,"OHCRJ004",8);
     const bool v3=!memcmp(in,"OHCRJ003",8);
     const bool v2=!memcmp(in,"OHCRJ002",8);
     const bool v1=!memcmp(in,"OHCRJ001",8);
-    if(!v1 && !v2 && !v3 && !v4)return false;
+    if(!v1 && !v2 && !v3 && !v4 && !v5)return false;
     const uint64_t baseline=get64(in+212);
     if((v1 && baseline) || (v2 && !baseline))return false;
     uint32_t c=0;for(unsigned i=0;i<4;i++)c|=(uint32_t)in[252+i]<<(8*i);
     if(c!=crc(in,252))return false;
-    if(v4){for(unsigned i=245;i<252;i++)if(in[i])return false;}
+    if(v4 || v5){for(unsigned i=245;i<252;i++)if(in[i])return false;}
     else if(v3){for(unsigned i=237;i<252;i++)if(in[i])return false;}
     else for(unsigned i=220;i<252;i++)if(in[i])return false;
     ohc_recovery_record r={0};r.sequence=get64(in+8);memcpy(r.binding.launch.instance,in+16,16);
@@ -86,8 +91,9 @@ bool ohc_recovery_record_decode(ohc_recovery_record *out,const uint8_t in[OHC_RE
     memcpy(r.binding.video.peer,in+128,32);memcpy(r.binding.video.profile,in+160,32);
     memcpy(r.guard_incarnation,in+192,16);r.state=(ohc_native_state)in[208];
     r.child=(ohc_recovery_child)in[209];r.intent=in[210];r.revoked=in[211]!=0;r.absent_baseline_query=baseline;
-    if(v4 || v3){r.stack_child=(ohc_recovery_child)in[220];r.stack_session_device=get64(in+221);r.stack_session_inode=get64(in+229);
-        r.stack_endpoint_inode=v4?get64(in+237):0;
+    r.apple_baseline_absent=v5;
+    if(v5 || v4 || v3){r.stack_child=(ohc_recovery_child)in[220];r.stack_session_device=get64(in+221);r.stack_session_inode=get64(in+229);
+        r.stack_endpoint_inode=(v4 || v5)?get64(in+237):0;
         r.legacy_endpoint_unknown=v3 && r.stack_child!=OHC_R_NOT_STARTED;
     }
     else { r.stack_child=baseline?OHC_R_CHILD_UNKNOWN:OHC_R_NOT_STARTED;
@@ -116,6 +122,7 @@ bool ohc_recovery_record_follows(const ohc_recovery_record *a,const ohc_recovery
             ((b->stack_child==OHC_R_CHILD_UNKNOWN && b->legacy_stack_unknown) ||
              (b->stack_child==OHC_R_NOT_STARTED && !b->legacy_stack_unknown));
     }
+    if(a->apple_baseline_absent!=b->apple_baseline_absent)return false;
     if(a->stack_endpoint_inode && a->stack_endpoint_inode!=b->stack_endpoint_inode)return false;
     if(a->legacy_endpoint_unknown!=b->legacy_endpoint_unknown)return false;
     if(!a->stack_endpoint_inode && b->stack_endpoint_inode &&

@@ -6,6 +6,7 @@
 
 /* Pin only the fresh independent PREARM sample, before writing any intent.
  * The serialized Guard supplies the outstanding query, never the reply. */
+bool ohc_on_demand_apple_baseline_matches(const ohc_recovery_record *,const ohc_native_sample *);
 bool ohc_on_demand_pin_baseline(ohc_recovery_journal *, const ohc_on_demand_facts *, uint64_t query);
 /* Private BTdaemon custody is a second direct child. Pin its session directory
  * inode and SPAWN_INTENT before posix_spawn; mark RUNNING only after spawn and

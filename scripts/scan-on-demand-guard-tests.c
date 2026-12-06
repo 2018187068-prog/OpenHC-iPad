@@ -381,7 +381,8 @@ static void run(unsigned mode) {
     a.facts.sample.binding=a.binding;memcpy(a.facts.sample.guard_incarnation,guard,16);
     a.facts.sample.original=OHC_N_NOT_STARTED;a.facts.sample.fence=OHC_N_FENCE_PREARM;
     a.facts.sample.recovery_helpers=a.facts.competing_session=OHC_N_ABSENT;
-    apple(&a,OHC_N_PRESENT);stack(&a,false);
+    const bool absent_at_start=mode==19 || mode==20;
+    apple(&a,absent_at_start?OHC_N_ABSENT:OHC_N_PRESENT);stack(&a,false);
     int pair[2],in[2];assert(!socketpair(AF_UNIX,SOCK_STREAM,0,pair) && !pipe(in));
     pid_t pid=fork();assert(pid>=0);
     if(!pid) {
@@ -400,6 +401,16 @@ static void run(unsigned mode) {
     ohc_recovery_journal j;assert(ohc_recovery_journal_open(&j,d,&a.binding,guard)==OHC_R_FRESH);
     ohc_on_demand_guard g={0};fixture_snapshot(in[1],&a);
     assert(ohc_on_demand_guard_begin(&g,&j,&c,&a,start_live,&a));
+    assert(j.last.apple_baseline_absent==absent_at_start);
+    if(absent_at_start) {
+        ohc_recovery_record changed=j.last,decoded={0};uint8_t bytes[OHC_RECOVERY_RECORD_SIZE];
+        assert(ohc_recovery_record_encode(&changed,bytes) && !memcmp(bytes,"OHCRJ005",8));
+        assert(ohc_recovery_record_decode(&decoded,bytes) && decoded.apple_baseline_absent);
+        changed.sequence++;changed.apple_baseline_absent=false;
+        assert(!ohc_recovery_record_follows(&j.last,&changed));
+        changed=j.last;changed.intent=OHC_N_LOAD_DAEMON+1;
+        assert(!ohc_recovery_record_encode(&changed,bytes));
+    }
     bool done=false;
     bool exit_race_observed=false,foreground_checked=false;
     unsigned off_waits=0;
@@ -407,7 +418,7 @@ static void run(unsigned mode) {
         const ohc_native_state state=j.last.state;
         if(g.failed || state==OHC_N_RESTORED || state==OHC_N_UNRESOLVED) {done=true;break;}
         bool stop=(mode==1 && state==OHC_N_RELEASE_APPLE) ||
-            (mode==9 && state==OHC_N_START) || ((mode<15 || mode==18) && state==OHC_N_ACTIVE);
+            (mode==9 && state==OHC_N_START) || ((mode<15 || mode>=18) && state==OHC_N_ACTIVE);
         if((mode==16 || mode==17) && state==OHC_N_ACTIVE) {
             ohc_native_candidate view={0};ohc_native_sample sample={0};
             uint64_t before=g.query;
@@ -437,6 +448,7 @@ static void run(unsigned mode) {
         if(mode==5 && state==OHC_N_START)a.facts.endpoint=OHC_OD_ENDPOINT_UNKNOWN;
         if((mode==13 || mode==14) && state==OHC_N_START)
             a.facts.sample.stack_job=mode==13?OHC_N_PRESENT:OHC_N_UNKNOWN;
+        if(mode==20 && state==OHC_N_VERIFY_FINAL)apple(&a,OHC_N_PRESENT);
         if(!stop)fixture_snapshot(in[1],&a);
         bool ok=ohc_on_demand_guard_tick(&g,stop);
         assert(ok==!g.failed);
@@ -454,7 +466,9 @@ static void run(unsigned mode) {
         }
     }
     assert(done);
-    const bool restored=mode<2 || mode==9 || mode>=15;
+    const bool restored=mode<2 || mode==9 || (mode>=15 && mode!=20);
+    if(absent_at_start)assert(!a.effects[OHC_N_UNLOAD_DAEMON] && !a.effects[OHC_N_UNLOAD_TOOL] &&
+        !a.effects[OHC_N_LOAD_TOOL] && !a.effects[OHC_N_LOAD_DAEMON]);
     assert(exit_race_observed==(mode==15));
     assert(foreground_checked==(mode==16 || mode==17));
     if(mode==4)assert(off_waits>=1 && g.off_pending_since>=0);
@@ -463,7 +477,12 @@ static void run(unsigned mode) {
         assert(j.last.state==OHC_N_RESTORED && j.last.child==((mode==0 || mode>=15)?OHC_R_EXITED:OHC_R_NOT_STARTED));
         assert(j.last.stack_child==(mode!=1?OHC_R_EXITED:OHC_R_NOT_STARTED));
         assert(a.effects[OHC_N_LOAD_STACK]==(mode!=1) && a.effects[OHC_N_UNLOAD_STACK]==(mode!=1));
-        assert(a.effects[OHC_N_LOAD_DAEMON]==(mode!=1) && a.effects[OHC_N_FINALIZE]==1);
+        assert(a.effects[OHC_N_LOAD_DAEMON]==(mode!=1 && !absent_at_start) && a.effects[OHC_N_FINALIZE]==1);
+    } else if(mode==20) {
+        /* An external change after FINALIZE cannot be called restored and
+         * must not trigger ownership of Apple services this run never changed. */
+        assert(j.last.state==OHC_N_UNRESOLVED && j.last.stack_child==OHC_R_EXITED &&
+            a.effects[OHC_N_FINALIZE]==1);
     } else if(mode==12) {
         assert(g.failed && j.failed && j.last.state==OHC_N_RELEASE_STACK &&
             j.last.stack_child==OHC_R_RUNNING && j.last.intent==OHC_N_LOAD_STACK+1);
@@ -489,6 +508,7 @@ static void run(unsigned mode) {
     int status;assert(waitpid(pid,&status,0)==pid && WIFEXITED(status) && !WEXITSTATUS(status));
     ohc_recovery_journal_close(&j);
     assert(ohc_recovery_journal_open(&j,d,&a.binding,guard)==(restored?OHC_R_FINALIZED:OHC_R_OUTSTANDING));
+    assert(j.last.apple_baseline_absent==absent_at_start);
     ohc_recovery_journal_close(&j);
     assert(!unlinkat(d,"recovery.lock",0) && !unlinkat(d,"recovery.journal",0));
     struct stat remaining;
@@ -583,8 +603,8 @@ int main(int argc,char **argv) {
        !strcmp(argv[4],"3"))return inert_daemon(argv[2]);
     char executable[PATH_MAX];assert(realpath(argv[0],executable));fixture_executable=executable;
     readiness_cases();
-    for(unsigned mode=0;mode<19;mode++)run(mode);
+    for(unsigned mode=0;mode<21;mode++)run(mode);
     puts("SCAN_PRIVATE_STACK_ISSUER_FD_EXEC_OK;PRIVATE_STREAM;JOURNAL_CUSTODY;NO_RADIO");
-    puts("SCAN_ON_DEMAND_GUARD_OK=19;REAL_IPC_JOURNAL_REAP_PRIVATE_SOCKET;SYNTHETIC_SERVICES;NO_RADIO");
+    puts("SCAN_ON_DEMAND_GUARD_OK=21;APPLE_ABSENT_BASELINE;REAL_IPC_JOURNAL_REAP_PRIVATE_SOCKET;SYNTHETIC_SERVICES;NO_RADIO");
     return 0;
 }

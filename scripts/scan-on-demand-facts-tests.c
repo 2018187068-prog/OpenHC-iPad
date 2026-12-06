@@ -34,6 +34,13 @@ int main(void) {
         .endpoint = OHC_OD_ENDPOINT_ABSENT, .competing_session = OHC_N_ABSENT
     };
     assert(matches(baseline, OHC_OD_BEFORE_ARM));
+    ohc_on_demand_facts down=baseline;
+    down.sample.apple_jobs=down.sample.apple_processes=down.sample.apple_btserver_le_job=OHC_N_ABSENT;
+    assert(matches(down,OHC_OD_BEFORE_ARM));
+    down.sample.apple_btserver_le_job=OHC_N_UNKNOWN;
+    assert(!matches(down,OHC_OD_BEFORE_ARM));
+    down.sample.apple_btserver_le_job=OHC_N_PRESENT;
+    assert(!matches(down,OHC_OD_BEFORE_ARM));
     assert(!matches(baseline, OHC_OD_BEFORE_LOAD));
     assert(!matches(baseline, OHC_OD_BEFORE_OWNER));
     assert(!ohc_on_demand_facts_match(&baseline, &binding, guard, query + 1, OHC_OD_BEFORE_ARM));

@@ -41,6 +41,8 @@ typedef enum {
     OHC_OD_AFTER_FINALIZE
 } ohc_on_demand_checkpoint;
 
+/* Only coherent, complete inventory can establish Apple service presence. */
+ohc_native_presence ohc_on_demand_apple_services(const ohc_native_sample *);
 bool ohc_on_demand_facts_match(const ohc_on_demand_facts *,
     const ohc_native_binding *, const uint8_t guard[16], uint64_t query,
     ohc_on_demand_checkpoint);

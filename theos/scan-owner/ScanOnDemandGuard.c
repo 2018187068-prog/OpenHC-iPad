@@ -122,10 +122,6 @@ static bool stack_absent(const ohc_on_demand_guard *g,const ohc_on_demand_facts 
         f->endpoint==OHC_OD_ENDPOINT_ABSENT && !f->session_device && !f->session_inode && !f->endpoint_inode &&
         f->sample.off==OHC_N_OFF_UNKNOWN;
 }
-static bool apple_baseline(const ohc_native_sample *s) {
-    return s->apple_jobs==OHC_N_PRESENT && s->apple_processes==OHC_N_PRESENT &&
-        s->apple_btserver_le_job==OHC_N_PRESENT;
-}
 static bool owned_stack(ohc_on_demand_guard *g,const ohc_on_demand_facts *f) {
     if(!g->journal->last.stack_endpoint_inode &&
        !ohc_on_demand_pin_stack_endpoint(g->journal,f))return false;
@@ -204,8 +200,9 @@ bool ohc_on_demand_guard_tick(ohc_on_demand_guard *g,bool stop) {
     bool ok=false;
     switch(r->state) {
         case OHC_N_RELEASE_APPLE:
-            ok=checkpoint(g,&f,OHC_OD_BEFORE_RELEASE_APPLE) && effect(g,OHC_N_UNLOAD_DAEMON) &&
-                effect(g,OHC_N_UNLOAD_TOOL) && advance(g,OHC_N_RELEASE_STACK);break;
+            ok=checkpoint(g,&f,OHC_OD_BEFORE_RELEASE_APPLE) && ohc_on_demand_apple_baseline_matches(r,&f.sample) &&
+                (r->apple_baseline_absent || (effect(g,OHC_N_UNLOAD_DAEMON) && effect(g,OHC_N_UNLOAD_TOOL))) &&
+                advance(g,OHC_N_RELEASE_STACK);break;
         case OHC_N_RELEASE_STACK:
             ok=checkpoint(g,&f,OHC_OD_BEFORE_LOAD) && effect(g,OHC_N_LOAD_STACK) && advance(g,OHC_N_START);break;
         case OHC_N_START:
@@ -232,8 +229,9 @@ bool ohc_on_demand_guard_tick(ohc_on_demand_guard *g,bool stop) {
         case OHC_N_RESTORE_STACK_ABSENT:
             /* No restore on unknown or residual stack state. Backend loads only
              * the fixed Apple services, idempotently, under the original fence. */
-            ok=quiet && stack_absent(g,&f) && (apple_baseline(&f.sample) ||
-                (effect(g,OHC_N_LOAD_TOOL) && effect(g,OHC_N_LOAD_DAEMON))) &&
+            ok=quiet && stack_absent(g,&f) && (ohc_on_demand_apple_baseline_matches(r,&f.sample) ||
+                (!r->apple_baseline_absent && ohc_on_demand_apple_services(&f.sample)==OHC_N_ABSENT &&
+                 effect(g,OHC_N_LOAD_TOOL) && effect(g,OHC_N_LOAD_DAEMON))) &&
                 advance(g,OHC_N_RESTORE_APPLE);break;
         case OHC_N_RESTORE_APPLE:
             ok=quiet && stack_absent(g,&f) && advance(g,OHC_N_VERIFY_BASELINE);break;

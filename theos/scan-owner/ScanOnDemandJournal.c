@@ -9,6 +9,10 @@
 #include <string.h>
 #include <unistd.h>
 
+bool ohc_on_demand_apple_baseline_matches(const ohc_recovery_record *r,const ohc_native_sample *s) {
+    return r && r->absent_baseline_query && ohc_on_demand_apple_services(s)==
+        (r->apple_baseline_absent?OHC_N_ABSENT:OHC_N_PRESENT);
+}
 bool ohc_on_demand_pin_baseline(ohc_recovery_journal *journal, const ohc_on_demand_facts *facts,
     uint64_t query) {
     if (!journal || !journal->writable || journal->failed || journal->last.sequence != 1 ||
@@ -17,6 +21,7 @@ bool ohc_on_demand_pin_baseline(ohc_recovery_journal *journal, const ohc_on_dema
     ohc_recovery_record next = journal->last;
     next.sequence++;
     next.absent_baseline_query = query;
+    next.apple_baseline_absent=ohc_on_demand_apple_services(&facts->sample)==OHC_N_ABSENT;
     return ohc_recovery_journal_write(journal, &next);
 }
 
@@ -28,7 +33,7 @@ bool ohc_on_demand_verify_recovery(const ohc_recovery_journal *journal,
     if (!r->absent_baseline_query || query <= r->absent_baseline_query || !r->revoked || r->intent ||
         (checkpoint == OHC_OD_BEFORE_FINALIZE ? r->state != OHC_N_VERIFY_OFF :
          checkpoint == OHC_OD_AFTER_FINALIZE ? r->state != OHC_N_VERIFY_FINAL : true) ||
-        facts->sample.original != direct_child) return false;
+        facts->sample.original != direct_child || !ohc_on_demand_apple_baseline_matches(r,&facts->sample)) return false;
     ohc_on_demand_facts evidence = *facts;
     /* Ignore observer claims about Guard-local child custody. */
     evidence.child_proof = OHC_OD_CHILD_PROOF_UNKNOWN;

@@ -19,6 +19,9 @@ typedef struct {
     bool revoked;
     /* Nonzero only for a validated on-demand absent baseline; immutable after pin. */
     uint64_t absent_baseline_query;
+    /* OHCRJ005: all tracked Apple BT jobs/processes were independently absent
+     * at baseline. Prior versions support only the original present baseline. */
+    bool apple_baseline_absent;
     /* Separate direct-child custody for the private BTstack daemon. The directory
      * inode is persisted with SPAWN_INTENT before exec; never recover by PID. */
     ohc_recovery_child stack_child;

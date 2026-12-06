@@ -35,6 +35,7 @@ struct ohc_native_authority {
     unsigned effects[OHC_N_EFFECT_COUNT];
     bool reject_spawn;
     bool omit_stack_custody;
+    bool missing_executable;
 };
 bool ohc_native_authority_binding(ohc_native_authority *a,ohc_native_binding *b) {
     if(!a || !b)return false;
@@ -75,7 +76,7 @@ static bool stop_stack(ohc_native_authority *a) {
 }
 bool ohc_on_demand_guard_quiesce(ohc_native_authority *a) {return stop_stack(a);}
 static bool start_stack(ohc_native_authority *a,ohc_recovery_journal *j) {
-    if(!ohc_private_stack_child_spawn(&a->stack_child,j,&a->session,fixture_executable))return false;
+    if(!ohc_private_stack_child_spawn(&a->stack_child,j,&a->session,a->missing_executable?"/openhc-fixture-nonexistent/daemon":fixture_executable))return false;
     struct pollfd ready={.fd=a->stack_child.control,.events=POLLIN};
     char byte;
     bool ok=poll(&ready,1,2000)>0 && read(ready.fd,&byte,1)==1 && byte=='R';
@@ -172,7 +173,7 @@ static void run(unsigned mode) {
     assert(mkdtemp(dir));
     int d=open(dir,O_RDONLY|O_DIRECTORY|O_CLOEXEC);assert(d>=0);
     ohc_native_authority a={.owner=-1,.owner_release=-1,.stack_child={.pid=-1,.control=-1},
-        .directory=-1,.path=NULL,.reject_spawn=mode==2,.omit_stack_custody=mode==6,
+        .directory=-1,.path=NULL,.reject_spawn=mode==2,.omit_stack_custody=mode==6,.missing_executable=mode==10,
         .session={.parent_fd=-1,.directory_fd=-1}};
     assert(ohc_private_stack_session_create(&a.session,d,dir));
     a.directory=a.session.directory_fd; /* borrowed; session handle owns it */
@@ -212,6 +213,13 @@ static void run(unsigned mode) {
         if(state==OHC_N_RESTORED || state==OHC_N_UNRESOLVED) {done=true;break;}
         bool stop=(mode==1 && state==OHC_N_RELEASE_APPLE) ||
             (mode==9 && state==OHC_N_START) || state==OHC_N_ACTIVE;
+        if(mode==11 && state==OHC_N_WAIT_EXIT) {
+            /* A competing waiter has consumed the child. The old PID must be
+             * discarded on ECHILD before any escalation signal can be sent. */
+            assert(a.stack_child.pid>0 && a.stack_child.control>=0);
+            close(a.stack_child.control);a.stack_child.control=-1;
+            int status;assert(waitpid(a.stack_child.pid,&status,0)==a.stack_child.pid);
+        }
         if(mode==3 && state==OHC_N_WAIT_EXIT)a.facts.endpoint=OHC_OD_ENDPOINT_UNKNOWN;
         if(mode==4 && state==OHC_N_WAIT_EXIT)a.facts.sample.off=OHC_N_OFF_UNKNOWN;
         if(mode==5 && state==OHC_N_START)a.facts.endpoint=OHC_OD_ENDPOINT_UNKNOWN;
@@ -231,11 +239,15 @@ static void run(unsigned mode) {
         else assert(j.last.stack_child==OHC_R_CHILD_UNKNOWN && j.last.stack_session_inode!=0);
         if(mode==2)assert(j.last.child==OHC_R_SPAWN_INTENT && j.last.intent==OHC_N_START_ORIGINAL+1);
         if(mode==3 || mode==4 || mode==8)assert(j.last.child==OHC_R_EXITED && !a.effects[OHC_N_UNLOAD_STACK]);
-        if(mode==5 || mode==7)assert(j.last.child==OHC_R_NOT_STARTED && !a.effects[OHC_N_START_ORIGINAL]);
+        if(mode==5 || mode==7 || mode==10)assert(j.last.child==OHC_R_NOT_STARTED && !a.effects[OHC_N_START_ORIGINAL]);
     }
     assert(a.owner<0);
     /* Fixture disposal (not a Guard effect): only our own test child. */
-    assert(stop_stack(&a));
+    if(mode==10 || mode==11) {
+        assert(!stop_stack(&a));
+        assert(a.stack_child.pid<0 && a.stack_child.control<0 &&
+            a.stack_child.state==OHC_R_CHILD_UNKNOWN);
+    } else assert(stop_stack(&a));
     ohc_observer_channel_close(&c);close(in[1]);
     int status;assert(waitpid(pid,&status,0)==pid && WIFEXITED(status) && !WEXITSTATUS(status));
     ohc_recovery_journal_close(&j);
@@ -275,6 +287,6 @@ int main(int argc,char **argv) {
     if(argc==5 && !strcmp(argv[1],"--session-dir") && !strcmp(argv[3],"--guard-fd") &&
        !strcmp(argv[4],"3"))return inert_daemon(argv[2]);
     char executable[PATH_MAX];assert(realpath(argv[0],executable));fixture_executable=executable;
-    for(unsigned mode=0;mode<10;mode++)run(mode);
-    puts("SCAN_ON_DEMAND_GUARD_OK=10;REAL_IPC_JOURNAL_REAP_PRIVATE_SOCKET;SYNTHETIC_SERVICES;NO_RADIO");
+    for(unsigned mode=0;mode<12;mode++)run(mode);
+    puts("SCAN_ON_DEMAND_GUARD_OK=12;REAL_IPC_JOURNAL_REAP_PRIVATE_SOCKET;SYNTHETIC_SERVICES;NO_RADIO");
 }

@@ -18,6 +18,7 @@ jobs:
           python3 scripts/test-scan-private-stack-session.py
           python3 scripts/test-scan-private-stack-admission.py
           python3 scripts/test-scan-on-demand-facts.py
+          python3 scripts/test-start-trust-policy.py
           python3 scripts/test-scan-target-recovery-facts.py
   candidate:
     runs-on: macos-15
@@ -30,6 +31,7 @@ jobs:
           python3 scripts/test-scan-private-stack-session.py
           python3 scripts/test-scan-private-stack-admission.py --export-dir "$RUNNER_TEMP/openhc-diagnostics"
           python3 scripts/test-scan-on-demand-facts.py
+          python3 scripts/test-start-trust-policy.py
           python3 scripts/test-scan-target-recovery-facts.py --inventory-root --export-dir "$RUNNER_TEMP/openhc-diagnostics"
       - name: Build unsigned arm64 candidate
         env:

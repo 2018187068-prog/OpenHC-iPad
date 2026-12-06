@@ -64,6 +64,10 @@ ohc_native_child ohc_native_fixed_original_state(ohc_native_authority *a) {(void
 - (int)openListener {self.calls++;return -1;}
 - (NSString *)acceptedPeerIPv4 {self.calls++;return @"";}
 - (BOOL)permitsNearbySocket:(int)fd generation:(int64_t)g deadline:(int64_t)d {(void)fd;(void)g;(void)d;self.calls++;return NO;}
+- (BOOL)permitsSpeakerSocket:(int)fd generation:(int64_t)g deadline:(int64_t)d ticket:(int32_t)ticket
+    dataSessionId:(NSString *)session listener:(int64_t)listener accepted:(int64_t)accepted {
+    (void)fd;(void)g;(void)d;(void)ticket;(void)session;(void)listener;(void)accepted;self.calls++;return NO;
+}
 - (BOOL)close {self.calls++;return YES;}
 @end
 @interface OHCIncompleteAssemblyNetwork : NSObject <OHCNearbyNetwork>
@@ -77,6 +81,10 @@ ohc_native_child ohc_native_fixed_original_state(ohc_native_authority *a) {(void
 - (int)openListener {abort();}
 - (NSString *)acceptedPeerIPv4 {abort();}
 - (BOOL)permitsNearbySocket:(int)fd generation:(int64_t)g deadline:(int64_t)d {(void)fd;(void)g;(void)d;abort();}
+- (BOOL)permitsSpeakerSocket:(int)fd generation:(int64_t)g deadline:(int64_t)d ticket:(int32_t)ticket
+    dataSessionId:(NSString *)session listener:(int64_t)listener accepted:(int64_t)accepted {
+    (void)fd;(void)g;(void)d;(void)ticket;(void)session;(void)listener;(void)accepted;abort();
+}
 - (BOOL)close {abort();}
 @end
 static NSMutableData *syntheticBridgeRecord(const fe35_bridge_input *input) {
@@ -454,7 +462,8 @@ BOOL OHCCheckOwnerAssembly(void) {
         fps:30 dpi:160 gop:nil bitrate:nil touchInput:NO keyInput:NO mediaKeyInput:NO textInput:NO deviceType:4];
     VERIFY(checkConfigFD(receiver, auth, trust, profile));
     const SEL requiredNetworkSelectors[]={@selector(poll),@selector(openListener),
-        @selector(acceptedPeerIPv4),@selector(permitsNearbySocket:generation:deadline:),@selector(close)};
+        @selector(acceptedPeerIPv4),@selector(permitsNearbySocket:generation:deadline:),
+        @selector(permitsSpeakerSocket:generation:deadline:ticket:dataSessionId:listener:accepted:),@selector(close)};
     const unsigned selectorCount=sizeof(requiredNetworkSelectors)/sizeof(requiredNetworkSelectors[0]);
     const unsigned networkCasesStart=36;
     for(unsigned mode=0;mode<networkCasesStart+2*selectorCount;mode++) {@autoreleasepool {

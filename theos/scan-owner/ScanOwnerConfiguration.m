@@ -75,6 +75,7 @@ static BOOL network_interface_available(id<OHCNearbyNetwork> network) {
         [network respondsToSelector:@selector(openListener)] &&
         [network respondsToSelector:@selector(acceptedPeerIPv4)] &&
         [network respondsToSelector:@selector(permitsNearbySocket:generation:deadline:)] &&
+        [network respondsToSelector:@selector(permitsSpeakerSocket:generation:deadline:ticket:dataSessionId:listener:accepted:)] &&
         [network respondsToSelector:@selector(close)];
 }
 static OHCScanOwnerConfiguration *configuration_checked(ohc_native_authority *a,

@@ -33,6 +33,10 @@
 - (BOOL)permitsNearbySocket:(int)fd generation:(int64_t)generation deadline:(int64_t)deadline {
     (void)fd; (void)generation; (void)deadline; abort();
 }
+- (BOOL)permitsSpeakerSocket:(int)fd generation:(int64_t)g deadline:(int64_t)d ticket:(int32_t)ticket
+    dataSessionId:(NSString *)session listener:(int64_t)listener accepted:(int64_t)accepted {
+    (void)fd;(void)g;(void)d;(void)ticket;(void)session;(void)listener;(void)accepted;abort();
+}
 - (BOOL)close { abort(); }
 @end
 

@@ -22,7 +22,8 @@ NS_ASSUME_NONNULL_BEGIN
  * This is a read-only, nonblocking check; matching an IPv4 alone is not proof.
  * No FD ownership or reentry. */
 - (BOOL)permitsNearbySocket:(int)fd generation:(int64_t)generation deadline:(int64_t)deadline;
-/* Required for speaker playback, not implied by acceptedPeerIPv4. Attest this
+/* Required by original Owner preflight and for speaker playback, not implied
+ * by acceptedPeerIPv4. Attest this
  * borrowed socket against the original authenticated network association.
  * Zero accepted incarnation / -1 FD tests whether that association is live
  * before accept. Zero ticket, empty session, zero handles asks whether this

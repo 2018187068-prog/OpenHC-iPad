@@ -307,6 +307,41 @@ static bool guard_take_start_custody(ohc_native_authority *a,ohc_start_role_issu
     guardReady=stagedOwner.lease>=0;
     return guardReady;
 }
+static bool spawn_staged_original(ohc_native_authority *a,int64_t *checked_at,int64_t deadline) {
+    ohc_start_owner_roles owner=guardPins.attempt?stagedOwner:ohc_start_role_take_owner(startIssuer,a,&startPin);
+    stagedOwner=(ohc_start_owner_roles){-1,-1,-1};
+    if(owner.lease<0)return false;
+    originalAuthority=a;
+    pid_t child=-1;
+    const bool spawned=spawnFixed(original,&owner,&child,checked_at,deadline,NULL,-1);
+    close_owner(&owner);
+    if(!spawned) {originalState=OHC_N_CHILD_UNKNOWN;return false;}
+    originalChild=child;originalState=OHC_N_CHILD_RUNNING;
+    return true;
+}
+
+bool ohc_native_fixed_start_on_demand_owner(ohc_native_authority *a,const ohc_recovery_journal *j) {
+    if(!a || a!=recoveryAuthority || a!=startAuthority || !j || j!=recoveryJournal ||
+       !guardPins.attempt || !guardReady || startCancelled || ownerAttempted ||
+       originalAuthority || originalState!=OHC_N_NOT_STARTED || !j->writable || j->failed)return false;
+    const ohc_recovery_record *r=&j->last;
+    if(!r->absent_baseline_query || r->revoked || r->state!=OHC_N_START ||
+       r->child!=OHC_R_SPAWN_INTENT || r->intent!=OHC_N_START_ORIGINAL+1 ||
+       !ohc_native_bindings_equal(&startPin.binding,&r->binding) ||
+       memcmp(startPin.guard,r->guard_incarnation,sizeof(startPin.guard)))return false;
+    ownerAttempted=true;
+    int64_t t=now(),deadline=r->binding.launch.deadline;
+    if(t<0 || t>=deadline || !start_roles_live() ||
+       !ohc_native_authority_effect(a,OHC_N_START_ORIGINAL) ||
+       !spawn_staged_original(a,&t,deadline) || !start_roles_live() || !refresh_spawn_time(&t,deadline)) {
+        (void)ohc_native_fixed_quiesce(a);
+        return false;
+    }
+    /* Unlike the shared effects path, the on-demand Guard owns the matching
+     * RUNNING checkpoint and quiesces this same child if that write fails. */
+    return true;
+}
+
 bool ohc_native_fixed_apply(ohc_native_authority *a,ohc_native_effect e) {
     if(!a || e<0 || e>=OHC_N_EFFECT_COUNT || a!=recoveryAuthority || !recoveryJournal)return false;
     if(e==OHC_N_REVOKE) {
@@ -362,18 +397,8 @@ bool ohc_native_fixed_apply(ohc_native_authority *a,ohc_native_effect e) {
         } else ok=originalState==OHC_N_NOT_STARTED || originalState==OHC_N_CHILD_EXITED;
     }
     else if(e==OHC_N_START_ORIGINAL) {
-        ohc_start_owner_roles owner=guardPins.attempt?stagedOwner:ohc_start_role_take_owner(startIssuer,a,&startPin);
-        stagedOwner=(ohc_start_owner_roles){-1,-1,-1};
-        if(owner.lease<0)goto denied;
-        originalAuthority=a;
-        pid_t child=-1;
-        bool spawned=spawnFixed(original,&owner,&child,&t,workDeadline,NULL,-1);
-        /* take_owner transferred all three sources. Even setup failure or a
-         * deadline crossed during setup leaves no parent copy behind. */
-        close_owner(&owner);
-        if(!spawned) {originalState=OHC_N_CHILD_UNKNOWN;goto denied;}
-        originalChild=child;
-        originalState=OHC_N_CHILD_RUNNING;record.child=OHC_R_RUNNING;ok=true;
+        if(!spawn_staged_original(a,&t,workDeadline))goto denied;
+        record.child=OHC_R_RUNNING;ok=true;
     } else {
         const char *const *args=ohc_native_fixed_argv(e);ok=args && command(args,t,workDeadline);
     }
@@ -507,6 +532,9 @@ bool ohc_native_fixed_pin_guard(ohc_native_authority *a,const ohc_guard_provisio
 bool ohc_native_fixed_attach_recovery(ohc_native_authority *a,ohc_recovery_journal *j) {(void)a;(void)j;return false;}
 bool ohc_native_fixed_checkpoint(ohc_native_authority *a,const ohc_native_candidate *s) {(void)a;(void)s;return false;}
 bool ohc_native_fixed_quiesce(ohc_native_authority *a) {(void)a;return false;}
+bool ohc_native_fixed_start_on_demand_owner(ohc_native_authority *a,const ohc_recovery_journal *j) {
+    (void)a;(void)j;return false;
+}
 ohc_native_child ohc_native_fixed_original_state(ohc_native_authority *a) {(void)a;return OHC_N_CHILD_UNKNOWN;}
 bool ohc_native_fixed_apply(ohc_native_authority *a,ohc_native_effect e) {(void)a;(void)e;return false;}
 bool ohc_native_fixed_launch_guard(ohc_native_authority *a) {(void)a;return false;}

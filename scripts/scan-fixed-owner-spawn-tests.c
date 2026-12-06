@@ -179,6 +179,36 @@ static void reap(pid_t pid,int code) {
     int status;
     assert(pid>0 && waitpid(pid,&status,0)==pid && WIFEXITED(status) && WEXITSTATUS(status)==code);
 }
+static void on_demand_owner(ohc_recovery_journal *j,int lease_peer) {
+    ohc_start_owner_roles transfer=ohc_start_role_take_owner(authority.issuer,&authority,&authority.pin);
+    assert(transfer.lease>=0);
+    ohc_start_role_issuer *local=ohc_start_role_issuer_import_owner(&authority,&authority.pin,&transfer);
+    assert(local && transfer.control==-1 && transfer.media==-1 && transfer.lease==-1);
+    const ohc_guard_provision_pins pins={.version=OHC_GUARD_PROVISION_VERSION,.size=sizeof(pins),
+        .attempt=authority.pin.attempt,.binding=authority.pin.binding,.guard_incarnation={9}};
+    assert(ohc_native_fixed_pin_guard_with_owner(&authority,&pins,local));
+    ohc_start_role_issuer_release(local);
+    ohc_recovery_record r=j->last;
+    r.absent_baseline_query=1;assert(checkpoint(r));
+    r=j->last;r.state=OHC_N_RELEASE_APPLE;assert(checkpoint(r));
+    r=j->last;r.state=OHC_N_RELEASE_STACK;assert(checkpoint(r));
+    assert(!ohc_native_fixed_apply(&authority,OHC_N_LOAD_STACK) && !owner_grants);
+    r=j->last;r.state=OHC_N_START;assert(checkpoint(r));
+    assert(!ohc_native_fixed_start_on_demand_owner(&authority,j) && !owner_grants);
+    /* The on-demand journal, not the executor, writes the START intent and
+     * later moves its directly owned child to RUNNING. */
+    r=j->last;r.child=OHC_R_SPAWN_INTENT;r.intent=OHC_N_START_ORIGINAL+1;assert(checkpoint(r));
+    const uint64_t before=j->last.sequence;
+    assert(ohc_native_fixed_start_on_demand_owner(&authority,j));
+    assert(j->last.sequence==before && owner_grants==1 && !ohc_native_fixed_start_on_demand_owner(&authority,j));
+    r=j->last;r.child=OHC_R_RUNNING;r.intent=0;assert(checkpoint(r));
+    tag(lease_peer,'L');
+    assert(ohc_native_fixed_original_state(&authority)==OHC_N_CHILD_RUNNING);
+    const pid_t child=originalChild;
+    assert(ohc_native_fixed_quiesce(&authority));
+    assert(j->last.child==OHC_R_EXITED && waitpid(child,NULL,WNOHANG)<0 && errno==ECHILD);
+    assert_sources_closed(3,5);
+}
 int main(int argc,char **argv) {
     assert(argc==2);mode=argv[1];alarm(20);umask(077);
     for(size_t i=0;i<sizeof(sources)/sizeof(sources[0]);i++)sources[i]=-1;
@@ -195,12 +225,31 @@ int main(int argc,char **argv) {
     assert(ohc_native_fixed_attach_recovery(&authority,&journal));
     int lease_pair[2],observer_pair[2];pair(lease_pair);pair(observer_pair);observer=observer_pair[0];
     ohc_lease_channel lease={.fd=lease_pair[0],.generation=4,.deadline=deadline};
-    authority.issuer=ohc_start_role_issuer_create_with_guard(&authority,&authority.pin,&lease,lease_pair[1],observer_pair[1]);
+    if(is("on-demand-owner")) {
+        /* The fixture itself is the Guard peer; keep its lease end rather
+         * than transferring it to a launcher issuer, which may move the FD. */
+        authority.issuer=ohc_start_role_issuer_create(&authority,&authority.pin,&lease);
+        assert(!close(observer_pair[1]));
+    } else {
+        authority.issuer=ohc_start_role_issuer_create_with_guard(&authority,&authority.pin,&lease,lease_pair[1],observer_pair[1]);
+    }
     assert(authority.issuer && lease.fd<0);
     ohc_start_foreground_roles foreground={-1,-1};
     if(!should_spawn()) {
         foreground=ohc_start_role_take_foreground(authority.issuer,&authority,&authority.pin);
         assert(foreground.control>=0 && foreground.media>=0);
+    }
+    if(is("on-demand-owner")) {
+        on_demand_owner(&journal,lease_pair[1]);
+        eof(lease_pair[1]);assert(!close(lease_pair[1]));
+        assert_no_children();
+        close(observer);close(foreground.control);close(foreground.media);
+        ohc_start_role_issuer_destroy(authority.issuer);
+        ohc_recovery_journal_close(&journal);
+        assert(!unlinkat(authority.directory,"recovery.journal",0) && !unlinkat(authority.directory,"recovery.lock",0));
+        assert(!close(authority.directory) && !rmdir(path));
+        puts("FIXED_ON_DEMAND_OWNER_EXEC_OK;STAGED_ROLES;OWNED_INTENT;DIRECT_REAP;NO_RADIO");
+        return 0;
     }
     if(is("cancel-before-guard")) {
         assert(ohc_native_fixed_apply(&authority,OHC_N_REVOKE));

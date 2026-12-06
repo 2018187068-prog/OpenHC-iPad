@@ -20,7 +20,7 @@ CORE = [OWNER / (name + '.c') for name in (
 )]
 PROBE = ROOT / 'scripts' / 'scan-fixed-owner-probe.c'
 FIXTURE = ROOT / 'scripts' / 'scan-fixed-owner-spawn-tests.c'
-CASES = ('success', 'untaken-revoke', 'cancel', 'cancel-before-guard', 'expired', 'issuer-lost', 'binding',
+CASES = ('on-demand-owner', 'success', 'untaken-revoke', 'cancel', 'cancel-before-guard', 'expired', 'issuer-lost', 'binding',
          'wrong-attempt', 'not-ready', 'setup-deadline', 'setup-failure', 'spawn-failure', 'guard-spawn-failure')
 
 

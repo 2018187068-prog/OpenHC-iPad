@@ -51,6 +51,16 @@ jobs:
           xcrun --sdk iphoneos clang -arch arm64 -isysroot "$(xcrun --sdk iphoneos --show-sdk-path)" \
             -mios-version-min=15.0 -std=c11 -Wall -Wextra -Werror -pedantic \
             -c theos/scan-owner/ScanPrivateStackLifecycle.c -o "$RUNNER_TEMP/ScanPrivateStackLifecycle.o"
+      - name: Compile on-demand direct Owner path for iPad (no link or execution)
+        run: |
+          set -euo pipefail
+          for source in ScanNativeGuardCandidateMain ScanNativeFixedCandidate ScanOnDemandGuard; do
+            xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=15.0 \
+              -std=c11 -Wall -Wextra -Werror -pedantic \
+              -DOHC_GUARD_ON_DEMAND_CANDIDATE -DOHC_GUARD_DIRECT_OWNER -DOHC_GUARD_FOREGROUND_HANDOFF \
+              -c "theos/scan-owner/$source.c" -o "$RUNNER_TEMP/$source.ondemand.o"
+          done
+          printf '%s\n' 'SCAN_ON_DEMAND_FIXED_OWNER_IPADOS_OBJECTS_OK=3;NO_LINK;NO_RADIO'
       - name: Record diagnostic provenance
         run: |
           python3 - <<'PY'

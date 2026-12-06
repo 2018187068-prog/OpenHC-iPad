@@ -114,9 +114,13 @@ static bool read_last(int directory,ohc_recovery_record *record) {
         ohc_recovery_record_decode(record,bytes);
     close(fd);return ok;
 }
-static void run_exec(bool eof,bool corrupt_role_pin) {
-#ifndef OHC_ON_DEMAND_FIXED_OWNER_EXEC_FIXTURE
-    assert(!corrupt_role_pin);
+typedef enum { EXEC_ACTIVE_EOF, EXEC_UNARMED_EOF, EXEC_DENY_ROLE, EXEC_EXPLICIT_STOP } exec_mode;
+static void run_exec(exec_mode mode) {
+    const bool eof=mode==EXEC_UNARMED_EOF;
+#ifdef OHC_ON_DEMAND_FIXED_OWNER_EXEC_FIXTURE
+    const bool corrupt_role_pin=mode==EXEC_DENY_ROLE;
+#else
+    assert(mode==EXEC_ACTIVE_EOF || mode==EXEC_UNARMED_EOF);
 #endif
 #ifdef __APPLE__
     char path[]="/private/tmp/ohc-guard-exec-XXXXXX";
@@ -334,6 +338,15 @@ static void run_exec(bool eof,bool corrupt_role_pin) {
 #endif
     }
 #ifdef OHC_ON_DEMAND_FOREGROUND_EXEC_FIXTURE
+#ifdef OHC_ON_DEMAND_FIXED_OWNER_EXEC_FIXTURE
+    if(mode==EXEC_EXPLICIT_STOP) {
+        /* Keep the publisher open. Only the original Owner's RESTORE frame
+         * can start this stop; its response must not claim recovery. */
+        assert(write(ctl[0],"S",1)==1);
+        struct pollfd receipt={.fd=ctl[0],.events=POLLIN};char reply=0;
+        assert(poll(&receipt,1,2000)==1 && read(ctl[0],&reply,1)==1 && reply=='D');
+    } else
+#endif
     /* Keep lease open: it is publisher EOF, not lease EOF, that must stop. */
     close(proof.fd);
 #else
@@ -342,6 +355,7 @@ static void run_exec(bool eof,bool corrupt_role_pin) {
     int status;
     assert(waitpid(guard_pid,&status,0)==guard_pid && WIFEXITED(status) && WEXITSTATUS(status)==0);
 #ifdef OHC_ON_DEMAND_FIXED_OWNER_EXEC_FIXTURE
+    if(mode==EXEC_EXPLICIT_STOP)close(proof.fd);
     struct pollfd reaped={.fd=ctl[0],.events=POLLIN};char byte;
     assert(poll(&reaped,1,1000)==1 && read(ctl[0],&byte,1)==0);
     close(ctl[0]);close(media[0]);
@@ -379,7 +393,7 @@ int main(int argc,char **argv) {
         assert(poll(&ready,1,2000)==1 && (ready.revents&POLLIN));
         return ohc_on_demand_guard_entry(argc,argv);
     }
-    assert(argc==1);run_exec(false,false);run_exec(true,false);
+    assert(argc==1);run_exec(EXEC_ACTIVE_EOF);run_exec(EXEC_UNARMED_EOF);
 #ifdef OHC_ON_DEMAND_TARGET_OBSERVER
 #ifdef __APPLE__
     puts("SCAN_PRIVATE_STACK_OWNER_RELEASE_EXEC_OK=2;DAEMON_RECEIPT_BEFORE_OWNER_REQUEST;REAL_PARSER;NO_RADIO");
@@ -388,8 +402,8 @@ int main(int argc,char **argv) {
     puts("SCAN_ON_DEMAND_TARGET_GUARD_EXEC_OK=2;REAL_STATE_IO_TARGET_CLASSIFIER;SYNTHETIC_SYSTEM_INVENTORY;NO_RADIO");
 #endif
 #ifdef OHC_ON_DEMAND_FIXED_OWNER_EXEC_FIXTURE
-    run_exec(false,true);
-    puts("SCAN_ON_DEMAND_FIXED_OWNER_EXEC_OK=3;VERIFIED_ROLES;WRONG_MEDIA_DENIED_PREARM;ORIGINAL_ARM;PUBLISHER_EOF;SYNTHETIC_OBSERVATIONS;NO_RADIO");
+    run_exec(EXEC_DENY_ROLE);run_exec(EXEC_EXPLICIT_STOP);
+    puts("SCAN_ON_DEMAND_FIXED_OWNER_EXEC_OK=4;WRONG_MEDIA_DENIED_PREARM;ORIGINAL_ARM;PUBLISHER_EOF;ORIGINAL_EXPLICIT_STOP;SYNTHETIC_OBSERVATIONS;NO_RADIO");
 #elif defined(OHC_ON_DEMAND_FOREGROUND_EXEC_FIXTURE)
     puts("SCAN_ON_DEMAND_FOREGROUND_EXEC_OK=2;LEASE_BEFORE_OFFER;ONE_SHOT;PUBLISHER_EOF_RESTORES;SYNTHETIC_SERVICES;NO_RADIO");
 #else

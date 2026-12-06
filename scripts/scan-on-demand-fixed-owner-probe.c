@@ -7,8 +7,17 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <signal.h>
 #include <unistd.h>
 
+static volatile sig_atomic_t stopping;
+static void terminate(int sig) {(void)sig;stopping=1;}
+static void request(int64_t deadline,uint8_t op,uint64_t seq,uint32_t flags,uint8_t reply) {
+    ohc_lease_frame frame={.op=op,.generation=42,.sequence=seq,.deadline=deadline,.flags=flags};
+    assert(deadline>ohc_lease_now() && ohc_lease_write(5,&frame,1000) && ohc_lease_read(5,&frame,1000));
+    assert(frame.op==reply && frame.generation==42 && frame.sequence==seq && frame.deadline==deadline &&
+        !frame.flags && !frame.status);
+}
 int main(int argc,char **argv) {
     (void)argv;assert(argc==1);alarm(12);
     for(int fd=3;fd<=5;fd++)assert((fcntl(fd,F_GETFL)&O_NONBLOCK)!=0);
@@ -20,9 +29,23 @@ int main(int argc,char **argv) {
         ssize_t n=read(3,(char *)&deadline+sizeof(deadline)-left,left);
         assert(n>0);left-=(size_t)n;
     }
-    ohc_lease_frame arm={.op=OHC_L_ARM,.generation=42,.sequence=1,.deadline=deadline};
-    assert(deadline>ohc_lease_now() && ohc_lease_write(5,&arm,1000) && ohc_lease_read(5,&arm,1000));
-    assert(arm.op==OHC_L_OK && arm.generation==42 && arm.sequence==1 && arm.deadline==deadline);
+    struct sigaction action={.sa_handler=terminate};sigemptyset(&action.sa_mask);
+    assert(!sigaction(SIGTERM,&action,NULL));
+    request(deadline,OHC_L_ARM,1,0,OHC_L_OK);
     assert(write(3,"A",1)==1);
-    for(;;)pause();
+    bool sent_stop=false;
+    while(!stopping) {
+        struct pollfd control={.fd=3,.events=POLLIN};
+        int ready=poll(&control,1,20);
+        if(!ready || (ready<0 && errno==EINTR))continue;
+        assert(ready==1 && !sent_stop);
+        char stop;assert(read(3,&stop,1)==1 && stop=='S');
+        sent_stop=true;
+        request(deadline,OHC_L_TAKEOVER,2,0,OHC_L_OK);
+        request(deadline,OHC_L_COMPLETE,3,OHC_L_RETURNED|OHC_L_CLEANUP|OHC_L_EXITED,OHC_L_OK);
+        /* An acknowledgment here would falsely claim restoration before reap. */
+        request(deadline,OHC_L_RESTORE,4,0,OHC_L_DENIED);
+        assert(write(3,"D",1)==1);
+    }
+    return 0;
 }

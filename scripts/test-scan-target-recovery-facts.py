@@ -12,6 +12,7 @@ def main():
     parser.add_argument('--cc', default=os.environ.get('CC', 'cc'), help='fixture compiler')
     parser.add_argument('--target-cc', help='override production compiler (e.g. zig cc -target aarch64-macos.11.0)')
     parser.add_argument('--compile-only', action='store_true', help='link but do not run the POSIX fixture')
+    parser.add_argument('--inventory-root', action='store_true', help='run read-only Darwin inventory ABI check via sudo -n')
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
     owner = root / 'theos' / 'scan-owner'
@@ -25,6 +26,22 @@ def main():
         if os.sys.platform == 'darwin':
             subprocess.run(['xcrun', '--sdk', 'macosx', 'clang', *strict, '-c', collector,
                             '-o', str(out / 'macos.o')], check=True, timeout=90)
+        if os.sys.platform == 'darwin':
+            inventory = out / 'inventory-abi'
+            subprocess.run([
+                'xcrun', '--sdk', 'macosx', 'clang', *strict,
+                '-DOHC_TARGET_LIBPROC_OPAQUE_TEST',
+                str(root / 'scripts/scan-target-inventory-abi-tests.c'), collector,
+                *(str(owner / (name + '.c')) for name in (
+                    'ScanRecoveryObserverChannel', 'ScanRecoveryRecord', 'ScanNativeRecoveryCandidate',
+                    'ScanNativeAuthorityUnavailable', 'ScanLeaseChannel', 'ScanLeaseProtocol',
+                    'ScanPrivateStackEndpoint', 'ScanPrivateStackObservation')),
+                '-o', str(inventory),
+            ], check=True, timeout=120)
+            if not args.compile_only:
+                subprocess.run([str(inventory)], check=True, timeout=10)
+                if args.inventory_root:
+                    subprocess.run(['sudo', '-n', str(inventory)], check=True, timeout=10)
         if target:
             subprocess.run([*target, *strict, '-c', collector, '-o', str(out / 'target.o')], check=True, timeout=90)
             print('SCAN_TARGET_RECOVERY_DARWIN_BUILD_OK', flush=True)

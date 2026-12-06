@@ -297,9 +297,15 @@ bool ohc_target_recovery_serve_on_demand(ohc_observer_channel *channel,int64_t i
 #if defined(__APPLE__) && !defined(OHC_TARGET_RECOVERY_TEST_LINK)
 #include <errno.h>
 #include <fcntl.h>
-#if __has_include(<libproc.h>)
+#if __has_include(<libproc.h>) && !defined(OHC_TARGET_LIBPROC_OPAQUE_TEST)
 #include <libproc.h>
 #define OHC_TARGET_HAS_LIBPROC 1
+#else
+/* Apple xnu-8019.80.24 libproc.h/libproc.c declare these opaque-buffer APIs
+ * for iPhoneOS. Weak imports preserve refusal when the target lacks them.
+ * No kernel process structure or numeric proc-info flavor is guessed here. */
+extern int proc_listallpids(void *,int) __attribute__((weak_import));
+extern int proc_pidpath(int,void *,uint32_t) __attribute__((weak_import));
 #endif
 #include <mach/message.h>
 #include <poll.h>
@@ -399,14 +405,17 @@ close_pipe:
     } else if(got<0 && errno==EINTR)pending_print=child;
     return false;
 }
-#ifdef OHC_TARGET_HAS_LIBPROC
 bool ohc_t_os_pids(uint32_t out[OHC_T_PID_LIMIT],size_t *count,int64_t end) {
+    if(!out || !count)return false;
+    *count=0;
+#ifndef OHC_TARGET_HAS_LIBPROC
+    if(!proc_listallpids)return false;
+#endif
     if(geteuid()!=0 || !within(end))return false;
     pid_t pids[OHC_T_PID_LIMIT];
-    int n=proc_listpids(PROC_ALL_PIDS,0,pids,sizeof(pids));
-    if(n<=0 || (size_t)n>=sizeof(pids) || (size_t)n%sizeof(*pids) || !within(end))return false;
-    *count=0;
-    for(size_t i=0;i<(size_t)n/sizeof(*pids);i++) {
+    int n=proc_listallpids(pids,sizeof(pids));
+    if(n<=0 || n>=OHC_T_PID_LIMIT || !within(end))return false;
+    for(size_t i=0;i<(size_t)n;i++) {
         if(pids[i]<0)return false;
         if(pids[i]>0)out[(*count)++]=(uint32_t)pids[i]; /* kernel PID 0 is not an executable */
     }
@@ -416,8 +425,13 @@ static bool path_length(const char *s,int got) {
     return got>0 && got<OHC_T_PATH_BYTES-1 && strnlen(s,OHC_T_PATH_BYTES)==(size_t)got && *s=='/';
 }
 bool ohc_t_os_path(uint32_t pid,char out[OHC_T_PATH_BYTES],int64_t end) {
+#ifndef OHC_TARGET_HAS_LIBPROC
+    if(!proc_pidpath)return false;
+#endif
+    if(!out || !pid)return false;
     return within(end) && pid<=INT_MAX && path_length(out,proc_pidpath((int)pid,out,OHC_T_PATH_BYTES)) && within(end);
 }
+#ifdef OHC_TARGET_HAS_LIBPROC
 bool ohc_t_os_process(uint32_t pid,int64_t end,ohc_t_process *out) {
     struct proc_bsdinfo b;
     if(!within(end) || pid>INT_MAX || proc_pidinfo((int)pid,PROC_PIDTBSDINFO,0,&b,sizeof(b))!=sizeof(b) ||
@@ -494,14 +508,9 @@ bool ohc_t_os_peer(int fd,int64_t end,ohc_t_peer *out) {
 #endif
 }
 #else
-/* Public iPhoneOS SDKs may omit the process-inspection ABI. Do not guess
- * kernel struct layouts or connect to a listener we cannot attribute. */
-bool ohc_t_os_pids(uint32_t out[OHC_T_PID_LIMIT],size_t *count,int64_t end) {
-    (void)out;(void)end;*count=0;return false;
-}
-bool ohc_t_os_path(uint32_t pid,char out[OHC_T_PATH_BYTES],int64_t end) {
-    (void)pid;(void)out;(void)end;return false;
-}
+/* Typed process/listener inspection remains unavailable without the real
+ * header. The private collector uses complete opaque-buffer inventory plus
+ * its separately authenticated endpoint verifier. Shared OFF stays unknown. */
 bool ohc_t_os_process(uint32_t pid,int64_t end,ohc_t_process *out) {
     (void)pid;(void)end;(void)out;return false;
 }

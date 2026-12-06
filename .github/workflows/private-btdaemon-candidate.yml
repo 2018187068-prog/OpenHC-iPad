@@ -30,7 +30,7 @@ jobs:
           python3 scripts/test-scan-private-stack-session.py
           python3 scripts/test-scan-private-stack-admission.py
           python3 scripts/test-scan-on-demand-facts.py
-          python3 scripts/test-scan-target-recovery-facts.py
+          python3 scripts/test-scan-target-recovery-facts.py --inventory-root
       - name: Build unsigned arm64 candidate
         env:
           OUT: ${{ runner.temp }}/OpenHC-BTdaemon-candidate

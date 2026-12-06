@@ -231,7 +231,17 @@ static int acceptReady(int server,double end){
     errno=ETIMEDOUT;return -1;
 }
 static NSData *readN(IHRun *r,int fd,NSUInteger n){NSMutableData *d=[NSMutableData dataWithLength:n];NSUInteger at=0;double end=wall()+3;while(at<n){[r pump];ssize_t got=recv(fd,(uint8_t *)d.mutableBytes+at,n-at,0);if(got>0)at+=(NSUInteger)got;else{T(got<0 && (errno==EAGAIN || errno==EWOULDBLOCK || errno==EINTR));T(wall()<end);struct pollfd p={fd,POLLIN,0};T(poll(&p,1,1)>=0);}}return d;}
-static void fin(IHRun *r,int fd){if(fd<0)return;double end=wall()+3;uint8_t b;for(;;){[r pump];ssize_t n=recv(fd,&b,1,0);if(!n)return;T(n<0 && (errno==EAGAIN || errno==EWOULDBLOCK || errno==EINTR));T(wall()<end);struct pollfd p={fd,POLLIN,0};T(poll(&p,1,1)>=0);}}
+static void peerEnd(IHRun *r,int fd,BOOL allowReset){
+    if(fd<0)return;
+    double end=wall()+3;uint8_t b;
+    for(;;){
+        [r pump];ssize_t n=recv(fd,&b,1,0);
+        if(!n || (allowReset && n<0 && errno==ECONNRESET))return;
+        T(n<0 && (errno==EAGAIN || errno==EWOULDBLOCK || errno==EINTR));
+        T(wall()<end);struct pollfd p={fd,POLLIN,0};T(poll(&p,1,1)>=0);
+    }
+}
+static void fin(IHRun *r,int fd){peerEnd(r,fd,NO);}
 static unsigned readEA(IHRun *r,int fd,NSMutableData *capture){unsigned value=0;for(int i=0;i<4;i++){NSData *d=readN(r,fd,1);[capture appendData:d];uint8_t b=((const uint8_t *)d.bytes)[0];value|=(b&127)<<(i*7);if(b&128)return value;}T(NO);return 0;}
 static NSData *readNearby(IHRun *r){
     NSMutableData *wire=[readN(r,r->mainPeer,1) mutableCopy];T(((const uint8_t *)wire.bytes)[0]==0x7f);(void)readEA(r,r->mainPeer,wire);
@@ -375,8 +385,13 @@ void OHCCheckAppleHiSightControlSockets(CALayer *parent){
     caseName="original-association-revoked-stops-media";r=begin(parent,NO,64);play(r,NO);
     T(!r->done && r->mainEOF && !r.sink.calls);
     r.network.denyAssociation=YES;
-    sendAll(r->videoPeer,OHCAppleVideoTestPacket(annex,1));
-    ended(r,@"NATIVE_REJECTED");T(!r.sink.calls && r->cleanupOK);releasePeers(r);
+    NSData *revokedPacket=OHCAppleVideoTestPacket(annex,1);
+    sendAll(r->videoPeer,revokedPacket);queued(r,4,revokedPacket.length);
+    ended(r,@"NATIVE_REJECTED");T(!r.sink.calls && r->cleanupOK);
+    /* Denial happens before reading the queued AU. TCP may reset this video
+     * peer on close with unread data; all other peers still require FIN. */
+    peerEnd(r,r->videoPeer,YES);T(close(r->videoPeer)==0);r->videoPeer=-1;
+    releasePeers(r);
     caseName="required-remote-decode-teardown-order";r=begin(parent,NO,64);play(r,YES);decoded(r,annex);teardown(r,15);releasePeers(r);
     const char *commands[]={"STOP\n","BACKGROUND\n",NULL};const char *names[]={"original-owner-stop","original-owner-background","original-owner-absolute-expiry"};
     for(int i=0;i<3;i++){caseName=names[i];r=begin(parent,NO,64);play(r,NO);if(commands[i])[r stop:commands[i]];else{r->now=r->owner.deadline;ohc_owner_tick(&r->owner,r->now);T(r->owner.cancelled && r->owner.deadline==240010);[r pump];T(r->done);}T(r.sink.calls==0);fin(r,r->controlPeer);releasePeers(r);}

@@ -64,7 +64,10 @@ static bool effect(ohc_on_demand_guard *g,ohc_native_effect e) {
     const bool starting=r.state<OHC_N_WAIT_EXIT && e!=OHC_N_REVOKE;
     if(now<0 || (starting && (now>=deadline || !g->start_live(g->start_context))) ||
        (e!=OHC_N_REVOKE && now>=deadline && now-deadline>=60000) ||
-       !bound(g) || !ohc_on_demand_guard_effect(g->authority,g->journal,e))return false;
+       !bound(g))return false;
+    const bool direct=g->direct_owner && (e==OHC_N_START_ORIGINAL || e==OHC_N_REVOKE);
+    if(!(direct?g->direct_owner(g->authority,g->journal,e):ohc_on_demand_guard_effect(g->authority,g->journal,e)))
+        return false;
     /* The backend callback is not allowed to claim a stack effect merely by
      * returning success. LOAD_STACK must have pinned the session and recorded
      * RUNNING after its direct child was spawned; UNLOAD_STACK must record
@@ -83,11 +86,12 @@ static bool advance(ohc_on_demand_guard *g,ohc_native_state state) {
     const ohc_recovery_record *r=&g->journal->last;
     return !r->intent && append(g,state,r->child,0,r->revoked);
 }
-bool ohc_on_demand_guard_begin(ohc_on_demand_guard *g,ohc_recovery_journal *j,
-    ohc_observer_channel *channel,ohc_native_authority *a,bool (*start_live)(void *),void *context) {
+static bool begin(ohc_on_demand_guard *g,ohc_recovery_journal *j,
+    ohc_observer_channel *channel,ohc_native_authority *a,bool (*start_live)(void *),void *context,
+    ohc_on_demand_owner_effect direct_owner) {
     if(!g || g->journal || !j || !channel || !channel->active || !channel->on_demand || !a || !start_live ||
        !j->writable || j->failed || j->last.sequence!=1)return false;
-    g->journal=j;g->authority=a;g->start_live=start_live;g->start_context=context;
+    g->journal=j;g->authority=a;g->start_live=start_live;g->start_context=context;g->direct_owner=direct_owner;
     ohc_on_demand_facts f;
     if(!ohc_observer_channel_source(channel,&g->observer) ||
        !observe(g,OHC_OBSERVE_PREARM,true,&f) ||
@@ -95,6 +99,15 @@ bool ohc_on_demand_guard_begin(ohc_on_demand_guard *g,ohc_recovery_journal *j,
        !ohc_on_demand_pin_baseline(j,&f,g->query) || !effect(g,OHC_N_ARM) || !advance(g,OHC_N_RELEASE_APPLE))
         return fail(g);
     return true;
+}
+bool ohc_on_demand_guard_begin(ohc_on_demand_guard *g,ohc_recovery_journal *j,
+    ohc_observer_channel *channel,ohc_native_authority *a,bool (*start_live)(void *),void *context) {
+    return begin(g,j,channel,a,start_live,context,NULL);
+}
+bool ohc_on_demand_guard_begin_direct(ohc_on_demand_guard *g,ohc_recovery_journal *j,
+    ohc_observer_channel *channel,ohc_native_authority *a,bool (*start_live)(void *),void *context,
+    ohc_on_demand_owner_effect direct_owner) {
+    return direct_owner && begin(g,j,channel,a,start_live,context,direct_owner);
 }
 /* Cleanup observes presence separately from controller OFF. Only a positively
  * attributed session endpoint may be removed; never clean a foreign endpoint. */
@@ -162,6 +175,9 @@ bool ohc_on_demand_guard_tick(ohc_on_demand_guard *g,bool stop) {
         if(!effect(g,OHC_N_REVOKE) || !advance(g,OHC_N_WAIT_EXIT))return fail(g);
         return true;
     }
+    /* The direct executor may durably record EXITED during the second
+     * waitpid. Keep the pre-reap journal fact for the stale-sample branch. */
+    const bool originally_running=r->child==OHC_R_RUNNING;
     child=ohc_native_fixed_original_state(g->authority);
     if(f.sample.fence!=(final?OHC_N_FENCE_FINALIZED:OHC_N_FENCE_ARMED) ||
        f.competing_session!=OHC_N_ABSENT || f.sample.recovery_helpers!=OHC_N_ABSENT)return fail(g);
@@ -170,7 +186,7 @@ bool ohc_on_demand_guard_tick(ohc_on_demand_guard *g,bool stop) {
          * reaps its direct child. Do not recover from that stale observation.
          * Revoke once and require a new independent EXITED observation. */
         if(f.sample.original!=OHC_N_CHILD_RUNNING || child!=OHC_N_CHILD_EXITED ||
-           r->child!=OHC_R_RUNNING)return fail(g);
+           !originally_running)return fail(g);
         if(r->state==OHC_N_ACTIVE) {
             if(!effect(g,OHC_N_REVOKE) || !advance(g,OHC_N_WAIT_EXIT))return fail(g);
             return true;

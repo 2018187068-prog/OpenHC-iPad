@@ -9,6 +9,9 @@ int main(void) { return ohc_issuer_child_main(OHC_ISSUER_GUARD_ENTRY); }
 #include <stdio.h>
 #if defined(__APPLE__) || defined(OHC_GUARD_SPAWN_TEST)
 #include "ScanLeaseChannel.h"
+#ifdef OHC_GUARD_DIRECT_OWNER
+#include "ScanStartRoleIssuer.h"
+#endif
 #include "ScanNativeLease.h"
 #include "ScanOwnerConfigurationGate.h"
 #include "ScanRecoveryJournal.h"
@@ -149,6 +152,16 @@ static bool lease_stop(const ohc_guard_provision_pins *pins,ohc_lease_guard *cha
     }
     return stop;
 }
+#ifdef OHC_GUARD_DIRECT_OWNER
+static ohc_start_role_issuer *import_direct_owner(ohc_native_authority *a,const ohc_guard_provision_pins *pins) {
+    /* Neither the fixed descriptor slots nor foreground proof grant custody. */
+    ohc_start_owner_roles transfer={OHC_GUARD_OWNER_CONTROL_FD,OHC_GUARD_OWNER_MEDIA_FD,OHC_GUARD_OWNER_LEASE_FD};
+    if(!ohc_native_authority_verify_guard_owner(a,pins,transfer.control,transfer.media,transfer.lease))return NULL;
+    ohc_start_role_pin pin={.attempt=pins->attempt,.binding=pins->binding};
+    memcpy(pin.guard,pins->guard_incarnation,sizeof(pin.guard));
+    return ohc_start_role_issuer_import_owner(a,&pin,&transfer);
+}
+#endif
 #ifndef OHC_GUARD_ON_DEMAND_CANDIDATE
 static int run_guard(ohc_native_authority *a,const ohc_guard_provision_pins *pins,
     ohc_recovery_observer *observer,bool *lease_open) {
@@ -260,6 +273,15 @@ static bool lease_quiet(void *context) {
 #endif
     return deny_pending_lease(start->pins)==0;
 }
+#ifdef OHC_GUARD_DIRECT_OWNER
+static bool direct_owner_effect(ohc_native_authority *a,const ohc_recovery_journal *j,ohc_native_effect effect) {
+    switch(effect) {
+        case OHC_N_START_ORIGINAL:return ohc_native_fixed_start_on_demand_owner(a,j);
+        case OHC_N_REVOKE:return ohc_native_fixed_revoke_on_demand_owner(a,j);
+        default:return false;
+    }
+}
+#endif
 static int run_on_demand_guard(ohc_native_authority *a,const ohc_guard_provision_pins *pins,
     ohc_observer_channel *observer,bool *lease_open) {
     struct sigaction disposition={0};disposition.sa_handler=SIG_DFL;sigemptyset(&disposition.sa_mask);
@@ -283,16 +305,35 @@ static int run_on_demand_guard(ohc_native_authority *a,const ohc_guard_provision
     start.foreground=&foreground;
     bool published=false,foreground_failed=false;
 #endif
+#ifdef OHC_GUARD_DIRECT_OWNER
+    ohc_start_role_issuer *local=import_direct_owner(a,pins);
+    if(!local) {
+#ifdef OHC_GUARD_FOREGROUND_HANDOFF
+        close_foreground(&foreground);
+#endif
+        fputs("NATIVE_GUARD_ORIGINAL_OWNER_CUSTODY_DENIED\n",stderr);return 78;
+    }
+#endif
     ohc_recovery_journal journal;
     if(ohc_recovery_journal_open(&journal,directory,&binding,incarnation)!=OHC_R_FRESH) {
+#ifdef OHC_GUARD_DIRECT_OWNER
+        ohc_start_role_issuer_release(local);
+#endif
 #ifdef OHC_GUARD_FOREGROUND_HANDOFF
         close_foreground(&foreground);
 #endif
         ohc_recovery_journal_close(&journal);return 79;
     }
     ohc_on_demand_guard guard={0};ohc_lease_guard lease={0};int64_t started=-1;
-    bool ok=ohc_native_fixed_attach_recovery(a,&journal) &&
-        ohc_on_demand_guard_begin(&guard,&journal,observer,a,lease_quiet,&start);
+    const bool attached=ohc_native_fixed_attach_recovery(a,&journal);
+#ifdef OHC_GUARD_DIRECT_OWNER
+    const bool pinned=attached && ohc_native_fixed_pin_guard_with_owner(a,pins,local);
+    ohc_start_role_issuer_release(local);
+    bool ok=pinned && ohc_on_demand_guard_begin_direct(&guard,&journal,observer,a,lease_quiet,&start,direct_owner_effect);
+#else
+    /* Standalone synthetic provider and the unavailable deny link. */
+    bool ok=attached && ohc_on_demand_guard_begin(&guard,&journal,observer,a,lease_quiet,&start);
+#endif
     while(ok && journal.last.state!=OHC_N_RESTORED) {
         now=ohc_lease_now();
         const ohc_native_state state=journal.last.state;
@@ -327,6 +368,7 @@ static int run_on_demand_guard(ohc_native_authority *a,const ohc_guard_provision
 #ifdef OHC_GUARD_FOREGROUND_HANDOFF
     close_foreground(&foreground);
 #endif
+    if(attached && !ok && !guard.failed)(void)ohc_native_fixed_quiesce(a);
     ohc_recovery_journal_close(&journal);
     return ok?0:79;
 }
@@ -345,6 +387,10 @@ int main(int argc,char **argv) {
        fcntl(OHC_GUARD_LEASE_FD,F_SETFD,FD_CLOEXEC)<0 ||
        fcntl(OHC_GUARD_PINS_FD,F_SETFD,FD_CLOEXEC)<0 || !read_pins(&pins) || !prepare_lease())goto end;
     (void)close(OHC_GUARD_PINS_FD);pins_open=false;
+#ifdef OHC_GUARD_DIRECT_OWNER
+    for(int fd=OHC_GUARD_OWNER_CONTROL_FD;fd<=OHC_GUARD_OWNER_LEASE_FD;fd++)
+        if(fcntl(fd,F_SETFD,FD_CLOEXEC)<0)goto end;
+#endif
     ohc_native_authority *a=ohc_native_authority_provision_guard(&pins,OHC_GUARD_LEASE_FD,OHC_GUARD_OBSERVER_FD);
 #ifdef OHC_GUARD_ON_DEMAND_CANDIDATE
     /* The linked candidate is never selected by argv, env, or wire. */

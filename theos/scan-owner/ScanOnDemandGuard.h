@@ -5,6 +5,7 @@
 
 /* Uninstalled candidate. Caller owns the fresh journal and the exclusive,
  * independently provisioned OHCO03 channel. Neither pointer authorizes effects. */
+typedef bool (*ohc_on_demand_owner_effect)(ohc_native_authority *,const ohc_recovery_journal *,ohc_native_effect);
 typedef struct {
     ohc_recovery_journal *journal;
     ohc_recovery_source observer;
@@ -12,11 +13,16 @@ typedef struct {
     uint64_t query;
     bool (*start_live)(void *);
     void *start_context;
+    ohc_on_demand_owner_effect direct_owner;
     bool failed;
 } ohc_on_demand_guard;
 
 bool ohc_on_demand_guard_begin(ohc_on_demand_guard *,ohc_recovery_journal *,
     ohc_observer_channel *,ohc_native_authority *,bool (*start_live)(void *),void *);
+/* The direct-entry variant routes only START/REVOKE to the fixed executor.
+ * Private stack and platform effects never use the shared fixed backend. */
+bool ohc_on_demand_guard_begin_direct(ohc_on_demand_guard *,ohc_recovery_journal *,
+    ohc_observer_channel *,ohc_native_authority *,bool (*start_live)(void *),void *,ohc_on_demand_owner_effect);
 /* Stop is sticky. One observation per transition and an intent for each
  * effect. A stop request immediately revokes. Inspect journal for completion. */
 bool ohc_on_demand_guard_tick(ohc_on_demand_guard *,bool stop);

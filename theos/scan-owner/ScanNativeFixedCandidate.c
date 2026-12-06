@@ -215,23 +215,35 @@ bool ohc_native_fixed_quiesce(ohc_native_authority *a) {
     }
     return false;
 }
-static bool guard_take_start_custody(ohc_native_authority *a);
-bool ohc_native_fixed_pin_guard(ohc_native_authority *a,const ohc_guard_provision_pins *pins) {
+static bool guard_take_start_custody(ohc_native_authority *a,ohc_start_role_issuer *local);
+static bool pin_guard(ohc_native_authority *a,const ohc_guard_provision_pins *pins,
+    ohc_start_role_issuer *local) {
     if(!a || a!=recoveryAuthority || !recoveryJournal || startAuthority || guardPins.attempt ||
        recoveryJournal->last.sequence!=1 || !ohc_guard_provision_pins_valid(pins,now()) ||
        !ohc_native_bindings_equal(&pins->binding,&recoveryJournal->last.binding) ||
        memcmp(pins->guard_incarnation,recoveryJournal->last.guard_incarnation,16))return false;
     guardPins=*pins;
-    if(guard_take_start_custody(a))return true;
+    if(guard_take_start_custody(a,local))return true;
     drop_start_roles();
     return false;
 }
-static bool guard_take_start_custody(ohc_native_authority *a) {
+bool ohc_native_fixed_pin_guard(ohc_native_authority *a,const ohc_guard_provision_pins *pins) {
+    return pin_guard(a,pins,NULL);
+}
+bool ohc_native_fixed_pin_guard_with_owner(ohc_native_authority *a,const ohc_guard_provision_pins *pins,
+    ohc_start_role_issuer *local) {
+    return local && pin_guard(a,pins,local);
+}
+static bool guard_take_start_custody(ohc_native_authority *a,ohc_start_role_issuer *local) {
     if(startAuthority || startCancelled || ownerAttempted || recoveryJournal->last.revoked ||
        recoveryJournal->last.intent || recoveryJournal->last.child!=OHC_R_NOT_STARTED ||
        originalAuthority || originalState!=OHC_N_NOT_STARTED)return false;
     startAuthority=a; /* Never look up a replacement grant after a denial. */
-    ohc_start_role_issuer *issuer=ohc_native_authority_start_roles(a,&startPin);
+    ohc_start_role_issuer *issuer=local;
+    if(local) {
+        startPin=(ohc_start_role_pin){.attempt=guardPins.attempt,.binding=guardPins.binding};
+        memcpy(startPin.guard,guardPins.guard_incarnation,sizeof(startPin.guard));
+    } else issuer=ohc_native_authority_start_roles(a,&startPin);
     if(!ohc_start_role_issuer_retain(issuer))return false;
     startIssuer=issuer;
     if(startPin.attempt!=guardPins.attempt || memcmp(startPin.guard,guardPins.guard_incarnation,16) ||
@@ -240,8 +252,63 @@ static bool guard_take_start_custody(ohc_native_authority *a) {
     guardReady=stagedOwner.lease>=0;
     return guardReady;
 }
+static bool spawn_staged_original(ohc_native_authority *a,int64_t *checked_at,int64_t deadline) {
+    ohc_start_owner_roles owner=guardPins.attempt?stagedOwner:ohc_start_role_take_owner(startIssuer,a,&startPin);
+    stagedOwner=(ohc_start_owner_roles){-1,-1,-1};
+    if(owner.lease<0)return false;
+    originalAuthority=a;
+    pid_t child=-1;
+    const bool spawned=spawnFixed(original,&owner,&child,checked_at,deadline,NULL);
+    close_owner(&owner);
+    if(!spawned) {originalState=OHC_N_CHILD_UNKNOWN;return false;}
+    originalChild=child;originalState=OHC_N_CHILD_RUNNING;
+    return true;
+}
+
+static bool owns_on_demand_journal(ohc_native_authority *a,const ohc_recovery_journal *j) {
+    return a && a==recoveryAuthority && a==startAuthority && j && j==recoveryJournal &&
+        guardPins.attempt && j->writable && !j->failed && j->last.absent_baseline_query &&
+        ohc_native_bindings_equal(&startPin.binding,&j->last.binding) &&
+        !memcmp(startPin.guard,j->last.guard_incarnation,sizeof(startPin.guard));
+}
+static bool request_original_stop(int64_t requested_at) {
+    if(originalChild>0) {
+        revokeAt=requested_at;
+        return !kill(originalChild,SIGTERM) || errno==ESRCH;
+    }
+    return originalState==OHC_N_NOT_STARTED || originalState==OHC_N_CHILD_EXITED;
+}
+bool ohc_native_fixed_revoke_on_demand_owner(ohc_native_authority *a,const ohc_recovery_journal *j) {
+    if(!owns_on_demand_journal(a,j) || !j->last.revoked || j->last.state>=OHC_N_WAIT_EXIT ||
+       j->last.intent!=OHC_N_REVOKE+1 || startCancelled ||
+       (originalAuthority && originalAuthority!=a))return false;
+    startCancelled=true;drop_start_roles();
+    const int64_t t=now();
+    if(t<0 || !ohc_native_authority_effect(a,OHC_N_REVOKE))return false;
+    return request_original_stop(t);
+}
+bool ohc_native_fixed_start_on_demand_owner(ohc_native_authority *a,const ohc_recovery_journal *j) {
+    if(!owns_on_demand_journal(a,j) || !guardReady || startCancelled || ownerAttempted ||
+       originalAuthority || originalState!=OHC_N_NOT_STARTED)return false;
+    const ohc_recovery_record *r=&j->last;
+    if(r->revoked || r->state!=OHC_N_START || r->child!=OHC_R_SPAWN_INTENT ||
+       r->intent!=OHC_N_START_ORIGINAL+1)return false;
+    ownerAttempted=true;
+    int64_t t=now(),deadline=r->binding.launch.deadline;
+    if(t<0 || t>=deadline || !start_roles_live() ||
+       !ohc_native_authority_effect(a,OHC_N_START_ORIGINAL) ||
+       !spawn_staged_original(a,&t,deadline) || !start_roles_live() || !refresh_spawn_time(&t,deadline)) {
+        (void)ohc_native_fixed_quiesce(a);
+        return false;
+    }
+    /* Unlike the shared effects path, the on-demand Guard owns the matching
+     * RUNNING checkpoint and quiesces this same child if that write fails. */
+    return true;
+}
+
 bool ohc_native_fixed_apply(ohc_native_authority *a,ohc_native_effect e) {
     if(!a || e<0 || e>=OHC_N_EFFECT_COUNT || a!=recoveryAuthority || !recoveryJournal)return false;
+    if(recoveryJournal->last.absent_baseline_query)return false;
     if(e==OHC_N_REVOKE) {
         /* Close pending roles even when storage or authority is gone. */
         startCancelled=true;drop_start_roles();
@@ -288,23 +355,11 @@ bool ohc_native_fixed_apply(ohc_native_authority *a,ohc_native_effect e) {
     else if(e==OHC_N_REVOKE) {
         /* Cancellation targets only the unreaped original direct child.
          * Neither a saved PID nor an issuer/client PID can enter this path. */
-        if(originalChild>0) {
-            revokeAt=t;ok=!kill(originalChild,SIGTERM) || errno==ESRCH;
-        } else ok=originalState==OHC_N_NOT_STARTED || originalState==OHC_N_CHILD_EXITED;
+        ok=request_original_stop(t);
     }
     else if(e==OHC_N_START_ORIGINAL) {
-        ohc_start_owner_roles owner=guardPins.attempt?stagedOwner:ohc_start_role_take_owner(startIssuer,a,&startPin);
-        stagedOwner=(ohc_start_owner_roles){-1,-1,-1};
-        if(owner.lease<0)goto denied;
-        originalAuthority=a;
-        pid_t child=-1;
-        bool spawned=spawnFixed(original,&owner,&child,&t,workDeadline,NULL);
-        /* take_owner transferred all three sources. Even setup failure or a
-         * deadline crossed during setup leaves no parent copy behind. */
-        close_owner(&owner);
-        if(!spawned) {originalState=OHC_N_CHILD_UNKNOWN;goto denied;}
-        originalChild=child;
-        originalState=OHC_N_CHILD_RUNNING;record.child=OHC_R_RUNNING;ok=true;
+        if(!spawn_staged_original(a,&t,workDeadline))goto denied;
+        record.child=OHC_R_RUNNING;ok=true;
     } else {
         const char *const *args=ohc_native_fixed_argv(e);ok=args && command(args,t,workDeadline);
     }
@@ -358,11 +413,19 @@ denied:
     return false;
 }
 #else
-#include "ScanNativeGuardProvision.h"
+#include "ScanStartRoleIssuer.h"
 bool ohc_native_fixed_pin_guard(ohc_native_authority *a,const ohc_guard_provision_pins *p) {(void)a;(void)p;return false;}
+bool ohc_native_fixed_pin_guard_with_owner(ohc_native_authority *a,const ohc_guard_provision_pins *p,
+    ohc_start_role_issuer *local) {(void)a;(void)p;(void)local;return false;}
 bool ohc_native_fixed_attach_recovery(ohc_native_authority *a,ohc_recovery_journal *j) {(void)a;(void)j;return false;}
 bool ohc_native_fixed_checkpoint(ohc_native_authority *a,const ohc_native_candidate *s) {(void)a;(void)s;return false;}
 bool ohc_native_fixed_quiesce(ohc_native_authority *a) {(void)a;return false;}
+bool ohc_native_fixed_start_on_demand_owner(ohc_native_authority *a,const ohc_recovery_journal *j) {
+    (void)a;(void)j;return false;
+}
+bool ohc_native_fixed_revoke_on_demand_owner(ohc_native_authority *a,const ohc_recovery_journal *j) {
+    (void)a;(void)j;return false;
+}
 ohc_native_child ohc_native_fixed_original_state(ohc_native_authority *a) {(void)a;return OHC_N_CHILD_UNKNOWN;}
 bool ohc_native_fixed_apply(ohc_native_authority *a,ohc_native_effect e) {(void)a;(void)e;return false;}
 bool ohc_native_fixed_launch_guard(ohc_native_authority *a) {(void)a;return false;}

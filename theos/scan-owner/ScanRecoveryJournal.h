@@ -54,6 +54,13 @@ bool ohc_recovery_journal_write(ohc_recovery_journal *,const ohc_recovery_record
 void ohc_recovery_journal_close(ohc_recovery_journal *);
 /* Native guard attaches its fresh locked journal before ARM. Every native
  * effect and original spawn is denied without that attachment. */
+/* Only the on-demand Guard after its own persisted START intent and sealed
+ * Owner-role import. This performs direct exec only, not service takeover or
+ * a second journal transition. The caller must commit RUNNING or quiesce. */
+bool ohc_native_fixed_start_on_demand_owner(ohc_native_authority *,const ohc_recovery_journal *);
+/* Cancel only this attached Guard's staged roles and directly owned original,
+ * after its durable REVOKE intent. The caller completes the intent. */
+bool ohc_native_fixed_revoke_on_demand_owner(ohc_native_authority *,const ohc_recovery_journal *);
 bool ohc_native_fixed_attach_recovery(ohc_native_authority *,ohc_recovery_journal *);
 bool ohc_native_fixed_checkpoint(ohc_native_authority *,const ohc_native_candidate *);
 /* Failure cleanup keeps the journal/fence and never restores services. It

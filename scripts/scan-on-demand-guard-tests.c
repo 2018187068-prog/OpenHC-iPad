@@ -89,6 +89,7 @@ bool ohc_native_authority_binding(ohc_native_authority *a,ohc_native_binding *b)
 bool ohc_native_authority_sample(ohc_native_authority *a,uint64_t q,ohc_native_sample *s) {
     (void)a;(void)q;(void)s;abort(); /* The fixture must use the observer channel. */
 }
+#ifndef OHC_ON_DEMAND_FIXED_OWNER_EXEC_FIXTURE
 bool ohc_native_fixed_apply(ohc_native_authority *a,ohc_native_effect e) {
     (void)a;(void)e;abort(); /* Must not enter the shared BTstack backend. */
 }
@@ -107,6 +108,7 @@ static bool reap(ohc_native_authority *a) {
     return ok;
 }
 bool ohc_native_fixed_quiesce(ohc_native_authority *a) {return reap(a);}
+#endif
 static void apple(ohc_native_authority *a,ohc_native_presence value) {
     a->facts.sample.apple_jobs=a->facts.sample.apple_processes=a->facts.sample.apple_btserver_le_job=value;
 }
@@ -273,7 +275,9 @@ bool ohc_on_demand_guard_effect(ohc_native_authority *a,ohc_recovery_journal *j,
         case OHC_N_START_ORIGINAL: {
             assert(j->last.child==OHC_R_SPAWN_INTENT);
             if(a->reject_spawn)return false;
-#if defined(OHC_ON_DEMAND_TARGET_OBSERVER) && defined(__APPLE__)
+#if defined(OHC_ON_DEMAND_FIXED_OWNER_EXEC_FIXTURE)
+            abort(); /* The fixed direct executor alone may start this Owner. */
+#elif defined(OHC_ON_DEMAND_TARGET_OBSERVER) && defined(__APPLE__)
             return start_owner(a,j);
 #else
             int p[2];assert(!pipe(p));
@@ -283,7 +287,11 @@ bool ohc_on_demand_guard_effect(ohc_native_authority *a,ohc_recovery_journal *j,
             close(p[0]);a->owner_release=p[1];a->facts.sample.original=OHC_N_CHILD_RUNNING;return true;
 #endif
         }
+#ifdef OHC_ON_DEMAND_FIXED_OWNER_EXEC_FIXTURE
+        case OHC_N_REVOKE:abort();
+#else
         case OHC_N_REVOKE:return reap(a);
+#endif
         case OHC_N_UNLOAD_STACK:
             if(!ohc_private_stack_child_stop(&a->stack_child,j,ohc_lease_now()+2000))return false;
             stack(a,false);

@@ -1,16 +1,62 @@
 """Compile and run the on-demand observation policy with no native effects."""
+import argparse
+import json
 import os
 from pathlib import Path
 import shutil
+import shlex
 import subprocess
 import tempfile
 
 
+COMMON = ('ScanOnDemandFacts', 'ScanOnDemandJournal', 'ScanRecoveryJournal',
+          'ScanRecoveryRecord', 'ScanNativeRecoveryCandidate', 'ScanPrivateStackSessionCreate',
+          'ScanRecoveryObserverChannel', 'ScanLeaseChannel', 'ScanLeaseProtocol')
+
+
+def fixed_owner_fixture(root, owner, compiler, temp, compile_only=False):
+    cflags = ['-std=c11', '-Wall', '-Wextra', '-Werror', '-pedantic']
+    flags = ['-DOHC_GUARD_SPAWN_TEST', '-DOHC_GUARD_ON_DEMAND_CANDIDATE', '-DOHC_GUARD_DIRECT_OWNER',
+             '-DOHC_GUARD_FOREGROUND_HANDOFF', '-DOHC_ON_DEMAND_FOREGROUND_EXEC_FIXTURE',
+             '-DOHC_ON_DEMAND_FIXED_OWNER_EXEC_FIXTURE']
+    guard, probe, fixture = (Path(temp) / name for name in ('fixed-guard.o', 'fixed-owner-probe', 'fixed-owner-exec'))
+
+    def compile_to(target, files, extra=()):
+        subprocess.run([*compiler, *cflags, *extra, *(str(f) for f in files), '-o', str(target)],
+                       cwd=root, check=True, timeout=120)
+
+    compile_to(probe, ['scripts/scan-on-demand-fixed-owner-probe.c',
+                       owner / 'ScanLeaseChannel.c', owner / 'ScanLeaseProtocol.c'])
+    compile_to(guard, [owner / 'ScanNativeGuardCandidateMain.c'],
+               [*flags, '-Dmain=ohc_on_demand_guard_entry', '-c'])
+    compile_to(fixture, ['scripts/scan-on-demand-exec-tests.c', guard,
+                         *(owner / (name + '.c') for name in (*COMMON, 'ScanOnDemandGuard',
+                           'ScanPrivateStackEndpoint', 'ScanPrivateStackChild', 'ScanPrivateStackGuardChannel',
+                           'ScanPrivateStackObservation', 'ScanNativeLease', 'ScanPrivateDescriptors',
+                           'ScanStartRoleIssuer', 'ScanGuardForegroundHandoff', 'ScanNativeFixedCandidate'))],
+               [*flags, '-DOHC_FIXED_POSIX_FIXTURE',
+                '-DOHC_FIXED_FIXTURE_OWNER=' + json.dumps(probe.as_posix()),
+                '-DOHC_FIXED_FIXTURE_GUARD="/not-installed/openhc-fixture-guard"'])
+    if not compile_only:
+        subprocess.run([str(fixture)], check=True, timeout=25)
+    else:
+        print('Direct Guard to fixed Owner fixture built; POSIX runtime not executed')
+
+
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--cc')
+    parser.add_argument('--compile-fixed-owner-only', action='store_true')
+    args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
     owner = Path('theos/scan-owner')
     compiler = ['zig', 'cc'] if os.name == 'nt' and shutil.which('zig') else ['cc']
+    if args.cc:
+        compiler = shlex.split(args.cc)
     with tempfile.TemporaryDirectory(prefix='scan-on-demand-facts-') as temp:
+        if args.compile_fixed_owner_only:
+            fixed_owner_fixture(root, owner, compiler, temp, compile_only=True)
+            return
         fixture = Path(temp) / ('fixture.exe' if os.name == 'nt' else 'fixture')
         subprocess.run([
             *compiler, '-std=c11', '-Wall', '-Wextra', '-Werror', '-pedantic',
@@ -22,9 +68,7 @@ def main():
         ], cwd=root, check=True, timeout=120)
         subprocess.run([str(fixture)], check=True, timeout=10)
         if os.name == 'posix':
-            common = ('ScanOnDemandFacts', 'ScanOnDemandJournal', 'ScanRecoveryJournal',
-                      'ScanRecoveryRecord', 'ScanNativeRecoveryCandidate', 'ScanPrivateStackSessionCreate',
-                      'ScanRecoveryObserverChannel', 'ScanLeaseChannel', 'ScanLeaseProtocol')
+            common = COMMON
             for kind, extra in [('journal', ()), ('guard', ('ScanOnDemandGuard', 'ScanPrivateStackEndpoint', 'ScanPrivateStackChild', 'ScanPrivateStackGuardChannel', 'ScanPrivateStackObservation', 'ScanPrivateDescriptors'))]:
                 output = Path(temp) / kind
                 subprocess.run([
@@ -81,6 +125,7 @@ def main():
                 '-o', str(foreground_fixture),
             ], cwd=root, check=True, timeout=120)
             subprocess.run([str(foreground_fixture)], check=True, timeout=25)
+            fixed_owner_fixture(root, owner, compiler, temp)
             vendor = Path('vendor/btstack-personal')
             includes = [owner, vendor / 'src', vendor / 'port/ios',
                         vendor / 'platform/daemon/src', vendor / 'platform/posix']

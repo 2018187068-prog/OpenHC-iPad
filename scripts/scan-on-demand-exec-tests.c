@@ -10,6 +10,9 @@
 #include <spawn.h>
 #include <time.h>
 
+#ifdef OHC_ON_DEMAND_TARGET_OBSERVER
+static bool target_observe(ohc_observer_channel *,int64_t,observer_context *);
+#endif
 int ohc_on_demand_guard_entry(int,char **);
 static ohc_native_authority exec_authority;
 static bool provisioned;
@@ -82,7 +85,11 @@ static void run_exec(bool eof) {
             .device=a.session.device,.inode=a.session.inode};
         ohc_observer_channel channel={0};
         assert(ohc_observer_channel_adopt_on_demand(&channel,observation[1],&a.binding,incarnation));
+#ifdef OHC_ON_DEMAND_TARGET_OBSERVER
+        while(target_observe(&channel,ohc_lease_now()+9000,&context)){}
+#else
         while(ohc_observer_channel_serve(&channel,ohc_lease_now()+9000,collect,&context)){}
+#endif
         _exit(0);
     }
     close(observation[1]);close(updates[0]);
@@ -140,6 +147,9 @@ int main(int argc,char **argv) {
     struct stat config;
     if(!fstat(9,&config) && S_ISFIFO(config.st_mode))return ohc_on_demand_guard_entry(argc,argv);
     assert(argc==1);run_exec(false);run_exec(true);
+#ifdef OHC_ON_DEMAND_TARGET_OBSERVER
+    puts("SCAN_ON_DEMAND_TARGET_GUARD_EXEC_OK=2;REAL_STATE_IO_TARGET_CLASSIFIER;SYNTHETIC_SYSTEM_INVENTORY;NO_RADIO");
+#endif
     puts("SCAN_ON_DEMAND_GUARD_EXEC_OK=2;DELEGATE_EOF;PRIVATE_DAEMON_REAP_JOURNAL_RESTORED;SYNTHETIC_SERVICES;NO_RADIO");
     return 0;
 }

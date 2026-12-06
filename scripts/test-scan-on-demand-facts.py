@@ -60,6 +60,19 @@ def main():
                 '-o', str(executable),
             ], cwd=root, check=True, timeout=120)
             subprocess.run([str(executable)], check=True, timeout=25)
+            target_executable = Path(temp) / 'target-exec-fixture'
+            subprocess.run([
+                *compiler, '-std=c11', '-Wall', '-Wextra', '-Werror', '-pedantic',
+                '-DOHC_TARGET_RECOVERY_TEST_LINK',
+                'scripts/scan-on-demand-target-exec-tests.c', str(guard_entry),
+                *(str(owner / (name + '.c')) for name in (*common,
+                    'ScanOnDemandGuard', 'ScanPrivateStackEndpoint', 'ScanPrivateStackChild',
+                    'ScanPrivateStackGuardChannel', 'ScanPrivateStackObservation',
+                    'ScanNativeLease', 'ScanPrivateDescriptors', 'ScanStartRoleIssuer',
+                    'ScanTargetRecoveryFacts')),
+                '-o', str(target_executable),
+            ], cwd=root, check=True, timeout=120)
+            subprocess.run([str(target_executable)], check=True, timeout=25)
 
 
 if __name__ == '__main__':

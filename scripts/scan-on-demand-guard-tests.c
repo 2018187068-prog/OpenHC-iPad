@@ -297,6 +297,19 @@ static int inert_daemon(const char *path) {
         if(p[1].revents&POLLIN) {
             int client=accept(endpoint.listener,NULL,NULL);
             if(client<0)return 2;
+#ifdef OHC_ON_DEMAND_TARGET_OBSERVER
+            /* Only this inert executable answers the fixed read-only state
+             * query. It has no BTstack or controller implementation. */
+            struct pollfd request_ready={.fd=client,.events=POLLIN};
+            assert(poll(&request_ready,1,1000)>0);
+            uint8_t request[9],response[]={4,0,0,0,3,0,0x60,1,0};
+            ssize_t received=recv(client,request,sizeof(request),MSG_WAITALL);
+            if(received>0) {
+                assert(received==(ssize_t)sizeof(request) &&
+                    !memcmp(request,(const uint8_t[]){1,0,0,0,3,0,1,0xf4,0},sizeof(request)));
+                assert(write(client,response,sizeof(response))==(ssize_t)sizeof(response));
+            }
+#endif
             close(client);
         }
     }

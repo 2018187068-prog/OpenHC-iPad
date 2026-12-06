@@ -1,6 +1,8 @@
 #ifndef OHC_PRIVATE_STACK_OWNER_CHANNEL_H
 #define OHC_PRIVATE_STACK_OWNER_CHANNEL_H
 #include "ScanPrivateStackPeerRoles.h"
+#include "ScanRecoveryJournal.h"
+#include <sys/types.h>
 
 /* Private issuer-to-daemon stream, separate from the Guard cancellation fd.
  * Each endpoint must be delivered by the sealed launcher with the original
@@ -23,11 +25,12 @@ bool ohc_private_stack_owner_channel_adopt(ohc_private_stack_owner_channel *,int
     const ohc_private_stack_role_pins *,const uint8_t expected_owner_hash[20],bool writer);
 void ohc_private_stack_owner_channel_close(ohc_private_stack_owner_channel *);
 bool ohc_private_stack_owner_channel_matches(const ohc_private_stack_owner_channel *,const ohc_private_stack_role_pins *);
-/* Called by the original issuer ONLY with the product of its direct-child
- * exec/identity proof. No supplied peer name, PID-only state or journal replay.
- * The token is checked against the live kernel and the pre-pinned code hash. */
+/* The serial issuer calls after direct exec readiness and before releasing
+ * the owner to make its first stack connection. Borrow its original exec
+ * control stream and direct-child PID, never a PID from IPC or the journal.
+ * Only the matching, durable START_ORIGINAL intent permits publication. */
 bool ohc_private_stack_owner_channel_publish(ohc_private_stack_owner_channel *,
-    const ohc_start_role_pin *,const ohc_private_stack_peer_identity *);
+    const ohc_start_role_pin *,const ohc_recovery_journal *,pid_t direct_child,int exec_control);
 /* Nonblocking role-source snapshot. EOF, extra input, mismatched pin, identity
  * or expiry permanently revoke owner only; the observer channel is separate. */
 ohc_stack_owner_state ohc_private_stack_owner_channel_lookup(void *,const ohc_private_stack_role_pins *,

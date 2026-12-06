@@ -350,7 +350,7 @@ static int inert_daemon(const char *path) {
     if(directory<0)return 2;
     ohc_private_stack_endpoint endpoint={0};
     if(!ohc_private_stack_endpoint_open(&endpoint,directory,path))return 2;
-    if(write(3,"R",1)!=1)return 2;
+    if(!ohc_private_stack_guard_channel_ready(3))return 2;
 #if defined(OHC_ON_DEMAND_TARGET_OBSERVER) && defined(__APPLE__)
     extern bool ohc_inert_state_provision(void);
     if(!ohc_inert_state_provision())return 2;

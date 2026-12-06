@@ -12,6 +12,22 @@ bool ohc_private_stack_guard_channel_live(int fd) {
     do {received=recv(fd,&byte,1,MSG_PEEK|MSG_DONTWAIT);}while(received<0 && errno==EINTR);
     return received<0 && (errno==EAGAIN || errno==EWOULDBLOCK);
 }
+bool ohc_private_stack_guard_channel_ready(int fd) {
+    if(fd!=3 || !ohc_private_stack_guard_channel_live(fd))return false;
+    int flags=MSG_DONTWAIT;
+#ifdef __APPLE__
+    int enabled=1;
+    if(setsockopt(fd,SOL_SOCKET,SO_NOSIGPIPE,&enabled,sizeof(enabled)))return false;
+#elif defined(MSG_NOSIGNAL)
+    flags|=MSG_NOSIGNAL;
+#else
+    return false;
+#endif
+    const char marker='R';
+    ssize_t sent;
+    do {sent=send(fd,&marker,1,flags);}while(sent<0 && errno==EINTR);
+    return sent==1 && ohc_private_stack_guard_channel_live(fd);
+}
 bool ohc_private_stack_guard_channel_adopt(int fd) {
     if(fd!=3)return false;
     int type=0;socklen_t size=sizeof(type);

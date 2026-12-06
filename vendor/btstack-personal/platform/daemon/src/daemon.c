@@ -2207,6 +2207,9 @@ int main (int argc,  char * const * argv){
         fprintf(stderr, "refusing to start without a canonical, owned, mode-0700 session directory\n");
         return 2;
     }
+    /* The Guard captures the exec incarnation before the sealed issuer can
+     * bind this daemon into the original transaction. No radio is initialized. */
+    if (!ohc_private_stack_guard_channel_ready(3)) return 2;
     if (!ohc_private_stack_daemon_provision(&openhc_admission,3)) {
         fprintf(stderr, "original issuer provisioning unavailable; refusing transport initialization\n");
         return 78;

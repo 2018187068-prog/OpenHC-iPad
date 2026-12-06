@@ -59,7 +59,7 @@ def main():
     assert "ohc_private_stack_daemon_admission_refresh(&openhc_admission)" in daemon
     assert "ScanPrivateStackDaemonProvisionUnavailable.c" in build
     main_body = daemon[daemon.index("int main ("):]
-    assert main_body.index("ohc_private_stack_daemon_provision(") < main_body.index("btstack_server_run(0)")
+    assert main_body.index("ohc_private_stack_guard_channel_ready(3)") < main_body.index("ohc_private_stack_daemon_provision(") < main_body.index("btstack_server_run(0)")
     unavailable = (root / "theos/scan-owner/ScanPrivateStackDaemonProvisionUnavailable.c").read_text(encoding="utf-8")
     assert "ohc_private_stack_daemon_admission_revoke(admission);" in unavailable and "return false;" in unavailable
     assert "ce9d1d50758f67307deb3f00c901a8e82894930c" in provenance

@@ -250,10 +250,10 @@ static void run(unsigned mode) {
 }
 static int inert_daemon(const char *path) {
     if(!ohc_private_stack_guard_channel_adopt(3))return 2;
-    int directory=open(path,O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW);
-    if(directory<0)return 2;
     /* Exec isolation leaves only stdio and the inherited Guard channel. */
     assert(fcntl(4,F_GETFD)<0 && errno==EBADF);
+    int directory=open(path,O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW);
+    if(directory<0)return 2;
     ohc_private_stack_endpoint endpoint={0};
     if(!ohc_private_stack_endpoint_open(&endpoint,directory,path))return 2;
     if(write(3,"R",1)!=1)return 2;

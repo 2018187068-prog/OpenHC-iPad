@@ -1365,7 +1365,6 @@ def main():
     cid_spec = importlib.util.spec_from_file_location('fe36_cid_io', ROOT / 'scripts/test-fe36-cid-simulator.py')
     cid = importlib.util.module_from_spec(cid_spec)
     cid_spec.loader.exec_module(cid)
-    import sys
     cid.run_all(args, sys.modules[__name__])
     print("FE35_AND_SCAN_KN_ASSERTIONS=" + str(ASSERTIONS))
 

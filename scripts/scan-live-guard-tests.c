@@ -192,10 +192,11 @@ bool ohc_identity_check(const audit_token_t *token,void *ctx) {
     const ohc_receipt_identity *identity=ctx;
     return identity && identity->configured && identity->hash[0]==42 && launcher_peer(token,NULL);
 }
-static bool launcher_guard(const audit_token_t *token,uint64_t a,uint64_t d,const uint8_t guard[16],void *ctx) {
+static bool launcher_guard(const audit_token_t *token,uint64_t a,uint64_t d,const uint8_t guard[16],const ohc_video_binding *video,void *ctx) {
     const ohc_guard_foreground_receiver *r=ctx;
     return launcher_peer(token,NULL) && a==r->pin.guard.attempt && d==r->pin.deadline_ns &&
-        !memcmp(r->pin.guard.guard_incarnation,guard,16) && ohc_guard_foreground_live(r);
+        !memcmp(r->pin.guard.guard_incarnation,guard,16) && ohc_guard_foreground_live(r) &&
+        !memcmp(video,&r->pin.guard.binding.video,sizeof(*video));
 }
 static ohc_owner_session take_mach(ohc_native_authority *authority,ohc_start_role_issuer *issuer,
     const ohc_guard_foreground_receiver *foreground) {

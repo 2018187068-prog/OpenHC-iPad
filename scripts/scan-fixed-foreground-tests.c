@@ -70,9 +70,10 @@ bool ohc_identity_check(const audit_token_t *sender,void *context) {
     return identity->configured && identity->hash[0]==42 && peer(sender,&authority);
 }
 static bool client_admits(const audit_token_t *sender,uint64_t attempt,uint64_t deadline,
-    const uint8_t guard_tag[16],void *context) {
+    const uint8_t guard_tag[16],const ohc_video_binding *video,void *context) {
     return peer(sender,context) && attempt==authority.pin.attempt && deadline==originalDeadline &&
-        !memcmp(authority.pin.guard,guard_tag,16);
+        !memcmp(authority.pin.guard,guard_tag,16) &&
+        !memcmp(video,&authority.pin.binding.video,sizeof(*video));
 }
 static void request(ohc_owner_attempt *client,mach_port_t p,uint64_t deadline) {
     assert(ohc_owner_begin(client,p,authority.pin.attempt,deadline,true,peer,client_admits,&authority));

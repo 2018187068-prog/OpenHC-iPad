@@ -9,6 +9,9 @@ int main(void) { return ohc_issuer_child_main(OHC_ISSUER_GUARD_ENTRY); }
 #include <stdio.h>
 #if defined(__APPLE__) || defined(OHC_GUARD_SPAWN_TEST)
 #include "ScanLeaseChannel.h"
+#ifdef OHC_GUARD_DIRECT_OWNER
+#include "ScanStartRoleIssuer.h"
+#endif
 #include "ScanNativeLease.h"
 #include "ScanOwnerConfigurationGate.h"
 #include "ScanRecoveryJournal.h"
@@ -146,6 +149,10 @@ static bool lease_stop(const ohc_guard_provision_pins *pins,ohc_lease_guard *cha
 #ifndef OHC_GUARD_ON_DEMAND_CANDIDATE
 static int run_guard(ohc_native_authority *a,const ohc_guard_provision_pins *pins,
     ohc_recovery_observer *observer,bool *lease_open) {
+#ifdef OHC_GUARD_DIRECT_OWNER
+    for(int fd=OHC_GUARD_OWNER_CONTROL_FD;fd<=OHC_GUARD_OWNER_LEASE_FD;fd++)
+        if(fcntl(fd,F_SETFD,FD_CLOEXEC)<0)return 78;
+#endif
     /* Inherited SIGCHLD=SIG_IGN/NOCLDWAIT cannot steal direct wait custody. */
     struct sigaction disposition={0};disposition.sa_handler=SIG_DFL;
     sigemptyset(&disposition.sa_mask);
@@ -180,12 +187,39 @@ static int run_guard(ohc_native_authority *a,const ohc_guard_provision_pins *pin
         }
     }
 #endif
+    /* The fixed launcher owns the originals until posix_spawn. The Guard
+     * must verify this exact inherited bundle before opening the journal.
+     * Neither a matching FD number nor the foreground proof grants custody. */
+#ifdef OHC_GUARD_DIRECT_OWNER
+    ohc_start_owner_roles transfer={OHC_GUARD_OWNER_CONTROL_FD,OHC_GUARD_OWNER_MEDIA_FD,OHC_GUARD_OWNER_LEASE_FD};
+    ohc_start_role_pin role_pin={.attempt=pins->attempt,.binding=binding};
+    memcpy(role_pin.guard,incarnation,sizeof(role_pin.guard));
+    ohc_start_role_issuer *local=NULL;
+    if(ohc_native_authority_verify_guard_owner(a,pins,transfer.control,transfer.media,transfer.lease))
+        local=ohc_start_role_issuer_import_owner(a,&role_pin,&transfer);
+    if(!local) {
+#ifdef OHC_GUARD_FOREGROUND_HANDOFF
+        close_foreground(&foreground);
+#endif
+        fputs("NATIVE_GUARD_ORIGINAL_OWNER_CUSTODY_DENIED\n",stderr);return 78;
+    }
+#endif
     ohc_recovery_journal journal={.directory=-1,.lock=-1,.file=-1};
     ohc_recovery_open_result opened=ohc_recovery_journal_open(&journal,directory,&binding,incarnation);
     ohc_native_candidate s={0};
     bool attached=false;
-    if(opened!=OHC_R_FRESH || !(attached=ohc_native_fixed_attach_recovery(a,&journal)) ||
-       !ohc_native_fixed_pin_guard(a,pins)) {
+    bool pinned=false;
+    if(opened==OHC_R_FRESH && (attached=ohc_native_fixed_attach_recovery(a,&journal))) {
+#ifdef OHC_GUARD_DIRECT_OWNER
+        pinned=ohc_native_fixed_pin_guard_with_owner(a,pins,local);
+#else
+        pinned=ohc_native_fixed_pin_guard(a,pins);
+#endif
+    }
+#ifdef OHC_GUARD_DIRECT_OWNER
+    ohc_start_role_issuer_release(local);
+#endif
+    if(!pinned) {
         fputs("NATIVE_GUARD_DURABLE_OWNER_RETAINED_DENIED\n",stderr);goto end;
     }
     if(deny_pending_lease(pins)!=0)goto end;

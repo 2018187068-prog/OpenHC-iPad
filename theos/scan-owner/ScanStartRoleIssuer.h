@@ -45,6 +45,11 @@ ohc_start_role_issuer *ohc_start_role_issuer_create(ohc_native_authority *,
  * foreground custody. This function does not authenticate the transport. */
 ohc_start_role_issuer *ohc_start_role_issuer_import_owner(ohc_native_authority *,
     const ohc_start_role_pin *,ohc_start_owner_roles *);
+/* Strict direct-exec Guard path. The borrowed local issuer must already
+ * have imported the independently verified original Owner bundle. Never
+ * consult the legacy provider lookup on this path. */
+bool ohc_native_fixed_pin_guard_with_owner(ohc_native_authority *,
+    const ohc_guard_provision_pins *,ohc_start_role_issuer *);
 /* Each bundle transfers atomically and at most once, in either order. All
  * fields are -1 on denial. Owner sources are suitable for the fixed 3/4/5
  * file actions; foreground gets only the opposite control/media ends. The

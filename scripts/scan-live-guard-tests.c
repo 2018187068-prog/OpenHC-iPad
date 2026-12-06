@@ -29,11 +29,11 @@
  * descriptors, synthetic facts or native effect substitutes are in the package. */
 enum { TRUST=9, STORAGE=10, OWNER_TRANSFER=11, FOREGROUND=12, TEST_OWNER_ROLE=1 };
 enum { EOF_STOP, FRAME_STOP, NO_PREARM, BAD_OBSERVER, OLD_FINAL, NO_FINAL,
-    BAD_ATTEMPT, NO_CUSTODY, BAD_CUSTODY, BAD_CONFIG, OLD_JOURNAL, FOREGROUND_MISSING, FOREGROUND_CANCEL,
+    BAD_ATTEMPT, NO_CUSTODY, BAD_CUSTODY, BAD_CONFIG, OLD_JOURNAL, FOREGROUND_MISSING, FOREGROUND_OWNER_SWAPPED, FOREGROUND_CANCEL,
     FOREGROUND_WRONG_PIN, FOREGROUND_CANCEL_DURING_SAMPLE, FOREGROUND_MACH };
 typedef struct {
     ohc_guard_provision_pins pins;
-    struct stat endpoints[3];
+    struct stat endpoints[3], owner_endpoints[3];
     uint64_t foreground_deadline_ns;
     unsigned mode;
     uint64_t nonce;
@@ -121,6 +121,17 @@ int ohc_native_authority_take_guard_foreground(ohc_native_authority *a,
     *pin=original;
     return FOREGROUND;
 }
+bool ohc_native_authority_verify_guard_owner(ohc_native_authority *a,
+    const ohc_guard_provision_pins *pins,int control,int media,int lease) {
+    static bool attempted;
+    assert(!attempted && issued && a==&fixture);
+    attempted=true;
+    const ohc_guard_foreground_pin original={.guard=a->trust.pins,.deadline_ns=a->trust.foreground_deadline_ns};
+    return ohc_guard_foreground_pin_matches(&original,pins) &&
+        same_endpoint(control,&a->trust.owner_endpoints[0]) &&
+        same_endpoint(media,&a->trust.owner_endpoints[1]) &&
+        same_endpoint(lease,&a->trust.owner_endpoints[2]);
+}
 bool ohc_native_authority_binding(ohc_native_authority *a,ohc_native_binding *b) {
     if(!issued || a!=&fixture)return false;
     *b=a->trust.pins.binding;return true;
@@ -154,6 +165,7 @@ bool ohc_native_authority_sample(ohc_native_authority *a,uint64_t q,ohc_native_s
 }
 ohc_start_role_issuer *ohc_native_authority_start_roles(ohc_native_authority *a,ohc_start_role_pin *p) {
     assert(a==&fixture && issued && !a->issuer);
+    assert(a->trust.mode!=FOREGROUND_MACH && a->trust.mode!=FOREGROUND_OWNER_SWAPPED);
     *p=(ohc_start_role_pin){.attempt=a->trust.pins.attempt,.binding=a->trust.pins.binding};
     memcpy(p->guard,a->trust.pins.guard_incarnation,16);
     owner_offer offer={0};
@@ -352,7 +364,7 @@ static void pair(int p[2],bool pipe_pair) {
 int main(int argc,char **argv) {
     const char *cases[]={"lease-eof","lease-stop","missing-prearm","wrong-observer-binding","stale-final",
         "missing-final","wrong-attempt","missing-custody","wrong-custody","wrong-config","old-journal",
-        "foreground-missing","foreground-cancel","foreground-wrong-pin","foreground-cancel-during-sample",
+        "foreground-missing","foreground-owner-swapped","foreground-cancel","foreground-wrong-pin","foreground-cancel-during-sample",
 #ifdef OHC_LIVE_GUARD_MACH_DRIVER
         "foreground-mach",
 #endif
@@ -376,7 +388,8 @@ int main(int argc,char **argv) {
     pair(original,false);pair(observer,false);pair(control,false);pair(media,false);
     pair(pin_fd,true);pair(trust_fd,true);
     int admission[2]={-1,-1};
-    if(mode==EOF_STOP || mode==FRAME_STOP || mode>=FOREGROUND_CANCEL) {
+    const bool direct_owner=mode==FOREGROUND_MACH || mode==FOREGROUND_OWNER_SWAPPED;
+    if(mode==EOF_STOP || mode==FRAME_STOP || direct_owner || mode>=FOREGROUND_CANCEL) {
         pair(admission,false);
         assert(!fstat(admission[0],&c.trust.endpoints[2]));
         c.trust.foreground_deadline_ns=(uint64_t)deadline*1000000+1234;
@@ -398,7 +411,6 @@ int main(int argc,char **argv) {
     owner_offer offer={.attempt=pins.attempt,.nonce=c.trust.nonce,.deadline=deadline,
         .role=mode==BAD_CUSTODY?99:TEST_OWNER_ROLE};
     int transferred[]={control[1],media[1],original[1]};
-    int transfer_anchors[]={-1,-1,-1};
 #ifdef OHC_LIVE_GUARD_MACH_DRIVER
     ohc_native_authority launcher={.directory=directory,.pin={.attempt=pins.attempt,.binding=pins.binding}};
     memcpy(launcher.pin.guard,pins.guard_incarnation,16);
@@ -413,21 +425,18 @@ int main(int argc,char **argv) {
         ohc_start_owner_roles owner=ohc_start_role_take_owner(issuer,&launcher,&launcher.pin);
         assert(owner.lease>=0 && owner.media>=0 && owner.control>=0);
         transferred[0]=owner.control;transferred[1]=owner.media;transferred[2]=owner.lease;
-        /* Retain the queued SCM_RIGHTS sources until Guard acknowledges
-         * custody. Darwin reported EPIPE when the last sender reference to
-         * the original lease vanished before Guard imported the bundle. */
-        for(unsigned i=0;i<3;++i) {
-            transfer_anchors[i]=fcntl(transferred[i],F_DUPFD_CLOEXEC,20);
-            assert(transfer_anchors[i]>=20);
-        }
         assert(!close(control[0]) && !close(media[0]));
         control[0]=media[0]=c.media=-1;
     }
 #endif
-    if(mode!=NO_CUSTODY)assert(ohc_issuer_rights_send(transport[1],&offer,sizeof(offer),transferred,3));
-    assert(!close(control[1]) && !close(media[1]));
-    if(mode!=NO_CUSTODY)assert(!close(transferred[2]));
-    if(mode==FOREGROUND_MACH)assert(!close(transferred[0]) && !close(transferred[1]));
+    if(direct_owner) {
+        for(unsigned i=0;i<3;++i)assert(!fstat(transferred[i], &c.trust.owner_endpoints[i]));
+        if(mode==FOREGROUND_MACH)assert(!close(control[1]) && !close(media[1]));
+    } else {
+        if(mode!=NO_CUSTODY)assert(ohc_issuer_rights_send(transport[1],&offer,sizeof(offer),transferred,3));
+        assert(!close(control[1]) && !close(media[1]));
+        if(mode!=NO_CUSTODY)assert(!close(transferred[2]));
+    }
     assert(!fstat(original[0],&c.trust.endpoints[0]) && !fstat(observer[0],&c.trust.endpoints[1]));
     if(mode==BAD_ATTEMPT)++pins.attempt;
     if(mode==OLD_JOURNAL) {
@@ -441,6 +450,13 @@ int main(int argc,char **argv) {
     int sources[]={map(&actions,observer[0],OHC_GUARD_OBSERVER_FD),map(&actions,original[0],OHC_GUARD_LEASE_FD),
         map(&actions,pin_fd[0],OHC_GUARD_PINS_FD),map(&actions,trust_fd[0],TRUST),
         map(&actions,directory,STORAGE),map(&actions,transport[0],OWNER_TRANSFER)};
+    int direct_sources[3]={-1,-1,-1};
+    if(direct_owner) {
+        bool swapped=mode==FOREGROUND_OWNER_SWAPPED;
+        direct_sources[0]=map(&actions,transferred[swapped?1:0],OHC_GUARD_OWNER_CONTROL_FD);
+        direct_sources[1]=map(&actions,transferred[swapped?0:1],OHC_GUARD_OWNER_MEDIA_FD);
+        direct_sources[2]=map(&actions,transferred[2],OHC_GUARD_OWNER_LEASE_FD);
+    }
     int admission_source=admission[0]>=0?map(&actions,admission[0],FOREGROUND):-1;
     char *const args[]={argv[1],NULL},*const env[]={NULL};
     pid_t guard;
@@ -469,6 +485,8 @@ int main(int argc,char **argv) {
     assert(posix_spawn(&guard,args[0],&actions,NULL,args,env)==0);
     assert(!posix_spawn_file_actions_destroy(&actions));
     for(size_t i=0;i<sizeof(sources)/sizeof(*sources);++i)assert(close(sources[i])==0);
+    if(direct_owner)for(unsigned i=0;i<3;i++)
+        assert(!close(direct_sources[i]) && !close(transferred[i]));
     if(admission_source>=0)assert(!close(admission_source) && !close(admission[0]));
     assert(!close(observer[0]) && !close(original[0]) && !close(transport[0]));
     assert(!close(pin_fd[0]) && !close(trust_fd[0]));
@@ -485,9 +503,6 @@ int main(int argc,char **argv) {
                     ohc_owner_session session=OHC_OWNER_SESSION_EMPTY;
                     assert(ohc_owner_poll(&client,launcher.pin.attempt,true,&session)==OHC_OWNER_GRANTED);
                     assert(!MACH_PORT_VALID(transaction.input.receive));
-                    for(unsigned i=0;i<3;++i) {
-                        assert(!close(transfer_anchors[i]));transfer_anchors[i]=-1;
-                    }
                     control[0]=session.control;media[0]=c.media=session.media;
                 }
             }
@@ -511,7 +526,6 @@ int main(int argc,char **argv) {
         } else assert(write(c.media,"S",1)==1);
     }
     ohc_observer_channel_close(&channel);
-    for(unsigned i=0;i<3;++i)assert(transfer_anchors[i]<0);
     int status;
     assert(waitpid(guard,&status,0)==guard && WIFEXITED(status));
     if(mode==NO_CUSTODY)assert(!close(original[1]));
@@ -528,17 +542,18 @@ int main(int argc,char **argv) {
 #endif
     assert(!close(control[0]) && !close(media[0]) && !close(transport[1]));
     if(c.foreground.fd>=0) {
-        assert(c.stop_sent && !ohc_guard_foreground_live(&c.foreground));
-        if(mode==FOREGROUND_CANCEL_DURING_SAMPLE) {
+        assert((c.stop_sent || mode==FOREGROUND_OWNER_SWAPPED) && !ohc_guard_foreground_live(&c.foreground));
+        if(mode==FOREGROUND_CANCEL_DURING_SAMPLE || mode==FOREGROUND_OWNER_SWAPPED) {
             char unexpected;
             assert(!c.foreground.attempted && recv(c.foreground.fd,&unexpected,1,MSG_DONTWAIT)==0);
         } else assert(c.foreground.accepted);
         assert(!close(c.foreground.fd));
     }
     bool restored=mode==EOF_STOP || mode==FRAME_STOP || mode>=FOREGROUND_CANCEL;
-    if(c.trust.foreground_deadline_ns && mode!=FOREGROUND_MACH)assert(c.stop_sent &&
+    if(c.trust.foreground_deadline_ns && !direct_owner)assert(c.stop_sent &&
         c.foreground.attempted==(mode!=FOREGROUND_CANCEL_DURING_SAMPLE));
-    const bool denied_before_journal=mode==BAD_ATTEMPT || mode==BAD_CONFIG || mode==FOREGROUND_MISSING;
+    const bool denied_before_journal=mode==BAD_ATTEMPT || mode==BAD_CONFIG ||
+        mode==FOREGROUND_MISSING || mode==FOREGROUND_OWNER_SWAPPED;
     int exit_code=restored?0:denied_before_journal?78:79;
     unsigned char effects[32];ssize_t n=pread(c.log,effects,sizeof(effects),0);
     if(WEXITSTATUS(status)!=exit_code) {
@@ -554,7 +569,7 @@ int main(int argc,char **argv) {
             OHC_N_LOAD_DAEMON,OHC_N_LOAD_STACK,OHC_N_FINALIZE};
         assert(c.active && c.revoked_at && c.prearm==1 && c.final==1 && n==(ssize_t)sizeof(expected) && !memcmp(effects,expected,sizeof(expected)));
         assert(c.stop_denied==(mode==FRAME_STOP));
-    } else if(mode==NO_CUSTODY || mode==BAD_CUSTODY || mode==FOREGROUND_MISSING) {
+    } else if(mode==NO_CUSTODY || mode==BAD_CUSTODY || mode==FOREGROUND_MISSING || mode==FOREGROUND_OWNER_SWAPPED) {
         assert(!c.prearm && !c.running && !c.final && n==0);
     } else assert(n==0 && !c.final);
     ohc_recovery_journal journal;

@@ -28,6 +28,11 @@ ohc_native_authority *ohc_native_authority_provision_guard(const ohc_guard_provi
     (void)pins;(void)lease;(void)observer;return NULL;
 }
 
+bool ohc_native_authority_verify_guard_owner(ohc_native_authority *a,
+    const ohc_guard_provision_pins *pins,int control,int media,int lease) {
+    (void)a;(void)pins;(void)control;(void)media;(void)lease;return false;
+}
+
 int ohc_native_authority_take_guard_foreground(ohc_native_authority *a,
     const ohc_guard_provision_pins *pins,ohc_guard_foreground_pin *out) {
     (void)a;(void)pins;if(out)memset(out,0,sizeof(*out));return -1;

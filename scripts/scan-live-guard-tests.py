@@ -18,7 +18,7 @@ CORE = ('ScanNativeRecoveryCandidate', 'ScanStartRoleIssuer', 'ScanRecoveryJourn
         'ScanRecoveryObserverChannel', 'ScanRecoveryObserverAdapter')
 CASES = ('lease-eof', 'lease-stop', 'missing-prearm', 'wrong-observer-binding', 'stale-final',
          'missing-final', 'wrong-attempt', 'missing-custody', 'wrong-custody', 'wrong-config',
-         'old-journal', 'foreground-missing', 'foreground-cancel', 'foreground-wrong-pin', 'foreground-cancel-during-sample')
+         'old-journal', 'foreground-missing', 'foreground-owner-swapped', 'foreground-cancel', 'foreground-wrong-pin', 'foreground-cancel-during-sample')
 
 
 def main():
@@ -67,13 +67,16 @@ def main():
         strict_guard = temp / 'guard-with-required-foreground'
         guard_core = CORE + ('ScanNativeGuardCandidateMain', 'ScanNativeFixedCandidate', 'ScanNativeLease',
                              'ScanGuardForegroundHandoff')
-        for executable in (guard, strict_guard):
+        direct_guard = temp / 'guard-direct-owner'
+        for executable in (guard, strict_guard, direct_guard):
             flags = ['-DOHC_GUARD_SPAWN_TEST', '-DOHC_FIXED_POSIX_FIXTURE', '-DOHC_LIVE_GUARD_PROVIDER',
                      '-DOHC_GUARD_FOREGROUND_HANDOFF',
                      '-DOHC_FIXED_FIXTURE_GUARD=' + json.dumps(executable.as_posix()),
                      '-DOHC_FIXED_FIXTURE_OWNER=' + json.dumps(owner.as_posix())]
             if executable == guard:
                 flags.append('-DOHC_GUARD_FOREGROUND_FIXTURE')
+            if executable == direct_guard:
+                flags.append('-DOHC_GUARD_DIRECT_OWNER')
             compile_to(executable, guard_core, flags)
         print('Actual Guard entry and separately linked inert lifecycle fixture built', flush=True)
         if args.compile_only:
@@ -84,6 +87,8 @@ def main():
                 storage = temp / case
                 storage.mkdir(mode=0o700)
                 executable = strict_guard if case.startswith('foreground-') else guard
+                if case in ('foreground-mach', 'foreground-owner-swapped'):
+                    executable = direct_guard
                 subprocess.run([driver, executable, storage, case], cwd=storage, timeout=20, check=True)
 
 

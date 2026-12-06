@@ -186,9 +186,9 @@ static bool spawnFixed(const char *const *args,const ohc_start_owner_roles *owne
     if(ok)ok=!posix_spawnattr_setflags(&attr,flags) &&
         !posix_spawnattr_setsigdefault(&attr,&defaults) && !posix_spawnattr_setsigmask(&attr,&mask);
     for(int fd=0;fd<3;fd++)if(posix_spawn_file_actions_addopen(&f,fd,"/dev/null",fd?O_WRONLY:O_RDONLY,0))ok=false;
-    if(owner && (posix_spawn_file_actions_adddup2(&f,owner->control,3) ||
-                 posix_spawn_file_actions_adddup2(&f,owner->media,4) ||
-                 posix_spawn_file_actions_adddup2(&f,owner->lease,5)))ok=false;
+    if(owner && (posix_spawn_file_actions_adddup2(&f,owner->control,OHC_GUARD_OWNER_CONTROL_FD) ||
+                 posix_spawn_file_actions_adddup2(&f,owner->media,OHC_GUARD_OWNER_MEDIA_FD) ||
+                 posix_spawn_file_actions_adddup2(&f,owner->lease,OHC_GUARD_OWNER_LEASE_FD)))ok=false;
     if(guard_roles && (posix_spawn_file_actions_adddup2(&f,guard_roles->observer,OHC_GUARD_OBSERVER_FD) ||
                        posix_spawn_file_actions_adddup2(&f,guard_roles->lease,OHC_GUARD_LEASE_FD) ||
                        posix_spawn_file_actions_adddup2(&f,guard_roles->pins_fd,OHC_GUARD_PINS_FD)))ok=false;
@@ -268,23 +268,35 @@ bool ohc_native_fixed_quiesce(ohc_native_authority *a) {
     }
     return false;
 }
-static bool guard_take_start_custody(ohc_native_authority *a);
-bool ohc_native_fixed_pin_guard(ohc_native_authority *a,const ohc_guard_provision_pins *pins) {
+static bool guard_take_start_custody(ohc_native_authority *a,ohc_start_role_issuer *local);
+static bool pin_guard(ohc_native_authority *a,const ohc_guard_provision_pins *pins,
+    ohc_start_role_issuer *local) {
     if(!a || a!=recoveryAuthority || !recoveryJournal || startAuthority || guardPins.attempt ||
        recoveryJournal->last.sequence!=1 || !ohc_guard_provision_pins_valid(pins,now()) ||
        !ohc_native_bindings_equal(&pins->binding,&recoveryJournal->last.binding) ||
        memcmp(pins->guard_incarnation,recoveryJournal->last.guard_incarnation,16))return false;
     guardPins=*pins;
-    if(guard_take_start_custody(a))return true;
+    if(guard_take_start_custody(a,local))return true;
     drop_start_roles();
     return false;
 }
-static bool guard_take_start_custody(ohc_native_authority *a) {
+bool ohc_native_fixed_pin_guard(ohc_native_authority *a,const ohc_guard_provision_pins *pins) {
+    return pin_guard(a,pins,NULL);
+}
+bool ohc_native_fixed_pin_guard_with_owner(ohc_native_authority *a,const ohc_guard_provision_pins *pins,
+    ohc_start_role_issuer *local) {
+    return local && pin_guard(a,pins,local);
+}
+static bool guard_take_start_custody(ohc_native_authority *a,ohc_start_role_issuer *local) {
     if(startAuthority || startCancelled || ownerAttempted || recoveryJournal->last.revoked ||
        recoveryJournal->last.intent || recoveryJournal->last.child!=OHC_R_NOT_STARTED ||
        originalAuthority || originalState!=OHC_N_NOT_STARTED)return false;
     startAuthority=a; /* Never look up a replacement grant after a denial. */
-    ohc_start_role_issuer *issuer=ohc_native_authority_start_roles(a,&startPin);
+    ohc_start_role_issuer *issuer=local;
+    if(local) {
+        startPin=(ohc_start_role_pin){.attempt=guardPins.attempt,.binding=guardPins.binding};
+        memcpy(startPin.guard,guardPins.guard_incarnation,sizeof(startPin.guard));
+    } else issuer=ohc_native_authority_start_roles(a,&startPin);
     if(!ohc_start_role_issuer_retain(issuer))return false;
     startIssuer=issuer;
     if(startPin.attempt!=guardPins.attempt || memcmp(startPin.guard,guardPins.guard_incarnation,16) ||
@@ -413,7 +425,17 @@ static bool launch_guard(ohc_native_authority *a
 #endif
     ohc_start_guard_roles roles=ohc_start_role_take_guard(startIssuer,a,&startPin);
     if(roles.pins_fd<0)goto denied;
-    bool spawned=spawnFixed(guard,NULL,&child,&t,roles.pins.binding.launch.deadline,&roles);
+    ohc_start_owner_roles original_owner={-1,-1,-1};
+    const ohc_start_owner_roles *for_guard=NULL;
+#ifdef OHC_FIXED_LAUNCHER_FOREGROUND
+    if(foreground) {
+        original_owner=ohc_start_role_take_owner(startIssuer,a,&startPin);
+        if(original_owner.lease>=0)for_guard=&original_owner;
+        else {ohc_start_guard_roles_close(&roles);goto denied;}
+    }
+#endif
+    bool spawned=spawnFixed(guard,for_guard,&child,&t,roles.pins.binding.launch.deadline,&roles);
+    close_owner(&original_owner);
     ohc_start_guard_roles_close(&roles);
     if(!spawned)goto denied;
 #ifdef OHC_FIXED_LAUNCHER_FOREGROUND

@@ -4,6 +4,9 @@ on:
     branches: [openhc-start-handoff-validation]
     paths:
       - '.github/workflows/private-endpoint-preflight.yml'
+      - 'theos/scan-owner/ScanPrivateStackEndpoint.c'
+      - 'theos/scan-owner/ScanPrivateStackEndpoint.h'
+      - 'theos/scan-owner/ScanPrivateStackEndpointPreflight.c'
 permissions:
   contents: read
 jobs:

@@ -266,6 +266,44 @@ static void projectionNoBytesAndEOF(int peer) {
         R(n==0);return YES;
     });
 }
+static void originalStartGrantTerminatesBeforePairing(void) {
+    enum { Silent, WrongGeneration, WrongDeadline, Count };
+    for(unsigned scenario=0;scenario<Count;scenario++) {
+        int control[2],media[2];
+        R(!socketpair(AF_UNIX,SOCK_STREAM,0,control));R(!socketpair(AF_UNIX,SOCK_STREAM,0,media));
+        const int owner=control[1],video=media[1];
+        const uint64_t generation=1450+scenario;
+        const int64_t deadline=socketNow()+(scenario==Silent?500:10000);
+        ohc_video_binding binding={.generation=generation,.deadline=deadline};
+        binding.instance[0]=1;binding.peer[0]=2;binding.profile[0]=3;
+        OHCScanOwnerForeground *client=[OHCScanOwnerForeground adoptOriginalControlDescriptor:control[0]
+            mediaDescriptor:media[0] binding:binding maximumWidth:64 maximumHeight:64];
+        R(client);
+        __block unsigned withdrawn=0;
+        client.publication=^(NSString *kind,uint64_t g,NSString *qr,NSString *pin){
+            R(g==0 && !qr && !pin);
+            R([kind isEqual:@"CLEAR_PAIRING"] || [kind isEqual:@"WITHDRAWN"]);
+            if([kind isEqual:@"WITHDRAWN"])withdrawn++;
+        };
+        [client start];
+        if(scenario!=Silent)socketFrame(owner,@"STARTED",generation+(scenario==WrongGeneration),
+            deadline-(scenario==WrongDeadline));
+        awaitSocket(^BOOL{return withdrawn==1;});
+        if(scenario==Silent)R(socketNow()>=deadline);
+        else R(socketNow()<deadline);
+        enum { stopSize=sizeof("STOP\n")-1 };
+        __block size_t used=0;char stop[stopSize], *bytes=stop;
+        awaitSocket(^BOOL{
+            ssize_t n=recv(owner,bytes+used,stopSize-used,MSG_DONTWAIT);
+            if(n<0){R(errno==EAGAIN || errno==EWOULDBLOCK || errno==EINTR);return NO;}
+            R(n>0);used+=(size_t)n;return used==stopSize;
+        });
+        R(!memcmp(stop,"STOP\n",stopSize)); /* START must never be resent. */
+        projectionNoBytesAndEOF(owner);projectionNoBytesAndEOF(video);
+        close(owner);close(video);
+    }
+    puts("RECEIVER_ORIGINAL_START_SILENCE_AND_BAD_PIN_STOP_OK=1");
+}
 static void receiverControllerProjection(void) {
     for(unsigned scenario=0;scenario<9;scenario++) {
         enum {Stop,Home,ControlEOF,MediaEOF,Expiry,WrongGeneration,WrongDeadline,Late,MissingAuth};
@@ -881,6 +919,7 @@ void OHCCheckReceiverCandidateUI(void) {
     receiverControllerPendingCancellation();
     receiverControllerTermination();
 #ifdef OPENHC_RECEIVER_PROJECTION_CONSUMER
+    originalStartGrantTerminatesBeforePairing();
     receiverControllerProjection();
     projectionResponderInput();
 #endif

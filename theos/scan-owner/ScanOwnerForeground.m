@@ -251,6 +251,13 @@ static BOOL frameInteger(id value) {
      * Tick on main even if the owner becomes silent. Never extend that deadline. */
     dispatch_async(dispatch_get_main_queue(),^{
         int64_t now=foregroundNow();
+        /* An original owner is already running. Its trusted handoff deadline
+         * applies even if it stays silent before sending STARTED. */
+        if(self->_view.accepting && self->_originalOwnerStarted && self->_videoAssigned &&
+           (now<0 || now>=self->_videoBinding.deadline)) {
+            [self invalidate:"STOP\n"];
+            return;
+        }
         if(self->_videoFD>=0 && (now<0 || now>=self->_videoBinding.deadline))[self discardPendingVideo];
         if(self->_view.accepting && !ohc_view_tick(&self->_view,now))[self invalidate:"STOP\n"];
     });

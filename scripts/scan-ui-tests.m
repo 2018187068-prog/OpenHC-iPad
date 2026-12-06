@@ -129,10 +129,12 @@ static void helperIsolationTests(void) {
 void OHCCheckScanUI(OHCScanDemoController *c) {
     check(NSThread.isMainThread, "UI checks on main thread");
     OHCCheckAppleVideoSink(c.view.layer);
-    OHCCheckAppleHiSightControlSockets(c.view.layer);
     c.provider.automaticReady = NO;
     absent(c);
     OHCCheckReceiverCandidateUI();
+    /* Preserve first-frame/Stop evidence even if the later optional speaker
+     * suite fails; a failure still fails this combined workflow. */
+    OHCCheckAppleHiSightControlSockets(c.view.layer);
 #ifdef OPENHC_LOCAL_SESSION_CANDIDATE
     OHCCheckLocalSessionUI();
 #endif

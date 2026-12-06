@@ -477,8 +477,11 @@ void OHCCheckAppleHiSightControlSockets(CALayer *parent){
         T(render.frameLength==1024);
         const float *left=render.floatChannelData[0];
         const float steady=left[256];
-        T(steady>.10f && left[500]>.8f*steady && left[524]>.35f*steady &&
-          left[768]>.35f*steady && left[768]<.65f*steady);
+        const bool pcmOrdered=steady>.10f && left[500]>.8f*steady && left[524]>.35f*steady &&
+            left[768]>.35f*steady && left[768]<.65f*steady;
+        if(!pcmOrdered)fprintf(stderr,"SPEAKER_PCM_OFFLINE_SAMPLES=%.6f,%.6f,%.6f,%.6f;CLOCK=%lld;COPIES=%u\n",
+            steady,left[500],left[524],left[768],(long long)engine.manualRenderingSampleTime,audio.copies);
+        T(pcmOrdered);
         T(audio.copies==2 && audio.begins==1);
         if(!mode) {
             T(shutdown(audioPeer,SHUT_WR)==0);

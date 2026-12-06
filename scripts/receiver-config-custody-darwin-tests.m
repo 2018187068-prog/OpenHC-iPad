@@ -29,6 +29,10 @@
 - (OHCBWifiNetworkConfig *)poll { abort(); }
 - (int)openListener { abort(); }
 - (NSString *)acceptedPeerIPv4 { abort(); }
+// Preflight only checks the selector; a side-effectful call must fail the fixture.
+- (BOOL)permitsNearbySocket:(int)fd generation:(int64_t)generation deadline:(int64_t)deadline {
+    (void)fd; (void)generation; (void)deadline; abort();
+}
 - (BOOL)close { abort(); }
 @end
 

@@ -68,6 +68,25 @@ NSData *openhc_fe36_transport_phone(OHCBScanReceiverEvent *,int,int);
 static int rejectSend(void *context,const uint8_t *bytes,size_t size) {
     (void)bytes;(void)size;(*(int *)context)++;return -1;
 }
+/* Test-only handoff of the synthetic phone's derived FE36 key to the external
+ * protocol peer. The production owner key never crosses this boundary. */
+static BOOL relaySyntheticPhoneKey(NSString *directory,NSData *key) {
+    if(key.length!=16)return NO;
+    int port=[[NSString stringWithContentsOfFile:[directory stringByAppendingPathComponent:@"test-key-port"]
+        encoding:NSASCIIStringEncoding error:NULL] intValue];
+    if(port<=0||port>65535)return NO;
+    int fd=socket(AF_INET,SOCK_STREAM,0);if(fd<0)return NO;
+    int one=1;struct timeval bound={3,0};
+    struct sockaddr_in address={0};address.sin_family=AF_INET;address.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+    address.sin_port=htons((uint16_t)port);
+    BOOL ok=!setsockopt(fd,SOL_SOCKET,SO_NOSIGPIPE,&one,sizeof(one)) &&
+        !setsockopt(fd,SOL_SOCKET,SO_SNDTIMEO,&bound,sizeof(bound)) &&
+        !connect(fd,(struct sockaddr *)&address,sizeof(address));
+    uint8_t message[24]={0};memcpy(message,"OHCKEY01",8);memcpy(message+8,key.bytes,16);
+    size_t at=0;
+    while(ok&&at<sizeof(message)) {ssize_t n=send(fd,message+at,sizeof(message)-at,0);if(n<=0)ok=NO;else at+=(size_t)n;}
+    memset(message,0,sizeof(message));close(fd);return ok;
+}
 int openhc_fe36_cid_fixture(const char *run_dir,const char *scenario) {
     NSString *name=[NSString stringWithUTF8String:scenario],*directory=[NSString stringWithUTF8String:run_dir];
     BOOL wifiCase=[name hasPrefix:@"wifi_"];
@@ -173,6 +192,8 @@ int openhc_fe36_cid_fixture(const char *run_dir,const char *scenario) {
                         int mode=[name isEqualToString:@"wrong_pin"]?1:([name isEqualToString:@"forged_signature"]?2:0);
                         NSData *expected=openhc_fe36_transport_phone(event,fd,mode);
                         [secretLock lock];expectedKey=expected;[secretLock unlock];
+                        if([name isEqualToString:@"wifi_live_dmsdp_setup"] && expected.length==16)
+                            CID_CHECK(relaySyntheticPhoneKey(directory,expected),"synthetic_phone_key_receipt");
                     } @catch(NSException *e) {
                         BOOL known=[e.name isEqualToString:@"AuthFixture"];
                         fprintf(trace,"CID_PHONE_EXCEPTION name=%s reason=%s\n",

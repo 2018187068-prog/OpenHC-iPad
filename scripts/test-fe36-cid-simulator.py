@@ -369,7 +369,7 @@ def with_remote_close_cleanup(drive, daemon, evidence, cleanup, observe):
         raise
 
 
-def wifi_negotiate(conn, h, guard, case, phase, remote_close=None):
+def wifi_negotiate(conn, h, guard, case, phase, remote_close=None, key_receipt=None):
     """Actual Nearby wire packets; injected loopback network, no WiFi hardware effects."""
     cid = 0x2345
 
@@ -485,7 +485,8 @@ def wifi_negotiate(conn, h, guard, case, phase, remote_close=None):
             remote_close.cleanup_deadline = time.monotonic() + DAEMON_SOCKET_TIMEOUT_SECONDS
         phase('wifi-actual-tcp-connect')
         if case in LIVE_CASES:
-            live_control(tcp, conn, h, guard, case, cid, phase, remote_close=remote_close)
+            live_control(tcp, conn, h, guard, case, cid, phase, remote_close=remote_close,
+                         key_receipt=key_receipt)
             return
         check(tcp.recv(1) == b'', 'owned TCP boundary is closed at bounded slice completion')
 
@@ -510,7 +511,23 @@ def read_tcp_frame(tcp, h):
     return h.decode_frame(bytes(raw))
 
 
-def live_control(tcp, daemon, h, guard, case, control_cid, phase, receiver_key=None, remote_close=None):
+def receive_synthetic_phone_key(listener, h):
+    """Receive one bounded test-only key from the in-Simulator synthetic phone."""
+    peer, address = listener.accept()
+    message = bytearray()
+    try:
+        peer.settimeout(3)
+        h.check(address[0] == '127.0.0.1', 'synthetic phone key peer is loopback')
+        message = bytearray(h.exact(peer, 24))
+        h.check(message[:8] == b'OHCKEY01', 'synthetic phone key receipt envelope')
+        return bytearray(message[8:24])
+    finally:
+        message[:] = bytes(len(message))
+        peer.close()
+
+
+def live_control(tcp, daemon, h, guard, case, control_cid, phase, receiver_key=None,
+                 remote_close=None, key_receipt=None):
     tlv = lambda tag, value=b'': h.ea(tag)+h.ea(len(value))+value
     phase('live-tcp-connect-id-read')
     first = read_tcp_frame(tcp, h)
@@ -537,7 +554,15 @@ def live_control(tcp, daemon, h, guard, case, control_cid, phase, receiver_key=N
         h.check(read_tcp_frame(tcp,h)==(2,1,expected),'live TCP encrypted business rejection')
     phase('live-tcp-handshake-and-encrypted-rejection-validated')
     if case.startswith('wifi_live_dmsdp_'):
-        dmsdp_control(tcp,h,guard,case,phase,key=receiver_key)
+        if case == 'wifi_live_dmsdp_setup' and key_receipt is not None:
+            phase('fe36-session-key-receipt-before')
+            receiver_key = receive_synthetic_phone_key(key_receipt, h)
+            phase('fe36-session-key-received-privately')
+        try:
+            dmsdp_control(tcp,h,guard,case,phase,key=receiver_key)
+        finally:
+            if isinstance(receiver_key, bytearray):
+                receiver_key[:] = bytes(len(receiver_key))
         h.check(tcp.recv(1)==b'','live TCP owned socket closed after terminal')
         phase('live-dmsdp-terminal-closed')
         return
@@ -630,10 +655,10 @@ def dmsdp_control(tcp,h,guard,case,phase,key=None):
                 ack=b'DMSDP/1.0 200 OK\r\nCSeq: 2\r\nCryptoVer: 1\r\nCryptoSwitch: 222\r\nCryptoAlg: aes128-ctr\r\nPlatform: 0\r\n\r\n'
                 h.check(read_control(control)==(0,ack),'DMSDP plaintext crypto ACK')
                 if key is not None:
-                    # Independent test peer; synthetic JVM key only, no Native key export.
+                    # Independent peer uses only the synthetic FE36 phone key relayed in this test fixture.
                     iv=bytes(range(16));text=b'GET_PARAMETER * DMSDP/1.0\r\nCSeq: 3\r\n\r\n'
                     def ctr(data,nonce):
-                        return h.aes_ctr(data,key,nonce)
+                        return h.aes_ctr(data,bytes(key),nonce)
                     terminal_decrypt=ctr
                     sealed=iv+ctr(text,iv);control.sendall(b'\xab'+struct.pack('!H',len(sealed))+sealed)
                     flag,payload=read_control(control)
@@ -882,6 +907,14 @@ def _run_prepared_case(args, h, case, isolation, request, timing, resources, evi
     phone.listen(1)
     phone.settimeout(6)
     (guard / 'phone-port').write_text(str(phone.getsockname()[1]), encoding='ascii')
+    key_receipt = None
+    if case == 'wifi_live_dmsdp_setup':
+        key_receipt = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        resources.callback(key_receipt.close)
+        key_receipt.bind(('127.0.0.1', 0))
+        key_receipt.listen(1)
+        key_receipt.settimeout(8)
+        (guard / 'test-key-port').write_text(str(key_receipt.getsockname()[1]), encoding='ascii')
     errors, step = [], ['accept']
     diagnostics = []
     timings = []
@@ -1073,7 +1106,7 @@ def _run_prepared_case(args, h, case, isolation, request, timing, resources, evi
             h.send_event(conn, 0x60, bytes([2]))
             remote_close = RemoteCloseEvidence() if case == 'wifi_live_remote_close' else None
             if remote_close is None:
-                wifi_negotiate(conn, h, guard, case, phase)
+                wifi_negotiate(conn, h, guard, case, phase, key_receipt=key_receipt)
             else:
                 def failure_cleanup(bounded_conn):
                     failed_step = step[0]
@@ -1083,7 +1116,7 @@ def _run_prepared_case(args, h, case, isolation, request, timing, resources, evi
                         step[0] = failed_step
 
                 with_remote_close_cleanup(
-                    lambda: wifi_negotiate(conn, h, guard, case, phase, remote_close),
+                    lambda: wifi_negotiate(conn, h, guard, case, phase, remote_close, key_receipt),
                     conn, remote_close, failure_cleanup, observe_phase)
             cleanup(conn, owned_auth=False, auth_services=False,
                     remote_control_write_complete=remote_close is not None and remote_close.state == 'write-complete')

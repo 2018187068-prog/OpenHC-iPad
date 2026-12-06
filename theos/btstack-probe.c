@@ -1010,7 +1010,7 @@ static const char *inbound_primary_stage(const char *stage) {
         "CONTROL_IO", "CONTROL_PACKET_SHAPE", "BRIDGE_FEED_FAILED",
         "BRIDGE_EVENT_INVALID", "BRIDGE_EVENT_DISPATCH", "AUTH_STREAM",
         "CONTROL_DISCONNECTED_EARLY", "SESSION_DEADLINE",
-        "WIFI_AUTH_RELEASE", "WIFI_NEGOTIATION_TCP"
+        "WIFI_AUTH_RELEASE", "WIFI_NEGOTIATION_TCP", "AUTHENTICATED_ENDPOINT_INVALID"
     };
     for (size_t i = 0; i < sizeof(labels) / sizeof(labels[0]); ++i)
         if (stage && strcmp(stage, labels[i]) == 0) return labels[i];

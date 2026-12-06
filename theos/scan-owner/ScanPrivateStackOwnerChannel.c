@@ -1,0 +1,141 @@
+#define _DARWIN_C_SOURCE 1
+#define _GNU_SOURCE 1
+#include "ScanPrivateStackOwnerChannel.h"
+#include <errno.h>
+#include <fcntl.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+static void number(uint8_t **out,uint64_t value,unsigned width) {
+    for(unsigned i=width;i>0;i--) *(*out)++=(uint8_t)(value>>(8*(i-1)));
+}
+static void block(uint8_t **out,const void *bytes,size_t size) {
+    memcpy(*out,bytes,size);*out+=size;
+}
+static bool prefix(uint8_t out[OHC_STACK_OWNER_PREFIX],const ohc_start_role_pin *p) {
+    static const uint8_t magic[8]={'O','H','C','O','W','N','0','1'};
+    if(!p || !p->attempt || !ohc_guard_incarnation_valid(p->guard))return false;
+    const ohc_launch_binding *l=&p->binding.launch;
+    const ohc_video_binding *v=&p->binding.video;
+    if(!l->generation || !l->policy_epoch || !l->connection || l->deadline<=0 ||
+       v->generation!=l->generation || v->deadline!=l->deadline ||
+       memcmp(l->instance,v->instance,sizeof(l->instance)))return false;
+    uint8_t *o=out;
+    block(&o,magic,sizeof(magic));number(&o,p->attempt,8);block(&o,p->guard,16);
+    number(&o,l->generation,8);number(&o,l->policy_epoch,8);number(&o,l->connection,8);
+    number(&o,(uint64_t)l->deadline,8);block(&o,l->instance,16);
+    for(unsigned i=0;i<8;i++)number(&o,l->caller_token[i],4);
+    for(unsigned i=0;i<8;i++)number(&o,l->guard_token[i],4);
+    number(&o,v->generation,8);number(&o,(uint64_t)v->deadline,8);
+    block(&o,v->instance,16);block(&o,v->peer,32);block(&o,v->profile,32);
+    return o==out+OHC_STACK_OWNER_PREFIX;
+}
+static bool current(ohc_private_stack_owner_channel *c) {
+    if(!c || !c->active)return false;
+    const int64_t now=ohc_private_stack_peer_now();
+    if(now<0 || now<c->last_now || now>=c->deadline)return false;
+    c->last_now=now;return true;
+}
+static bool issuer_live(const ohc_private_stack_owner_channel *c) {
+    ohc_private_stack_peer_identity actual={0};
+    const bool ok=c->writer?ohc_private_stack_identity_self(&actual):
+        ohc_private_stack_peer_identity_read(c->fd,&actual);
+    return ok && ohc_private_stack_peer_identity_equal(&actual,&c->issuer);
+}
+void ohc_private_stack_owner_channel_close(ohc_private_stack_owner_channel *c) {
+    if(!c)return;
+    if(c->active)(void)close(c->fd);
+    *c=(ohc_private_stack_owner_channel){.fd=-1,.attempted=true};
+}
+static bool connected(int fd) {
+    struct sockaddr_storage remote={0};socklen_t width=sizeof(remote),size=sizeof(int);
+    int type=0,f=fcntl(fd,F_GETFL);
+    if(f<0 || getpeername(fd,(struct sockaddr *)&remote,&width) || remote.ss_family!=AF_UNIX ||
+       getsockopt(fd,SOL_SOCKET,SO_TYPE,&type,&size) || size!=sizeof(type) || type!=SOCK_STREAM ||
+       fcntl(fd,F_SETFL,f|O_NONBLOCK) || fcntl(fd,F_SETFD,FD_CLOEXEC))return false;
+#ifdef __APPLE__
+    int one=1;
+    if(setsockopt(fd,SOL_SOCKET,SO_NOSIGPIPE,&one,sizeof(one)))return false;
+#endif
+    return true;
+}
+bool ohc_private_stack_owner_channel_adopt(ohc_private_stack_owner_channel *c,int fd,
+    const ohc_private_stack_role_pins *pins,const uint8_t hash[20],bool writer) {
+    if(c && c->active && c->fd==fd)return false;
+    if(!c || c->attempted) {if(fd>=0)(void)close(fd);return false;}
+    *c=(ohc_private_stack_owner_channel){.fd=fd,.attempted=true,.writer=writer,.active=fd>=0};
+    if(!pins || !hash || !ohc_private_stack_peer_identity_valid(&pins->issuer) ||
+       memcmp(hash,(uint8_t[20]){0},20)==0 ||
+       !prefix(c->bytes,&pins->transaction))goto deny;
+    c->deadline=pins->transaction.binding.launch.deadline;c->issuer=pins->issuer;
+    memcpy(c->expected_hash,hash,sizeof(c->expected_hash));
+    if(current(c) && c->deadline-c->last_now<=OHC_LEASE_MAX_MS && connected(fd) && issuer_live(c) && current(c))return true;
+deny:
+    ohc_private_stack_owner_channel_close(c);return false;
+}
+bool ohc_private_stack_owner_channel_publish(ohc_private_stack_owner_channel *c,
+    const ohc_start_role_pin *p,const ohc_private_stack_peer_identity *owner) {
+    uint8_t frame[OHC_STACK_OWNER_FRAME];ohc_private_stack_peer_identity actual={0};
+    if(!c || !c->writer || !c->active)return false;
+    if(c->bound || !current(c) || !prefix(frame,p) || memcmp(frame,c->bytes,OHC_STACK_OWNER_PREFIX) ||
+       !ohc_private_stack_peer_identity_valid(owner) || memcmp(owner->code_hash,c->expected_hash,20) ||
+       !issuer_live(c) || !ohc_private_stack_identity_from_token(owner->token,&actual) ||
+       !ohc_private_stack_peer_identity_equal(owner,&actual) || !current(c))goto deny;
+    uint8_t *out=frame+OHC_STACK_OWNER_PREFIX;
+    for(unsigned i=0;i<8;i++)number(&out,actual.token[i],4);
+    block(&out,actual.code_hash,20);
+    int flags=MSG_DONTWAIT;
+#ifdef MSG_NOSIGNAL
+    flags|=MSG_NOSIGNAL;
+#elif !defined(__APPLE__)
+    goto deny;
+#endif
+    if(send(c->fd,frame,sizeof(frame),flags)!=(ssize_t)sizeof(frame) || !current(c))goto deny;
+    c->bound=true;return true;
+deny:
+    ohc_private_stack_owner_channel_close(c);return false;
+}
+bool ohc_private_stack_owner_channel_matches(const ohc_private_stack_owner_channel *c,const ohc_private_stack_role_pins *pins) {
+    uint8_t expected[OHC_STACK_OWNER_PREFIX];
+    return c && c->active && !c->writer && pins &&
+        ohc_private_stack_peer_identity_equal(&pins->issuer,&c->issuer) &&
+        prefix(expected,&pins->transaction) && !memcmp(expected,c->bytes,sizeof(expected));
+}
+ohc_stack_owner_state ohc_private_stack_owner_channel_lookup(void *context,const ohc_private_stack_role_pins *pins,
+    ohc_private_stack_peer_identity *out) {
+    ohc_private_stack_owner_channel *c=context;
+    if(!out)return OHC_STACK_OWNER_REVOKED;
+    *out=(ohc_private_stack_peer_identity){0};
+    if(!c || c->writer || !c->active)return OHC_STACK_OWNER_REVOKED;
+    if(!current(c) || !ohc_private_stack_owner_channel_matches(c,pins) || !issuer_live(c))goto deny;
+    if(!c->bound) {
+        /* Preserve the original prefix, including while bytes arrive in
+         * fragments. Incoming bytes can only match it, never update it. */
+        uint8_t next[OHC_STACK_OWNER_FRAME];
+        ssize_t got=recv(c->fd,next,OHC_STACK_OWNER_FRAME-c->used,MSG_DONTWAIT);
+        if(got<0 && (errno==EAGAIN || errno==EWOULDBLOCK || errno==EINTR)) {
+            if(!current(c))goto deny;
+            return OHC_STACK_OWNER_PENDING;
+        }
+        if(got<=0 || !current(c))goto deny;
+        for(size_t i=0;i<(size_t)got;i++) {
+            size_t offset=c->used+i;
+            if(offset<OHC_STACK_OWNER_PREFIX) {if(next[i]!=c->bytes[offset])goto deny;}
+            else c->bytes[offset]=next[i];
+        }
+        c->used+=(size_t)got;
+        if(c->used<OHC_STACK_OWNER_FRAME)return OHC_STACK_OWNER_PENDING;
+        const uint8_t *wire=c->bytes+OHC_STACK_OWNER_PREFIX;
+        for(unsigned i=0;i<8;i++)for(unsigned j=0;j<4;j++)c->owner.token[i]=c->owner.token[i]<<8|*wire++;
+        memcpy(c->owner.code_hash,wire,20);
+        if(!ohc_private_stack_peer_identity_valid(&c->owner) || memcmp(c->owner.code_hash,c->expected_hash,20))goto deny;
+        c->bound=true;
+    }
+    char extra;
+    const ssize_t got=recv(c->fd,&extra,1,MSG_DONTWAIT|MSG_PEEK);
+    if(got>=0 || (errno!=EAGAIN && errno!=EWOULDBLOCK) || !issuer_live(c) || !current(c))goto deny;
+    *out=c->owner;return OHC_STACK_OWNER_BOUND;
+deny:
+    ohc_private_stack_owner_channel_close(c);return OHC_STACK_OWNER_REVOKED;
+}

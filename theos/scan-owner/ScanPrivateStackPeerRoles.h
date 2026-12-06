@@ -32,6 +32,8 @@ typedef struct {
      * Keep owner pins zero at begin; the static owner path is separate. */
     ohc_stack_owner_state (*owner_identity)(void *,const ohc_private_stack_role_pins *,
         ohc_private_stack_peer_identity *);
+    /* If NULL, reuse the existing source context. */
+    void *owner_identity_context;
 } ohc_private_stack_role_source;
 typedef struct {
     ohc_private_stack_role_pins pins;

@@ -54,6 +54,13 @@ def main():
             *("-I" + str(path) for path in includes), *(str(path) for path in bound_sources),
             "-o", str(bound),
         ], cwd=root, check=True, timeout=120)
+        channel = Path(tmp) / "owner-channel-tests"
+        subprocess.run([
+            *compiler, "-std=c11", "-Wall", "-Wextra", "-Werror", "-pedantic",
+            "-Itheos/scan-owner", "scripts/scan-private-stack-owner-channel-tests.c",
+            "theos/scan-owner/ScanPrivateStackOwnerChannel.c",
+            "theos/scan-owner/ScanPrivateStackPeerIdentity.c", "-o", str(channel),
+        ], cwd=root, check=True, timeout=120)
         if os.name == "nt":
             print("SCAN_PRIVATE_STACK_ADMISSION_COMPILED;NOT_EXECUTED_ON_WINDOWS")
         else:
@@ -63,6 +70,7 @@ def main():
             subprocess.run([str(dispatch), "observer"], check=True, timeout=10)
             subprocess.run([str(bound), "policy"], check=True, timeout=10)
             subprocess.run([str(bound)], check=True, timeout=10)
+            subprocess.run([str(channel)], check=True, timeout=10)
         if os.name == "posix" and os.uname().sysname == "Darwin":
             native_sources = [str(source) for source in sources
                               if source.name != "scan-private-stack-dispatch-tests.c"]
@@ -71,6 +79,7 @@ def main():
                               "theos/scan-owner/ScanPrivateStackPeerIdentityDarwin.c",
                               "theos/scan-owner/ScanPrivateStackPeerRoles.c",
                               "theos/scan-owner/ScanPrivateStackDaemonAdmission.c",
+                              "theos/scan-owner/ScanPrivateStackOwnerChannel.c",
                               "theos/scan-owner/ScanPrivateStackGuardChannel.c"])
             abi = Path(tmp) / "peer-abi"
             strict = ["-std=c11", "-Wall", "-Wextra", "-Werror", "-pedantic"]

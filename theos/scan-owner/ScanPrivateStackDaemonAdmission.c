@@ -4,6 +4,10 @@
 void ohc_private_stack_daemon_admission_revoke(ohc_private_stack_daemon_admission *admission) {
     if(!admission)return;
     admission->attempted=true;
+    if(admission->owner_channel) {
+        ohc_private_stack_owner_channel_close(admission->owner_channel);
+        admission->owner_channel=NULL;
+    }
     ohc_private_stack_peer_roles_revoke(&admission->roles);
 }
 static bool guard_live(ohc_private_stack_daemon_admission *admission) {
@@ -47,4 +51,16 @@ bool ohc_private_stack_daemon_admission_begin(ohc_private_stack_daemon_admission
         return false;
     }
     return true;
+}
+bool ohc_private_stack_daemon_admission_begin_with_owner_channel(ohc_private_stack_daemon_admission *admission,int guard,
+    const ohc_private_stack_role_pins *pins,ohc_private_stack_role_source source,ohc_private_stack_owner_channel *channel) {
+    if(!admission || admission->attempted)return false;
+    if(!channel || channel->fd==guard || source.owner_identity || source.owner_identity_context ||
+       !source.owner_request || !ohc_private_stack_owner_channel_matches(channel,pins)) {
+        ohc_private_stack_daemon_admission_revoke(admission);return false;
+    }
+    source.owner_identity=ohc_private_stack_owner_channel_lookup;
+    source.owner_identity_context=channel;
+    if(!ohc_private_stack_daemon_admission_begin(admission,guard,pins,source))return false;
+    admission->owner_channel=channel;return true;
 }

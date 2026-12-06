@@ -72,7 +72,8 @@ static bool is_owner(ohc_private_stack_peer_roles *roles,const ohc_private_stack
         return ohc_private_stack_peer_identity_equal(peer,&roles->pins.owner) && live(roles,true);
     if(!live(roles,true))return false;
     ohc_private_stack_peer_identity expected={0};
-    const ohc_stack_owner_state state=roles->source.owner_identity(roles->source.context,&roles->pins,&expected);
+    void *context=roles->source.owner_identity_context?roles->source.owner_identity_context:roles->source.context;
+    const ohc_stack_owner_state state=roles->source.owner_identity(context,&roles->pins,&expected);
     if(!live(roles,true))return false;
     const bool already_bound=ohc_private_stack_peer_identity_valid(&roles->late_owner);
     if(!already_bound && state==OHC_STACK_OWNER_PENDING)return false;

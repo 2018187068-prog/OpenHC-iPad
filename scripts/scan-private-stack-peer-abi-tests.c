@@ -48,6 +48,13 @@ static int exec_child(void) {
     close(3);
     return 0;
 }
+static bool owner_channel_work(void *context,const ohc_private_stack_role_pins *pins,int64_t now) {
+    return context && !memcmp(context,pins,sizeof(*pins)) && now<pins->transaction.binding.launch.deadline;
+}
+static bool owner_channel_request(int fd,uint16_t type,uint16_t channel,const uint8_t *bytes,uint16_t size,void *context) {
+    (void)context;
+    return fd>=0 && ohc_private_stack_observer_request(type,channel,bytes,size);
+}
 static void actual_exec_identity(void) {
     char raw_path[4096],path[4096];uint32_t capacity=sizeof(raw_path);
     assert(!_NSGetExecutablePath(raw_path,&capacity) && realpath(raw_path,path));
@@ -81,6 +88,33 @@ static void actual_exec_identity(void) {
         valid=!ohc_private_stack_peer_identity_matches(parent,&wrong);
         wrong=actual;wrong.code_hash[0]^=1;
         valid=valid && !ohc_private_stack_peer_identity_matches(parent,&wrong);
+        ohc_private_stack_role_pins pins={.issuer=original,.guard=original,.daemon=original,.observer=original,
+            .transaction={.attempt=7,.guard={1}}};
+        const int64_t end=ohc_private_stack_peer_now()+1000;
+        pins.transaction.binding.launch=(ohc_launch_binding){.generation=3,.connection=4,.policy_epoch=5,.deadline=end};
+        pins.transaction.binding.video=(ohc_video_binding){.generation=3,.deadline=end};
+        memcpy(pins.transaction.binding.launch.guard_token,original.token,sizeof(original.token));
+        ohc_private_stack_owner_channel tx={0},rx={0};
+        int owner_link[2];assert(!socketpair(AF_UNIX,SOCK_STREAM,0,owner_link));
+        assert(ohc_private_stack_owner_channel_adopt(&tx,owner_link[0],&pins,original.code_hash,true));
+        assert(ohc_private_stack_owner_channel_adopt(&rx,owner_link[1],&pins,original.code_hash,false));
+        int guard[2];assert(!socketpair(AF_UNIX,SOCK_STREAM,0,guard));
+        ohc_private_stack_daemon_admission admission={0};
+        const ohc_private_stack_role_source source={.live=owner_channel_work,.owner_request=owner_channel_request,.context=&pins};
+        assert(ohc_private_stack_daemon_admission_begin_with_owner_channel(&admission,guard[1],&pins,source,&rx));
+        assert(ohc_private_stack_peer_role(parent,&admission.roles)==OHC_PRIVATE_STACK_DENIED);
+        ohc_private_stack_peer_identity delivered={0};
+        assert(ohc_private_stack_owner_channel_lookup(&rx,&pins,&delivered)==OHC_STACK_OWNER_PENDING);
+        assert(ohc_private_stack_owner_channel_publish(&tx,&pins.transaction,&actual));
+        assert(ohc_private_stack_owner_channel_lookup(&rx,&pins,&delivered)==OHC_STACK_OWNER_BOUND);
+        assert(ohc_private_stack_peer_identity_equal(&actual,&delivered));
+        const uint8_t probe[]={1,0xf4,0};
+        assert(ohc_private_stack_peer_owner_request(parent,1,0,probe,sizeof(probe),&admission.roles));
+        ohc_private_stack_owner_channel_close(&tx);
+        assert(ohc_private_stack_owner_channel_lookup(&rx,&pins,&delivered)==OHC_STACK_OWNER_REVOKED);
+        assert(!ohc_private_stack_peer_owner_request(parent,1,0,probe,sizeof(probe),&admission.roles));
+        ohc_private_stack_daemon_admission_revoke(&admission);close(guard[0]);close(guard[1]);
+        puts("SCAN_PRIVATE_STACK_OWNER_CHANNEL_DARWIN_OK;EXEC_CHILD_PIN;KERNEL_ISSUER;EOF_REVOKE;NO_RADIO");
     }
     close(parent);int status=0;pid_t reaped;
     do {reaped=waitpid(pid,&status,0);} while(reaped<0 && errno==EINTR);

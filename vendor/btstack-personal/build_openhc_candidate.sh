@@ -38,6 +38,7 @@ clang ${CFLAGS[@]} ${SRC_C[@]} ${SRC_M[@]} \
   $OPENHC_ROOT/theos/scan-owner/ScanPrivateStackPeerIdentityDarwin.c \
   $OPENHC_ROOT/theos/scan-owner/ScanPrivateStackPeerRoles.c \
   $OPENHC_ROOT/theos/scan-owner/ScanPrivateStackDaemonAdmission.c \
+  $OPENHC_ROOT/theos/scan-owner/ScanPrivateStackOwnerChannel.c \
   $OPENHC_ROOT/theos/scan-owner/ScanPrivateStackDaemonProvisionUnavailable.c ${LDFLAGS[@]} -o $OUT
 printf 'Built unsigned, non-installed OpenHC BTdaemon candidate: %s\n' $OUT
 printf 'No signing, packaging, installation, LaunchDaemon, or radio action was performed.\n'

@@ -9,6 +9,10 @@
 #include "../theos/scan-owner/ScanOwnerConfigurationGate.h"
 #include <spawn.h>
 #include <time.h>
+#ifdef OHC_ON_DEMAND_FOREGROUND_EXEC_FIXTURE
+#include "../theos/scan-owner/ScanGuardForegroundHandoff.h"
+static ohc_guard_foreground_pin provisioned_foreground;
+#endif
 
 #ifdef OHC_ON_DEMAND_TARGET_OBSERVER
 static bool target_observe(ohc_observer_channel *,int64_t,observer_context *);
@@ -30,9 +34,21 @@ ohc_native_authority *ohc_native_authority_provision_guard(const ohc_guard_provi
        !ohc_guard_provision_pins_valid(pins,ohc_lease_now()) ||
        !ohc_native_bindings_equal(&pins->binding,&exec_authority.binding) ||
        memcmp(pins->guard_incarnation,exec_authority.facts.sample.guard_incarnation,16))return NULL;
+#ifdef OHC_ON_DEMAND_FOREGROUND_EXEC_FIXTURE
+    if(read(9,&provisioned_foreground,sizeof(provisioned_foreground))!=(ssize_t)sizeof(provisioned_foreground) ||
+       !ohc_guard_foreground_pin_matches(&provisioned_foreground,pins))return NULL;
+#endif
     close(9);exec_authority.path=exec_authority.session.path;provisioned=true;
     return &exec_authority;
 }
+#ifdef OHC_ON_DEMAND_FOREGROUND_EXEC_FIXTURE
+bool ohc_native_authority_verify_guard_foreground(ohc_native_authority *a,
+        const ohc_guard_provision_pins *pins,int publisher,ohc_guard_foreground_pin *pin) {
+    if(!provisioned || a!=&exec_authority || publisher!=OHC_GUARD_FOREGROUND_FD ||
+       !ohc_guard_foreground_pin_matches(&provisioned_foreground,pins))return false;
+    *pin=provisioned_foreground;return true;
+}
+#endif
 bool ohc_owner_configuration_preflight(ohc_native_authority *a,const ohc_native_binding *b,int64_t now) {
     return provisioned && a==&exec_authority && now>=0 && now<b->launch.deadline &&
         ohc_native_bindings_equal(b,&a->binding);
@@ -83,8 +99,14 @@ static void run_exec(bool eof) {
 #if defined(OHC_ON_DEMAND_TARGET_OBSERVER) && defined(__APPLE__)
     assert(ohc_private_stack_identity_self(&a.role_issuer_identity));
 #endif
+#ifdef OHC_ON_DEMAND_FOREGROUND_EXEC_FIXTURE
+    int publisher[2];assert(!socketpair(AF_UNIX,SOCK_STREAM,0,publisher));
+#endif
     pid_t observer=fork();assert(observer>=0);
     if(!observer) {
+#ifdef OHC_ON_DEMAND_FOREGROUND_EXEC_FIXTURE
+        close(publisher[0]);close(publisher[1]);
+#endif
         close(observation[0]);close(lease[0]);close(lease[1]);close(pins_pipe[0]);close(pins_pipe[1]);
         close(config[0]);close(config[1]);close(updates[1]);
         observer_context context={.input=updates[0],.directory=a.directory,.path=a.path,
@@ -131,15 +153,28 @@ static void run_exec(bool eof) {
     };
     const unsigned source_count=sizeof(sources)/sizeof(*sources);
     int copies[9];posix_spawn_file_actions_t actions;posix_spawnattr_t attributes;
+#ifdef OHC_ON_DEMAND_FOREGROUND_EXEC_FIXTURE
+    const int high=fcntl(publisher[1],F_DUPFD_CLOEXEC,32);assert(high>=0);
+#endif
     assert(!posix_spawn_file_actions_init(&actions) && !posix_spawnattr_init(&attributes));
     for(unsigned i=0;i<source_count;i++){copies[i]=fcntl(sources[i],F_DUPFD_CLOEXEC,32);assert(copies[i]>=0);}
     for(unsigned i=0;i<source_count;i++)assert(!posix_spawn_file_actions_adddup2(&actions,copies[i],6+(int)i));
+#ifdef OHC_ON_DEMAND_FOREGROUND_EXEC_FIXTURE
+    /* fd 12 is already the synthetic journal directory. Use a distinct
+     * fixture-only publisher slot, exactly as the combined Guard compile. */
+    assert(!posix_spawn_file_actions_adddup2(&actions,high,OHC_GUARD_FOREGROUND_FD));
+    assert(!posix_spawn_file_actions_addclose(&actions,high));
+#endif
 #ifdef __APPLE__
     assert(!posix_spawnattr_setflags(&attributes,POSIX_SPAWN_CLOEXEC_DEFAULT));
 #else
     /* Explicit fixture isolation, independent from the production child helper. */
     for(int fd=3;fd<6;fd++)assert(!posix_spawn_file_actions_addclose(&actions,fd));
+#ifdef OHC_ON_DEMAND_FOREGROUND_EXEC_FIXTURE
+    assert(!posix_spawn_file_actions_addclosefrom_np(&actions,OHC_GUARD_FOREGROUND_FD+1));
+#else
     assert(!posix_spawn_file_actions_addclosefrom_np(&actions,14));
+#endif
 #endif
     char *const argv[]={(char *)fixture_executable,NULL};char *const environment[]={NULL};pid_t guard_pid=-1;
     assert(!posix_spawn(&guard_pid,fixture_executable,&actions,&attributes,argv,environment));
@@ -161,7 +196,15 @@ static void run_exec(bool eof) {
     assert(ohc_fixture_stack_io(observation[0],&a.binding,sizeof(a.binding),true));
 #endif
     assert(write(pins_pipe[1],&pins,sizeof(pins))==(ssize_t)sizeof(pins));close(pins_pipe[1]);
-    assert(write(config[1],&transported,sizeof(transported))==(ssize_t)sizeof(transported));close(config[1]);
+    assert(write(config[1],&transported,sizeof(transported))==(ssize_t)sizeof(transported));
+#ifdef OHC_ON_DEMAND_FOREGROUND_EXEC_FIXTURE
+    close(high);close(publisher[1]);
+    ohc_guard_foreground_receiver proof={.fd=publisher[0],.pin={.guard=pins,
+        .deadline_ns=(uint64_t)pins.binding.launch.deadline*UINT64_C(1000000)}};
+    assert(ohc_guard_foreground_prepare(proof.fd));
+    assert(write(config[1],&proof.pin,sizeof(proof.pin))==(ssize_t)sizeof(proof.pin));
+#endif
+    close(config[1]);
     close(observation[0]);close(lease[1]);close(pins_pipe[0]);close(config[0]);close(updates[1]);
     ohc_recovery_record record={0};int64_t end=ohc_lease_now()+5000;
     for(;;) {
@@ -179,14 +222,35 @@ static void run_exec(bool eof) {
         }
         struct timespec pause={.tv_nsec=5000000};nanosleep(&pause,NULL);
     }
+#ifdef OHC_ON_DEMAND_FOREGROUND_EXEC_FIXTURE
+    /* ACTIVE and a live observer are insufficient before ARM. */
+    assert(ohc_guard_foreground_poll(&proof)==OHC_GUARD_FOREGROUND_PENDING);
+#endif
     if(!eof) {
         ohc_lease_frame frame={.op=OHC_L_ARM,.generation=42,.sequence=1,.deadline=a.binding.launch.deadline};
         assert(ohc_lease_write(lease[0],&frame,1000) && ohc_lease_read(lease[0],&frame,1000) && frame.op==OHC_L_OK);
+#ifdef OHC_ON_DEMAND_FOREGROUND_EXEC_FIXTURE
+        struct pollfd read_proof={.fd=proof.fd,.events=POLLIN};
+        assert(poll(&read_proof,1,1000)==1 && (read_proof.revents&POLLIN));
+        assert(ohc_guard_foreground_poll(&proof)==OHC_GUARD_FOREGROUND_ACCEPTED &&
+            ohc_guard_foreground_live(&proof));
+        assert(ohc_guard_foreground_poll(&proof)==OHC_GUARD_FOREGROUND_DENIED);
+#else
         frame.op=OHC_L_DELEGATE;frame.sequence=2;
         assert(ohc_lease_write(lease[0],&frame,1000) && ohc_lease_read(lease[0],&frame,1000) && frame.op==OHC_L_OK);
+#endif
     }
-    close(lease[0]);int status;
+#ifdef OHC_ON_DEMAND_FOREGROUND_EXEC_FIXTURE
+    /* Keep lease open: it is publisher EOF, not lease EOF, that must stop. */
+    close(proof.fd);
+#else
+    close(lease[0]);
+#endif
+    int status;
     assert(waitpid(guard_pid,&status,0)==guard_pid && WIFEXITED(status) && WEXITSTATUS(status)==0);
+#ifdef OHC_ON_DEMAND_FOREGROUND_EXEC_FIXTURE
+    close(lease[0]);
+#endif
     assert(waitpid(observer,&status,0)==observer && WIFEXITED(status) && WEXITSTATUS(status)==0);
     ohc_recovery_journal journal;
     assert(ohc_recovery_journal_open(&journal,directory,&a.binding,incarnation)==OHC_R_FINALIZED);
@@ -220,6 +284,10 @@ int main(int argc,char **argv) {
 #endif
     puts("SCAN_ON_DEMAND_TARGET_GUARD_EXEC_OK=2;REAL_STATE_IO_TARGET_CLASSIFIER;SYNTHETIC_SYSTEM_INVENTORY;NO_RADIO");
 #endif
+#ifdef OHC_ON_DEMAND_FOREGROUND_EXEC_FIXTURE
+    puts("SCAN_ON_DEMAND_FOREGROUND_EXEC_OK=2;LEASE_BEFORE_OFFER;ONE_SHOT;PUBLISHER_EOF_RESTORES;SYNTHETIC_SERVICES;NO_RADIO");
+#else
     puts("SCAN_ON_DEMAND_GUARD_EXEC_OK=2;DELEGATE_EOF;PRIVATE_DAEMON_REAP_JOURNAL_RESTORED;SYNTHETIC_SERVICES;NO_RADIO");
+#endif
     return 0;
 }

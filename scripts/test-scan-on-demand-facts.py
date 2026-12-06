@@ -60,6 +60,27 @@ def main():
                 '-o', str(executable),
             ], cwd=root, check=True, timeout=120)
             subprocess.run([str(executable)], check=True, timeout=25)
+            foreground_guard = Path(temp) / 'foreground-guard-entry.o'
+            foreground_flags = ['-DOHC_GUARD_ON_DEMAND_CANDIDATE', '-DOHC_GUARD_FOREGROUND_HANDOFF',
+                                '-DOHC_ON_DEMAND_FOREGROUND_EXEC_FIXTURE']
+            cflags = ['-std=c11', '-Wall', '-Wextra', '-Werror', '-pedantic']
+            subprocess.run([
+                *compiler, *cflags, *foreground_flags, '-DOHC_GUARD_SPAWN_TEST',
+                '-Dmain=ohc_on_demand_guard_entry', '-c',
+                str(owner / 'ScanNativeGuardCandidateMain.c'), '-o', str(foreground_guard),
+            ], cwd=root, check=True, timeout=120)
+            foreground_fixture = Path(temp) / 'foreground-exec-fixture'
+            subprocess.run([
+                *compiler, *cflags, *foreground_flags,
+                'scripts/scan-on-demand-exec-tests.c', str(foreground_guard),
+                *(str(owner / (name + '.c')) for name in (*common,
+                    'ScanOnDemandGuard', 'ScanPrivateStackEndpoint', 'ScanPrivateStackChild',
+                    'ScanPrivateStackGuardChannel', 'ScanPrivateStackObservation',
+                    'ScanNativeLease', 'ScanPrivateDescriptors', 'ScanStartRoleIssuer',
+                    'ScanGuardForegroundHandoff')),
+                '-o', str(foreground_fixture),
+            ], cwd=root, check=True, timeout=120)
+            subprocess.run([str(foreground_fixture)], check=True, timeout=25)
             vendor = Path('vendor/btstack-personal')
             includes = [owner, vendor / 'src', vendor / 'port/ios',
                         vendor / 'platform/daemon/src', vendor / 'platform/posix']

@@ -1,4 +1,5 @@
 #include "ScanStartRoleIssuer.h"
+#include "ScanGuardForegroundHandoff.h"
 #include <string.h>
 /* Unconditional deployment link. No compile-time test flag, preferences, UID,
  * inherited fd, path, PID, caller token or verified boolean can issue a grant.
@@ -30,4 +31,9 @@ ohc_native_authority *ohc_native_authority_provision_guard(const ohc_guard_provi
 bool ohc_native_authority_owner_btstack_descriptor(ohc_native_authority *a,
         const ohc_native_binding *b,int64_t now,int *fd) {
     (void)a;(void)b;(void)now;if(fd)*fd=-1;return false;
+}
+
+bool ohc_native_authority_verify_guard_foreground(ohc_native_authority *a,
+    const ohc_guard_provision_pins *pins,int publisher,ohc_guard_foreground_pin *out) {
+    (void)a;(void)pins;(void)publisher;if(out)memset(out,0,sizeof(*out));return false;
 }

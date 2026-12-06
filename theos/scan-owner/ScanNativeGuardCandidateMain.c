@@ -29,10 +29,14 @@ int main(void) { return ohc_issuer_child_main(OHC_ISSUER_GUARD_ENTRY); }
 #if defined(OHC_GUARD_ON_DEMAND_CANDIDATE) && defined(OHC_GUARD_FOREGROUND_FIXTURE)
 #error the on-demand Guard may not use the existing foreground fixture
 #endif
-#ifdef OHC_GUARD_FOREGROUND_FIXTURE
+#if defined(OHC_GUARD_FOREGROUND_FIXTURE) || defined(OHC_GUARD_FOREGROUND_HANDOFF)
 #include "ScanGuardForegroundHandoff.h"
+#endif
+#ifdef OHC_GUARD_FOREGROUND_FIXTURE
 /* This symbol exists only in the separately linked inert fixture. */
 int ohc_guard_fixture_foreground(ohc_native_authority *,ohc_guard_foreground_pin *);
+#endif
+#if defined(OHC_GUARD_FOREGROUND_FIXTURE) || defined(OHC_GUARD_FOREGROUND_HANDOFF)
 static bool foreground_peer_live(int fd) {
     uint8_t unexpected;
     return recv(fd,&unexpected,1,MSG_DONTWAIT|MSG_PEEK)<0 && (errno==EAGAIN || errno==EWOULDBLOCK);
@@ -243,7 +247,19 @@ end:
     return s.state==OHC_N_RESTORED?0:79;
 }
 #else
-static bool lease_quiet(void *context) {return deny_pending_lease(context)==0;}
+typedef struct {
+    const ohc_guard_provision_pins *pins;
+#ifdef OHC_GUARD_FOREGROUND_HANDOFF
+    int *foreground;
+#endif
+} ohc_on_demand_start;
+static bool lease_quiet(void *context) {
+    const ohc_on_demand_start *start=context;
+#ifdef OHC_GUARD_FOREGROUND_HANDOFF
+    if(!foreground_peer_live(*start->foreground))return false;
+#endif
+    return deny_pending_lease(start->pins)==0;
+}
 static int run_on_demand_guard(ohc_native_authority *a,const ohc_guard_provision_pins *pins,
     ohc_observer_channel *observer,bool *lease_open) {
     struct sigaction disposition={0};disposition.sa_handler=SIG_DFL;sigemptyset(&disposition.sa_mask);
@@ -253,26 +269,64 @@ static int run_on_demand_guard(ohc_native_authority *a,const ohc_guard_provision
        !ohc_native_authority_binding(a,&binding) || !ohc_native_bindings_equal(&binding,&pins->binding) ||
        !ohc_owner_configuration_preflight(a,&binding,now) ||
        !ohc_native_authority_recovery(a,&directory,incarnation) ||
-       memcmp(incarnation,pins->guard_incarnation,16) || !lease_quiet((void *)pins))return 78;
+       memcmp(incarnation,pins->guard_incarnation,16) || deny_pending_lease(pins)!=0)return 78;
+    ohc_on_demand_start start={.pins=pins};
+#ifdef OHC_GUARD_FOREGROUND_HANDOFF
+    ohc_guard_foreground_pin foreground_pin={0};
+    int foreground=-1;
+    if(ohc_native_authority_verify_guard_foreground(a,pins,OHC_GUARD_FOREGROUND_FD,&foreground_pin))
+        foreground=OHC_GUARD_FOREGROUND_FD;
+    if(foreground<0 || foreground==directory || !ohc_guard_foreground_pin_matches(&foreground_pin,pins) ||
+       !ohc_guard_foreground_prepare(foreground) || !foreground_peer_live(foreground)) {
+        close_foreground(&foreground);return 78;
+    }
+    start.foreground=&foreground;
+    bool published=false,foreground_failed=false;
+#endif
     ohc_recovery_journal journal;
     if(ohc_recovery_journal_open(&journal,directory,&binding,incarnation)!=OHC_R_FRESH) {
+#ifdef OHC_GUARD_FOREGROUND_HANDOFF
+        close_foreground(&foreground);
+#endif
         ohc_recovery_journal_close(&journal);return 79;
     }
     ohc_on_demand_guard guard={0};ohc_lease_guard lease={0};int64_t started=-1;
     bool ok=ohc_native_fixed_attach_recovery(a,&journal) &&
-        ohc_on_demand_guard_begin(&guard,&journal,observer,a,lease_quiet,(void *)pins);
+        ohc_on_demand_guard_begin(&guard,&journal,observer,a,lease_quiet,&start);
     while(ok && journal.last.state!=OHC_N_RESTORED) {
         now=ohc_lease_now();
         const ohc_native_state state=journal.last.state;
         if(state==OHC_N_ACTIVE && started<0)started=now;
-        const bool stop=state>=OHC_N_WAIT_EXIT || now<0 || now>=binding.launch.deadline ||
+        bool cancelled=false;
+#ifdef OHC_GUARD_FOREGROUND_HANDOFF
+        cancelled=foreground_failed || !foreground_peer_live(foreground);
+#endif
+        const bool stop=cancelled || state>=OHC_N_WAIT_EXIT || now<0 || now>=binding.launch.deadline ||
             lease_stop(pins,&lease,state,started,now);
+#ifdef OHC_GUARD_FOREGROUND_HANDOFF
+        if(stop)close_foreground(&foreground);
+#endif
         if(stop && *lease_open) {(void)close(OHC_GUARD_LEASE_FD);*lease_open=false;}
         ok=ohc_on_demand_guard_tick(&guard,stop);
+#ifdef OHC_GUARD_FOREGROUND_HANDOFF
+        if(journal.last.state>=OHC_N_WAIT_EXIT)close_foreground(&foreground);
+        if(ok && !stop && foreground>=0 && !published && journal.last.state==OHC_N_ACTIVE && lease.armed) {
+            ohc_native_candidate view;
+            ohc_native_sample fresh;
+            published=ohc_on_demand_guard_observe_foreground(&guard,&view,&fresh) &&
+                foreground_peer_live(foreground) &&
+                !lease_stop(pins,&lease,OHC_N_ACTIVE,started,ohc_lease_now()) &&
+                ohc_guard_foreground_publish(foreground,&foreground_pin,&view,&journal,&fresh);
+            if(!published) {foreground_failed=true;close_foreground(&foreground);}
+        }
+#endif
         if(ok && journal.last.state!=OHC_N_RESTORED) {
             const struct timespec pause={.tv_nsec=20000000};(void)nanosleep(&pause,NULL);
         }
     }
+#ifdef OHC_GUARD_FOREGROUND_HANDOFF
+    close_foreground(&foreground);
+#endif
     ohc_recovery_journal_close(&journal);
     return ok?0:79;
 }

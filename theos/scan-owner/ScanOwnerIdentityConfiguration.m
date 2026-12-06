@@ -1,4 +1,5 @@
 #import "ScanOwnerConfiguration.h"
+#include "ScanLocalControllerIdentity.h"
 
 OHCScanOwnerConfiguration *ohc_owner_configuration_from_identity_asset(
         ohc_native_binding original,const uint8_t *asset,size_t assetSize,NSString *localAddress,
@@ -34,4 +35,17 @@ OHCScanOwnerConfiguration *ohc_owner_configuration_from_identity_asset(
         fe35_bridge_input_wipe(&record,sizeof(record));
     }
     return result;
+}
+OHCScanOwnerConfiguration *ohc_owner_configuration_from_local_controller(
+        ohc_native_binding original,const uint8_t *asset,size_t assetSize,
+        int64_t lifetimeMillis,id<OHCBTrustStore> trust,id<OHCNearbyNetwork> network,
+        OHCBHiSightConfig *profile,NSData *profileCommitment) {
+    uint8_t address[6];
+    if (!ohc_owner_read_local_bd_addr(address)) return nil;
+    NSString *text=[NSString stringWithFormat:@"%02X:%02X:%02X:%02X:%02X:%02X",
+        (unsigned)address[0],(unsigned)address[1],(unsigned)address[2],
+        (unsigned)address[3],(unsigned)address[4],(unsigned)address[5]];
+    fe35_bridge_input_wipe(address,sizeof(address));
+    return ohc_owner_configuration_from_identity_asset(original,asset,assetSize,text,lifetimeMillis,
+        trust,network,profile,profileCommitment);
 }

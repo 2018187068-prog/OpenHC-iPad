@@ -53,6 +53,7 @@ for name in (
     'scripts/test-launch-preflight.py', 'scripts/check-launch-preflight.py',
     'scripts/test-owner-original.py','scripts/owner-original-tests.c',
     'scripts/owner-assembly-sim-tests.m','scripts/owner-configuration-inert-denial.c',
+    'scripts/scan-local-controller-source-probe.c',
     'docs/LAUNCH-PREFLIGHT-FIELD-CARD.md',
     'scripts/receiver-socket-load-tests.c',
     'scripts/receiver-candidate-ui-tests.m', 'docs/RECEIVER-CANDIDATE-FIELD-CARD.md',
@@ -197,7 +198,7 @@ for sdk in iphoneos iphonesimulator; do
   else
     echo "$sdk peer collector branch=unsupported-deny production-admission=deny-all"
   fi
-  for source in ScanOwner.c ScanOwnerPeer.c ScanLeaseProtocol.c ScanLeaseChannel.c ScanGuardProcess.c ScanBrokerProcess.c ScanLaunchCandidate.c ScanLaunchUnavailable.c ScanLaunchCandidateMain.c ScanVideoChannel.c ScanOwnerOriginal.c ScanOwnerOriginalUnavailable.c ScanLeaseOriginal.c ScanNativeLease.c; do
+  for source in ScanLocalControllerIdentity.c ScanOwner.c ScanOwnerPeer.c ScanLeaseProtocol.c ScanLeaseChannel.c ScanGuardProcess.c ScanBrokerProcess.c ScanLaunchCandidate.c ScanLaunchUnavailable.c ScanLaunchCandidateMain.c ScanVideoChannel.c ScanOwnerOriginal.c ScanOwnerOriginalUnavailable.c ScanLeaseOriginal.c ScanNativeLease.c; do
     xcrun --sdk "$sdk" clang -arch arm64 "$minimum" -std=c11 -Wall -Wextra -Werror \
       -c "theos/scan-owner/$source" -o "$RUNNER_TEMP/$sdk-$source.o"
   done
@@ -209,6 +210,12 @@ for sdk in iphoneos iphonesimulator; do
   xcrun --sdk "$sdk" clang -arch arm64 "$minimum" -std=c11 -Wall -Wextra -Werror \
     -c theos/btstack-probe.c -o "$RUNNER_TEMP/$sdk-native-probe.o"
   } 2>&1 | tee "artifacts/logs/owner-$sdk-deployment-compile.log"
+  if [[ "$sdk" == iphoneos ]]; then
+    xcrun --sdk "$sdk" clang -arch arm64 "$minimum" -std=c11 -Wall -Wextra -Werror \
+      scripts/scan-local-controller-source-probe.c theos/scan-owner/ScanLocalControllerIdentity.c \
+      -framework CoreFoundation -o artifacts/scan-owner/scan-local-controller-source-probe
+    (cd artifacts/scan-owner && shasum -a 256 scan-local-controller-source-probe > LOCAL-CONTROLLER-PROBE.sha256)
+  fi
   # Compile/link existing UI + independent video + integrated control/socket/VT against this
   # run's generated framework before any FE35 Simulator launch can fail.
   bash scripts/check-scan-ui.sh --compile-only "$sdk" 2>&1 | tee "artifacts/logs/owner-$sdk-video-carrier-preflight.log"

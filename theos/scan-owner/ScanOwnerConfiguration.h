@@ -39,6 +39,13 @@ OHCScanOwnerConfiguration * _Nullable ohc_owner_configuration_from_identity_asse
     ohc_native_binding original,const uint8_t *asset,size_t assetSize,NSString *localAddress,
     int64_t lifetimeMillis,id<OHCBTrustStore> trust,id<OHCNearbyNetwork> network,
     OHCBHiSightConfig *profile,NSData *profileCommitment);
+/* Target-only factory. Reads the local controller's device-tree address;
+ * neither an address supplied by the UI nor a powered radio is required.
+ * This function still requires trusted custody, profile, and providers. */
+OHCScanOwnerConfiguration * _Nullable ohc_owner_configuration_from_local_controller(
+    ohc_native_binding original,const uint8_t *asset,size_t assetSize,
+    int64_t lifetimeMillis,id<OHCBTrustStore> trust,id<OHCNearbyNetwork> network,
+    OHCBHiSightConfig *profile,NSData *profileCommitment);
 /* Consumes an exclusive, issuer-selected AF_UNIX stream FD on every result.
  * The issuer authenticates the role, original binding, and other fields,
  * and queues the complete record and EOF before transfer. This is only the

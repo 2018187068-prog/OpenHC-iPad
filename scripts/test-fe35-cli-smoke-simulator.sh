@@ -47,7 +47,7 @@ xcrun --sdk iphonesimulator clang -arch arm64 -mios-simulator-version-min=15.0 \
   "$repo_root/theos/scan-owner/ScanOwnerOriginal.c" "$repo_root/theos/scan-owner/ScanLeaseOriginal.c" \
   "$repo_root/theos/scan-owner/ScanNativeRecoveryCandidate.c" "$repo_root/theos/scan-owner/ScanRecoveryRecord.c" \
   "$repo_root/theos/scan-owner/ScanPrivateDescriptors.c" \
-  "$repo_root/theos/scan-owner/ScanOwnerConfiguration.m" "$repo_root/theos/scan-owner/ScanOwnerIdentityConfiguration.m" "$repo_root/theos/scan-owner/ScanOwnerAssembly.m" \
+  "$repo_root/theos/scan-owner/ScanOwnerConfiguration.m" "$repo_root/theos/scan-owner/ScanOwnerIdentityConfiguration.m" "$repo_root/theos/scan-owner/ScanLocalControllerIdentity.c" "$repo_root/theos/scan-owner/ScanOwnerAssembly.m" \
   "$repo_root/theos/scan-owner/OHCForegroundVideoPipe.m" "$repo_root/theos/scan-owner/ScanVideoChannel.c" \
   "$repo_root/theos/OHCAppleVideoSink.m" "$repo_root/scripts/owner-assembly-sim-tests.m" \
   "$repo_root/theos/scan-owner/ScanOwnerForeground.m" \

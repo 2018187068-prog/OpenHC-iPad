@@ -1126,7 +1126,7 @@ static int transport_inbound(int authenticated_fd, const char *path, const char 
     {
         int64_t deadline = now_ms() + 25000;
 #ifdef OPENHC_TRANSPORT_TEST_TIMEOUTS
-        deadline = now_ms() + 150;
+        deadline = now_ms() + OHC_INBOUND_TEST_PEER_WAIT_MS;
 #endif
 #if defined(OPENHC_BTSTACK_TEST) || defined(OPENHC_FE35_SIMULATOR_TEST)
         incoming_start = now_ms();

@@ -22,7 +22,7 @@
 #include <time.h>
 #include <unistd.h>
 #ifdef OHC_LIVE_GUARD_MACH_DRIVER
-#include "../theos/mach-receipt-candidate/OwnerSessionGrant.h"
+#include "../theos/scan-owner/ScanFixedLauncherForeground.h"
 #endif
 
 /* Private ABI of the separately linked inert fixture. None of these test
@@ -203,8 +203,7 @@ static bool launcher_guard(const audit_token_t *token,uint64_t a,uint64_t d,cons
         !memcmp(r->pin.guard.guard_incarnation,guard,16) && ohc_guard_foreground_live(r) &&
         !memcmp(video,&r->pin.guard.binding.video,sizeof(*video));
 }
-static ohc_owner_session take_mach(ohc_native_authority *authority,ohc_start_role_issuer *issuer,
-    const ohc_guard_foreground_receiver *foreground) {
+static mach_port_t capture_launcher_token(void) {
     mach_port_t service;
     assert(!mach_port_allocate(mach_task_self(),MACH_PORT_RIGHT_RECEIVE,&service));
     assert(!mach_port_insert_right(mach_task_self(),service,service,MACH_MSG_TYPE_MAKE_SEND));
@@ -218,22 +217,7 @@ static ohc_owner_session take_mach(ohc_native_authority *authority,ohc_start_rol
     assert(capture.audit.msgh_trailer_size>=sizeof(capture.audit));
     launcher_token=capture.audit.msgh_audit;
     assert(launcher_token.val[5]==(uint32_t)getpid() && launcher_token.val[7]);
-    ohc_owner_grant_context grant={0};
-    const ohc_receipt_identity policy={.configured=true,.hash={42}};
-    assert(ohc_owner_grant_init_guard_handoff(&grant,authority,issuer,&authority->pin,foreground,
-        &policy,&launcher_token,foreground->pin.deadline_ns));
-    ohc_owner_attempt client={0};ohc_owner_session out=OHC_OWNER_SESSION_EMPTY;
-    assert(ohc_owner_begin(&client,service,authority->pin.attempt,foreground->pin.deadline_ns,true,
-        launcher_peer,launcher_guard,(void *)foreground));
-    ohc_owner_grant_receive(service,&grant);
-    ohc_owner_result result=ohc_owner_poll(&client,authority->pin.attempt,true,&out);
-    if(result!=OHC_OWNER_GRANTED)fprintf(stderr,"Mach fixture result=%d spent=%d handoff_live=%d\n",
-        result,grant.spent,ohc_guard_foreground_live(foreground));
-    assert(result==OHC_OWNER_GRANTED && grant.spent);
-    assert(!mach_port_deallocate(mach_task_self(),service));
-    assert(!mach_port_mod_refs(mach_task_self(),service,MACH_PORT_RIGHT_RECEIVE,-1));
-    ohc_owner_grant_cancel(&grant);
-    return out;
+    return service;
 }
 #endif
 static void pause_ms(long ms) {
@@ -419,6 +403,9 @@ int main(int argc,char **argv) {
     ohc_native_authority launcher={.directory=directory,.pin={.attempt=pins.attempt,.binding=pins.binding}};
     memcpy(launcher.pin.guard,pins.guard_incarnation,16);
     ohc_start_role_issuer *issuer=NULL;
+    ohc_fixed_launcher_foreground transaction={0};
+    ohc_owner_attempt client={0};
+    mach_port_t service=MACH_PORT_NULL;
     if(mode==FOREGROUND_MACH) {
         ohc_lease_channel lease={.fd=original[1],.generation=pins.binding.launch.generation,.deadline=deadline};
         issuer=ohc_start_role_issuer_create(&launcher,&launcher.pin,&lease);
@@ -457,6 +444,22 @@ int main(int argc,char **argv) {
     int admission_source=admission[0]>=0?map(&actions,admission[0],FOREGROUND):-1;
     char *const args[]={argv[1],NULL},*const env[]={NULL};
     pid_t guard;
+#ifdef OHC_LIVE_GUARD_MACH_DRIVER
+    if(issuer) {
+        service=capture_launcher_token();
+        ohc_fixed_launcher_foreground_input input={.proof=c.foreground,.receive=service,
+            .identity={.configured=true,.hash={42}},.sender=launcher_token};
+        assert(ohc_fixed_launcher_foreground_adopt(&transaction,&launcher,issuer,&launcher.pin,&input));
+        assert(input.proof.fd<0 && !MACH_PORT_VALID(input.receive));
+        c.foreground=(ohc_guard_foreground_receiver){.fd=-1};
+        ohc_guard_foreground_receiver *proof=&transaction.input.proof;
+        assert(ohc_owner_begin(&client,service,launcher.pin.attempt,proof->pin.deadline_ns,true,
+            launcher_peer,launcher_guard,proof));
+        ohc_owner_session empty=OHC_OWNER_SESSION_EMPTY;
+        assert(ohc_fixed_launcher_foreground_pump(&transaction) && !transaction.grant.sealed);
+        assert(ohc_owner_poll(&client,launcher.pin.attempt,true,&empty)==OHC_OWNER_PENDING);
+    } else
+#endif
     if(admission_source>=0) {
         /* The real Guard cannot publish before exec. A launcher may already
          * poll here; that must not burn its only transaction. */
@@ -473,32 +476,35 @@ int main(int argc,char **argv) {
     if(mode==BAD_OBSERVER)++pins.binding.launch.connection;
     assert(ohc_observer_channel_adopt(&channel,observer[1],&pins.binding,pins.guard_incarnation));
     while(ohc_observer_channel_serve(&channel,deadline,collect,&c)) {
+#ifdef OHC_LIVE_GUARD_MACH_DRIVER
+        if(issuer) {
+            if(!transaction.grant.spent) {
+                assert(ohc_fixed_launcher_foreground_pump(&transaction));
+                if(transaction.grant.spent) {
+                    audit_checkpoint(&c,OHC_N_ACTIVE,OHC_R_RUNNING);
+                    ohc_owner_session session=OHC_OWNER_SESSION_EMPTY;
+                    assert(ohc_owner_poll(&client,launcher.pin.attempt,true,&session)==OHC_OWNER_GRANTED);
+                    assert(!MACH_PORT_VALID(transaction.input.receive));
+                    for(unsigned i=0;i<3;++i) {
+                        assert(!close(transfer_anchors[i]));transfer_anchors[i]=-1;
+                    }
+                    control[0]=session.control;media[0]=c.media=session.media;
+                }
+            }
+            continue;
+        }
+#endif
         if(c.foreground.fd<0 || c.stop_sent || c.foreground.attempted ||
            (!c.active && mode!=FOREGROUND_MACH))continue;
         struct pollfd input={.fd=c.foreground.fd,.events=POLLIN};
         if(poll(&input,1,0)!=1)continue;
-        if(mode==FOREGROUND_MACH) {
-            char marker;
-            fprintf(stderr,"foreground Mach poll events=%d peek=%zd query=%llu\n",input.revents,
-                recv(c.foreground.fd,&marker,1,MSG_DONTWAIT|MSG_PEEK),(unsigned long long)c.last_query);
-        }
-        assert(c.active || mode==FOREGROUND_MACH);
+        assert(c.active);
         audit_checkpoint(&c,OHC_N_ACTIVE,OHC_R_RUNNING);
         ohc_guard_foreground_result result=ohc_guard_foreground_poll(&c.foreground);
         bool admitted=mode!=FOREGROUND_WRONG_PIN;
         assert(result==(admitted?OHC_GUARD_FOREGROUND_ACCEPTED:OHC_GUARD_FOREGROUND_DENIED));
         assert(ohc_guard_foreground_poll(&c.foreground)==OHC_GUARD_FOREGROUND_DENIED);
         assert(ohc_guard_foreground_live(&c.foreground)==admitted);
-#ifdef OHC_LIVE_GUARD_MACH_DRIVER
-        if(mode==FOREGROUND_MACH) {
-            ohc_owner_session session=take_mach(&launcher,issuer,&c.foreground);
-            for(unsigned i=0;i<3;++i) {
-                assert(!close(transfer_anchors[i]));transfer_anchors[i]=-1;
-            }
-            control[0]=session.control;media[0]=c.media=session.media;
-            continue;
-        }
-#endif
         c.stop_sent=true;
         if(mode==FOREGROUND_CANCEL || mode==FOREGROUND_WRONG_PIN) {
             assert(!close(c.foreground.fd));c.foreground.fd=-1;
@@ -511,7 +517,10 @@ int main(int argc,char **argv) {
     if(mode==NO_CUSTODY)assert(!close(original[1]));
 #ifdef OHC_LIVE_GUARD_MACH_DRIVER
     if(issuer) {
-        assert(c.active && c.stop_sent);
+        assert(c.active && c.stop_sent && transaction.grant.spent);
+        assert(!ohc_fixed_launcher_foreground_pump(&transaction));
+        ohc_fixed_launcher_foreground_close(&transaction);
+        assert(!mach_port_deallocate(mach_task_self(),service));
         char unexpected;
         assert(recv(control[0],&unexpected,1,MSG_DONTWAIT)==0 && recv(media[0],&unexpected,1,MSG_DONTWAIT)==0);
         ohc_start_role_issuer_destroy(issuer);
@@ -527,7 +536,7 @@ int main(int argc,char **argv) {
         assert(!close(c.foreground.fd));
     }
     bool restored=mode==EOF_STOP || mode==FRAME_STOP || mode>=FOREGROUND_CANCEL;
-    if(c.trust.foreground_deadline_ns)assert(c.stop_sent &&
+    if(c.trust.foreground_deadline_ns && mode!=FOREGROUND_MACH)assert(c.stop_sent &&
         c.foreground.attempted==(mode!=FOREGROUND_CANCEL_DURING_SAMPLE));
     const bool denied_before_journal=mode==BAD_ATTEMPT || mode==BAD_CONFIG || mode==FOREGROUND_MISSING;
     int exit_code=restored?0:denied_before_journal?78:79;

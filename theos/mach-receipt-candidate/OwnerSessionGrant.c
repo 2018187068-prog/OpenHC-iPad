@@ -51,7 +51,7 @@ bool ohc_owner_grant_init(ohc_owner_grant_context *c, ohc_native_authority *auth
     return true;
 }
 
-#ifdef OHC_OWNER_GRANT_GUARD_HANDOFF_FIXTURE
+#ifdef OHC_OWNER_GRANT_GUARD_HANDOFF
 bool ohc_owner_grant_init_guard_handoff(ohc_owner_grant_context *c, ohc_native_authority *authority,
     ohc_start_role_issuer *issuer, const ohc_start_role_pin *pin,
     const ohc_guard_foreground_receiver *receiver, const ohc_receipt_identity *identity,
@@ -67,7 +67,7 @@ bool ohc_owner_grant_init_guard_handoff(ohc_owner_grant_context *c, ohc_native_a
 #endif
 
 static bool admitted(const ohc_owner_grant_context *c,int64_t now) {
-#ifdef OHC_OWNER_GRANT_GUARD_HANDOFF_FIXTURE
+#ifdef OHC_OWNER_GRANT_GUARD_HANDOFF
     if(c->guard_handoff)return ohc_guard_foreground_live(c->guard_handoff);
 #endif
     return ohc_recovery_observer_admits(c->observer,&c->pin.binding,c->pin.guard,now);
@@ -100,7 +100,7 @@ bool ohc_owner_grant_foreground(const audit_token_t *sender, uint64_t attempt, u
     out->media = roles.media;
     memcpy(out->guard, c->pin.guard, sizeof(out->guard));
     out->video=c->pin.binding.video;
-#ifdef OHC_OWNER_GRANT_GUARD_HANDOFF_FIXTURE
+#ifdef OHC_OWNER_GRANT_GUARD_HANDOFF
     if(c->guard_handoff && !ohc_guard_foreground_live(c->guard_handoff))return false;
 #endif
     return before_deadline(deadline, NULL);

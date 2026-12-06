@@ -47,15 +47,16 @@ def main():
                        'ScanPrivateDescriptors', 'ScanGuardForegroundHandoff')
         mach = sys.platform == 'darwin' or (args.compile_only and 'macos' in args.cc)
         if mach:
-            mach_flags = ['-DOHC_LIVE_GUARD_MACH_DRIVER', '-DOHC_OWNER_GRANT_GUARD_HANDOFF_FIXTURE',
-                          '-DOPENHC_MACH_ISSUER_DIAGNOSTIC', '-DOPENHC_MACH_OWNER_SESSION',
+            mach_flags = ['-DOHC_LIVE_GUARD_MACH_DRIVER', '-DOHC_OWNER_GRANT_GUARD_HANDOFF',
+                          '-DOHC_FIXED_OWNER_GRANT', '-DOPENHC_MACH_OWNER_SESSION',
                           '-DOPENHC_MACH_OWNER_FIXTURE']
             mach_sources = [RIGHTS.with_name(name + '.c') for name in
                             ('MachReceipt', 'OwnerSessionReply', 'OwnerSessionGrant')]
-            sources = [OWNER / (name + '.c') for name in driver_core] + [FIXTURE, RIGHTS] + mach_sources
+            launcher_foreground = OWNER / 'ScanFixedLauncherForeground.c'
+            sources = [OWNER / (name + '.c') for name in driver_core] + [FIXTURE, RIGHTS, launcher_foreground] + mach_sources
             objects = []
             for source in sources:
-                identity = ['-DOPENHC_MACH_RENDEZVOUS_IDENTITY'] if source in (FIXTURE, mach_sources[-1]) else []
+                identity = ['-DOPENHC_MACH_RENDEZVOUS_IDENTITY'] if source in (FIXTURE, launcher_foreground, mach_sources[-1]) else []
                 obj = temp / (source.stem + '.o')
                 subprocess.run(cc + mach_flags + identity + ['-c', str(source), '-o', str(obj)],
                                cwd=ROOT, timeout=120, check=True)

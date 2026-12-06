@@ -26,4 +26,7 @@ typedef struct {
 } ohc_fixed_foreground_input;
 
 bool ohc_native_fixed_provision_foreground(ohc_native_authority *, ohc_fixed_foreground_input *);
+#ifdef OHC_FIXED_LAUNCHER_FOREGROUND
+bool ohc_native_fixed_run_launcher(ohc_native_authority *);
+#endif
 #endif

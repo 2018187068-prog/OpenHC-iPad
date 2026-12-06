@@ -1,6 +1,13 @@
 #include "ScanStartRoleIssuer.h"
 #include "ScanGuardForegroundHandoff.h"
 #include <string.h>
+#ifdef OHC_FIXED_LAUNCHER_FOREGROUND
+#include "ScanFixedLauncherForeground.h"
+bool ohc_native_authority_take_launcher_foreground(ohc_native_authority *a,
+    const ohc_start_role_pin *pin,ohc_fixed_launcher_foreground_input *out) {
+    (void)a;(void)pin;(void)out;return false;
+}
+#endif
 /* Unconditional deployment link. No compile-time test flag, preferences, UID,
  * inherited fd, path, PID, caller token or verified boolean can issue a grant.
  * Missing: pinned launch/caller capability, durable independent recovery actor,

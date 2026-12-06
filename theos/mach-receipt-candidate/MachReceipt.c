@@ -204,6 +204,7 @@ void ohc_receipt_receive_owner(mach_port_t service, ohc_receipt_gate gate,
 }
 #endif
 
+#ifndef OHC_FIXED_LAUNCHER_FOREGROUND
 #if defined(OPENHC_MACH_ISSUER_DIAGNOSTIC)
 static bool receive_gated(mach_port_t service_receive, ohc_receipt_gate gate,
 #ifdef OPENHC_MACH_OWNER_SESSION
@@ -327,4 +328,5 @@ bool ohc_receipt_receive_with_owner(mach_port_t service, ohc_receipt_gate gate,
 }
 #endif
 #endif
+#endif /* diagnostic receipt responder */
 #endif

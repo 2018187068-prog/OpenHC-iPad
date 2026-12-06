@@ -47,6 +47,9 @@ const char *const *ohc_native_fixed_argv(ohc_native_effect e) {
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+#ifdef OHC_FIXED_LAUNCHER_FOREGROUND
+#include "ScanFixedLauncherForeground.h"
+#endif
 static const char *const guard[]={FIXED_GUARD,NULL};
 static pid_t originalChild=-1;
 static ohc_native_authority *originalAuthority;
@@ -379,7 +382,11 @@ denied:
     if(e==OHC_N_START_ORIGINAL || (guardPins.attempt && recoveryJournal->last.state==OHC_N_START))drop_start_roles();
     return false;
 }
-bool ohc_native_fixed_launch_guard(ohc_native_authority *a) {
+static bool launch_guard(ohc_native_authority *a
+#ifdef OHC_FIXED_LAUNCHER_FOREGROUND
+    ,ohc_fixed_launcher_foreground *foreground,pid_t *guard_child
+#endif
+) {
     /* Ready must come from the separate Guard actor. The serial executor
      * retains local Owner custody and its own later direct wait relation. */
     pid_t child=-1;
@@ -395,11 +402,28 @@ bool ohc_native_fixed_launch_guard(ohc_native_authority *a) {
     startIssuer=issuer;
     if(!ohc_native_bindings_equal(&startPin.binding,&binding) ||
        memcmp(startPin.guard,incarnation,sizeof(incarnation)))goto denied;
+#ifdef OHC_FIXED_LAUNCHER_FOREGROUND
+    if(foreground) {
+        ohc_fixed_launcher_foreground_input input=OHC_FIXED_LAUNCHER_INPUT_EMPTY;
+        if(!ohc_native_authority_take_launcher_foreground(a,&startPin,&input))goto denied;
+        if(!ohc_fixed_launcher_foreground_adopt(foreground,a,startIssuer,&startPin,&input)) {
+            ohc_fixed_launcher_input_close(&input);goto denied;
+        }
+    }
+#endif
     ohc_start_guard_roles roles=ohc_start_role_take_guard(startIssuer,a,&startPin);
     if(roles.pins_fd<0)goto denied;
     bool spawned=spawnFixed(guard,NULL,&child,&t,roles.pins.binding.launch.deadline,&roles);
     ohc_start_guard_roles_close(&roles);
     if(!spawned)goto denied;
+#ifdef OHC_FIXED_LAUNCHER_FOREGROUND
+    if(foreground) {
+        *guard_child=child;
+        /* Admission comes only from the authenticated ACTIVE publication.
+         * Spawn success (or the legacy pre-start READY) grants nothing. */
+        return true;
+    }
+#endif
     /* Spawn success is not an armed guard receipt. The sealed issuer must
      * query that exact independent incarnation over its own private channel.
      * A missing ready result remains unresolved, never an IDLE/retry grant. */
@@ -409,9 +433,44 @@ bool ohc_native_fixed_launch_guard(ohc_native_authority *a) {
         ready.original==OHC_N_NOT_STARTED && start_roles_live() && refresh_spawn_time(&t,binding.launch.deadline);
     if(guardReady)return true;
 denied:
+#ifdef OHC_FIXED_LAUNCHER_FOREGROUND
+    ohc_fixed_launcher_foreground_close(foreground);
+#endif
     drop_start_roles();
     return false;
 }
+bool ohc_native_fixed_launch_guard(ohc_native_authority *a) {
+    return launch_guard(a
+#ifdef OHC_FIXED_LAUNCHER_FOREGROUND
+        ,NULL,NULL
+#endif
+    );
+}
+#ifdef OHC_FIXED_LAUNCHER_FOREGROUND
+bool ohc_native_fixed_run_launcher(ohc_native_authority *a) {
+    ohc_fixed_launcher_foreground foreground={0};
+    pid_t child=-1;
+    if(!launch_guard(a,&foreground,&child))return false;
+    const int64_t deadline=startPin.binding.launch.deadline;
+    const struct timespec turn={.tv_nsec=20000000};
+    while(ohc_fixed_launcher_foreground_pump(&foreground))(void)nanosleep(&turn,NULL);
+    bool consumed=foreground.grant.spent;
+    ohc_fixed_launcher_foreground_close(&foreground);
+    drop_start_roles();
+    /* On proof loss/expiry, closing its endpoint lets the same Guard do
+     * Stop/recovery. Observe only this direct child; never signal it or treat
+     * failure/loss of wait custody as restoration. */
+    for(;;) {
+        int status=0;
+        pid_t reaped=waitpid(child,&status,WNOHANG);
+        if(reaped==child)return consumed && WIFEXITED(status) && WEXITSTATUS(status)==0;
+        if(reaped<0 && errno!=EINTR)return false;
+        int64_t t=now();
+        if(t<0 || (t>=deadline && t-deadline>=61000))return false;
+        (void)nanosleep(&turn,NULL);
+    }
+}
+#endif
 #else
 #include "ScanNativeGuardProvision.h"
 bool ohc_native_fixed_pin_guard(ohc_native_authority *a,const ohc_guard_provision_pins *p) {(void)a;(void)p;return false;}

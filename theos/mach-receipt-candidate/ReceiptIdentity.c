@@ -1,9 +1,11 @@
 #include "ReceiptIdentity.h"
+#include <TargetConditionals.h>
+#ifndef OHC_FIXED_LAUNCHER_FOREGROUND
 #include "ReceiptIdentityKey.h" /* Generated from the independently supplied public key. */
 #include <CoreFoundation/CoreFoundation.h>
 #include <Security/SecItem.h>
 #include <Security/SecKey.h>
-#include <TargetConditionals.h>
+#endif
 #include <fcntl.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -16,6 +18,7 @@
 extern int csops_audittoken(pid_t, unsigned int, void *, size_t, audit_token_t *)
     __attribute__((weak_import));
 enum { code_directory_hash = 5 };
+#ifndef OHC_FIXED_LAUNCHER_FOREGROUND
 #ifdef OPENHC_MACH_ISSUER_DIAGNOSTIC
 static const char policy_path[] = "/var/jb/usr/share/openhc-mach-issuer-test/identity.policy";
 static const unsigned char policy_tag[] = "OHCISS01";
@@ -88,6 +91,8 @@ bool ohc_identity_load_role(ohc_receipt_identity *identity, ohc_issuer_role role
     return load_pin(identity, (unsigned)role);
 }
 #endif
+
+#endif /* diagnostic policy loaders */
 
 bool ohc_identity_check(const audit_token_t *sender, void *context) {
     ohc_receipt_identity *identity = context;

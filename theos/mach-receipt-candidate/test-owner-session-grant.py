@@ -23,7 +23,7 @@ sources += [owner / f'{name}.c' for name in (
     'ScanStartRoleIssuer', 'ScanPrivateDescriptors', 'ScanRecoveryRecord', 'ScanNativeRecoveryCandidate',
     'ScanRecoveryObserverAdapter', 'ScanLeaseChannel', 'ScanLeaseProtocol', 'ScanGuardForegroundHandoff',
 )]
-flags += ['-DOHC_OWNER_GRANT_GUARD_HANDOFF_FIXTURE']
+flags += ['-DOHC_OWNER_GRANT_GUARD_HANDOFF']
 if darwin:
     flags += ['-DOPENHC_MACH_ISSUER_DIAGNOSTIC', '-DOPENHC_MACH_OWNER_SESSION', '-DOPENHC_MACH_OWNER_FIXTURE']
     sources += [here / f'{name}.c' for name in ('MachReceipt', 'OwnerSessionReply')]

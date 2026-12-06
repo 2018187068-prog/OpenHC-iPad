@@ -327,6 +327,23 @@ int main(void) {
         fixedStateReads==readsBefore+1);
     seed(&s);readsBefore=fixedStateReads;assert(ohc_native_tick(&s,1102));
     assert(s.state==OHC_N_RESTORE_APPLE && fixedStateReads==readsBefore+1);cases++;
+    /* A natural exit during the ACTIVE sample must enter the same revoked
+     * recovery path as a matched exit, without using the stale observation. */
+    reset();s=(ohc_native_candidate){0};start(&s);seed(&s);
+    fixedStateOverride=true;fixedState=OHC_N_CHILD_EXITED;
+    unloadBefore=effects[OHC_N_UNLOAD_STACK];readsBefore=fixedStateReads;uint64_t lastQuery=s.query;
+    assert(ohc_native_tick(&s,22));
+    assert(s.state==OHC_N_WAIT_EXIT && effects[OHC_N_REVOKE]==1 && s.query==lastQuery+1 &&
+        effects[OHC_N_UNLOAD_STACK]==unloadBefore && !effects[OHC_N_FINALIZE] && fixedStateReads==readsBefore+1);
+    recover(&s);
+    assert(s.state==OHC_N_RESTORED && effects[OHC_N_REVOKE]==1 &&
+        effects[OHC_N_UNLOAD_STACK]==unloadBefore+1 && effects[OHC_N_FINALIZE]==1);cases++;
+    /* A wrong fence cannot use the exit race to enter recovery. */
+    reset();s=(ohc_native_candidate){0};start(&s);seed(&s);actor.sample.fence=OHC_N_FENCE_PREARM;
+    fixedStateOverride=true;fixedState=OHC_N_CHILD_EXITED;unloadBefore=effects[OHC_N_UNLOAD_STACK];
+    assert(!ohc_native_tick(&s,22));
+    assert(s.state==OHC_N_UNRESOLVED && effects[OHC_N_REVOKE]==1 &&
+        effects[OHC_N_UNLOAD_STACK]==unloadBefore && !effects[OHC_N_FINALIZE]);cases++;
     /* Reverse or unknown disagreement remains fail-closed. */
     reset();s=(ohc_native_candidate){0};start(&s);assert(ohc_native_stop(&s,7));seed(&s);
     actor.sample.original=OHC_N_CHILD_EXITED;fixedStateOverride=true;fixedState=OHC_N_CHILD_RUNNING;

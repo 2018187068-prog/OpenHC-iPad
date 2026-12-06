@@ -101,11 +101,15 @@ bool ohc_native_tick(ohc_native_candidate *s,int64_t now) {
        !ohc_native_sample_matches(&o,&s->binding,s->guard_incarnation,q))return fail(s);
     ohc_native_child original=ohc_native_fixed_original_state(s->authority);
     if(o.original!=original) {
-        /* The native query can reap our direct child after the sample read.
-         * Keep the durable WAIT_EXIT fence and require a fresh, consistent
-         * sample next tick. No other state disagreement is recoverable. */
-        if(s->state==OHC_N_WAIT_EXIT && o.original==OHC_N_CHILD_RUNNING &&
-           original==OHC_N_CHILD_EXITED)return false;
+        /* The local wait can reap our direct child after the independent
+         * sample. During ACTIVE, revoke exactly as for a matched EXITED
+         * sample. Do not recover from the stale sample: the Guard persists
+         * WAIT_EXIT and waits for a new, matching observation. */
+        if(o.fence==OHC_N_FENCE_ARMED && o.original==OHC_N_CHILD_RUNNING &&
+           original==OHC_N_CHILD_EXITED) {
+            if(s->state==OHC_N_ACTIVE)return ohc_native_stop(s,s->binding.launch.generation);
+            if(s->state==OHC_N_WAIT_EXIT)return false;
+        }
         return fail(s);
     }
     if(s->state==OHC_N_VERIFY_FINAL) {

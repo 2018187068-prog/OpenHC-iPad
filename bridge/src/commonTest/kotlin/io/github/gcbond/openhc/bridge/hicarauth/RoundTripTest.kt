@@ -50,21 +50,77 @@ class RoundTripTest {
 
     private fun Outcome.localError() = assertIs<AuthFailure.Local>(assertIs<AccessoryAction.Failed>(car.last()).failure).error
 
+    private class ProtectedRecord : ProtectedTrustWriter {
+        var record: ByteArray? = null
+        var denyWrites = false
+
+        override fun replace(expected: ByteArray?, replacement: ByteArray): Boolean {
+            if (denyWrites || !record.contentEquals(expected)) return false
+            record = replacement.copyOf()
+            return true
+        }
+
+        fun reopen() = PersistentTrustStore.open(record?.copyOf(), this)
+    }
+
     @Test
     fun pairThenRestartThenStsReconnect() {
-        val store = InMemoryTrustStore()
+        val backend = ProtectedRecord()
         val phoneStore = TestPhone.Store()
-        val paired = pair(store, phoneStore)
+        val paired = pair(backend.reopen(), phoneStore)
         assertEquals(listOf(2, 3, 0), paired.car.resultCodes())
         assertEquals(16, paired.carKey().size)
         assertContentEquals(paired.phone.sessionKey, paired.carKey())
 
-        // 用内存快照模拟新会话，不执行持久化。
-        val restored = InMemoryTrustStore(store.snapshot())
-        val reconnect = sts(restored, phoneStore)
+        val reconnect = sts(backend.reopen(), phoneStore)
         assertEquals(listOf(2, 0), reconnect.car.resultCodes())
         assertContentEquals(reconnect.phone.sessionKey, reconnect.carKey())
         assertFalse(reconnect.carKey().contentEquals(paired.carKey()), "每次会话密钥不同")
+    }
+
+    @Test
+    fun rejectedPairingWritePreservesThePreviousStsTrust() {
+        val backend = ProtectedRecord()
+        val phone = TestPhone.Store()
+        val store = backend.reopen()
+        pair(store, phone).carKey()
+        val original = checkNotNull(backend.record).copyOf()
+        backend.denyWrites = true
+        assertEquals(HcError.SAVE_LTPK_FAILED, pair(store).localError())
+        assertContentEquals(original, backend.record)
+        sts(store, phone).carKey()
+        sts(backend.reopen(), phone).carKey()
+    }
+
+    @Test
+    fun staleOwnerCannotOverwriteAnotherOwnersPairing() {
+        val backend = ProtectedRecord()
+        val stale = backend.reopen()
+        val phone = TestPhone.Store()
+        pair(backend.reopen(), phone).carKey()
+        val original = checkNotNull(backend.record).copyOf()
+        assertEquals(HcError.SAVE_LTPK_FAILED, pair(stale).localError())
+        assertContentEquals(original, backend.record)
+        sts(backend.reopen(), phone).carKey()
+    }
+
+    @Test
+    fun malformedProtectedRecordIsRejectedWithoutReplacingIt() {
+        val backend = ProtectedRecord()
+        pair(backend.reopen()).carKey()
+        val valid = checkNotNull(backend.record)
+        val malformed = listOf(valid.copyOf(0), valid.copyOf(valid.size - 1), valid + 0.toByte(),
+            valid.copyOf().apply { this[5] = 2 },
+            valid.copyOf().apply { this[8 + 32] = 0 },
+            valid.copyOf().apply {
+                val publicKeyOffset = 8 + 32 + 1 + (this[8 + 32].toInt() and 255) + 32
+                this[publicKeyOffset] = (this[publicKeyOffset].toInt() xor 1).toByte()
+            })
+        for (record in malformed) {
+            backend.record = record
+            assertFailsWith<MalformedMessageException> { backend.reopen() }
+            assertTrue(backend.record === record)
+        }
     }
 
     @Test

@@ -1,0 +1,53 @@
+name: Private endpoint preflight (build only, no radio)
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  link-and-audit:
+    runs-on: macos-15
+    timeout-minutes: 10
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v4
+      - name: Link the standalone iOS CLI and record its actual metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/private-endpoint-preflight"
+          mkdir "$out"
+          bin="$out/openhc-private-endpoint-preflight"
+          src=theos/scan-owner
+          xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=15.0 \
+            -std=c11 -Wall -Wextra -Werror -pedantic \
+            "$src/ScanPrivateStackEndpoint.c" "$src/ScanPrivateStackEndpointPreflight.c" -o "$bin"
+          [[ "$(xcrun lipo -archs "$bin")" == arm64 ]]
+          xcrun vtool -show-build "$bin" | tee "$out/platform.txt"
+          grep -Eq '^[[:space:]]*platform[[:space:]]+IOS[[:space:]]*$' "$out/platform.txt"
+          grep -Eq '^[[:space:]]*minos[[:space:]]+15\.0[[:space:]]*$' "$out/platform.txt"
+          xcrun otool -L "$bin" | tee "$out/libraries.txt"
+          awk 'NR > 1 && $1 != "/usr/lib/libSystem.B.dylib" { exit 1 } END { if (NR != 2) exit 1 }' "$out/libraries.txt"
+          xcrun nm -u "$bin" | tee "$out/imports.txt"
+          xcrun otool -l "$bin" > "$out/load-commands.txt"
+          if grep -q 'cmd LC_CODE_SIGNATURE' "$out/load-commands.txt"; then
+            codesign -d --verbose=4 "$bin" > "$out/signature.txt" 2>&1
+            codesign --verify --strict "$bin"
+            grep -q '^Signature=adhoc$' "$out/signature.txt"
+            codesign -d --entitlements :- "$bin" > "$out/entitlements.txt" 2>> "$out/signature.txt"
+            test ! -s "$out/entitlements.txt"
+          else
+            printf 'No LC_CODE_SIGNATURE. No signing step performed.\n' > "$out/signature.txt"
+          fi
+          {
+            printf 'source_commit=%s\nrun_id=%s\n' "$GITHUB_SHA" "$GITHUB_RUN_ID"
+            xcodebuild -version
+            xcrun --sdk iphoneos --show-sdk-version
+            git ls-tree "$GITHUB_SHA" -- "$src/ScanPrivateStackEndpoint.c" "$src/ScanPrivateStackEndpoint.h" "$src/ScanPrivateStackEndpointPreflight.c"
+          } | tee "$out/build.txt"
+          (cd "$out" && shasum -a 256 openhc-private-endpoint-preflight | tee SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: private-endpoint-iphoneos-arm64-${{ github.sha }}
+          path: ${{ runner.temp }}/private-endpoint-preflight/
+          if-no-files-found: error
+          retention-days: 7

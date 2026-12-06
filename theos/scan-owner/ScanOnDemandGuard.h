@@ -11,6 +11,7 @@ typedef struct {
     ohc_recovery_source observer;
     ohc_native_authority *authority;
     uint64_t query;
+    int64_t off_pending_since;
     bool (*start_live)(void *);
     void *start_context;
     ohc_on_demand_owner_effect direct_owner;

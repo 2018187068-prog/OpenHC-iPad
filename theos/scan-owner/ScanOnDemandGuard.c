@@ -3,6 +3,9 @@
 #include <limits.h>
 #include <string.h>
 
+/* Briefly allow the last HCI power transition to settle after direct reap. */
+#define OHC_OFF_SETTLE_MS 1500
+
 static bool append(ohc_on_demand_guard *g,ohc_native_state state,ohc_recovery_child child,
     unsigned intent,bool revoked) {
     ohc_recovery_record r=g->journal->last;
@@ -92,6 +95,7 @@ static bool begin(ohc_on_demand_guard *g,ohc_recovery_journal *j,
     if(!g || g->journal || !j || !channel || !channel->active || !channel->on_demand || !a || !start_live ||
        !j->writable || j->failed || j->last.sequence!=1)return false;
     g->journal=j;g->authority=a;g->start_live=start_live;g->start_context=context;g->direct_owner=direct_owner;
+    g->off_pending_since=-1;
     ohc_on_demand_facts f;
     if(!ohc_observer_channel_source(channel,&g->observer) ||
        !observe(g,OHC_OBSERVE_PREARM,true,&f) ||
@@ -212,9 +216,19 @@ bool ohc_on_demand_guard_tick(ohc_on_demand_guard *g,bool stop) {
         case OHC_N_WAIT_EXIT:
             if(!quiet)break;
             if(r->child==OHC_R_RUNNING && !append(g,OHC_N_WAIT_EXIT,OHC_R_EXITED,0,true))break;
-            ok=(stack_absent(g,&f) || (owned_stack(g,&f) && f.sample.off==OHC_N_OFF_OBSERVED &&
-                effect(g,OHC_N_UNLOAD_STACK))) &&
-                advance(g,OHC_N_RESTORE_STACK_ABSENT);break;
+            if(stack_absent(g,&f)) {ok=advance(g,OHC_N_RESTORE_STACK_ABSENT);break;}
+            if(!owned_stack(g,&f))break;
+            /* Do not unload or restore from UNKNOWN. Allow only the SAME
+             * authenticated listener, no baseline/intent/revocation changes,
+             * with a fixed window that starts on the first quiet observation. */
+            {
+                const int64_t checked=ohc_lease_now();
+                if(checked<now)break;
+                if(g->off_pending_since<0)g->off_pending_since=checked;
+                if(checked<g->off_pending_since || checked-g->off_pending_since>=OHC_OFF_SETTLE_MS)break;
+                if(f.sample.off!=OHC_N_OFF_OBSERVED)return true;
+            }
+            ok=effect(g,OHC_N_UNLOAD_STACK) && advance(g,OHC_N_RESTORE_STACK_ABSENT);break;
         case OHC_N_RESTORE_STACK_ABSENT:
             /* No restore on unknown or residual stack state. Backend loads only
              * the fixed Apple services, idempotently, under the original fence. */

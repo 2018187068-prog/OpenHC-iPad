@@ -21,6 +21,7 @@
 #include <sys/stat.h>
 #include <sys/un.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 #if defined(OHC_ON_DEMAND_TARGET_OBSERVER) && defined(__APPLE__)
@@ -401,12 +402,13 @@ static void run(unsigned mode) {
     assert(ohc_on_demand_guard_begin(&g,&j,&c,&a,start_live,&a));
     bool done=false;
     bool exit_race_observed=false,foreground_checked=false;
-    for(unsigned loop=0;loop<16;loop++) {
+    unsigned off_waits=0;
+    for(unsigned loop=0;loop<100;loop++) {
         const ohc_native_state state=j.last.state;
         if(g.failed || state==OHC_N_RESTORED || state==OHC_N_UNRESOLVED) {done=true;break;}
         bool stop=(mode==1 && state==OHC_N_RELEASE_APPLE) ||
-            (mode==9 && state==OHC_N_START) || (mode<15 && state==OHC_N_ACTIVE);
-        if(mode>=16 && state==OHC_N_ACTIVE) {
+            (mode==9 && state==OHC_N_START) || ((mode<15 || mode==18) && state==OHC_N_ACTIVE);
+        if((mode==16 || mode==17) && state==OHC_N_ACTIVE) {
             ohc_native_candidate view={0};ohc_native_sample sample={0};
             uint64_t before=g.query;
             fixture_snapshot(in[1],&a);
@@ -429,13 +431,21 @@ static void run(unsigned mode) {
             int status;assert(waitpid(a.stack_child.pid,&status,0)==a.stack_child.pid);
         }
         if(mode==3 && state==OHC_N_WAIT_EXIT)a.facts.endpoint=OHC_OD_ENDPOINT_UNKNOWN;
-        if(mode==4 && state==OHC_N_WAIT_EXIT)a.facts.sample.off=OHC_N_OFF_UNKNOWN;
+        if(state==OHC_N_WAIT_EXIT && (mode==4 || mode==18)) {
+            a.facts.sample.off=mode==18 && off_waits>=2?OHC_N_OFF_OBSERVED:OHC_N_OFF_UNKNOWN;
+        }
         if(mode==5 && state==OHC_N_START)a.facts.endpoint=OHC_OD_ENDPOINT_UNKNOWN;
         if((mode==13 || mode==14) && state==OHC_N_START)
             a.facts.sample.stack_job=mode==13?OHC_N_PRESENT:OHC_N_UNKNOWN;
         if(!stop)fixture_snapshot(in[1],&a);
         bool ok=ohc_on_demand_guard_tick(&g,stop);
         assert(ok==!g.failed);
+        if(state==OHC_N_WAIT_EXIT && ok && j.last.state==OHC_N_WAIT_EXIT && (mode==4 || mode==18)) {
+            assert(!j.last.intent && j.last.revoked && j.last.child==OHC_R_EXITED &&
+                !a.effects[OHC_N_UNLOAD_STACK] && !a.effects[OHC_N_LOAD_DAEMON]);
+            off_waits++;
+            const struct timespec settling={.tv_nsec=25000000};(void)nanosleep(&settling,NULL);
+        }
         if(exit_race) {
             assert(ok && !a.reap_on_state_query && a.facts.sample.original==OHC_N_CHILD_EXITED);
             assert(j.last.state==OHC_N_WAIT_EXIT && j.last.child==OHC_R_RUNNING && j.last.revoked);
@@ -446,7 +456,9 @@ static void run(unsigned mode) {
     assert(done);
     const bool restored=mode<2 || mode==9 || mode>=15;
     assert(exit_race_observed==(mode==15));
-    assert(foreground_checked==(mode>=16));
+    assert(foreground_checked==(mode==16 || mode==17));
+    if(mode==4)assert(off_waits>=1 && g.off_pending_since>=0);
+    if(mode==18)assert(off_waits==2 && g.off_pending_since>=0);
     if(restored) {
         assert(j.last.state==OHC_N_RESTORED && j.last.child==((mode==0 || mode>=15)?OHC_R_EXITED:OHC_R_NOT_STARTED));
         assert(j.last.stack_child==(mode!=1?OHC_R_EXITED:OHC_R_NOT_STARTED));
@@ -571,8 +583,8 @@ int main(int argc,char **argv) {
        !strcmp(argv[4],"3"))return inert_daemon(argv[2]);
     char executable[PATH_MAX];assert(realpath(argv[0],executable));fixture_executable=executable;
     readiness_cases();
-    for(unsigned mode=0;mode<18;mode++)run(mode);
+    for(unsigned mode=0;mode<19;mode++)run(mode);
     puts("SCAN_PRIVATE_STACK_ISSUER_FD_EXEC_OK;PRIVATE_STREAM;JOURNAL_CUSTODY;NO_RADIO");
-    puts("SCAN_ON_DEMAND_GUARD_OK=18;REAL_IPC_JOURNAL_REAP_PRIVATE_SOCKET;SYNTHETIC_SERVICES;NO_RADIO");
+    puts("SCAN_ON_DEMAND_GUARD_OK=19;REAL_IPC_JOURNAL_REAP_PRIVATE_SOCKET;SYNTHETIC_SERVICES;NO_RADIO");
     return 0;
 }

@@ -189,9 +189,9 @@ for suite in btstack-probe btstack-transport-socket session-owner-probe; do
 done
 # Actual deployment branch (no test admission), both SDKs. No helper rebuild.
 for sdk in iphoneos iphonesimulator; do
-  {
   minimum=-miphoneos-version-min=15.0; target=iosArm64
   if [[ "$sdk" == iphonesimulator ]]; then minimum=-mios-simulator-version-min=15.0; target=iosSimulatorArm64; fi
+  {
   xcrun --sdk "$sdk" clang -dM -E -include sys/un.h -x c /dev/null > "artifacts/scan-owner/$sdk-peer-macros.txt"
   if grep -q '^#define LOCAL_PEERTOKEN ' "artifacts/scan-owner/$sdk-peer-macros.txt"; then
     echo "$sdk peer collector branch=kernel-evidence-only production-admission=deny-all"

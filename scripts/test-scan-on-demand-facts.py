@@ -21,6 +21,17 @@ def main():
             '-o', str(fixture),
         ], cwd=root, check=True, timeout=120)
         subprocess.run([str(fixture)], check=True, timeout=10)
+        if os.name == 'posix':
+            journal = Path(temp) / 'journal'
+            subprocess.run([
+                *compiler, '-std=c11', '-Wall', '-Wextra', '-Werror', '-pedantic',
+                'scripts/scan-on-demand-journal-tests.c',
+                *(str(owner / (name + '.c')) for name in (
+                    'ScanOnDemandFacts', 'ScanOnDemandJournal', 'ScanRecoveryJournal',
+                    'ScanRecoveryRecord', 'ScanNativeRecoveryCandidate',
+                )), '-o', str(journal),
+            ], cwd=root, check=True, timeout=120)
+            subprocess.run([str(journal)], check=True, timeout=10)
 
 
 if __name__ == '__main__':

@@ -131,6 +131,7 @@ typedef struct linked_connection {
 struct connection {
     btstack_data_source_t ds;                // used for run loop
     linked_connection_t linked_connection;   // used for connection list
+    ohc_private_stack_client_role admitted_role;
     int socket_fd;                           // ds only stores event handle in win32
     SOCKET_STATE state;
     uint16_t bytes_read;
@@ -185,6 +186,8 @@ static void socket_connection_init_statemachine(connection_t *connection){
 }
 
 static connection_t * socket_connection_register_new_connection(int fd){
+    const ohc_private_stack_client_role role = ohc_private_stack_client_role_for(fd);
+    if (role == OHC_PRIVATE_STACK_DENIED) return NULL;
     // create connection objec 
     connection_t * conn = malloc( sizeof(connection_t));
     if (conn == NULL) return NULL;
@@ -194,6 +197,7 @@ static connection_t * socket_connection_register_new_connection(int fd){
 
     // keep fd around
     conn->socket_fd = fd;
+    conn->admitted_role = role;
 
 #ifdef _WIN32
     // wrap fd in windows event and configure for accept and close
@@ -231,12 +235,14 @@ static connection_t * socket_connection_register_new_connection(int fd){
 }
 
 void static socket_connection_emit_connection_opened(connection_t *connection){
+    if (connection->admitted_role != OHC_PRIVATE_STACK_OWNER) return;
     uint8_t event[1];
     event[0] = DAEMON_EVENT_CONNECTION_OPENED;
     (*socket_connection_packet_callback)(connection, DAEMON_EVENT_PACKET, 0, (uint8_t *) &event, 1);
 }
 
 void static socket_connection_emit_connection_closed(connection_t *connection){
+    if (connection->admitted_role != OHC_PRIVATE_STACK_OWNER) return;
     uint8_t event[1];
     event[0] = DAEMON_EVENT_CONNECTION_CLOSED;
     (*socket_connection_packet_callback)(connection, DAEMON_EVENT_PACKET, 0, (uint8_t *) &event, 1);
@@ -276,6 +282,7 @@ void socket_connection_hci_process(btstack_data_source_t *socket_ds, btstack_dat
         socket_connection_emit_connection_closed(conn);
         
         // free connection
+        close(conn->socket_fd);
         socket_connection_free_connection(conn);
         
         return;
@@ -307,7 +314,8 @@ void socket_connection_hci_process(btstack_data_source_t *socket_ds, btstack_dat
     }
     
     if (dispatch){
-        if (!ohc_private_stack_client_request_allows(conn->socket_fd,
+        if (ohc_private_stack_client_role_for(conn->socket_fd) != conn->admitted_role ||
+            !ohc_private_stack_client_request_allows(conn->socket_fd,
                 little_endian_read_16(conn->buffer, 0), little_endian_read_16(conn->buffer, 2),
                 &conn->buffer[sizeof(packet_header_t)], little_endian_read_16(conn->buffer, 4))){
             socket_connection_emit_connection_closed(conn);
@@ -347,7 +355,8 @@ void socket_connection_retry_parked(void){
         uint16_t channel     = little_endian_read_16( conn->buffer, 2);
         uint16_t length      = little_endian_read_16( conn->buffer, 4);
         log_info("socket_connection_hci_process retry parked %p (type %u, channel %04x, length %u", conn, packet_type, channel, length);
-        if (!ohc_private_stack_client_request_allows(conn->socket_fd, packet_type, channel,
+        if (ohc_private_stack_client_role_for(conn->socket_fd) != conn->admitted_role ||
+            !ohc_private_stack_client_request_allows(conn->socket_fd, packet_type, channel,
                 &conn->buffer[sizeof(packet_header_t)], length)){
             it->next = it->next->next;
             socket_connection_emit_connection_closed(conn);
@@ -592,6 +601,9 @@ void socket_connection_register_packet_callback( int (*packet_callback)(connecti
  * send HCI packet to single connection
  */
 void socket_connection_send_packet(connection_t *conn, uint16_t type, uint16_t channel, uint8_t *packet, uint16_t size){
+    if (ohc_private_stack_client_role_for(conn->socket_fd) != conn->admitted_role) return;
+    if (conn->admitted_role == OHC_PRIVATE_STACK_OBSERVER &&
+        !ohc_private_stack_observer_event(type, channel, packet, size)) return;
     uint8_t header[sizeof(packet_header_t)];
     little_endian_store_16(header, 0, type);
     little_endian_store_16(header, 2, channel);

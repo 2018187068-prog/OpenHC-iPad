@@ -43,6 +43,7 @@ def main():
             subprocess.run([str(binary)], check=True, timeout=10)
             subprocess.run([str(binary), "legacy"], check=True, timeout=10)
             subprocess.run([str(dispatch)], check=True, timeout=10)
+            subprocess.run([str(dispatch), "observer"], check=True, timeout=10)
 
 
 if __name__ == "__main__":

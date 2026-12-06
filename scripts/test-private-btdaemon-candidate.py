@@ -55,7 +55,9 @@ def main():
     assert "ScanPrivateStackClientAdmission.c" in build
     assert "ce9d1d50758f67307deb3f00c901a8e82894930c" in provenance
     admission = (root / "theos/scan-owner/ScanPrivateStackClientAdmission.c").read_text(encoding="utf-8")
-    assert "return fd>=0 && validator" in admission
+    assert "ohc_private_stack_client_role_for(fd)!=OHC_PRIVATE_STACK_DENIED" in admission
+    assert "connection->admitted_role != OHC_PRIVATE_STACK_OWNER" in sockets
+    assert "ohc_private_stack_observer_event(type, channel, packet, size)" in sockets
     print("PRIVATE_BTDAEMON_CANDIDATE_GUARDRAILS_OK;DEFAULT_DENY;UNSIGNED;NOT_INSTALLED;NO_RADIO")
 
 

@@ -22,7 +22,7 @@
 - (NSString *)selfAuthId { return @"x"; }
 - (int32_t)videoWidth { return 1; }
 - (int32_t)videoHeight { return 1; }
-- (BOOL)touchInput { return NO; }
+- (BOOL)touchInput { return YES; }
 - (BOOL)keyInput { return NO; }
 - (BOOL)mediaKeyInput { return NO; }
 - (BOOL)textInput { return NO; }

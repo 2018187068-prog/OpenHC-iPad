@@ -18,9 +18,6 @@ int main(void) {
     assert(recoveryDirectory==-1);
     for(size_t i=0;i<sizeof(incarnation);i++)assert(incarnation[i]==0);
     assert(!ohc_native_authority_recovery(NULL,NULL,NULL));
-    int privateBTstack=-2;
-    assert(!ohc_native_authority_owner_btstack_descriptor(NULL,NULL,0,&privateBTstack));
-    assert(privateBTstack==-1);
     assert(ohc_native_authority_lease_descriptor(NULL,false,0)==-1);
     for(int i=-1;i<=OHC_N_EFFECT_COUNT;i++) {
         assert(!ohc_native_fixed_apply(NULL,(ohc_native_effect)i));

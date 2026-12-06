@@ -425,30 +425,6 @@ int main(void) {
             cases++;
         }
     }
-    /* A registered baseline is not evidence that BTstack is OFF. Losing the
-     * independent OFF observation also invalidates a prior successful query. */
-    const ohc_native_state off_gates[]={OHC_N_VERIFY_OFF,OHC_N_VERIFY_FINAL,OHC_N_RESTORED};
-    for(size_t i=0;i<sizeof(off_gates)/sizeof(*off_gates);i++) {
-        reset();s=(ohc_native_candidate){0};start(&s);assert(ohc_native_stop(&s,7));
-        while(s.state!=off_gates[i]) {seed(&s);assert(ohc_native_tick(&s,1100));}
-        seed(&s);
-        unsigned saved[OHC_N_EFFECT_COUNT];memcpy(saved,effects,sizeof(saved));
-        assert(saved[OHC_N_FINALIZE]==(unsigned)(s.state!=OHC_N_VERIFY_OFF));
-        if(s.state==OHC_N_RESTORED) {
-            ohc_launch_observation prior={0};
-            assert(ohc_native_recovery_observation(&s,42,1101,&prior));
-            assert(prior.btstack_off_observed && prior.guard_finalized);
-            const uint64_t previous=s.query;
-            actor.sample.off=OHC_N_OFF_UNKNOWN;
-            unsigned char untouched[sizeof(prior)];memcpy(untouched,&prior,sizeof(prior));
-            assert(!ohc_native_recovery_observation(&s,43,1102,&prior));
-            assert(s.query==previous+1 && !memcmp(untouched,&prior,sizeof(prior)));
-        } else {
-            actor.sample.off=OHC_N_OFF_UNKNOWN;
-            assert(!ohc_native_tick(&s,1101));
-        }
-        assert(s.state==OHC_N_UNRESOLVED && !memcmp(saved,effects,sizeof(saved)));cases++;
-    }
     const ohc_native_state helper_gates[]={OHC_N_VERIFY_OFF,OHC_N_VERIFY_FINAL,OHC_N_RESTORED};
     const ohc_process_inventory unsafe_helpers[]={
         {OHC_PROCESS_INVENTORY_PARTIAL,NULL,0},

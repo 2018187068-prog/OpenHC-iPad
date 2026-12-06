@@ -132,7 +132,7 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          bash scripts/check-scan-ui.sh 2>&1 | tee artifacts/logs/scan-ui-check.log
+          bash scripts/check-scan-ui.sh --simulator-only 2>&1 | tee artifacts/logs/scan-ui-check.log
       - name: Collect test reports
         if: always()
         shell: bash

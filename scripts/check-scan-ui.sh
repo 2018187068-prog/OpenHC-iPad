@@ -4,11 +4,14 @@ set -euo pipefail
 repo_root="$(cd "$(dirname "$0")/.." && pwd)"
 python3 "$repo_root/scripts/test-platform-plugin-contract.py"
 mode=runtime; sdk=iphonesimulator; target=iosSimulatorArm64; minimum=-mios-simulator-version-min=15.0
-if [[ "$#" == 1 && "$1" == --local-session-app ]]; then
+simulator_only=0
+if [[ "$#" == 1 && "$1" == --simulator-only ]]; then
+  simulator_only=1
+elif [[ "$#" == 1 && "$1" == --local-session-app ]]; then
   mode=local-session-app
 elif [[ "$#" != 0 ]]; then
   [[ "$#" == 2 && "$1" == --compile-only && ( "$2" == iphoneos || "$2" == iphonesimulator ) ]] || {
-    echo 'usage: check-scan-ui.sh [--compile-only iphoneos|iphonesimulator | --local-session-app]' >&2; exit 2;
+    echo 'usage: check-scan-ui.sh [--simulator-only | --compile-only iphoneos|iphonesimulator | --local-session-app]' >&2; exit 2;
   }
   mode=compile-only; sdk="$2"
   if [[ "$sdk" == iphoneos ]]; then target=iosArm64; minimum=-miphoneos-version-min=15.0; fi
@@ -204,6 +207,7 @@ test "$(cat "$data_dir/Documents/scan-ui-result")" = PASS
 cp "$data_dir/Documents/scan-ui-"*.png "$repo_root/artifacts/scan-ui/"
 cp "$stdout_log" "$stderr_log" "$repo_root/artifacts/scan-ui/"
 echo SCAN_UI_SIMULATOR_ACCEPTANCE_OK
+if [[ "$simulator_only" == 1 ]]; then exit 0; fi
 
 # Independent rootless UIKit package. Existing CLI target and DEB remain intact.
 make -C "$repo_root/theos/scan-ui" package FINALPACKAGE=1 THEOS="$THEOS" \

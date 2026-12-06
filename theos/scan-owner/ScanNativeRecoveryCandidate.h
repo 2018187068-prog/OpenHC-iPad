@@ -100,4 +100,12 @@ int ohc_native_authority_lease_descriptor(ohc_native_authority *,bool owner,int6
  * its initial journal record. Not derived from a sample or a client claim.
  * Deployment provider refuses unconditionally. */
 bool ohc_native_authority_recovery(ohc_native_authority *,int *directory,uint8_t incarnation[16]);
+/* At the original owner's FE35 start boundary, the sealed issuer chooses the
+ * already-running/OFF or private-daemon branch from the same durable Guard
+ * transaction and returns one connected stream whose kernel peer, endpoint
+ * incarnation and OWNER role are authenticated for this binding/deadline.
+ * No pathname, PID, UID, GET_STATE reply or client claim is accepted as proof.
+ * The caller owns the returned FD. Failure writes -1 and must not fall back. */
+bool ohc_native_authority_owner_btstack_descriptor(ohc_native_authority *,
+    const ohc_native_binding *,int64_t now,int *authenticated_descriptor);
 #endif

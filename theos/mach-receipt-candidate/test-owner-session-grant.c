@@ -174,6 +174,7 @@ static void blocked_requests(void) {
     t.source.live = true;
     ohc_owner_session out = OHC_OWNER_SESSION_EMPTY;
     assert(take(&t, &sender, a, t.deadline, &out) && !memcmp(out.guard, t.authority.pin.guard, 16));
+    assert(!memcmp(&out.video,&t.authority.pin.binding.video,sizeof(out.video)));
     data_flow(&t, out.control, out.media);
     deny(&t, &sender, a, t.deadline);
     close(out.control); close(out.media);
@@ -256,10 +257,12 @@ static bool verify_issuer(const audit_token_t *token, void *context) {
     (void)context;
     return !memcmp(token->val, sender.val, sizeof(sender.val));
 }
-static bool verify_guard(const audit_token_t *token, uint64_t a, uint64_t d, const uint8_t guard[16], void *ctx) {
+static bool verify_guard(const audit_token_t *token, uint64_t a, uint64_t d, const uint8_t guard[16],
+    const ohc_video_binding *video, void *ctx) {
     transaction *t = ctx;
     return verify_issuer(token, ctx) && a == t->authority.pin.attempt && d == t->deadline &&
-        !memcmp(guard, t->authority.pin.guard, 16);
+        !memcmp(guard, t->authority.pin.guard, 16) &&
+        !memcmp(video, &t->authority.pin.binding.video, sizeof(*video));
 }
 static void mach_round_trip(bool cancel_queued, bool reject_observer) {
     transaction t = {0};

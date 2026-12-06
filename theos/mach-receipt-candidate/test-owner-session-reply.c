@@ -22,10 +22,10 @@ extern char **environ;
 enum { PROBE_ID = 0x4f484300 };
 enum mode { GRANT, DENY, WRONG_ISSUER, WRONG_GUARD, CANCEL, EXPIRE, WRONG_ATTEMPT,
     WRONG_REPLY_ATTEMPT, WRONG_REPLY_DEADLINE, BACKGROUND, RECEIPT, RECEIPT_AS_OWNER,
-    WRONG_SENDER, MALFORMED };
+    WRONG_SENDER, WRONG_VIDEO_PIN, MALFORMED };
 static const char *const names[] = {"grant/replay", "deny", "wrong issuer", "wrong guard",
     "cancel", "expire", "wrong attempt", "wrong reply attempt", "wrong reply deadline",
-    "background", "receipt", "receipt as owner", "wrong sender", "malformed request"};
+    "background", "receipt", "receipt as owner", "wrong sender", "wrong video pin", "malformed request"};
 _Static_assert(sizeof(names) / sizeof(names[0]) == MALFORMED + 1, "missing fixture mode name");
 static bool diagnostic_mode(enum mode mode) { return mode == RECEIPT || mode == RECEIPT_AS_OWNER; }
 static const uint8_t guard[16] = {1, 0x87}, other_guard[16] = {1, 0x78};
@@ -84,13 +84,19 @@ static bool audit_peer(const audit_token_t *token, void *ctx) {
     ++f->peer_calls;
     return pinned_peer(token, f);
 }
+static ohc_video_binding video_pin(uint64_t deadline) {
+    return (ohc_video_binding){.instance={0x12},.peer={0x34},.profile={0x56},
+        .generation=21,.deadline=(int64_t)(deadline/UINT64_C(1000000))};
+}
 static bool admits(const audit_token_t *token, uint64_t a, uint64_t d,
-    const uint8_t incarnation[16], void *ctx) {
+    const uint8_t incarnation[16], const ohc_video_binding *video, void *ctx) {
     fixture *f = ctx;
     const uint8_t *pin = f->mode == WRONG_GUARD ? other_guard : guard;
     ++f->admission_calls;
+    ohc_video_binding expected=video_pin(f->deadline);
+    if(f->mode==WRONG_VIDEO_PIN)expected.profile[0]^=1;
     return pinned_peer(token, f) && a == attempt && d == f->deadline &&
-        !memcmp(pin, incarnation, sizeof(guard));
+        !memcmp(pin, incarnation, sizeof(guard)) && !memcmp(video,&expected,sizeof(expected));
 }
 static bool gate(const audit_token_t *token, mach_port_t reply, uint64_t a, uint64_t d, void *ctx) {
     fixture *f = ctx;
@@ -118,6 +124,7 @@ static bool grant(const audit_token_t *token, uint64_t a, uint64_t d, ohc_owner_
     assert(!f->called && pinned_peer(token, f) && a == attempt && d == f->deadline);
     f->called = true;
     memcpy(out->guard, guard, sizeof(guard));
+    out->video=video_pin(d);
     for (unsigned i = 0; i < 2; ++i) {
         int pair[2];
         assert(!socketpair(AF_UNIX, SOCK_STREAM, 0, pair));
@@ -225,6 +232,8 @@ static _Noreturn void child(fixture *f, const char *name, int ready, int finish)
         f->mode == WRONG_ATTEMPT ? attempt + 1 : state.request.attempt, f->mode != BACKGROUND, &out);
     if (f->mode == GRANT) {
         assert(result == OHC_OWNER_GRANTED && !memcmp(out.guard, guard, sizeof(guard)));
+        const ohc_video_binding expected=video_pin(f->deadline);
+        assert(!memcmp(&out.video,&expected,sizeof(expected)));
         assert(out.control >= 0 && out.media >= 0 && out.control != out.media);
         assert(fcntl(out.control, F_GETFD) == FD_CLOEXEC && fcntl(out.media, F_GETFD) == FD_CLOEXEC);
         char byte;
@@ -234,9 +243,10 @@ static _Noreturn void child(fixture *f, const char *name, int ready, int finish)
         assert(result == (f->mode == DENY ? OHC_OWNER_DENIED : OHC_OWNER_REJECTED));
         assert(out.control == -1 && out.media == -1);
     }
-    bool validated = f->mode == GRANT || f->mode == DENY || f->mode == WRONG_ISSUER || f->mode == WRONG_GUARD;
+    bool validated = f->mode == GRANT || f->mode == DENY || f->mode == WRONG_ISSUER || f->mode == WRONG_GUARD ||
+        f->mode == WRONG_VIDEO_PIN;
     assert(f->peer_calls == (unsigned)validated);
-    assert(f->admission_calls == (unsigned)(f->mode == GRANT || f->mode == WRONG_GUARD));
+    assert(f->admission_calls == (unsigned)(f->mode == GRANT || f->mode == WRONG_GUARD || f->mode == WRONG_VIDEO_PIN));
     ohc_owner_session_close(&out);
     assert(ohc_owner_poll(&state, attempt, true, &out) == OHC_OWNER_REJECTED);
     assert(!state.request.reply_receive && !state.admits);

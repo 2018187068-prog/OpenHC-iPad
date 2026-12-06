@@ -99,6 +99,7 @@ bool ohc_owner_grant_foreground(const audit_token_t *sender, uint64_t attempt, u
     out->control = roles.control;
     out->media = roles.media;
     memcpy(out->guard, c->pin.guard, sizeof(out->guard));
+    out->video=c->pin.binding.video;
 #ifdef OHC_OWNER_GRANT_GUARD_HANDOFF_FIXTURE
     if(c->guard_handoff && !ohc_guard_foreground_live(c->guard_handoff))return false;
 #endif

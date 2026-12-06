@@ -75,6 +75,7 @@ int main(int argc,char **argv) {
     if(signal(SIGCHLD,SIG_DFL)==SIG_ERR)return 1;
     char executable[PATH_MAX],path[]="/private/tmp/ohc-ep-abi-XXXXXX";
     if(!realpath(argv[0],executable) || !mkdtemp(path))return 1;
+    fprintf(stderr,"PREFLIGHT_STAGE=prepared\n");
     int directory=open(path,O_RDONLY|O_NOFOLLOW|O_DIRECTORY|O_CLOEXEC);
     int ready[2]={-1,-1},copies[2]={-1,-1};
     pid_t pid=-1;bool success=false;
@@ -99,15 +100,20 @@ int main(int argc,char **argv) {
     (void)posix_spawn_file_actions_destroy(&actions);
     (void)close(ready[1]);ready[1]=-1;(void)close(copies[1]);copies[1]=-1;
     if(pid<=0)goto out;
+    fprintf(stderr,"PREFLIGHT_STAGE=spawned\n");
     if(byte_ready(ready[0],'R')) {
+        fprintf(stderr,"PREFLIGHT_STAGE=child-ready\n");
         int peer=ohc_private_stack_endpoint_probe(directory,path,verify,&pid);
         if(peer>=0) {
+            fprintf(stderr,"PREFLIGHT_STAGE=peer-verified\n");
             int one=1;
             success=!setsockopt(peer,SOL_SOCKET,SO_NOSIGPIPE,&one,sizeof(one)) && write(peer,"X",1)==1;
             (void)close(peer);
         }
     }
+    fprintf(stderr,"PREFLIGHT_STAGE=collect-child\n");
     bool reaped=collect_child(pid);
+    fprintf(stderr,"PREFLIGHT_STAGE=child-reaped-%d\n",reaped?1:0);
     /* Remove only the empty, unique directory; never unlink a residual or
      * unexpected socket from the parent. A residue reports failure. */
     success=success && reaped;

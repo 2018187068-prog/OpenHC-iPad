@@ -11,6 +11,9 @@ bool ohc_on_demand_pin_baseline(ohc_recovery_journal *, const ohc_on_demand_fact
  * inode and SPAWN_INTENT before posix_spawn; mark RUNNING only after spawn and
  * EXITED only after this Guard's successful waitpid. */
 bool ohc_on_demand_pin_stack_session(ohc_recovery_journal *,const ohc_private_stack_session *);
+/* Pin a fresh independently authenticated listener before owner admission or
+ * cancellation cleanup. A replacement listener never inherits this pin. */
+bool ohc_on_demand_pin_stack_endpoint(ohc_recovery_journal *,const ohc_on_demand_facts *);
 bool ohc_on_demand_stack_spawned(ohc_recovery_journal *);
 bool ohc_on_demand_stack_reaped(ohc_recovery_journal *);
 /* Compare an independent final sample against the live Guard journal and its

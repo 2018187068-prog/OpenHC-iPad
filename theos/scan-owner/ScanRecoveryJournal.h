@@ -23,6 +23,10 @@ typedef struct {
      * inode is persisted with SPAWN_INTENT before exec; never recover by PID. */
     ohc_recovery_child stack_child;
     uint64_t stack_session_device,stack_session_inode;
+    /* First independently observed listener inode, immutable through cleanup. */
+    uint64_t stack_endpoint_inode;
+    /* OHCRJ003 lacks endpoint binding. Decoded records remain status-only. */
+    bool legacy_endpoint_unknown;
     /* Decode-only marker: OHCRJ002 had no stack-child field. It may
      * continue as legacy UNKNOWN, but cannot be treated as a new unresolved
      * record or silently upgraded into custody. */

@@ -128,7 +128,7 @@ bool ohc_on_demand_guard_effect(ohc_native_authority *a,ohc_recovery_journal *j,
     }
 }
 typedef struct {ohc_observer_reply reply;pid_t stack_pid;} snapshot;
-typedef struct {int input,directory;const char *path;bool wrong_session;} observer_context;
+typedef struct {int input,directory;const char *path;bool wrong_session,wrong_endpoint;} observer_context;
 static bool peer_is(int fd,void *context) {
     const pid_t pid=*(pid_t *)context;
 #ifdef __APPLE__
@@ -165,6 +165,8 @@ static bool collect(void *context,uint64_t q,ohc_observer_phase phase,int64_t en
     frame.reply.endpoint=endpoint(c,frame.stack_pid,&frame.reply.session_device,
         &frame.reply.session_inode,&frame.reply.endpoint_inode);
     if(c->wrong_session && frame.reply.endpoint==OHC_OD_ENDPOINT_OWNED)frame.reply.session_inode++;
+    if(c->wrong_endpoint && frame.reply.endpoint==OHC_OD_ENDPOINT_OWNED &&
+       frame.reply.sample.original==OHC_N_CHILD_EXITED)frame.reply.endpoint_inode++;
     frame.reply.sample.query=q;frame.reply.sampled_at=ohc_lease_now();*reply=frame.reply;
     return true;
 }
@@ -206,7 +208,7 @@ static void run(unsigned mode) {
         close(pair[0]);close(in[1]);
         /* The independent observer gets the pinned private-session directory,
          * not the journal directory; it resolves the daemon endpoint there. */
-        observer_context context={.input=in[0],.directory=a.directory,.path=a.path,.wrong_session=mode==7};
+        observer_context context={.input=in[0],.directory=a.directory,.path=a.path,.wrong_session=mode==7,.wrong_endpoint=mode==8};
         ohc_observer_channel c={0};
         assert(ohc_observer_channel_adopt_on_demand(&c,pair[1],&a.binding,guard));
         while(ohc_observer_channel_serve(&c,ohc_lease_now()+7000,collect,&context)){}
@@ -241,7 +243,7 @@ static void run(unsigned mode) {
         if(mode==6)assert(j.last.stack_child==OHC_R_NOT_STARTED && !j.last.stack_session_inode);
         else assert(j.last.stack_child==OHC_R_CHILD_UNKNOWN && j.last.stack_session_inode!=0);
         if(mode==2)assert(j.last.child==OHC_R_SPAWN_INTENT && j.last.intent==OHC_N_START_ORIGINAL+1);
-        if(mode==3 || mode==4)assert(j.last.child==OHC_R_EXITED && !a.effects[OHC_N_UNLOAD_STACK]);
+        if(mode==3 || mode==4 || mode==8)assert(j.last.child==OHC_R_EXITED && !a.effects[OHC_N_UNLOAD_STACK]);
         if(mode==5 || mode==7)assert(j.last.child==OHC_R_NOT_STARTED && !a.effects[OHC_N_START_ORIGINAL]);
     }
     assert(a.owner<0);
@@ -261,6 +263,6 @@ static void run(unsigned mode) {
     assert(!close(d) && !rmdir(dir));
 }
 int main(void) {
-    for(unsigned mode=0;mode<8;mode++)run(mode);
-    puts("SCAN_ON_DEMAND_GUARD_OK=8;REAL_IPC_JOURNAL_REAP_PRIVATE_SOCKET;SYNTHETIC_SERVICES;NO_RADIO");
+    for(unsigned mode=0;mode<9;mode++)run(mode);
+    puts("SCAN_ON_DEMAND_GUARD_OK=9;REAL_IPC_JOURNAL_REAP_PRIVATE_SOCKET;SYNTHETIC_SERVICES;NO_RADIO");
 }

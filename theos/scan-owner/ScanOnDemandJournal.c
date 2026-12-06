@@ -84,3 +84,17 @@ bool ohc_on_demand_stack_reaped(ohc_recovery_journal *journal) {
     return ohc_recovery_journal_write(journal,&next);
 }
 
+
+bool ohc_on_demand_pin_stack_endpoint(ohc_recovery_journal *journal,const ohc_on_demand_facts *facts) {
+    if(!journal || !journal->writable || journal->failed || !facts)return false;
+    const ohc_recovery_record *r=&journal->last;
+    if(!r->absent_baseline_query || r->intent || r->child!=OHC_R_NOT_STARTED ||
+       r->stack_child!=OHC_R_RUNNING || r->stack_endpoint_inode ||
+       (r->state!=OHC_N_START && r->state!=OHC_N_WAIT_EXIT) ||
+       facts->sample.query<=r->absent_baseline_query ||
+       !ohc_native_sample_matches(&facts->sample,&r->binding,r->guard_incarnation,facts->sample.query) ||
+       facts->endpoint!=OHC_OD_ENDPOINT_OWNED || !facts->endpoint_inode ||
+       facts->session_device!=r->stack_session_device || facts->session_inode!=r->stack_session_inode)return false;
+    ohc_recovery_record next=*r;next.sequence++;next.stack_endpoint_inode=facts->endpoint_inode;
+    return ohc_recovery_journal_write(journal,&next);
+}

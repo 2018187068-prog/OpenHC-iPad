@@ -4,7 +4,7 @@
 #include "ScanRecoveryObserverChannel.h"
 
 /* Uninstalled candidate. Caller owns the fresh journal and the exclusive,
- * independently provisioned v2 channel. Neither pointer authorizes effects. */
+ * independently provisioned OHCO03 channel. Neither pointer authorizes effects. */
 typedef struct {
     ohc_recovery_journal *journal;
     ohc_recovery_source observer;

@@ -170,6 +170,11 @@ static void scenario(unsigned mode) {
             j.last.stack_session_device==session.device && j.last.stack_session_inode==session.inode);
         append(&j,OHC_N_RELEASE_STACK,child,0,false);
         append(&j,OHC_N_START,child,0,false);
+        ohc_on_demand_facts listener=facts;
+        listener.sample.query=2;listener.endpoint=OHC_OD_ENDPOINT_OWNED;
+        listener.session_device=session.device;listener.session_inode=session.inode;listener.endpoint_inode=123;
+        assert(ohc_on_demand_pin_stack_endpoint(&j,&listener));
+        assert(!ohc_on_demand_pin_stack_endpoint(&j,&listener));
         append(&j,OHC_N_START,OHC_R_SPAWN_INTENT,OHC_N_START_ORIGINAL+1,false);
         if(mode==1) {
             pid_t pid=fork();assert(pid>=0);

@@ -27,7 +27,7 @@ CFLAGS=( -isysroot $SDK -arch arm64 -mios-version-min=15.0 -fno-objc-arc -DHAVE_
   -I$ROOT/platform/daemon/src -I$ROOT/platform/posix -I$ROOT/platform/corefoundation -I$ROOT/src
   -O2 -Wall -Wextra -Wno-deprecated-declarations -Wno-deprecated-non-prototype
   -Wno-incompatible-pointer-types -Wno-pointer-sign -Wno-unused-command-line-argument )
-LDFLAGS=( -framework Foundation -framework CoreFoundation -framework IOKit -Wl,-undefined,dynamic_lookup )
+LDFLAGS=( -framework Foundation -framework CoreFoundation -framework IOKit )
 mkdir -p ${OUT:h}
 clang ${CFLAGS[@]} ${SRC_C[@]} ${SRC_M[@]} \
   $OPENHC_ROOT/theos/scan-owner/ScanPrivateStackEndpoint.c \

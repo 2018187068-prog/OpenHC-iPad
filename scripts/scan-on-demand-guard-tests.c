@@ -189,7 +189,9 @@ static bool start_owner(ohc_native_authority *a,ohc_recovery_journal *j) {
     a->owner_release=pair[0];
     int64_t end=ohc_lease_now()+2000;if(end>j->last.binding.launch.deadline)end=j->last.binding.launch.deadline;
     char byte=0;
-    if(!ohc_owner_exec_release_guard(a,j,a->owner,pair[0],j->last.binding.launch.deadline,NULL) ||
+    bool definitely_unsent=false;
+    if(!ohc_owner_exec_release_guard(a,j,a->owner,pair[0],j->last.binding.launch.deadline,&definitely_unsent,NULL) ||
+       definitely_unsent ||
        !fixture_stack_io_until(pair[0],&byte,1,false,end) || byte!='C')return false;
     a->facts.sample.original=OHC_N_CHILD_RUNNING;return true;
 }

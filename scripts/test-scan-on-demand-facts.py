@@ -18,7 +18,7 @@ def fixed_owner_fixture(root, owner, compiler, temp, compile_only=False):
     cflags = ['-std=c11', '-Wall', '-Wextra', '-Werror', '-pedantic']
     flags = ['-DOHC_GUARD_SPAWN_TEST', '-DOHC_GUARD_ON_DEMAND_CANDIDATE', '-DOHC_GUARD_DIRECT_OWNER',
              '-DOHC_GUARD_FOREGROUND_HANDOFF', '-DOHC_ON_DEMAND_FOREGROUND_EXEC_FIXTURE',
-             '-DOHC_ON_DEMAND_FIXED_OWNER_EXEC_FIXTURE']
+             '-DOHC_ON_DEMAND_FIXED_OWNER_EXEC_FIXTURE', '-DOHC_GUARD_PRIVATE_OWNER_RELEASE']
     guard, probe, fixture = (Path(temp) / name for name in ('fixed-guard.o', 'fixed-owner-probe', 'fixed-owner-exec'))
 
     def compile_to(target, files, extra=()):

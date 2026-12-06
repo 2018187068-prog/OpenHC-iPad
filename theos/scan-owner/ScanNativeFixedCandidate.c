@@ -308,12 +308,26 @@ static bool start_on_demand_owner(ohc_native_authority *a,const ohc_recovery_jou
             ok=child_end>=0 && fcntl(rendezvous[0],F_SETFD,FD_CLOEXEC)==0;
         }
     }
+    const bool spawn_attempted=ok;
     if(ok)ok=spawn_staged_original(a,&t,deadline,child_end);
     if(child_end>=0)close(child_end);
-    if(ok && release)ok=release(a,j,originalChild,rendezvous[0],deadline,context);
+    bool definitely_unsent=false;
+    const bool spawned=ok;
+    if(ok && release)ok=release(a,j,originalChild,rendezvous[0],deadline,&definitely_unsent,context);
     if(rendezvous[0]>=0)close(rendezvous[0]);
     if(!ok || !start_roles_live() || !refresh_spawn_time(&t,deadline)) {
-        (void)ohc_native_fixed_quiesce(a);
+        const bool quiet=ohc_native_fixed_quiesce(a);
+        if(quiet && owns_on_demand_journal(a,j) &&
+           ((!spawn_attempted && originalState==OHC_N_NOT_STARTED) ||
+            (spawned && !ok && definitely_unsent && originalState==OHC_N_CHILD_EXITED))) {
+            /* A dedicated durable edge, never a successful START or implied
+             * platform restore. Quiesce closed the staged roles and, if
+             * spawned, reaped this exact child by its original wait relation. */
+            ohc_recovery_record failed=j->last;
+            failed.state=OHC_N_WAIT_EXIT;failed.revoked=true;failed.intent=0;
+            failed.child=spawned?OHC_R_EXITED:OHC_R_NOT_STARTED;
+            (void)checkpoint(failed);
+        }
         return false;
     }
     /* Unlike the shared effects path, the on-demand Guard owns the matching

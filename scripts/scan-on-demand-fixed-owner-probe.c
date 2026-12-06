@@ -21,7 +21,12 @@ static void request(int64_t deadline,uint8_t op,uint64_t seq,uint32_t flags,uint
 int main(int argc,char **argv) {
     (void)argv;assert(argc==1);alarm(12);
     for(int fd=3;fd<=5;fd++)assert((fcntl(fd,F_GETFL)&O_NONBLOCK)!=0);
-    for(int fd=6;fd<64;fd++)assert(fcntl(fd,F_GETFD)<0 && errno==EBADF);
+    for(int fd=7;fd<64;fd++)assert(fcntl(fd,F_GETFD)<0 && errno==EBADF);
+    assert(write(6,"R",1)==1);
+    struct pollfd release={.fd=6,.events=POLLIN};char go=0;
+    assert(poll(&release,1,2000)==1);
+    if(read(6,&go,1)==0)return 0;
+    assert(go=='G' && !close(6));
     int64_t deadline=0;size_t left=sizeof(deadline);
     while(left) {
         struct pollfd control={.fd=3,.events=POLLIN};

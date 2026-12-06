@@ -17,6 +17,6 @@ bool ohc_native_authority_owner_release_guard(ohc_native_authority *,const ohc_n
 
 /* Guard callback after actual exec and before the durable RUNNING checkpoint.
  * Owner entry consumes its matching gate before assembling or sending ARM. */
-bool ohc_owner_exec_release_guard(ohc_native_authority *,const ohc_recovery_journal *,pid_t,int,int64_t,void *);
+bool ohc_owner_exec_release_guard(ohc_native_authority *,const ohc_recovery_journal *,pid_t,int,int64_t,bool *definitely_unsent,void *);
 bool ohc_owner_exec_wait_release(ohc_native_authority *,const ohc_native_binding *,int owned_fd);
 #endif

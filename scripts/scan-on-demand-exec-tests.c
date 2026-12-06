@@ -26,6 +26,17 @@ static bool provisioned;
 #ifdef OHC_ON_DEMAND_FIXED_OWNER_EXEC_FIXTURE
 #include "../theos/scan-owner/ScanStartRoleIssuer.h"
 static struct stat owner_sources[3];
+static bool deny_release;
+static pid_t unreleased_child;
+bool ohc_owner_exec_release_guard(ohc_native_authority *a,const ohc_recovery_journal *j,
+    pid_t child,int gate,int64_t deadline,bool *definitely_unsent,void *context) {
+    assert(a==&exec_authority && !context && j->last.child==OHC_R_SPAWN_INTENT && child>0 &&
+        deadline==j->last.binding.launch.deadline && ohc_lease_now()<deadline);
+    struct pollfd ready={.fd=gate,.events=POLLIN};char byte=0;
+    assert(poll(&ready,1,1000)==1 && read(gate,&byte,1)==1 && byte=='R');
+    if(deny_release) {unreleased_child=child;*definitely_unsent=true;return false;}
+    return write(gate,"G",1)==1;
+}
 static bool read_last(int,ohc_recovery_record *);
 #endif
 static void fixture_refresh(ohc_native_authority *a) {
@@ -36,7 +47,13 @@ static void fixture_refresh(ohc_native_authority *a) {
         ohc_recovery_record record;
         if(read_last(12,&record)) {
             if(record.child==OHC_R_RUNNING)a->facts.sample.original=OHC_N_CHILD_RUNNING;
-            if(record.child==OHC_R_EXITED)a->facts.sample.original=OHC_N_CHILD_EXITED;
+            if(record.child==OHC_R_EXITED) {
+                a->facts.sample.original=OHC_N_CHILD_EXITED;
+                if(unreleased_child>0) {
+                    assert(waitpid(unreleased_child,NULL,WNOHANG)<0 && errno==ECHILD);
+                    unreleased_child=-1;
+                }
+            }
         }
 #endif
         fixture_snapshot(13,a);
@@ -55,7 +72,8 @@ ohc_native_authority *ohc_native_authority_provision_guard(const ohc_guard_provi
        !ohc_guard_foreground_pin_matches(&provisioned_foreground,pins))return NULL;
 #endif
 #ifdef OHC_ON_DEMAND_FIXED_OWNER_EXEC_FIXTURE
-    if(read(9,owner_sources,sizeof(owner_sources))!=(ssize_t)sizeof(owner_sources))return NULL;
+    if(read(9,owner_sources,sizeof(owner_sources))!=(ssize_t)sizeof(owner_sources) ||
+       read(9,&deny_release,sizeof(deny_release))!=(ssize_t)sizeof(deny_release))return NULL;
     /* The synthetic provider accepts these fixture-only handles for Guard
      * use. Do not pass them to Owner even on hosts without CLOEXEC_DEFAULT. */
     for(int fd=10;fd<=13;fd++)if(fcntl(fd,F_SETFD,FD_CLOEXEC)<0)return NULL;
@@ -114,11 +132,11 @@ static bool read_last(int directory,ohc_recovery_record *record) {
         ohc_recovery_record_decode(record,bytes);
     close(fd);return ok;
 }
-typedef enum { EXEC_ACTIVE_EOF, EXEC_UNARMED_EOF, EXEC_DENY_ROLE, EXEC_EXPLICIT_STOP } exec_mode;
+typedef enum { EXEC_ACTIVE_EOF, EXEC_UNARMED_EOF, EXEC_DENY_ROLE, EXEC_EXPLICIT_STOP, EXEC_DENY_RELEASE } exec_mode;
 static void run_exec(exec_mode mode) {
-    const bool eof=mode==EXEC_UNARMED_EOF;
+    const bool eof=mode==EXEC_UNARMED_EOF || mode==EXEC_DENY_RELEASE;
 #ifdef OHC_ON_DEMAND_FIXED_OWNER_EXEC_FIXTURE
-    const bool corrupt_role_pin=mode==EXEC_DENY_ROLE;
+    const bool corrupt_role_pin=mode==EXEC_DENY_ROLE, release_denied=mode==EXEC_DENY_RELEASE;
 #else
     assert(mode==EXEC_ACTIVE_EOF || mode==EXEC_UNARMED_EOF);
 #endif
@@ -273,6 +291,7 @@ static void run_exec(exec_mode mode) {
 #ifdef OHC_ON_DEMAND_FIXED_OWNER_EXEC_FIXTURE
     if(corrupt_role_pin)owner_sources[1].st_ino^=1; /* deterministic wrong media custody */
     assert(write(config[1],owner_sources,sizeof(owner_sources))==(ssize_t)sizeof(owner_sources));
+    assert(write(config[1],&release_denied,sizeof(release_denied))==(ssize_t)sizeof(release_denied));
     for(int i=0;i<3;i++){close(role_sources[i]);close(role_duplicates[i]);}
 #endif
 #endif
@@ -293,6 +312,10 @@ static void run_exec(exec_mode mode) {
     ohc_recovery_record record={0};int64_t end=ohc_lease_now()+5000;
     for(;;) {
         const bool recorded=read_last(directory,&record);
+#ifdef OHC_ON_DEMAND_FIXED_OWNER_EXEC_FIXTURE
+        if(release_denied && recorded && record.state>=OHC_N_WAIT_EXIT && record.state<=OHC_N_RESTORED)break;
+        assert(!release_denied || !recorded || record.state!=OHC_N_ACTIVE);
+#endif
         if(recorded && record.state==OHC_N_ACTIVE)break;
         if((recorded && record.state==OHC_N_UNRESOLVED) || ohc_lease_now()>=end) {
             int guard_status=0,observer_status=0;
@@ -308,6 +331,9 @@ static void run_exec(exec_mode mode) {
     }
 #ifdef OHC_ON_DEMAND_FOREGROUND_EXEC_FIXTURE
     /* ACTIVE and a live observer are insufficient before ARM. */
+#ifdef OHC_ON_DEMAND_FIXED_OWNER_EXEC_FIXTURE
+    if(!release_denied)
+#endif
     assert(ohc_guard_foreground_poll(&proof)==OHC_GUARD_FOREGROUND_PENDING);
 #endif
     if(!eof) {
@@ -345,7 +371,7 @@ static void run_exec(exec_mode mode) {
         assert(write(ctl[0],"S",1)==1);
         struct pollfd receipt={.fd=ctl[0],.events=POLLIN};char reply=0;
         assert(poll(&receipt,1,2000)==1 && read(ctl[0],&reply,1)==1 && reply=='D');
-    } else
+    } else if(!release_denied)
 #endif
     /* Keep lease open: it is publisher EOF, not lease EOF, that must stop. */
     close(proof.fd);
@@ -355,7 +381,11 @@ static void run_exec(exec_mode mode) {
     int status;
     assert(waitpid(guard_pid,&status,0)==guard_pid && WIFEXITED(status) && WEXITSTATUS(status)==0);
 #ifdef OHC_ON_DEMAND_FIXED_OWNER_EXEC_FIXTURE
-    if(mode==EXEC_EXPLICIT_STOP)close(proof.fd);
+    if(release_denied) {
+        char unexpected;
+        assert(read(proof.fd,&unexpected,1)==0); /* no foreground offer bytes */
+    }
+    if(mode==EXEC_EXPLICIT_STOP || release_denied)close(proof.fd);
     struct pollfd reaped={.fd=ctl[0],.events=POLLIN};char byte;
     assert(poll(&reaped,1,1000)==1 && read(ctl[0],&byte,1)==0);
     close(ctl[0]);close(media[0]);
@@ -402,8 +432,8 @@ int main(int argc,char **argv) {
     puts("SCAN_ON_DEMAND_TARGET_GUARD_EXEC_OK=2;REAL_STATE_IO_TARGET_CLASSIFIER;SYNTHETIC_SYSTEM_INVENTORY;NO_RADIO");
 #endif
 #ifdef OHC_ON_DEMAND_FIXED_OWNER_EXEC_FIXTURE
-    run_exec(EXEC_DENY_ROLE);run_exec(EXEC_EXPLICIT_STOP);
-    puts("SCAN_ON_DEMAND_FIXED_OWNER_EXEC_OK=4;WRONG_MEDIA_DENIED_PREARM;ORIGINAL_ARM;PUBLISHER_EOF;ORIGINAL_EXPLICIT_STOP;SYNTHETIC_OBSERVATIONS;NO_RADIO");
+    run_exec(EXEC_DENY_ROLE);run_exec(EXEC_EXPLICIT_STOP);run_exec(EXEC_DENY_RELEASE);
+    puts("SCAN_ON_DEMAND_FIXED_OWNER_EXEC_OK=5;UNRELEASED_DIRECT_REAP_NO_OFFER_RESTORED;WRONG_MEDIA_DENIED_PREARM;ORIGINAL_ARM;PUBLISHER_EOF;ORIGINAL_EXPLICIT_STOP;SYNTHETIC_OBSERVATIONS;NO_RADIO");
 #elif defined(OHC_ON_DEMAND_FOREGROUND_EXEC_FIXTURE)
     puts("SCAN_ON_DEMAND_FOREGROUND_EXEC_OK=2;LEASE_BEFORE_OFFER;ONE_SHOT;PUBLISHER_EOF_RESTORES;SYNTHETIC_SERVICES;NO_RADIO");
 #else

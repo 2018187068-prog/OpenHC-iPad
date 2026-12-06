@@ -35,7 +35,9 @@ static int64_t cutoff(int64_t start,int64_t original) {
     return original-start>OHC_OWNER_RELEASE_WINDOW_MS?start+OHC_OWNER_RELEASE_WINDOW_MS:original;
 }
 bool ohc_owner_exec_release_guard(ohc_native_authority *a,const ohc_recovery_journal *j,
-    pid_t child,int fd,int64_t deadline,void *context) {
+    pid_t child,int fd,int64_t deadline,bool *definitely_unsent,void *context) {
+    if(!definitely_unsent)return false;
+    *definitely_unsent=true;
     const int64_t end=cutoff(ohc_lease_now(),deadline);
     ohc_owner_release_source s={0};
     if(context || !a || !j || fd<0 || child<=0 || end<0 || !j->writable || j->failed ||
@@ -45,7 +47,7 @@ bool ohc_owner_exec_release_guard(ohc_native_authority *a,const ohc_recovery_jou
        !ohc_native_bindings_equal(&s.pin.binding,&j->last.binding) ||
        memcmp(s.pin.guard,j->last.guard_incarnation,sizeof(s.pin.guard)))return false;
     if(transfer(fd,'R',false,end,s.live,s.context))
-        return ohc_private_stack_owner_channel_release(s.channel,&s.pin,j,child,fd,end,s.live,s.context);
+        return ohc_private_stack_owner_channel_release(s.channel,&s.pin,j,child,fd,end,s.live,s.context,definitely_unsent);
     ohc_private_stack_owner_channel_close(s.channel);
     return false;
 }

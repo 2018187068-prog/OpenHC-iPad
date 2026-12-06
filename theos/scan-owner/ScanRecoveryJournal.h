@@ -64,10 +64,11 @@ void ohc_recovery_journal_close(ohc_recovery_journal *);
 bool ohc_native_fixed_start_on_demand_owner(ohc_native_authority *,const ohc_recovery_journal *);
 /* Private Guard's sealed release provider must authenticate this direct exec
  * over its dedicated rendezvous and obtain the private daemon's receipt before
- * releasing it. Both journal and rendezvous are borrowed; PID alone is not proof. */
+ * releasing it. Set definitely_unsent only when no release send was attempted.
+ * Both journal and rendezvous are borrowed; PID alone is not proof. */
 #define OHC_OWNER_EXEC_RELEASE_FD 6
 typedef bool (*ohc_owner_exec_release)(ohc_native_authority *,const ohc_recovery_journal *,
-    pid_t,int,int64_t,void *);
+    pid_t,int,int64_t,bool *definitely_unsent,void *);
 bool ohc_native_fixed_start_on_demand_owner_released(ohc_native_authority *,const ohc_recovery_journal *,
     ohc_owner_exec_release,void *);
 /* Cancel only this attached Guard's staged roles and directly owned original,

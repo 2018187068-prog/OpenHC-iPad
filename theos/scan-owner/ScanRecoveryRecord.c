@@ -130,6 +130,18 @@ bool ohc_recovery_record_follows(const ohc_recovery_record *a,const ohc_recovery
         a->intent || b->intent || a->child!=OHC_R_NOT_STARTED || b->child!=a->child ||
         a->stack_child!=OHC_R_RUNNING || b->stack_child!=OHC_R_RUNNING ||
         a->stack_session_device!=b->stack_session_device || a->stack_session_inode!=b->stack_session_inode))return false;
+    /* The on-demand direct executor can durably abort START only after
+     * proving no spawn was attempted or no release was attempted and waitpid
+     * reaped its own child. Never carry this exception into shared recovery. */
+    if(a->absent_baseline_query && !a->legacy_stack_unknown && !b->legacy_stack_unknown &&
+       a->state==OHC_N_START && a->child==OHC_R_SPAWN_INTENT &&
+       a->intent==OHC_N_START_ORIGINAL+1 && !a->revoked &&
+       b->state==OHC_N_WAIT_EXIT && b->revoked && !b->intent &&
+       (b->child==OHC_R_NOT_STARTED || b->child==OHC_R_EXITED) &&
+       a->stack_child==OHC_R_RUNNING && b->stack_child==a->stack_child &&
+       !a->legacy_endpoint_unknown && a->stack_endpoint_inode &&
+       a->stack_session_device==b->stack_session_device &&
+       a->stack_session_inode==b->stack_session_inode)return true;
     /* Do not replace an uncompleted v2 effect with another intent or let a
      * state-only checkpoint erase it. Completion stays at its original state. */
     if(b->absent_baseline_query && a->intent &&

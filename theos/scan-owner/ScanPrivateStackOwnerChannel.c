@@ -133,7 +133,9 @@ deny:
 }
 bool ohc_private_stack_owner_channel_release(ohc_private_stack_owner_channel *c,
     const ohc_start_role_pin *p,const ohc_recovery_journal *j,pid_t child,int fd,
-    int64_t end,bool (*live)(void *),void *context) {
+    int64_t end,bool (*live)(void *),void *context,bool *definitely_unsent) {
+    if(!definitely_unsent)return false;
+    *definitely_unsent=true;
     if(!c || !c->writer || !c->active)return false;
     int64_t now=ohc_private_stack_peer_now();
     if(!live || now<0 || now>=end || end>c->deadline || !live(context) ||
@@ -150,8 +152,10 @@ bool ohc_private_stack_owner_channel_release(ohc_private_stack_owner_channel *c,
             if(!ohc_private_stack_peer_identity_read(fd,&owner) ||
                !ohc_private_stack_peer_identity_equal(&owner,&c->owner) || !live(context) ||
                !current(c) || c->last_now>=end ||
-               ohc_private_stack_owner_channel_receipt(c)!=OHC_STACK_OWNER_BOUND || c->last_now>=end ||
-               !send_record(fd,"G",1))break;
+               ohc_private_stack_owner_channel_receipt(c)!=OHC_STACK_OWNER_BOUND || c->last_now>=end)break;
+            /* Once send is attempted, no return path certifies pre-release. */
+            *definitely_unsent=false;
+            if(!send_record(fd,"G",1))break;
             return true;
         }
         if(c->last_now>=end)break;

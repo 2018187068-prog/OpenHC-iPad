@@ -41,7 +41,7 @@ ohc_stack_owner_state ohc_private_stack_owner_channel_receipt(ohc_private_stack_
  * original cancellation; not_after may only shorten the original deadline. */
 bool ohc_private_stack_owner_channel_release(ohc_private_stack_owner_channel *,
     const ohc_start_role_pin *,const ohc_recovery_journal *,pid_t,int exec_control,
-    int64_t not_after,bool (*live)(void *),void *);
+    int64_t not_after,bool (*live)(void *),void *,bool *definitely_unsent);
 /* Nonblocking role-source snapshot. EOF, extra input, mismatched pin, identity
  * or expiry permanently revoke owner only; the observer channel is separate. */
 ohc_stack_owner_state ohc_private_stack_owner_channel_lookup(void *,const ohc_private_stack_role_pins *,

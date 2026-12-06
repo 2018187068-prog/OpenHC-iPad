@@ -69,8 +69,15 @@ static bool effect(ohc_on_demand_guard *g,ohc_native_effect e) {
        (e!=OHC_N_REVOKE && now>=deadline && now-deadline>=60000) ||
        !bound(g))return false;
     const bool direct=g->direct_owner && (e==OHC_N_START_ORIGINAL || e==OHC_N_REVOKE);
-    if(!(direct?g->direct_owner(g->authority,g->journal,e):ohc_on_demand_guard_effect(g->authority,g->journal,e)))
-        return false;
+    if(!(direct?g->direct_owner(g->authority,g->journal,e):ohc_on_demand_guard_effect(g->authority,g->journal,e))) {
+        /* Only the fixed direct executor can finish failed START this way.
+         * On ambiguity or a failed checkpoint the intent remains outstanding. */
+        const ohc_recovery_record *after=&g->journal->last;
+        return direct && e==OHC_N_START_ORIGINAL && bound(g) &&
+            after->sequence==r.sequence+2 && after->state==OHC_N_WAIT_EXIT &&
+            after->revoked && !after->intent &&
+            (after->child==OHC_R_NOT_STARTED || after->child==OHC_R_EXITED);
+    }
     /* The backend callback is not allowed to claim a stack effect merely by
      * returning success. LOAD_STACK must have pinned the session and recorded
      * RUNNING after its direct child was spawned; UNLOAD_STACK must record
@@ -207,7 +214,8 @@ bool ohc_on_demand_guard_tick(ohc_on_demand_guard *g,bool stop) {
             ok=checkpoint(g,&f,OHC_OD_BEFORE_LOAD) && effect(g,OHC_N_LOAD_STACK) && advance(g,OHC_N_START);break;
         case OHC_N_START:
             ok=checkpoint(g,&f,OHC_OD_BEFORE_OWNER) && owned_stack(g,&f) &&
-                effect(g,OHC_N_START_ORIGINAL) && advance(g,OHC_N_ACTIVE);break;
+                effect(g,OHC_N_START_ORIGINAL) &&
+                (r->state==OHC_N_WAIT_EXIT || advance(g,OHC_N_ACTIVE));break;
         case OHC_N_ACTIVE:
             ok=child==OHC_N_CHILD_RUNNING && owned_stack(g,&f);break;
         case OHC_N_WAIT_EXIT:

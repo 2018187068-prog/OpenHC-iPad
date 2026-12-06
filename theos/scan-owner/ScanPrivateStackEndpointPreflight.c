@@ -70,11 +70,13 @@ static bool collect_child(pid_t pid) {
     return false;
 }
 int main(int argc,char **argv) {
+    fprintf(stderr,"PREFLIGHT_STAGE=main argc=%d argv0=%s\n",argc,argc>0?argv[0]:"(null)");
     if(argc==3 && !strcmp(argv[1],"--endpoint-child"))return child(argv[2]);
     if(argc!=1 || argv[0][0]!='/')return 64;
-    if(signal(SIGCHLD,SIG_DFL)==SIG_ERR)return 1;
+    if(signal(SIGCHLD,SIG_DFL)==SIG_ERR){perror("signal");return 1;}
     char executable[PATH_MAX],path[]="/private/tmp/ohc-ep-abi-XXXXXX";
-    if(!realpath(argv[0],executable) || !mkdtemp(path))return 1;
+    if(!realpath(argv[0],executable)){perror("realpath");return 1;}
+    if(!mkdtemp(path)){perror("mkdtemp");return 1;}
     fprintf(stderr,"PREFLIGHT_STAGE=prepared\n");
     int directory=open(path,O_RDONLY|O_NOFOLLOW|O_DIRECTORY|O_CLOEXEC);
     int ready[2]={-1,-1},copies[2]={-1,-1};

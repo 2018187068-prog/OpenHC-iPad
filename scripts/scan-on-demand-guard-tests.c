@@ -1,22 +1,29 @@
-#if defined(__linux__) && !defined(_POSIX_C_SOURCE)
-#define _POSIX_C_SOURCE 200809L
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
 #endif
 #include "../theos/scan-owner/ScanOnDemandGuard.h"
 #include "../theos/scan-owner/ScanLeaseChannel.h"
+#include "../theos/scan-owner/ScanPrivateStackEndpoint.h"
 #include <assert.h>
+#include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
 struct ohc_native_authority {
     ohc_native_binding binding;
     ohc_on_demand_facts facts;
-    pid_t owner;
-    int owner_release;
+    pid_t owner, stack_pid;
+    int owner_release, stack_release, directory;
+    int observer_fd, snapshot_fd;
+    const char *path;
     int64_t cleanup;
     unsigned effects[OHC_N_EFFECT_COUNT];
     bool reject_spawn;
@@ -52,6 +59,37 @@ static void stack(ohc_native_authority *a,bool own) {
     a->facts.sample.off=own?OHC_N_OFF_OBSERVED:OHC_N_OFF_UNKNOWN;
     a->facts.endpoint=own?OHC_OD_ENDPOINT_OWNED:OHC_OD_ENDPOINT_ABSENT;
 }
+static bool stop_stack(ohc_native_authority *a) {
+    if(a->stack_pid<=0)return true;
+    int status;
+    bool ok=!close(a->stack_release) && waitpid(a->stack_pid,&status,0)==a->stack_pid &&
+        WIFEXITED(status) && !WEXITSTATUS(status);
+    a->stack_pid=-1;a->stack_release=-1;
+    if(ok)stack(a,false);
+    return ok;
+}
+static bool start_stack(ohc_native_authority *a) {
+    int ready[2],stop[2];assert(!pipe(ready) && !pipe(stop));
+    a->stack_pid=fork();assert(a->stack_pid>=0);
+    if(!a->stack_pid) {
+        close(a->observer_fd);close(a->snapshot_fd);close(ready[0]);close(stop[1]);
+        ohc_private_stack_endpoint e={0};
+        assert(ohc_private_stack_endpoint_open(&e,a->directory,a->path));
+        assert(write(ready[1],"R",1)==1 && !close(ready[1]));
+        for(;;) {
+            struct pollfd p[]={{.fd=stop[0],.events=POLLIN},{.fd=e.listener,.events=POLLIN}};
+            assert(poll(p,2,7000)>0);
+            if(p[0].revents)break;
+            assert(p[1].revents&POLLIN);
+            int client=accept(e.listener,NULL,NULL);assert(client>=0 && !close(client));
+        }
+        _exit(ohc_private_stack_endpoint_close(&e)?0:1);
+    }
+    close(stop[0]);close(ready[1]);a->stack_release=stop[1];
+    char ready_byte;bool ok=read(ready[0],&ready_byte,1)==1 && ready_byte=='R';close(ready[0]);
+    if(ok)stack(a,true);
+    return ok;
+}
 bool ohc_on_demand_guard_effect(ohc_native_authority *a,const ohc_recovery_journal *j,ohc_native_effect e) {
     assert(j->last.absent_baseline_query==1 && j->last.intent==(unsigned)e+1 && j->writable);
     assert(++a->effects[e]==1);
@@ -59,41 +97,82 @@ bool ohc_on_demand_guard_effect(ohc_native_authority *a,const ohc_recovery_journ
         case OHC_N_ARM:a->facts.sample.fence=OHC_N_FENCE_ARMED;return true;
         case OHC_N_UNLOAD_DAEMON:return true;
         case OHC_N_UNLOAD_TOOL:apple(a,OHC_N_ABSENT);return true;
-        case OHC_N_LOAD_STACK:stack(a,true);return true;
+        case OHC_N_LOAD_STACK:return start_stack(a);
         case OHC_N_START_ORIGINAL: {
             assert(j->last.child==OHC_R_SPAWN_INTENT);
             if(a->reject_spawn)return false;
             int p[2];assert(!pipe(p));
             a->owner=fork();assert(a->owner>=0);
-            if(!a->owner) {char x;close(p[1]);_exit(read(p[0],&x,1)==0?0:1);}
+            if(!a->owner) {char x;close(p[1]);close(a->stack_release);close(a->observer_fd);close(a->snapshot_fd);
+                _exit(read(p[0],&x,1)==0?0:1);}
             close(p[0]);a->owner_release=p[1];a->facts.sample.original=OHC_N_CHILD_RUNNING;return true;
         }
         case OHC_N_REVOKE:return reap(a);
-        case OHC_N_UNLOAD_STACK:stack(a,false);return true;
+        case OHC_N_UNLOAD_STACK:return stop_stack(a);
         case OHC_N_LOAD_TOOL:return true;
         case OHC_N_LOAD_DAEMON:apple(a,OHC_N_PRESENT);return true;
         case OHC_N_FINALIZE:a->cleanup=ohc_lease_now();a->facts.sample.fence=OHC_N_FENCE_FINALIZED;return true;
         default:abort();
     }
 }
+typedef struct {ohc_observer_reply reply;pid_t stack_pid;} snapshot;
+typedef struct {int input,directory;const char *path;} observer_context;
+static bool peer_is(int fd,pid_t pid) {
+#ifdef __APPLE__
+    pid_t actual=0;socklen_t size=sizeof(actual);
+    return !getsockopt(fd,SOL_LOCAL,LOCAL_PEERPID,&actual,&size) && size==sizeof(actual) && actual==pid;
+#else
+    struct ucred actual={0};socklen_t size=sizeof(actual);
+    return !getsockopt(fd,SOL_SOCKET,SO_PEERCRED,&actual,&size) && size==sizeof(actual) &&
+        actual.pid==pid && actual.uid==geteuid();
+#endif
+}
+static ohc_on_demand_endpoint endpoint(const observer_context *c,pid_t pid) {
+    struct stat s;
+    if(fstatat(c->directory,"stack.sock",&s,AT_SYMLINK_NOFOLLOW))
+        return errno==ENOENT && pid<=0?OHC_OD_ENDPOINT_ABSENT:OHC_OD_ENDPOINT_UNKNOWN;
+    if(pid<=0 || !S_ISSOCK(s.st_mode) || s.st_uid!=geteuid() || (s.st_mode&07777)!=0600)
+        return OHC_OD_ENDPOINT_UNKNOWN;
+    struct sockaddr_un a={.sun_family=AF_UNIX};
+    int n=snprintf(a.sun_path,sizeof(a.sun_path),"%s/stack.sock",c->path);
+    assert(n>0 && (size_t)n<sizeof(a.sun_path));
+#ifdef __APPLE__
+    a.sun_len=sizeof(a);
+#endif
+    const int fd=socket(AF_UNIX,SOCK_STREAM,0);assert(fd>=0);
+    bool match=!fcntl(fd,F_SETFL,O_NONBLOCK) && !connect(fd,(struct sockaddr *)&a,sizeof(a)) && peer_is(fd,pid);
+    close(fd);
+    struct stat after;
+    match=match && !fstatat(c->directory,"stack.sock",&after,AT_SYMLINK_NOFOLLOW) &&
+        after.st_dev==s.st_dev && after.st_ino==s.st_ino;
+    return match?OHC_OD_ENDPOINT_OWNED:OHC_OD_ENDPOINT_UNKNOWN;
+}
 static bool collect(void *context,uint64_t q,ohc_observer_phase phase,int64_t end,ohc_observer_reply *reply) {
-    int fd=*(int *)context;
-    ohc_observer_reply data;
+    const observer_context *c=context;
+    snapshot frame;
     const int64_t now=ohc_lease_now();
-    if(read(fd,&data,sizeof(data))!=(ssize_t)sizeof(data) || now<0 || now>=end ||
-       (phase==OHC_OBSERVE_FINAL)!=(data.sample.fence==OHC_N_FENCE_FINALIZED))return false;
-    data.sample.query=q;data.sampled_at=ohc_lease_now();*reply=data;
+    if(read(c->input,&frame,sizeof(frame))!=(ssize_t)sizeof(frame) || now<0 || now>=end ||
+       (phase==OHC_OBSERVE_FINAL)!=(frame.reply.sample.fence==OHC_N_FENCE_FINALIZED))return false;
+    frame.reply.endpoint=endpoint(c,frame.stack_pid);
+    frame.reply.sample.query=q;frame.reply.sampled_at=ohc_lease_now();*reply=frame.reply;
     return true;
 }
 static void fixture_snapshot(int fd,const ohc_native_authority *a) {
-    ohc_observer_reply data={.sample=a->facts.sample,.cleanup_at=a->cleanup,.endpoint=a->facts.endpoint,
-        .competing_session=a->facts.competing_session};
+    snapshot data={.reply={.sample=a->facts.sample,.cleanup_at=a->cleanup,
+        .competing_session=a->facts.competing_session},
+        .stack_pid=a->facts.endpoint==OHC_OD_ENDPOINT_UNKNOWN?-1:a->stack_pid};
     assert(write(fd,&data,sizeof(data))==(ssize_t)sizeof(data));
 }
 static void run(unsigned mode) {
-    char dir[]="/tmp/ohc-guard-inert-XXXXXX";assert(mkdtemp(dir));
+#ifdef __APPLE__
+    char dir[]="/private/tmp/ohc-guard-inert-XXXXXX";
+#else
+    char dir[]="/tmp/ohc-guard-inert-XXXXXX";
+#endif
+    assert(mkdtemp(dir));
     int d=open(dir,O_RDONLY|O_DIRECTORY|O_CLOEXEC);assert(d>=0);
-    ohc_native_authority a={.owner=-1,.owner_release=-1,.reject_spawn=mode==2};
+    ohc_native_authority a={.owner=-1,.owner_release=-1,.stack_pid=-1,.stack_release=-1,
+        .directory=d,.path=dir,.reject_spawn=mode==2};
     uint8_t guard[16]={7};
     a.binding.launch.generation=a.binding.video.generation=42;
     a.binding.launch.deadline=a.binding.video.deadline=ohc_lease_now()+5000;
@@ -108,13 +187,14 @@ static void run(unsigned mode) {
     int pair[2],in[2];assert(!socketpair(AF_UNIX,SOCK_STREAM,0,pair) && !pipe(in));
     pid_t pid=fork();assert(pid>=0);
     if(!pid) {
-        close(d);close(pair[0]);close(in[1]);
+        close(pair[0]);close(in[1]);
+        observer_context context={.input=in[0],.directory=d,.path=dir};
         ohc_observer_channel c={0};
         assert(ohc_observer_channel_adopt_on_demand(&c,pair[1],&a.binding,guard));
-        while(ohc_observer_channel_serve(&c,ohc_lease_now()+7000,collect,&in[0])){}
+        while(ohc_observer_channel_serve(&c,ohc_lease_now()+7000,collect,&context)){}
         _exit(0);
     }
-    close(pair[1]);close(in[0]);
+    close(pair[1]);close(in[0]);a.observer_fd=pair[0];a.snapshot_fd=in[1];
     ohc_observer_channel c={0};
     assert(ohc_observer_channel_adopt_on_demand(&c,pair[0],&a.binding,guard));
     ohc_recovery_journal j;assert(ohc_recovery_journal_open(&j,d,&a.binding,guard)==OHC_R_FRESH);
@@ -142,6 +222,8 @@ static void run(unsigned mode) {
         if(mode>=3)assert(j.last.child==OHC_R_EXITED && !a.effects[OHC_N_UNLOAD_STACK]);
     }
     assert(a.owner<0);
+    /* Fixture disposal (not a Guard effect): only our own test child. */
+    assert(stop_stack(&a));
     ohc_observer_channel_close(&c);close(in[1]);
     int status;assert(waitpid(pid,&status,0)==pid && WIFEXITED(status) && !WEXITSTATUS(status));
     ohc_recovery_journal_close(&j);
@@ -151,5 +233,5 @@ static void run(unsigned mode) {
 }
 int main(void) {
     for(unsigned mode=0;mode<5;mode++)run(mode);
-    puts("SCAN_ON_DEMAND_GUARD_OK=5;REAL_IPC_JOURNAL_REAP;SYNTHETIC_SERVICES;NO_RADIO");
+    puts("SCAN_ON_DEMAND_GUARD_OK=5;REAL_IPC_JOURNAL_REAP_PRIVATE_SOCKET;SYNTHETIC_SERVICES;NO_RADIO");
 }

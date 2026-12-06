@@ -25,7 +25,7 @@ def main():
             common = ('ScanOnDemandFacts', 'ScanOnDemandJournal', 'ScanRecoveryJournal',
                       'ScanRecoveryRecord', 'ScanNativeRecoveryCandidate',
                       'ScanRecoveryObserverChannel', 'ScanLeaseChannel', 'ScanLeaseProtocol')
-            for kind, extra in [('journal', ()), ('guard', ('ScanOnDemandGuard',))]:
+            for kind, extra in [('journal', ()), ('guard', ('ScanOnDemandGuard', 'ScanPrivateStackEndpoint'))]:
                 output = Path(temp) / kind
                 subprocess.run([
                     *compiler, '-std=c11', '-Wall', '-Wextra', '-Werror', '-pedantic',

@@ -132,6 +132,15 @@ bool ohc_native_authority_effect(ohc_native_authority *a,ohc_native_effect effec
     if(!issued || a!=&fixture)return false;
     if(effect!=OHC_N_REVOKE && effect!=OHC_N_FINALIZE && ohc_lease_now()>=a->trust.pins.binding.launch.deadline)
         return false;
+    if(effect==OHC_N_FINALIZE) {
+        /* Fixture only: arm the freshness clock at the simulated cleanup
+         * milestone, not at media EOF before several service checkpoints. */
+        const int64_t completed=ohc_lease_now();
+        int stamp=openat(STORAGE,"fixture-finalize-clock",O_CREAT|O_EXCL|O_NOFOLLOW|O_WRONLY|O_CLOEXEC,0600);
+        if(stamp<0)return false;
+        const bool written=completed>0 && write(stamp,&completed,sizeof(completed))==(ssize_t)sizeof(completed);
+        if(close(stamp) || !written)return false;
+    }
     unsigned char e=(unsigned char)effect;
     return write(a->log,&e,1)==1;
 }
@@ -231,7 +240,7 @@ typedef struct {
     bool active, stop_denied, stop_sent;
     ohc_guard_foreground_receiver foreground;
     uint64_t last_query;
-    int64_t baseline_at, cleanup_at, stop_requested_at, revoked_at;
+    int64_t baseline_at, stop_requested_at, revoked_at;
 } observer_fixture;
 static void audit_checkpoint(const observer_fixture *c,ohc_native_state expected,ohc_recovery_child child) {
     int file=openat(c->directory,"recovery.journal",O_RDONLY|O_CLOEXEC);
@@ -312,7 +321,6 @@ static bool collect(void *context,uint64_t q,ohc_observer_phase phase,int64_t en
             assert(m=='D' && c->active && revoked);c->stop_denied=true;
         } else if(!got) {
             assert(revoked);pause_ms(10);r->sample.original=OHC_N_CHILD_EXITED;
-            if(!c->cleanup_at)c->cleanup_at=ohc_lease_now();
         } else assert(errno==EAGAIN || errno==EWOULDBLOCK);
     }
     if(cancel_during_sample) {
@@ -329,10 +337,13 @@ static bool collect(void *context,uint64_t q,ohc_observer_phase phase,int64_t en
                c->revoked_at-c->stop_requested_at<OHC_LEASE_HEARTBEAT_MS/2);
     }
     if(phase==OHC_OBSERVE_FINAL) {
-        assert(c->active && revoked && r->sample.original==OHC_N_CHILD_EXITED && c->cleanup_at>0);
+        assert(c->active && revoked && r->sample.original==OHC_N_CHILD_EXITED);
         if(c->trust.mode==NO_FINAL)return false;
         r->sample.fence=OHC_N_FENCE_FINALIZED;
-        r->cleanup_at=c->trust.mode==OLD_FINAL?1:c->cleanup_at;
+        int stamp=openat(c->directory,"fixture-finalize-clock",O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
+        assert(stamp>=0 && read(stamp,&r->cleanup_at,sizeof(r->cleanup_at))==(ssize_t)sizeof(r->cleanup_at));
+        assert(!close(stamp) && r->cleanup_at>c->baseline_at);
+        if(c->trust.mode==OLD_FINAL)r->cleanup_at=1;
     }
     r->sampled_at=ohc_lease_now();
     if(phase==OHC_OBSERVE_PREARM)c->baseline_at=r->sampled_at;

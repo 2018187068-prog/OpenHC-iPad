@@ -99,6 +99,7 @@
 #include "rfcomm_service_db.h"
 #include "socket_connection.h"
 #include "ScanPrivateStackSession.h"
+#include "ScanPrivateStackGuardChannel.h"
 
 #ifdef HAVE_INTEL_USB
 #include "btstack_chipset_intel_firmware.h"
@@ -1755,6 +1756,14 @@ static void daemon_sigint_handler(int param){
     exit(0);
 }
 
+/* The inherited Guard channel controls the lifetime of this private daemon.
+ * Any input or EOF cancels; endpoint probing and radio OFF remain separate. */
+static btstack_data_source_t openhc_guard_source;
+static void openhc_guard_handler(btstack_data_source_t *source,btstack_data_source_callback_type_t type){
+    (void)type;
+    if (!ohc_private_stack_guard_channel_live(source->source.fd)) daemon_sigint_handler(0);
+}
+
 // MARK: manage power off timer
 
 #define USE_POWER_OFF_TIMER
@@ -1828,7 +1837,7 @@ static int clients_require_discoverable(void){
 
 static void usage(const char * name) {
     printf("%s, BTstack background daemon\n", name);
-    printf("usage: %s --session-dir ABSOLUTE_PRIVATE_DIRECTORY [--help]\n", name);
+    printf("usage: %s --session-dir ABSOLUTE_PRIVATE_DIRECTORY --guard-fd 3 [--help]\n", name);
     printf("    --session-dir  existing owner-only 0700 directory for this Guard session\n");
     printf("    --help         display this usage\n");
     printf("TCP mode and shared default socket are disabled in the OpenHC candidate.\n\n");
@@ -2092,6 +2101,12 @@ int btstack_server_run(int tcp_flag){
     btstack_run_loop_init(btstack_run_loop_posix_get_instance());
 #endif
 
+    if (!ohc_private_stack_guard_channel_live(3)) return -1;
+    btstack_run_loop_set_data_source_fd(&openhc_guard_source,3);
+    btstack_run_loop_set_data_source_handler(&openhc_guard_source,openhc_guard_handler);
+    btstack_run_loop_enable_data_source_callbacks(&openhc_guard_source,DATA_SOURCE_CALLBACK_READ);
+    btstack_run_loop_add_data_source(&openhc_guard_source);
+
     // init power management notifications
     if (control && control->register_for_power_notifications){
         control->register_for_power_notifications(power_notification_callback);
@@ -2151,17 +2166,24 @@ int main (int argc,  char * const * argv){
     static const struct option long_options[] = {
         { "help", no_argument, 0, 'h' },
         { "session-dir", required_argument, 0, 1000 },
+        { "guard-fd", required_argument, 0, 1001 },
         { 0, 0, 0, 0 }
     };
     const char *session_directory = NULL;
+    bool guard_supplied = false;
     while (true){
         int c = getopt_long(argc, argv, "h", long_options, NULL);
         if (c == -1) break;
         if (c == 'h') { usage(argv[0]); return 0; }
         if (c == 1000) { if (session_directory) return 2; session_directory = optarg; continue; }
+        if (c == 1001) {
+            if (guard_supplied || strcmp(optarg,"3")) return 2;
+            guard_supplied = true; continue;
+        }
         return 2;
     }
-    if (optind != argc || !btstack_configure_private_session(session_directory)){
+    if (optind != argc || !guard_supplied || !ohc_private_stack_guard_channel_adopt(3) ||
+        !btstack_configure_private_session(session_directory)){
         fprintf(stderr, "refusing to start without a canonical, owned, mode-0700 session directory\n");
         return 2;
     }

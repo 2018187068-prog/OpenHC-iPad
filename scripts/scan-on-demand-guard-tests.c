@@ -5,6 +5,8 @@
 #include "../theos/scan-owner/ScanLeaseChannel.h"
 #include "../theos/scan-owner/ScanPrivateStackEndpoint.h"
 #include "../theos/scan-owner/ScanPrivateStackSessionCreate.h"
+#include "../theos/scan-owner/ScanPrivateStackChild.h"
+#include "../theos/scan-owner/ScanPrivateStackGuardChannel.h"
 #include <assert.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -19,11 +21,13 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+static const char *fixture_executable;
 struct ohc_native_authority {
     ohc_native_binding binding;
     ohc_on_demand_facts facts;
-    pid_t owner, stack_pid;
-    int owner_release, stack_release, directory;
+    pid_t owner;
+    ohc_private_stack_child stack_child;
+    int owner_release, directory;
     ohc_private_stack_session session;
     int observer_fd, snapshot_fd;
     const char *path;
@@ -64,33 +68,17 @@ static void stack(ohc_native_authority *a,bool own) {
     a->facts.endpoint=own?OHC_OD_ENDPOINT_OWNED:OHC_OD_ENDPOINT_ABSENT;
 }
 static bool stop_stack(ohc_native_authority *a) {
-    if(a->stack_pid<=0)return true;
-    int status;
-    bool ok=!close(a->stack_release) && waitpid(a->stack_pid,&status,0)==a->stack_pid &&
-        WIFEXITED(status) && !WEXITSTATUS(status);
-    a->stack_pid=-1;a->stack_release=-1;
+    if(!a->stack_child.attempted)return true;
+    const bool ok=ohc_private_stack_child_quiesce(&a->stack_child,ohc_lease_now()+2000);
     if(ok)stack(a,false);
     return ok;
 }
-static bool start_stack(ohc_native_authority *a) {
-    int ready[2],stop[2];assert(!pipe(ready) && !pipe(stop));
-    a->stack_pid=fork();assert(a->stack_pid>=0);
-    if(!a->stack_pid) {
-        close(a->observer_fd);close(a->snapshot_fd);close(ready[0]);close(stop[1]);
-        ohc_private_stack_endpoint e={0};
-        assert(ohc_private_stack_endpoint_open(&e,a->directory,a->path));
-        assert(write(ready[1],"R",1)==1 && !close(ready[1]));
-        for(;;) {
-            struct pollfd p[]={{.fd=stop[0],.events=POLLIN},{.fd=e.listener,.events=POLLIN}};
-            assert(poll(p,2,7000)>0);
-            if(p[0].revents)break;
-            assert(p[1].revents&POLLIN);
-            int client=accept(e.listener,NULL,NULL);assert(client>=0 && !close(client));
-        }
-        _exit(ohc_private_stack_endpoint_close(&e)?0:1);
-    }
-    close(stop[0]);close(ready[1]);a->stack_release=stop[1];
-    char ready_byte;bool ok=read(ready[0],&ready_byte,1)==1 && ready_byte=='R';close(ready[0]);
+bool ohc_on_demand_guard_quiesce(ohc_native_authority *a) {return stop_stack(a);}
+static bool start_stack(ohc_native_authority *a,ohc_recovery_journal *j) {
+    if(!ohc_private_stack_child_spawn(&a->stack_child,j,&a->session,fixture_executable))return false;
+    struct pollfd ready={.fd=a->stack_child.control,.events=POLLIN};
+    char byte;
+    bool ok=poll(&ready,1,2000)>0 && read(ready.fd,&byte,1)==1 && byte=='R';
     if(ok)stack(a,true);
     return ok;
 }
@@ -103,23 +91,21 @@ bool ohc_on_demand_guard_effect(ohc_native_authority *a,ohc_recovery_journal *j,
         case OHC_N_UNLOAD_TOOL:apple(a,OHC_N_ABSENT);return true;
         case OHC_N_LOAD_STACK:
             if(a->omit_stack_custody)return true; /* malicious/buggy provider postcondition negative */
-            assert(ohc_on_demand_pin_stack_session(j,&a->session));
-            if(!start_stack(a))return false;
-            assert(ohc_on_demand_stack_spawned(j));
+            if(!start_stack(a,j))return false;
             return true;
         case OHC_N_START_ORIGINAL: {
             assert(j->last.child==OHC_R_SPAWN_INTENT);
             if(a->reject_spawn)return false;
             int p[2];assert(!pipe(p));
             a->owner=fork();assert(a->owner>=0);
-            if(!a->owner) {char x;close(p[1]);close(a->stack_release);close(a->observer_fd);close(a->snapshot_fd);
+            if(!a->owner) {char x;close(p[1]);close(a->stack_child.control);close(a->observer_fd);close(a->snapshot_fd);
                 _exit(read(p[0],&x,1)==0?0:1);}
             close(p[0]);a->owner_release=p[1];a->facts.sample.original=OHC_N_CHILD_RUNNING;return true;
         }
         case OHC_N_REVOKE:return reap(a);
         case OHC_N_UNLOAD_STACK:
-            if(!stop_stack(a))return false;
-            assert(ohc_on_demand_stack_reaped(j));
+            if(!ohc_private_stack_child_stop(&a->stack_child,j,ohc_lease_now()+2000))return false;
+            stack(a,false);
             return true;
         case OHC_N_LOAD_TOOL:return true;
         case OHC_N_LOAD_DAEMON:apple(a,OHC_N_PRESENT);return true;
@@ -173,7 +159,7 @@ static bool collect(void *context,uint64_t q,ohc_observer_phase phase,int64_t en
 static void fixture_snapshot(int fd,const ohc_native_authority *a) {
     snapshot data={.reply={.sample=a->facts.sample,.cleanup_at=a->cleanup,
         .competing_session=a->facts.competing_session},
-        .stack_pid=a->facts.endpoint==OHC_OD_ENDPOINT_UNKNOWN?getpid():a->stack_pid};
+        .stack_pid=a->facts.endpoint==OHC_OD_ENDPOINT_UNKNOWN?getpid():a->stack_child.pid};
     assert(write(fd,&data,sizeof(data))==(ssize_t)sizeof(data));
 }
 static bool start_live(void *context) {return context!=NULL;}
@@ -185,7 +171,7 @@ static void run(unsigned mode) {
 #endif
     assert(mkdtemp(dir));
     int d=open(dir,O_RDONLY|O_DIRECTORY|O_CLOEXEC);assert(d>=0);
-    ohc_native_authority a={.owner=-1,.owner_release=-1,.stack_pid=-1,.stack_release=-1,
+    ohc_native_authority a={.owner=-1,.owner_release=-1,.stack_child={.pid=-1,.control=-1},
         .directory=-1,.path=NULL,.reject_spawn=mode==2,.omit_stack_custody=mode==6,
         .session={.parent_fd=-1,.directory_fd=-1}};
     assert(ohc_private_stack_session_create(&a.session,d,dir));
@@ -262,7 +248,32 @@ static void run(unsigned mode) {
     assert(ohc_private_stack_session_close_empty(&a.session));
     assert(!close(d) && !rmdir(dir));
 }
-int main(void) {
+static int inert_daemon(const char *path) {
+    if(!ohc_private_stack_guard_channel_adopt(3))return 2;
+    int directory=open(path,O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW);
+    if(directory<0)return 2;
+    /* Exec isolation leaves only stdio and the inherited Guard channel. */
+    assert(fcntl(4,F_GETFD)<0 && errno==EBADF);
+    ohc_private_stack_endpoint endpoint={0};
+    if(!ohc_private_stack_endpoint_open(&endpoint,directory,path))return 2;
+    if(write(3,"R",1)!=1)return 2;
+    for(;;) {
+        struct pollfd p[]={{.fd=3,.events=POLLIN},{.fd=endpoint.listener,.events=POLLIN}};
+        if(poll(p,2,7000)<=0)return 2;
+        if(p[0].revents) {assert(!ohc_private_stack_guard_channel_live(3));break;}
+        if(p[1].revents&POLLIN) {
+            int client=accept(endpoint.listener,NULL,NULL);
+            if(client<0)return 2;
+            close(client);
+        }
+    }
+    const bool closed=ohc_private_stack_endpoint_close(&endpoint);
+    close(directory);return closed?0:2;
+}
+int main(int argc,char **argv) {
+    if(argc==5 && !strcmp(argv[1],"--session-dir") && !strcmp(argv[3],"--guard-fd") &&
+       !strcmp(argv[4],"3"))return inert_daemon(argv[2]);
+    char executable[PATH_MAX];assert(realpath(argv[0],executable));fixture_executable=executable;
     for(unsigned mode=0;mode<9;mode++)run(mode);
     puts("SCAN_ON_DEMAND_GUARD_OK=9;REAL_IPC_JOURNAL_REAP_PRIVATE_SOCKET;SYNTHETIC_SERVICES;NO_RADIO");
 }

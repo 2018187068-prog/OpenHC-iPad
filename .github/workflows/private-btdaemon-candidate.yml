@@ -37,3 +37,6 @@ jobs:
           test -x "$OUT"
           shasum -a 256 "$OUT"
           otool -L "$OUT"
+          xcrun --sdk iphoneos clang -arch arm64 -isysroot "$(xcrun --sdk iphoneos --show-sdk-path)" \
+            -mios-version-min=15.0 -std=c11 -Wall -Wextra -Werror -pedantic \
+            -c theos/scan-owner/ScanPrivateStackChild.c -o "$RUNNER_TEMP/ScanPrivateStackChild.o"

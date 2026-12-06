@@ -25,5 +25,8 @@ bool ohc_on_demand_guard_tick(ohc_on_demand_guard *,bool stop);
  * the original authority, stage, exact written intent and current deadline
  * before mutating; stack effects are for this session's private job only.
  * START/REVOKE must maintain direct child custody, without a saved PID. */
+/* Failure cleanup cancels and reaps only this Guard's private stack child.
+ * It grants no OFF evidence, restore, or journal completion. */
+bool ohc_on_demand_guard_quiesce(ohc_native_authority *);
 bool ohc_on_demand_guard_effect(ohc_native_authority *,ohc_recovery_journal *,ohc_native_effect);
 #endif

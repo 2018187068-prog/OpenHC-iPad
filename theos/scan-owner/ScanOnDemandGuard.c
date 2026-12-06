@@ -20,6 +20,7 @@ static bool fail(ohc_on_demand_guard *g) {
     }
     /* Do not replay a pending service effect. Quiesce only our direct child. */
     (void)ohc_native_fixed_quiesce(g->authority);
+    (void)ohc_on_demand_guard_quiesce(g->authority);
     return false;
 }
 static bool bound(ohc_on_demand_guard *g) {

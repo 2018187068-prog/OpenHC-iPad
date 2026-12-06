@@ -53,6 +53,11 @@ static ohc_private_stack_client_role observer_role(int fd,void *context) {
 #endif
 static int state_request(connection_t *connection,uint16_t type,uint16_t channel,
     uint8_t *data,uint16_t size) {
+    if(type==DAEMON_EVENT_PACKET && channel==0 && size==1 &&
+       (data[0]==DAEMON_EVENT_CONNECTION_OPENED || data[0]==DAEMON_EVENT_CONNECTION_CLOSED)) {
+        assert(connection->admitted_role==OHC_PRIVATE_STACK_OWNER);
+        return 0;
+    }
     assert(ohc_private_stack_observer_request(type,channel,data,size));
     uint8_t state[]={0x60,1,0};
     socket_connection_send_packet(connection,4,0,state,sizeof(state));

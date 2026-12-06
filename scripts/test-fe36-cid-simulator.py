@@ -57,6 +57,7 @@ def safe_label(value):
         'pinned WiFi data-channel acceptance role and frequency': 'wifi-accept-payload',
         'unsupported channel NO_CHANNEL': 'wifi-unsupported-payload',
         'duplicate request repeats original frequency': 'wifi-duplicate-accept',
+        'duplicate MAC produces no second connection-info response': 'wifi-duplicate-mac-drained',
         'network and listener ready before peer MAC request': 'wifi-listener-request',
         'reference connection info uses actual listening TCP port': 'wifi-connection-info',
         'all auth SEND bytes use owned CID and negotiated MTU': 'auth-send-shape',
@@ -474,7 +475,11 @@ def wifi_negotiate(conn, h, guard, case, phase, remote_close=None, key_receipt=N
     check(connection == tlv(3, expected_info), 'reference connection info uses actual listening TCP port')
     phase('wifi-info-sent-control-still-owned')
     if case == 'wifi_duplicate':
-        send(33, tlv(2, b'02:12:34:56:78:9a'))  # no second connection-info send
+        # Prove the duplicate MAC was consumed without a reply on RFCOMM before
+        # opening TCP, which otherwise races the still-pending Bluetooth data.
+        send(33, tlv(2, b'02:12:34:56:78:9a'))
+        send(4, request)
+        check(receive(4) == expected, 'duplicate MAC produces no second connection-info response')
     if case == 'wifi_stop':
         (guard / 'stop').write_text('STOP\n', encoding='ascii')
         return

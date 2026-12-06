@@ -1,3 +1,4 @@
+#define _DARWIN_C_SOURCE 1
 #define _POSIX_C_SOURCE 200809L
 #include "../theos/scan-owner/ScanTargetRecoveryFacts.h"
 #include "../theos/scan-owner/ScanTargetRecoveryFactsOS.h"
@@ -190,6 +191,10 @@ static void run(scenario s) {
 }
 static bool verify_private(int fd,uint32_t pid,int64_t end,void *context) {
     assert(fd>=0 && pid==20 && ohc_lease_now()<end && context==&binding);
+#ifdef __APPLE__
+    int enabled=0;socklen_t length=sizeof(enabled);
+    assert(!getsockopt(fd,SOL_SOCKET,SO_NOSIGPIPE,&enabled,&length) && enabled==1);
+#endif
     peers++;
     return private_mode!=3 && !(private_mode==10 && peers>1);
 }

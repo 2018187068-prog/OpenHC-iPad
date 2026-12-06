@@ -86,6 +86,14 @@ int ohc_private_stack_endpoint_probe(int directory,const char *path,
         return -1;
     const int fd=socket(AF_UNIX,SOCK_STREAM,0);
     if(fd<0)return -1;
+#ifdef __APPLE__
+    /* The verifier may perform bounded state I/O. A disappearing daemon must
+     * fail the probe without terminating the independent observer. */
+    int one=1;
+    if(setsockopt(fd,SOL_SOCKET,SO_NOSIGPIPE,&one,sizeof(one))) {
+        (void)close(fd);return -1;
+    }
+#endif
     /* A would-block queue is not proof. Never block the observer or retry
      * against a newly appeared endpoint within this call. */
     if(fcntl(fd,F_SETFD,FD_CLOEXEC) || fcntl(fd,F_SETFL,O_NONBLOCK) ||

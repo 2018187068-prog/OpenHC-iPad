@@ -101,6 +101,8 @@ for case in cid.WIFI_CASES:
                 send(33,tlv(3,info))
                 if case=="wifi_duplicate":
                     check(receive()==(33,tlv(2,b"02:12:34:56:78:9a")),"duplicate MAC stays ordered")
+                    check(receive()==(4,request),"ordered request follows duplicate MAC")
+                    send(4,accepted)
                 if case=="wifi_disconnect":
                     check(wire.read_packet(right)==(4,0,b"\x81\x02\x45\x23"),"disconnect uses exact owned control CID")
                 elif case not in ("wifi_stop","wifi_expiry"):

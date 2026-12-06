@@ -13,6 +13,7 @@ typedef struct {
      * deadline. It never extends owner work or renews a revoked role. */
     int64_t recovery_not_after;
 } ohc_private_stack_role_pins;
+typedef enum { OHC_STACK_OWNER_PENDING, OHC_STACK_OWNER_BOUND, OHC_STACK_OWNER_REVOKED } ohc_stack_owner_state;
 typedef struct {
     /* Must recheck the SAME original issuer, Guard incarnation, transaction,
      * lease and deadline against retained trusted state. Never echo the pins
@@ -23,12 +24,21 @@ typedef struct {
     /* Separate sealed recovery contract. Must verify the same live Guard and
      * original transaction with work fenced, including recovery cutoff. */
     bool (*recovery_live)(void *,const ohc_private_stack_role_pins *,int64_t now);
+    /* Optional retained issuer lookup for the original owner that execs
+     * AFTER daemon startup. No fd/peer data is supplied to this lookup.
+     * Only the exact original attempt can transition pending -> bound; the
+     * returned identity must come from authenticated direct-child custody.
+     * This is a nonblocking snapshot, safe to recheck on each owner request.
+     * Keep owner pins zero at begin; the static owner path is separate. */
+    ohc_stack_owner_state (*owner_identity)(void *,const ohc_private_stack_role_pins *,
+        ohc_private_stack_peer_identity *);
 } ohc_private_stack_role_source;
 typedef struct {
     ohc_private_stack_role_pins pins;
     ohc_private_stack_role_source source;
     int64_t last_now;
-    bool attempted,active,work_revoked;
+    bool attempted,active,work_revoked,owner_revoked;
+    ohc_private_stack_peer_identity late_owner;
 } ohc_private_stack_peer_roles;
 /* Zero-initialize once. Failure or revocation permanently consumes storage.
  * Pins are copied before the first source call. Time is fixed monotonic ms. */

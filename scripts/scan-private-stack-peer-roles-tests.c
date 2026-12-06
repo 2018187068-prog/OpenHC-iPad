@@ -120,6 +120,62 @@ static void policy(void) {
     puts("SCAN_PRIVATE_STACK_RECOVERY_ROLE_OK;OWNER_FENCED;OBSERVER_BOUNDED;ORIGINAL_CUTOFF");
     puts("SCAN_PRIVATE_STACK_PEER_ROLES_OK;FULL_TOKEN_HASH;ORIGINAL_ISSUER_GUARD;DEADLINE_LATCHED;SYNTHETIC_AUTHORITY");
 }
+static ohc_stack_owner_state late_state;
+static ohc_private_stack_peer_identity late_identity;
+static bool expire_during_late_lookup;
+static unsigned late_reads;
+static ohc_stack_owner_state late_lookup(void *context,const ohc_private_stack_role_pins *pins,
+    ohc_private_stack_peer_identity *out) {
+    assert(context==&original && !memcmp(pins,&original,sizeof(original)));
+    late_reads++;
+    if(expire_during_late_lookup)clock_now=original.transaction.binding.launch.deadline;
+    *out=late_identity;
+    return late_state;
+}
+static void late_policy(void) {
+    const uint8_t state[]={1,0xf4,0};
+    const ohc_private_stack_peer_identity expected=original.owner;
+    const ohc_private_stack_role_source source={.live=original_live,.owner_request=owner_request,
+        .context=&original,.owner_identity=late_lookup,.recovery_live=recovery_source};
+    original.recovery_not_after=2000;
+    ohc_private_stack_peer_roles roles={0};
+    assert(!ohc_private_stack_peer_roles_begin(&roles,&original,source)); /* no predeclared PID */
+    original.owner=(ohc_private_stack_peer_identity){0};
+    for(unsigned mode=0;mode<5;mode++) {
+        roles=(ohc_private_stack_peer_roles){0};late_state=OHC_STACK_OWNER_PENDING;late_reads=0;
+        clock_now=100;source_live=true;
+        assert(ohc_private_stack_peer_roles_begin(&roles,&original,source));
+        kernel_peer=original.observer;
+        assert(ohc_private_stack_peer_role(7,&roles)==OHC_PRIVATE_STACK_OBSERVER && !late_reads);
+        kernel_peer=expected;
+        assert(ohc_private_stack_peer_role(7,&roles)==OHC_PRIVATE_STACK_DENIED && late_reads==1);
+        assert(!roles.owner_revoked && !ohc_private_stack_peer_identity_valid(&roles.late_owner));
+        late_identity=mode==3?original.guard:expected;
+        late_state=OHC_STACK_OWNER_BOUND;
+        if(mode==4) {
+            expire_during_late_lookup=true;
+            assert(ohc_private_stack_peer_role(7,&roles)==OHC_PRIVATE_STACK_DENIED);
+            expire_during_late_lookup=false;
+            assert(!ohc_private_stack_peer_identity_valid(&roles.late_owner));
+            continue;
+        }
+        if(mode!=3) {
+            kernel_peer.token[7]++; /* same PID, wrong incarnation does not become owner */
+            assert(ohc_private_stack_peer_role(7,&roles)==OHC_PRIVATE_STACK_DENIED);
+            kernel_peer=expected;
+            assert(ohc_private_stack_peer_owner_request(7,1,0,state,3,&roles));
+            if(mode==0)late_identity.code_hash[1]^=1;
+            else if(mode==1)late_state=OHC_STACK_OWNER_PENDING;
+            else late_state=OHC_STACK_OWNER_REVOKED;
+        }
+        assert(!ohc_private_stack_peer_owner_request(7,1,0,state,3,&roles) && roles.owner_revoked);
+        late_state=OHC_STACK_OWNER_BOUND;late_identity=expected;
+        assert(!ohc_private_stack_peer_owner_request(7,1,0,state,3,&roles));
+        kernel_peer=original.observer;
+        assert(ohc_private_stack_peer_role(7,&roles)==OHC_PRIVATE_STACK_OBSERVER);
+    }
+    puts("SCAN_PRIVATE_STACK_LATE_OWNER_OK=5;NO_PEER_DERIVED_PIN;NONRENEWABLE;OBSERVER_INDEPENDENT");
+}
 int main(int argc,char **argv) {
     (void)argv;
     original=(ohc_private_stack_role_pins){.issuer=identity(10),.guard=identity(11),
@@ -127,7 +183,7 @@ int main(int argc,char **argv) {
     original.transaction.attempt=1;original.transaction.guard[0]=1;
     original.transaction.binding.launch.deadline=1000;
     memcpy(original.transaction.binding.launch.guard_token,original.guard.token,sizeof(original.guard.token));
-    if(argc==2){policy();return 0;}
+    if(argc==2){policy();late_policy();return 0;}
     assert(argc==1);
     ohc_private_stack_peer_roles roles=begin();kernel_peer=original.observer;
     btstack_run_loop_init(btstack_run_loop_posix_get_instance());

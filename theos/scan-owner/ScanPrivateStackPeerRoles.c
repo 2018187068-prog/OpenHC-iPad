@@ -50,7 +50,9 @@ bool ohc_private_stack_peer_roles_begin(ohc_private_stack_peer_roles *roles,
        !ohc_private_stack_peer_identity_valid(&pins->daemon) ||
        !ohc_private_stack_peer_identity_valid(&pins->observer) ||
        memcmp(pins->guard.token,transaction->binding.launch.guard_token,sizeof(pins->guard.token)) ||
-       (source.owner_request && (!ohc_private_stack_peer_identity_valid(&pins->owner) ||
+       (source.owner_identity && (!source.owner_request ||
+           memcmp(&pins->owner,&(ohc_private_stack_peer_identity){0},sizeof(pins->owner)))) ||
+       (!source.owner_identity && source.owner_request && (!ohc_private_stack_peer_identity_valid(&pins->owner) ||
            !memcmp(pins->owner.token,pins->observer.token,sizeof(pins->owner.token)))))return false;
     const int64_t now=ohc_private_stack_peer_now(),deadline=transaction->binding.launch.deadline;
     if(now<0 || deadline<=0 || (deadline>now && deadline-now>OHC_LEASE_MAX_MS) ||
@@ -59,13 +61,36 @@ bool ohc_private_stack_peer_roles_begin(ohc_private_stack_peer_roles *roles,
        (source.recovery_live && !pins->recovery_not_after))return false;
     roles->last_now=now;roles->active=true;return live(roles,false);
 }
+static bool separate_owner(const ohc_private_stack_role_pins *pins,const ohc_private_stack_peer_identity *owner) {
+    return ohc_private_stack_peer_identity_valid(owner) &&
+        owner->token[5]!=pins->observer.token[5] && owner->token[5]!=pins->daemon.token[5] &&
+        owner->token[5]!=pins->guard.token[5] && owner->token[5]!=pins->issuer.token[5];
+}
+static bool is_owner(ohc_private_stack_peer_roles *roles,const ohc_private_stack_peer_identity *peer) {
+    if(!roles->source.owner_request || roles->owner_revoked)return false;
+    if(!roles->source.owner_identity)
+        return ohc_private_stack_peer_identity_equal(peer,&roles->pins.owner) && live(roles,true);
+    if(!live(roles,true))return false;
+    ohc_private_stack_peer_identity expected={0};
+    const ohc_stack_owner_state state=roles->source.owner_identity(roles->source.context,&roles->pins,&expected);
+    if(!live(roles,true))return false;
+    const bool already_bound=ohc_private_stack_peer_identity_valid(&roles->late_owner);
+    if(!already_bound && state==OHC_STACK_OWNER_PENDING)return false;
+    if(state!=OHC_STACK_OWNER_BOUND || !separate_owner(&roles->pins,&expected) ||
+       (already_bound && !ohc_private_stack_peer_identity_equal(&roles->late_owner,&expected))) {
+        roles->owner_revoked=true;
+        return false;
+    }
+    if(!already_bound)roles->late_owner=expected;
+    return ohc_private_stack_peer_identity_equal(peer,&expected);
+}
 ohc_private_stack_client_role ohc_private_stack_peer_role(int fd,void *context) {
     ohc_private_stack_peer_roles *roles=context;
     ohc_private_stack_peer_identity peer={0};
     if(fd<0 || !live(roles,false) || !ohc_private_stack_peer_identity_read(fd,&peer) || !live(roles,false))
         return OHC_PRIVATE_STACK_DENIED;
     if(ohc_private_stack_peer_identity_equal(&peer,&roles->pins.observer))return OHC_PRIVATE_STACK_OBSERVER;
-    if(roles->source.owner_request && ohc_private_stack_peer_identity_equal(&peer,&roles->pins.owner) && live(roles,true))
+    if(is_owner(roles,&peer))
         return OHC_PRIVATE_STACK_OWNER;
     return OHC_PRIVATE_STACK_DENIED;
 }

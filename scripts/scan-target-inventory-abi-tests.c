@@ -2,10 +2,17 @@
 #define _DARWIN_C_SOURCE 1
 #include "../theos/scan-owner/ScanTargetRecoveryFactsOS.h"
 #include "../theos/scan-owner/ScanLeaseChannel.h"
+#include "../theos/scan-owner/ScanNativeRecoveryCandidate.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
+bool ohc_native_fixed_apply(ohc_native_authority *a,ohc_native_effect effect) {
+    (void)a;(void)effect;assert(0);return false;
+}
+ohc_native_child ohc_native_fixed_original_state(ohc_native_authority *a) {
+    (void)a;assert(0);return OHC_N_CHILD_UNKNOWN;
+}
 int main(void) {
     uint32_t pids[OHC_T_PID_LIMIT];size_t count=99;
     int64_t end=ohc_lease_now()+2000;

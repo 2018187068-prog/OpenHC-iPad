@@ -44,7 +44,15 @@ def main():
                     subprocess.run(['sudo', '-n', str(inventory)], check=True, timeout=10)
         if target:
             subprocess.run([*target, *strict, '-c', collector, '-o', str(out / 'target.o')], check=True, timeout=90)
-            print('SCAN_TARGET_RECOVERY_DARWIN_BUILD_OK', flush=True)
+            subprocess.run([
+                *target, *strict, str(root / 'scripts/scan-target-inventory-abi-tests.c'), collector,
+                *(str(owner / (name + '.c')) for name in (
+                    'ScanRecoveryObserverChannel', 'ScanRecoveryRecord', 'ScanNativeRecoveryCandidate',
+                    'ScanNativeAuthorityUnavailable', 'ScanLeaseChannel', 'ScanLeaseProtocol',
+                    'ScanPrivateStackEndpoint', 'ScanPrivateStackObservation')),
+                '-o', str(out / 'target-inventory-abi'),
+            ], check=True, timeout=120)
+            print('SCAN_TARGET_RECOVERY_DARWIN_BUILD_OK;INVENTORY_ABI_LINKED;NOT_DEVICE_EXECUTED', flush=True)
         fixture = out / 'fixture'
         subprocess.run([
             *shlex.split(args.cc), *strict, '-DOHC_TARGET_RECOVERY_TEST_LINK',

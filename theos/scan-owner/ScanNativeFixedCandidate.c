@@ -296,7 +296,9 @@ bool ohc_native_fixed_apply(ohc_native_authority *a,ohc_native_effect e) {
         /* Close pending roles even when storage or authority is gone. */
         startCancelled=true;drop_start_roles();
     }
-    if(!recoveryJournal->writable || recoveryJournal->failed)goto denied;
+    /* V2 requires a separately sealed private-stack backend. Never dispatch
+     * its intent to the shared ch.ringwald.BTstack path. */
+    if(!recoveryJournal->writable || recoveryJournal->failed || recoveryJournal->last.absent_baseline_query)goto denied;
     /* The original bundle is staged before ARM. Recheck it before every
      * pre-Owner mutation; no new custody lookup can follow a loss. */
     if(guardPins.attempt && recoveryJournal->last.state<OHC_N_ACTIVE &&

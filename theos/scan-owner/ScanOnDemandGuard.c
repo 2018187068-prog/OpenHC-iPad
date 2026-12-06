@@ -133,7 +133,8 @@ bool ohc_on_demand_guard_tick(ohc_on_demand_guard *g,bool stop) {
         case OHC_N_WAIT_EXIT:
             if(!quiet)break;
             if(r->child==OHC_R_RUNNING && !append(g,OHC_N_WAIT_EXIT,OHC_R_EXITED,0,true))break;
-            ok=(stack_absent(&f) || (owned_stack(&f) && effect(g,OHC_N_UNLOAD_STACK))) &&
+            ok=(stack_absent(&f) || (owned_stack(&f) && f.sample.off==OHC_N_OFF_OBSERVED &&
+                effect(g,OHC_N_UNLOAD_STACK))) &&
                 advance(g,OHC_N_RESTORE_STACK_ABSENT);break;
         case OHC_N_RESTORE_STACK_ABSENT:
             /* No restore on unknown or residual stack state. Backend loads only

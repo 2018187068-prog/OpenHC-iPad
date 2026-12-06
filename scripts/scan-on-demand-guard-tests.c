@@ -126,6 +126,7 @@ static void run(unsigned mode) {
         if(state==OHC_N_RESTORED || state==OHC_N_UNRESOLVED) {done=true;break;}
         bool stop=(mode==1 && state==OHC_N_RELEASE_APPLE) || state==OHC_N_ACTIVE;
         if(mode==3 && state==OHC_N_WAIT_EXIT)a.facts.endpoint=OHC_OD_ENDPOINT_UNKNOWN;
+        if(mode==4 && state==OHC_N_WAIT_EXIT)a.facts.sample.off=OHC_N_OFF_UNKNOWN;
         if(!stop)fixture_snapshot(in[1],&a);
         bool ok=ohc_on_demand_guard_tick(&g,stop);
         assert(ok==!(j.last.state==OHC_N_UNRESOLVED));
@@ -138,7 +139,7 @@ static void run(unsigned mode) {
     } else {
         assert(j.last.state==OHC_N_UNRESOLVED && !a.effects[OHC_N_LOAD_DAEMON] && !a.effects[OHC_N_FINALIZE]);
         if(mode==2)assert(j.last.child==OHC_R_SPAWN_INTENT && j.last.intent==OHC_N_START_ORIGINAL+1);
-        if(mode==3)assert(j.last.child==OHC_R_EXITED && !a.effects[OHC_N_UNLOAD_STACK]);
+        if(mode>=3)assert(j.last.child==OHC_R_EXITED && !a.effects[OHC_N_UNLOAD_STACK]);
     }
     assert(a.owner<0);
     ohc_observer_channel_close(&c);close(in[1]);
@@ -149,6 +150,6 @@ static void run(unsigned mode) {
     assert(!unlinkat(d,"recovery.lock",0) && !unlinkat(d,"recovery.journal",0) && !close(d) && !rmdir(dir));
 }
 int main(void) {
-    for(unsigned mode=0;mode<4;mode++)run(mode);
-    puts("SCAN_ON_DEMAND_GUARD_OK=4;REAL_IPC_JOURNAL_REAP;SYNTHETIC_SERVICES;NO_RADIO");
+    for(unsigned mode=0;mode<5;mode++)run(mode);
+    puts("SCAN_ON_DEMAND_GUARD_OK=5;REAL_IPC_JOURNAL_REAP;SYNTHETIC_SERVICES;NO_RADIO");
 }

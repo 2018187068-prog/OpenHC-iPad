@@ -81,6 +81,10 @@ bool ohc_recovery_record_follows(const ohc_recovery_record *a,const ohc_recovery
             a->state==OHC_N_NEW && b->state==OHC_N_NEW && a->child==OHC_R_NOT_STARTED &&
             b->child==OHC_R_NOT_STARTED && !a->intent && !b->intent && !a->revoked && !b->revoked;
     }
+    /* Do not replace an uncompleted v2 effect with another intent or let a
+     * state-only checkpoint erase it. Completion stays at its original state. */
+    if(b->absent_baseline_query && a->intent &&
+       ((b->intent && b->intent!=a->intent) || (!b->intent && b->state!=a->state)))return false;
     if(b->absent_baseline_query && a->child!=b->child && b->child!=OHC_R_CHILD_UNKNOWN) {
         if(b->child==OHC_R_SPAWN_INTENT && (a->intent || b->intent!=OHC_N_START_ORIGINAL+1 ||
             a->state!=OHC_N_START || b->state!=OHC_N_START || a->revoked || b->revoked))return false;

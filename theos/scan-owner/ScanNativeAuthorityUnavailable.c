@@ -26,3 +26,8 @@ ohc_native_authority *ohc_native_authority_provision_guard(const ohc_guard_provi
     int lease,int observer) {
     (void)pins;(void)lease;(void)observer;return NULL;
 }
+
+bool ohc_native_authority_owner_btstack_descriptor(ohc_native_authority *a,
+        const ohc_native_binding *b,int64_t now,int *fd) {
+    (void)a;(void)b;(void)now;if(fd)*fd=-1;return false;
+}

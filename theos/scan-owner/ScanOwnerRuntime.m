@@ -539,6 +539,20 @@ disconnect:
     if (!bridge) {
         [self failedLaunch:91]; return;
     }
+    /* Original Guard sessions may reach FE35 only through an issuer-selected,
+     * transaction-bound connected daemon stream. The non-original route below
+     * is reserved for the existing isolated Simulator fixture. */
+    int authenticatedBTstackFD=-1;
+    const BOOL originalSession=_originalAuthority!=NULL;
+    if(originalSession) {
+        const BOOL hasAuthenticatedStream=ohc_native_authority_owner_btstack_descriptor(
+            _originalAuthority,&_originalBinding,ownerNow(),&authenticatedBTstackFD);
+        if(!hasAuthenticatedStream || authenticatedBTstackFD<0) {
+            if(authenticatedBTstackFD>=0)close(authenticatedBTstackFD);
+            fe35_bridge_close(bridge);
+            [self failedLaunch:96];return;
+        }
+    }
     const uint64_t ownerGeneration=_workerGeneration;
     const int64_t commonGeneration=_commonGeneration;
     NSString *runDirectory=[_lease.privateRunDirectory copy];
@@ -555,7 +569,9 @@ disconnect:
         fe35_scan_transport t={&context,commonGeneration,self->_stop[0],ownerNotify};
         fe36_auth_transport a={0}; if(auth) a=[auth binding];
         fe35_wifi_transport w={0};if(wifi) w=[wifi binding];
-        fe35_scan_completion completion=wifi ?
+        fe35_scan_completion completion=originalSession ?
+            openhc_btstack_scan_wifi_authenticated_fd(authenticatedBTstackFD,
+                runDirectory.fileSystemRepresentation,bridge,&t,auth?&a:NULL,wifi?&w:NULL) : wifi ?
             openhc_btstack_scan_wifi_inbound(runDirectory.fileSystemRepresentation,bridge,&t,&a,&w) : auth ?
             openhc_btstack_scan_auth_inbound(runDirectory.fileSystemRepresentation,bridge,&t,&a) :
             openhc_btstack_scan_inbound(runDirectory.fileSystemRepresentation,bridge,&t);

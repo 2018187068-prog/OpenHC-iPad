@@ -169,6 +169,7 @@ static void closedFD(int fd){if(fd<0)return;errno=0;T(fcntl(fd,F_GETFD)==-1 && e
 - (void)pump;
 - (void)cleanup;
 - (void)stop:(const char *)text;
+- (void)expireOriginalOwner;
 @end
 static bool admitSynthetic(const ohc_owner_peer *p){return p->connection==17;}
 static void ownerEffect(void *context,ohc_owner_effect e,uint64_t g,int64_t deadline){
@@ -202,6 +203,17 @@ static void ownerEffect(void *context,ohc_owner_effect e,uint64_t g,int64_t dead
     }fe35_bridge_release_batch(batch);if(terminal || owner.cancelled)[self cleanup];
 }
 - (void)stop:(const char *)text {T(ohc_owner_feed(&owner,&command,&peer,text,strlen(text),now));T(owner.cancelled);[self pump];T(done);}
+- (void)expireOriginalOwner {
+    T(!done && !owner.cancelled && mainFD>=0 && now<owner.deadline);
+    const int64_t originalDeadline=owner.deadline;
+    now=originalDeadline;
+    // The transport can reject before invoking accept. The independent Owner
+    // timer, not a TCP callback, must still revoke at the original deadline.
+    T(binding.tcp_step(binding.context,mainFD,NULL,0,now)==NULL);
+    ohc_owner_tick(&owner,now);
+    T(owner.cancelled && owner.deadline==originalDeadline);
+    [self pump];T(done);
+}
 @end
 
 static NSDictionary *speakerState(IHRun *r){return [r.transport testSocketState];}
@@ -394,7 +406,7 @@ void OHCCheckAppleHiSightControlSockets(CALayer *parent){
     releasePeers(r);
     caseName="required-remote-decode-teardown-order";r=begin(parent,NO,64);play(r,YES);decoded(r,annex);teardown(r,15);releasePeers(r);
     const char *commands[]={"STOP\n","BACKGROUND\n",NULL};const char *names[]={"original-owner-stop","original-owner-background","original-owner-absolute-expiry"};
-    for(int i=0;i<3;i++){caseName=names[i];r=begin(parent,NO,64);play(r,NO);if(commands[i])[r stop:commands[i]];else{r->now=r->owner.deadline;ohc_owner_tick(&r->owner,r->now);T(r->owner.cancelled && r->owner.deadline==240010);[r pump];T(r->done);}T(r.sink.calls==0);fin(r,r->controlPeer);releasePeers(r);}
+    for(int i=0;i<3;i++){caseName=names[i];r=begin(parent,NO,64);play(r,NO);if(commands[i])[r stop:commands[i]];else [r expireOriginalOwner];T(r.sink.calls==0);fin(r,r->controlPeer);releasePeers(r);}
     caseName="partial-control-eof";r=begin(parent,NO,64);play(r,NO);sendAll(r->controlPeer,[NSData dataWithBytes:(uint8_t[]){0,0} length:2]);queued(r,3,2);[r pump];T(!r->done);T(shutdown(r->controlPeer,SHUT_WR)==0);ended(r,@"TCP_REJECTED");fin(r,r->controlPeer);releasePeers(r);
     caseName="partial-video-eof";r=begin(parent,NO,64);play(r,NO);sendAll(r->videoPeer,[NSData dataWithBytes:(uint8_t[]){0,0} length:2]);queued(r,4,2);[r pump];T(!r->done);T(shutdown(r->videoPeer,SHUT_WR)==0);
     T([readHS(r,YES) isEqualToString:@"TEARDOWN  RTSP/1.0\r\nCSeq: 4\r\n\r\n"]);ended(r,@"TCP_REJECTED");fin(r,r->controlPeer);releasePeers(r);
@@ -528,7 +540,7 @@ void OHCCheckAppleHiSightControlSockets(CALayer *parent){
             decoded(r,annex); // video continues after audio EOF in the same owner session
             [r stop:"STOP\n"];
         } else if(mode==1) [r stop:"STOP\n"];
-        else if(mode==2) {r->now=r->owner.deadline;[r pump];T(r->done && r->owner.cancelled);}
+        else if(mode==2) [r expireOriginalOwner];
         else {
             r.network.denySpeaker=YES;
             [r pump];T(!r->done && audio.ends==1 && audio.closes==0);
@@ -548,7 +560,7 @@ void OHCCheckAppleHiSightControlSockets(CALayer *parent){
         T([r.transport stageTouchGeneration:1 deadline:r->owner.deadline action:0 x:.25 y:.5 now:r->now
             completion:^(BOOL success){drained=success;dispatch_semaphore_signal(settled);}] == (i>=2));
         if(i<=2)[r stop:"STOP\n"];
-        else if(i==3){r->now=r->owner.deadline;[r pump];T(r->done && r->owner.cancelled);}
+        else if(i==3)[r expireOriginalOwner];
         else if(i==4){
             int fd=[[r.transport testSocketState][@"endpoints"][4][@"fd"] intValue];
             T(fd>=0 && shutdown(r->remotePeer,SHUT_WR)==0);

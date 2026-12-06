@@ -42,6 +42,24 @@ def main():
                 str(owner / 'ScanPrivateStackObservation.c'), '-o', str(endpoint),
             ], cwd=root, check=True, timeout=120)
             subprocess.run([str(endpoint)], check=True, timeout=20)
+            guard_entry = Path(temp) / 'guard-entry.o'
+            subprocess.run([
+                *compiler, '-std=c11', '-Wall', '-Wextra', '-Werror', '-pedantic',
+                '-DOHC_GUARD_SPAWN_TEST', '-DOHC_GUARD_ON_DEMAND_CANDIDATE',
+                '-Dmain=ohc_on_demand_guard_entry', '-c',
+                str(owner / 'ScanNativeGuardCandidateMain.c'), '-o', str(guard_entry),
+            ], cwd=root, check=True, timeout=120)
+            executable = Path(temp) / 'exec-fixture'
+            subprocess.run([
+                *compiler, '-std=c11', '-Wall', '-Wextra', '-Werror', '-pedantic',
+                'scripts/scan-on-demand-exec-tests.c', str(guard_entry),
+                *(str(owner / (name + '.c')) for name in (*common,
+                    'ScanOnDemandGuard', 'ScanPrivateStackEndpoint', 'ScanPrivateStackChild',
+                    'ScanPrivateStackGuardChannel', 'ScanPrivateStackObservation',
+                    'ScanNativeLease', 'ScanPrivateDescriptors', 'ScanStartRoleIssuer')),
+                '-o', str(executable),
+            ], cwd=root, check=True, timeout=120)
+            subprocess.run([str(executable)], check=True, timeout=25)
 
 
 if __name__ == '__main__':

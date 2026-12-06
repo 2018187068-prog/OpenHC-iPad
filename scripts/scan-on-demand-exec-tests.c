@@ -1,0 +1,145 @@
+/* Standalone synthetic provider link. Exercises the actual Guard entry after
+ * exec, with real journal/socket/child custody and synthetic service inventory.
+ * This file is never linked into a deployed target. */
+#define OHC_ON_DEMAND_EXEC_FIXTURE 1
+#define main on_demand_direct_fixture_main
+#include "scan-on-demand-guard-tests.c"
+#undef main
+#include "../theos/scan-owner/ScanNativeGuardProvision.h"
+#include "../theos/scan-owner/ScanOwnerConfigurationGate.h"
+#include <spawn.h>
+#include <time.h>
+
+int ohc_on_demand_guard_entry(int,char **);
+static ohc_native_authority exec_authority;
+static bool provisioned;
+static void fixture_refresh(ohc_native_authority *a) {
+    if(provisioned && a==&exec_authority)fixture_snapshot(13,a);
+}
+
+ohc_native_authority *ohc_native_authority_provision_guard(const ohc_guard_provision_pins *pins,
+    int lease,int observer) {
+    if(provisioned || lease!=7 || observer!=6 ||
+       read(9,&exec_authority,sizeof(exec_authority))!=(ssize_t)sizeof(exec_authority) ||
+       !ohc_guard_provision_pins_valid(pins,ohc_lease_now()) ||
+       !ohc_native_bindings_equal(&pins->binding,&exec_authority.binding) ||
+       memcmp(pins->guard_incarnation,exec_authority.facts.sample.guard_incarnation,16))return NULL;
+    close(9);exec_authority.path=exec_authority.session.path;provisioned=true;
+    return &exec_authority;
+}
+bool ohc_owner_configuration_preflight(ohc_native_authority *a,const ohc_native_binding *b,int64_t now) {
+    return provisioned && a==&exec_authority && now>=0 && now<b->launch.deadline &&
+        ohc_native_bindings_equal(b,&a->binding);
+}
+bool ohc_native_authority_recovery(ohc_native_authority *a,int *directory,uint8_t guard[16]) {
+    if(!provisioned || a!=&exec_authority)return false;
+    *directory=12;memcpy(guard,a->facts.sample.guard_incarnation,16);return true;
+}
+bool ohc_native_fixed_attach_recovery(ohc_native_authority *a,ohc_recovery_journal *j) {
+    return provisioned && a==&exec_authority && j && j->writable && !j->failed &&
+        ohc_native_bindings_equal(&a->binding,&j->last.binding);
+}
+static bool read_last(int directory,ohc_recovery_record *record) {
+    int fd=openat(directory,"recovery.journal",O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
+    if(fd<0)return false;
+    struct stat st;uint8_t bytes[OHC_RECOVERY_RECORD_SIZE];
+    bool ok=!fstat(fd,&st) && st.st_size>=OHC_RECOVERY_RECORD_SIZE &&
+        st.st_size%OHC_RECOVERY_RECORD_SIZE==0 &&
+        pread(fd,bytes,sizeof(bytes),st.st_size-sizeof(bytes))==(ssize_t)sizeof(bytes) &&
+        ohc_recovery_record_decode(record,bytes);
+    close(fd);return ok;
+}
+static void run_exec(bool eof) {
+#ifdef __APPLE__
+    char path[]="/private/tmp/ohc-guard-exec-XXXXXX";
+#else
+    char path[]="/tmp/ohc-guard-exec-XXXXXX";
+#endif
+    assert(mkdtemp(path));int directory=open(path,O_RDONLY|O_DIRECTORY|O_CLOEXEC);assert(directory>=0);
+    ohc_native_authority a={.owner=-1,.owner_release=-1,.stack_child={.pid=-1,.control=-1},
+        .session={.parent_fd=-1,.directory_fd=-1}};
+    assert(ohc_private_stack_session_create(&a.session,directory,path));
+    a.directory=a.session.directory_fd;a.path=a.session.path;
+    uint8_t incarnation[16]={7};
+    a.binding.launch.generation=a.binding.video.generation=42;
+    a.binding.launch.deadline=a.binding.video.deadline=ohc_lease_now()+7000;
+    a.binding.launch.connection=3;a.binding.launch.policy_epoch=4;
+    a.binding.launch.instance[0]=a.binding.video.instance[0]=1;
+    a.binding.launch.caller_token[0]=2;a.binding.launch.guard_token[0]=3;
+    a.binding.video.peer[0]=4;a.binding.video.profile[0]=5;
+    a.facts.sample.binding=a.binding;memcpy(a.facts.sample.guard_incarnation,incarnation,16);
+    a.facts.sample.original=OHC_N_NOT_STARTED;a.facts.sample.fence=OHC_N_FENCE_PREARM;
+    a.facts.sample.recovery_helpers=a.facts.competing_session=OHC_N_ABSENT;
+    apple(&a,OHC_N_PRESENT);stack(&a,false);
+    int observation[2],lease[2],pins_pipe[2],config[2],updates[2];
+    assert(!socketpair(AF_UNIX,SOCK_STREAM,0,observation) && !socketpair(AF_UNIX,SOCK_STREAM,0,lease) &&
+        !pipe(pins_pipe) && !pipe(config) && !pipe(updates));
+    pid_t observer=fork();assert(observer>=0);
+    if(!observer) {
+        close(observation[0]);close(lease[0]);close(lease[1]);close(pins_pipe[0]);close(pins_pipe[1]);
+        close(config[0]);close(config[1]);close(updates[1]);
+        observer_context context={.input=updates[0],.directory=a.directory,.path=a.path,
+            .device=a.session.device,.inode=a.session.inode};
+        ohc_observer_channel channel={0};
+        assert(ohc_observer_channel_adopt_on_demand(&channel,observation[1],&a.binding,incarnation));
+        while(ohc_observer_channel_serve(&channel,ohc_lease_now()+9000,collect,&context)){}
+        _exit(0);
+    }
+    close(observation[1]);close(updates[0]);
+    ohc_guard_provision_pins pins={.version=OHC_GUARD_PROVISION_VERSION,.size=sizeof(pins),
+        .attempt=42,.binding=a.binding};memcpy(pins.guard_incarnation,incarnation,16);
+    assert(write(pins_pipe[1],&pins,sizeof(pins))==(ssize_t)sizeof(pins));close(pins_pipe[1]);
+    /* The test-only ABI maps all inherited resources explicitly. No fixture
+     * pointer, environment, or saved PID survives as an authority. */
+    ohc_native_authority transported=a;
+    transported.directory=transported.session.directory_fd=10;transported.session.parent_fd=11;
+    transported.observer_fd=6;transported.snapshot_fd=13;transported.path=NULL;
+    assert(write(config[1],&transported,sizeof(transported))==(ssize_t)sizeof(transported));close(config[1]);
+    int sources[]={observation[0],lease[1],pins_pipe[0],config[0],a.directory,a.session.parent_fd,directory,updates[1]};
+    int copies[8];posix_spawn_file_actions_t actions;posix_spawnattr_t attributes;
+    assert(!posix_spawn_file_actions_init(&actions) && !posix_spawnattr_init(&attributes));
+    for(unsigned i=0;i<8;i++){copies[i]=fcntl(sources[i],F_DUPFD_CLOEXEC,32);assert(copies[i]>=0);}
+    for(unsigned i=0;i<8;i++)assert(!posix_spawn_file_actions_adddup2(&actions,copies[i],6+(int)i));
+#ifdef __APPLE__
+    assert(!posix_spawnattr_setflags(&attributes,POSIX_SPAWN_CLOEXEC_DEFAULT));
+#else
+    /* Explicit fixture isolation, independent from the production child helper. */
+    for(int fd=3;fd<6;fd++)assert(!posix_spawn_file_actions_addclose(&actions,fd));
+    assert(!posix_spawn_file_actions_addclosefrom_np(&actions,14));
+#endif
+    char *const argv[]={(char *)fixture_executable,NULL};char *const environment[]={NULL};pid_t guard_pid=-1;
+    assert(!posix_spawn(&guard_pid,fixture_executable,&actions,&attributes,argv,environment));
+    posix_spawn_file_actions_destroy(&actions);posix_spawnattr_destroy(&attributes);
+    for(unsigned i=0;i<8;i++)close(copies[i]);
+    close(observation[0]);close(lease[1]);close(pins_pipe[0]);close(config[0]);close(updates[1]);
+    ohc_recovery_record record={0};int64_t end=ohc_lease_now()+5000;
+    while(!read_last(directory,&record) || record.state!=OHC_N_ACTIVE) {
+        assert(ohc_lease_now()<end && record.state!=OHC_N_UNRESOLVED);
+        struct timespec pause={.tv_nsec=5000000};nanosleep(&pause,NULL);
+    }
+    if(!eof) {
+        ohc_lease_frame frame={.op=OHC_L_ARM,.generation=42,.sequence=1,.deadline=a.binding.launch.deadline};
+        assert(ohc_lease_write(lease[0],&frame,1000) && ohc_lease_read(lease[0],&frame,1000) && frame.op==OHC_L_OK);
+        frame.op=OHC_L_DELEGATE;frame.sequence=2;
+        assert(ohc_lease_write(lease[0],&frame,1000) && ohc_lease_read(lease[0],&frame,1000) && frame.op==OHC_L_OK);
+    }
+    close(lease[0]);int status;
+    assert(waitpid(guard_pid,&status,0)==guard_pid && WIFEXITED(status) && WEXITSTATUS(status)==0);
+    assert(waitpid(observer,&status,0)==observer && WIFEXITED(status) && WEXITSTATUS(status)==0);
+    ohc_recovery_journal journal;
+    assert(ohc_recovery_journal_open(&journal,directory,&a.binding,incarnation)==OHC_R_FINALIZED);
+    assert(journal.last.child==OHC_R_EXITED && journal.last.stack_child==OHC_R_EXITED &&
+        journal.last.stack_endpoint_inode && journal.last.revoked);
+    ohc_recovery_journal_close(&journal);
+    assert(!unlinkat(directory,"recovery.lock",0) && !unlinkat(directory,"recovery.journal",0));
+    assert(ohc_private_stack_session_close_empty(&a.session));close(directory);assert(!rmdir(path));
+}
+int main(int argc,char **argv) {
+    if(argc==5)return inert_daemon(argv[2]);
+    char executable[PATH_MAX];assert(realpath(argv[0],executable));fixture_executable=executable;
+    struct stat config;
+    if(!fstat(9,&config) && S_ISFIFO(config.st_mode))return ohc_on_demand_guard_entry(argc,argv);
+    assert(argc==1);run_exec(false);run_exec(true);
+    puts("SCAN_ON_DEMAND_GUARD_EXEC_OK=2;DELEGATE_EOF;PRIVATE_DAEMON_REAP_JOURNAL_RESTORED;SYNTHETIC_SERVICES;NO_RADIO");
+    return 0;
+}

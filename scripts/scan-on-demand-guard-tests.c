@@ -39,9 +39,16 @@ struct ohc_native_authority {
     bool missing_executable;
     bool fail_storage_after_spawn;
 };
+#ifdef OHC_ON_DEMAND_EXEC_FIXTURE
+static void fixture_refresh(ohc_native_authority *);
+#endif
 bool ohc_native_authority_binding(ohc_native_authority *a,ohc_native_binding *b) {
     if(!a || !b)return false;
-    *b=a->binding;return true;
+    *b=a->binding;
+#ifdef OHC_ON_DEMAND_EXEC_FIXTURE
+    fixture_refresh(a);
+#endif
+    return true;
 }
 bool ohc_native_authority_sample(ohc_native_authority *a,uint64_t q,ohc_native_sample *s) {
     (void)a;(void)q;(void)s;abort(); /* The fixture must use the observer channel. */
@@ -140,8 +147,16 @@ static bool collect(void *context,uint64_t q,ohc_observer_phase phase,int64_t en
     const observer_context *c=context;
     snapshot frame;
     const int64_t now=ohc_lease_now();
-    if(read(c->input,&frame,sizeof(frame))!=(ssize_t)sizeof(frame) || now<0 || now>=end ||
-       (phase==OHC_OBSERVE_FINAL)!=(frame.reply.sample.fence==OHC_N_FENCE_FINALIZED))return false;
+    if(read(c->input,&frame,sizeof(frame))!=(ssize_t)sizeof(frame) || now<0 || now>=end)return false;
+#ifdef OHC_ON_DEMAND_EXEC_FIXTURE
+    struct pollfd pending={.fd=c->input,.events=POLLIN};
+    while(poll(&pending,1,0)>0 && (pending.revents&POLLIN)) {
+        snapshot latest;
+        if(read(c->input,&latest,sizeof(latest))!=(ssize_t)sizeof(latest))return false;
+        frame=latest;
+    }
+#endif
+    if((phase==OHC_OBSERVE_FINAL)!=(frame.reply.sample.fence==OHC_N_FENCE_FINALIZED))return false;
     ohc_on_demand_facts observed={0};
     ohc_private_stack_observe_endpoint(&observed,c->directory,c->path,c->device,c->inode,
         peer_is,&frame.stack_pid);
@@ -291,4 +306,5 @@ int main(int argc,char **argv) {
     char executable[PATH_MAX];assert(realpath(argv[0],executable));fixture_executable=executable;
     for(unsigned mode=0;mode<13;mode++)run(mode);
     puts("SCAN_ON_DEMAND_GUARD_OK=13;REAL_IPC_JOURNAL_REAP_PRIVATE_SOCKET;SYNTHETIC_SERVICES;NO_RADIO");
+    return 0;
 }

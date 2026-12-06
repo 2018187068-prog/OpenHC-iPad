@@ -44,7 +44,7 @@ static void policy(void) {
     assert(ohc_private_stack_peer_role(7,&roles)==OHC_PRIVATE_STACK_OBSERVER);
     assert(!ohc_private_stack_peer_owner_request(7,1,0,state,3,&roles));
     for(unsigned i=0;i<8;i++) {
-        kernel_peer=original.observer;kernel_peer.token[i]++;
+        kernel_peer=original.observer;kernel_peer.token[i]^=0x400;
         assert(ohc_private_stack_peer_role(7,&roles)==OHC_PRIVATE_STACK_DENIED && roles.active);
     }
     kernel_peer=original.observer;kernel_peer.code_hash[19]++;

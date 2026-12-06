@@ -126,6 +126,8 @@ def safe_label(value):
         'DMSDP encrypted time sync ACK': 'dmsdp-time-sync',
         'same FE36 full media peer EOF cleanup': 'same-session-media-eof-cleanup',
         'same FE36 held synthetic recovery fence': 'same-session-synthetic-recovery',
+        'same FE36 Nearby bootstrap detach settled': 'same-session-nearby-detach',
+        'same FE36 DMSDP session detach settled': 'same-session-dmsdp-detach',
         'same FE36 native touch wire Stop marker': 'same-session-touch-stop',
         'same FE36 native PCM render and Stop evidence': 'same-session-pcm-stop',
         'same FE36 native decode enqueue and Stop evidence': 'same-session-video-stop',
@@ -776,6 +778,12 @@ def hisight_video_stop(h, guard, phase, key, send_payload, record, dms_control, 
                     audio, next_dms_sequence = same_session_pcm(h, guard, key, send_payload, record, dms_control, read_control, phase)
                     peers.enter_context(audio)
                     phase('same-fe36-pcm-offline-render-validated')
+                if disconnect:
+                    # Observe clean HiSight control detach before testing the
+                    # still-live remote-control socket. Video FIN ends the session.
+                    phase('same-fe36-hisight-control-half-close')
+                    control.shutdown(socket.SHUT_WR)
+                    h.check(control.recv(1) == b'', 'same FE36 HiSight control half-close settled')
                 if touch:
                     for index, action in enumerate((0, 2, 1)):
                         phase(('same-fe36-touch-down', 'same-fe36-touch-move', 'same-fe36-touch-up')[index])
@@ -794,12 +802,6 @@ def hisight_video_stop(h, guard, phase, key, send_payload, record, dms_control, 
                             'same FE36 owner confirmed actual touch drain')
                     phase('same-fe36-touch-down-move-up-wire-validated')
                 if disconnect:
-                    # A clean HiSight control FIN after PLAY deliberately does not
-                    # end live video. Observe that FIN before sending the final
-                    # video FIN; this ordering also prevents a late TEARDOWN write.
-                    phase('same-fe36-hisight-control-half-close')
-                    control.shutdown(socket.SHUT_WR)
-                    h.check(control.recv(1) == b'', 'same FE36 HiSight control half-close settled')
                     phase('same-fe36-full-media-peer-eof')
                     video.shutdown(socket.SHUT_WR)
                 else:
@@ -829,6 +831,9 @@ def dmsdp_control(tcp,h,guard,case,phase,key=None):
     phase('dmsdp-resource-response-validated')
     # Closing Nearby must retain actual DMSDP listeners and the same original owner.
     tcp.shutdown(socket.SHUT_WR)
+    touch_case = case in ('wifi_live_dmsdp_touch_stop', 'wifi_live_dmsdp_touch_eof')
+    if touch_case:
+        h.check(tcp.recv(1) == b'', 'same FE36 Nearby bootstrap detach settled')
     with socket.create_connection(('127.0.0.1',port),timeout=4) as session:
         phase('dmsdp-session-connected')
         session.settimeout(4)
@@ -848,6 +853,8 @@ def dmsdp_control(tcp,h,guard,case,phase,key=None):
                 h.check(duplicate.recv(1)==b'','DMSDP owned endpoints close')
             h.check(session.recv(1)==b'','DMSDP owned endpoints close');return
         session.shutdown(socket.SHUT_WR)
+        if touch_case:
+            h.check(session.recv(1) == b'', 'same FE36 DMSDP session detach settled')
         def read_control(control):
             head=h.exact(control,3);size=struct.unpack('!H',head[1:])[0]
             h.check(0<size<=65535,'DMSDP frame bound')

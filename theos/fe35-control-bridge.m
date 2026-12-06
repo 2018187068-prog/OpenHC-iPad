@@ -599,10 +599,9 @@ static fe35_bridge_batch wifiTcpStep(void *p,int fd,const uint8_t *bytes,size_t 
             _tcpStarted=YES;
         } else if(eof) {
             events=[_tcpControl controlClosedGeneration:_generation connection:1 nowMillis:now];
-            // The bootstrap socket normally half-closes after business 20.
-            // Only common's exact successful detach before endpoint 5 opens
-            // keeps future input eligible. Any EOF once that path opens revokes.
-            if(_receiverSockets.opened[4] || events.count!=1 || ![events[0].kind isEqualToString:@"TCP_CONTROL_DETACHED"])
+            // A verified Nearby bootstrap detach leaves the DMSDP/HiSight
+            // session active even if endpoint 5 has already opened.
+            if(events.count!=1 || ![events[0].kind isEqualToString:@"TCP_CONTROL_DETACHED"])
                 [self retireTouch];
         } else if(size) {
             OHCBKotlinByteArray *data=kotlinBytes(bytes,size);
@@ -722,9 +721,13 @@ static fe35_bridge_batch wifiTcpStep(void *p,int fd,const uint8_t *bytes,size_t 
                 if(endpoint==2 && ![self retireSpeaker])return nil;
                 // All queued output must settle before allowing session EOF.
                 if(_receiverSockets.count[i]!=_receiverSockets.at[i])return nil;
-                [self retireTouch];
                 if(!ohc_receiver_close_fd(&_receiverSockets,&_receiverSockets.connection[i]))return nil;
                 events=[_tcpControl endpointClosedGeneration:_generation connection:1 endpoint:endpoint nowMillis:now];
+                // Common returns no event for a clean DMSDP setup FIN, or
+                // a HiSight control FIN after PLAY while video is still live.
+                // Neither socket is the endpoint that owns the touch gesture.
+                BOOL detached=(endpoint==1 || endpoint==3) && events && events.count==0;
+                if(!detached)[self retireTouch];
             } else {
                 OHCBKotlinByteArray *data=kotlinBytes(bytes,(size_t)n);
                 @try { events=[_tcpControl endpointDataGeneration:_generation connection:1 endpoint:endpoint data:data nowMillis:now]; }

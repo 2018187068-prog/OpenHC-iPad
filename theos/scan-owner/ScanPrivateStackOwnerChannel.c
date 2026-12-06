@@ -74,6 +74,19 @@ bool ohc_private_stack_owner_channel_adopt(ohc_private_stack_owner_channel *c,in
 deny:
     ohc_private_stack_owner_channel_close(c);return false;
 }
+static bool send_record(int fd,const void *bytes,size_t length) {
+    int flags=MSG_DONTWAIT;
+#ifdef MSG_NOSIGNAL
+    flags|=MSG_NOSIGNAL;
+#elif !defined(__APPLE__)
+    return false;
+#endif
+    return send(fd,bytes,length,flags)==(ssize_t)length;
+}
+static bool no_extra_input(int fd) {
+    char byte;
+    return recv(fd,&byte,1,MSG_DONTWAIT|MSG_PEEK)<0 && (errno==EAGAIN || errno==EWOULDBLOCK);
+}
 bool ohc_private_stack_owner_channel_publish(ohc_private_stack_owner_channel *c,
     const ohc_start_role_pin *p,const ohc_recovery_journal *journal,pid_t child,int exec_control) {
     uint8_t frame[OHC_STACK_OWNER_FRAME];ohc_private_stack_peer_identity actual={0};
@@ -94,16 +107,28 @@ bool ohc_private_stack_owner_channel_publish(ohc_private_stack_owner_channel *c,
     uint8_t *out=frame+OHC_STACK_OWNER_PREFIX;
     for(unsigned i=0;i<8;i++)number(&out,actual.token[i],4);
     block(&out,actual.code_hash,20);
-    int flags=MSG_DONTWAIT;
-#ifdef MSG_NOSIGNAL
-    flags|=MSG_NOSIGNAL;
-#elif !defined(__APPLE__)
-    goto deny;
-#endif
-    if(send(c->fd,frame,sizeof(frame),flags)!=(ssize_t)sizeof(frame) || !current(c))goto deny;
+    if(!no_extra_input(c->fd) || !send_record(c->fd,frame,sizeof(frame)) || !current(c))goto deny;
     c->bound=true;return true;
 deny:
     ohc_private_stack_owner_channel_close(c);return false;
+}
+ohc_stack_owner_state ohc_private_stack_owner_channel_receipt(ohc_private_stack_owner_channel *c) {
+    if(!c || !c->active || !c->writer)return OHC_STACK_OWNER_REVOKED;
+    if(!c->bound || !current(c) || !identities_live(c))goto deny;
+    if(!c->acknowledged) {
+        char ack=0;
+        const ssize_t got=recv(c->fd,&ack,1,MSG_DONTWAIT);
+        if(got<0 && (errno==EAGAIN || errno==EWOULDBLOCK || errno==EINTR)) {
+            if(!current(c))goto deny;
+            return OHC_STACK_OWNER_PENDING;
+        }
+        if(got!=1 || ack!='A')goto deny;
+        c->acknowledged=true;
+    }
+    if(!no_extra_input(c->fd) || !identities_live(c) || !current(c))goto deny;
+    return OHC_STACK_OWNER_BOUND;
+deny:
+    ohc_private_stack_owner_channel_close(c);return OHC_STACK_OWNER_REVOKED;
 }
 bool ohc_private_stack_owner_channel_matches(const ohc_private_stack_owner_channel *c,const ohc_private_stack_role_pins *pins) {
     uint8_t expected[OHC_STACK_OWNER_PREFIX];
@@ -142,9 +167,11 @@ ohc_stack_owner_state ohc_private_stack_owner_channel_lookup(void *context,const
         if(!ohc_private_stack_peer_identity_valid(&c->owner) || memcmp(c->owner.code_hash,c->expected_hash,20))goto deny;
         c->bound=true;
     }
-    char extra;
-    const ssize_t got=recv(c->fd,&extra,1,MSG_DONTWAIT|MSG_PEEK);
-    if(got>=0 || (errno!=EAGAIN && errno!=EWOULDBLOCK) || !identities_live(c) || !current(c))goto deny;
+    if(!no_extra_input(c->fd) || !identities_live(c) || !current(c))goto deny;
+    if(!c->acknowledged) {
+        if(!send_record(c->fd,"A",1) || !current(c))goto deny;
+        c->acknowledged=true;
+    }
     *out=c->owner;return OHC_STACK_OWNER_BOUND;
 deny:
     ohc_private_stack_owner_channel_close(c);return OHC_STACK_OWNER_REVOKED;

@@ -109,6 +109,9 @@ static void actual_exec_identity(void) {
             .guard_incarnation={1},.state=OHC_N_START,.intent=OHC_N_START_ORIGINAL+1,.child=OHC_R_SPAWN_INTENT,
             .absent_baseline_query=1,.stack_child=OHC_R_RUNNING,.stack_session_inode=2,.stack_endpoint_inode=3}};
         assert(ohc_private_stack_owner_channel_publish(&tx,&pins.transaction,&journal,pid,parent));
+        assert(ohc_private_stack_owner_channel_receipt(&tx)==OHC_STACK_OWNER_PENDING);
+        assert(ohc_private_stack_daemon_admission_refresh(&admission));
+        assert(ohc_private_stack_owner_channel_receipt(&tx)==OHC_STACK_OWNER_BOUND);
         assert(ohc_private_stack_owner_channel_lookup(&rx,&pins,&delivered)==OHC_STACK_OWNER_BOUND);
         assert(ohc_private_stack_peer_identity_equal(&actual,&delivered));
         const uint8_t probe[]={1,0xf4,0};

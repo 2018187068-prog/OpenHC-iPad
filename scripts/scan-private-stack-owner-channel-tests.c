@@ -50,6 +50,7 @@ int main(void) {
             writer=true;
             if(mode==9)daemon_live=false;
             assert(ohc_private_stack_owner_channel_publish(&tx,&pin,&journal,3,42)==(mode==0 || (mode>=5 && mode<=10 && mode!=9)));
+            if(mode==0)assert(ohc_private_stack_owner_channel_receipt(&tx)==OHC_STACK_OWNER_PENDING);
             writer=false;
         }
         if(mode==5)issuer_live=false;
@@ -63,7 +64,12 @@ int main(void) {
         assert(ohc_private_stack_owner_channel_lookup(&rx,&pins,&owner)==(mode==0?OHC_STACK_OWNER_BOUND:OHC_STACK_OWNER_REVOKED));
         if(mode==0) {
             assert(ohc_private_stack_peer_identity_equal(&owner,&child));
+            writer=true;
+            assert(ohc_private_stack_owner_channel_receipt(&tx)==OHC_STACK_OWNER_BOUND);
+            assert(write(rx.fd,"A",1)==1); /* replay revokes the original stream */
+            assert(ohc_private_stack_owner_channel_receipt(&tx)==OHC_STACK_OWNER_REVOKED);
             assert(!ohc_private_stack_owner_channel_publish(&tx,&pin,&journal,3,42));
+            writer=false;
             assert(ohc_private_stack_owner_channel_lookup(&rx,&pins,&owner)==OHC_STACK_OWNER_REVOKED);
         }
         assert(!rx.active && !ohc_private_stack_peer_identity_valid(&owner));

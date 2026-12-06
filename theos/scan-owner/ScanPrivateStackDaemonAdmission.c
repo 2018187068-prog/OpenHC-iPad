@@ -20,7 +20,15 @@ static bool guard_live(ohc_private_stack_daemon_admission *admission) {
 }
 bool ohc_private_stack_daemon_admission_refresh(ohc_private_stack_daemon_admission *admission) {
     if(guard_live(admission) && ohc_private_stack_peer_roles_refresh(&admission->roles) &&
-       guard_live(admission))return true;
+       guard_live(admission)) {
+        if(admission->owner_channel && !admission->roles.work_revoked) {
+            /* Consume and acknowledge the owner publication before the owner
+             * is released to connect. Failure fences only the owner role. */
+            ohc_private_stack_peer_identity ignored;
+            (void)ohc_private_stack_owner_channel_lookup(admission->owner_channel,&admission->roles.pins,&ignored);
+        }
+        return guard_live(admission);
+    }
     ohc_private_stack_daemon_admission_revoke(admission);
     return false;
 }

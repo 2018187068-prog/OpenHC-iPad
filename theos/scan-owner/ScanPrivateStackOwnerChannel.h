@@ -15,7 +15,7 @@ typedef struct {
     int64_t last_now,deadline;
     size_t used;
     uint8_t bytes[OHC_STACK_OWNER_FRAME],expected_hash[20];
-    bool attempted,active,writer,bound;
+    bool attempted,active,writer,bound,acknowledged;
 } ohc_private_stack_owner_channel;
 
 /* Zero-initialize once; adopt consumes the fd even on denial. Both ends
@@ -31,6 +31,10 @@ bool ohc_private_stack_owner_channel_matches(const ohc_private_stack_owner_chann
  * Only the matching, durable START_ORIGINAL intent permits publication. */
 bool ohc_private_stack_owner_channel_publish(ohc_private_stack_owner_channel *,
     const ohc_start_role_pin *,const ohc_recovery_journal *,pid_t direct_child,int exec_control);
+/* Poll only after publish. BOUND requires the authenticated daemon's one-shot
+ * receipt and the original deadline. The issuer must also check its original
+ * cancellation and child custody before allowing the child to proceed. */
+ohc_stack_owner_state ohc_private_stack_owner_channel_receipt(ohc_private_stack_owner_channel *);
 /* Nonblocking role-source snapshot. EOF, extra input, mismatched pin, identity
  * or expiry permanently revoke owner only; the observer channel is separate. */
 ohc_stack_owner_state ohc_private_stack_owner_channel_lookup(void *,const ohc_private_stack_role_pins *,

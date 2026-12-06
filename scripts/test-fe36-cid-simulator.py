@@ -776,6 +776,7 @@ def hisight_video_stop(h, guard, phase, key, send_payload, record, dms_control, 
                     phase('same-fe36-pcm-offline-render-validated')
                 if touch:
                     for index, action in enumerate((0, 2, 1)):
+                        phase(('same-fe36-touch-down', 'same-fe36-touch-move', 'same-fe36-touch-up')[index])
                         (guard / f'touch-request-{index}').write_text('TOUCH\n', encoding='ascii')
                         frame = h.exact(remote, 36)
                         h.check(frame[:4] == struct.pack('!I', 36), 'same FE36 touch frame length')

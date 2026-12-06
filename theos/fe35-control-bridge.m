@@ -549,9 +549,11 @@ static fe35_bridge_batch wifiTcpStep(void *p,int fd,const uint8_t *bytes,size_t 
  * after checking for readable input/EOF. Queue exactly one packet; a short or
  * blocked write is fatal rather than leaving a gesture suffix for another turn. */
 - (BOOL)writeStagedTouch:(int64_t)now {
-    if(!_touchPending)return YES;
+    // The worker samples now before the owner check. A submission can land
+    // during that check and must wait for the next authorized turn.
+    if(!_touchPending || now<_touchNow)return YES;
     _touchPending=NO;
-    if(now<_touchNow || now>=_deadline || !_touchAllowed ||
+    if(now>=_deadline || !_touchAllowed ||
        _receiverSockets.count[4]!=_receiverSockets.at[4])return NO;
     NSArray<OHCBFe35ControlBridgeEvent *> *events=[_tcpControl touchGeneration:_generation connection:1
         action:_touchAction x:_touchX y:_touchY nowMillis:now];

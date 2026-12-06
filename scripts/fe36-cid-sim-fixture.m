@@ -344,6 +344,12 @@ int openhc_fe36_cid_fixture(const char *run_dir,const char *scenario) {
     [runtime acceptTestDescriptor:fds[0] evidence:peer];
     int64_t touchDeadline=0;
     CID_CHECK(![runtime submitTouchGeneration:1 deadline:1 action:0 x:.25 y:.5 completion:nil],"touch_before_start_denied");
+    if(touchCase)foreground.publication=^(NSString *kind,uint64_t generation,NSString *qr,NSString *pin) {
+        (void)generation;(void)qr;(void)pin;
+        if([@[@"CONTROL_CONNECTED",@"FE36_AUTHENTICATED",@"NETWORK_CONNECTED",@"FIRST_FRAME_ENQUEUED"] containsObject:kind]) {
+            fprintf(trace,"CID_TOUCH_PUBLICATION=%s\n",kind.UTF8String);fflush(trace);
+        }
+    };
     [foreground start];
     NSDate *limit=[NSDate dateWithTimeIntervalSinceNow:videoCase?25:15];
     BOOL frameObserved=NO,touchEvidence=NO;unsigned touchCount=0;
@@ -367,8 +373,10 @@ int openhc_fe36_cid_fixture(const char *run_dir,const char *scenario) {
                         BOOL staged=[runtime submitTouchGeneration:1 deadline:originalTouchDeadline
                             action:action x:x y:y completion:^(BOOL drained) {
                                 if(drained)touchDrained++;
+                                CID_CHECK(drained,"same_fe36_touch_transport_drain");
                                 complete(drained);
                             }];
+                        CID_CHECK(staged,"same_fe36_touch_transport_stage");
                         if(!staged)complete(NO);
                     } revoke:^{touchActive=NO;}],"same_fe36_bind_actual_projection_input");
             }
@@ -385,6 +393,9 @@ int openhc_fe36_cid_fixture(const char *run_dir,const char *scenario) {
                 ![runtime submitTouchGeneration:1 deadline:touchDeadline action:0 x:-.25 y:.5 completion:nil],
                 "touch_original_owner_fences");
             finger.point=CGPointMake(16*(touchCount+1),32);
+            fprintf(trace,"CID_TOUCH_REQUEST=%u enabled=%d admitted=%d submissions=%u drained=%u\n",
+                touchCount,touchSurface.userInteractionEnabled,[touchSurface pointInside:finger.point withEvent:nil],
+                touchSubmissions,touchDrained);fflush(trace);
             if(touchCount==0)[touchSurface touchesBegan:gesture withEvent:nil];
             else if(touchCount==1)[touchSurface touchesMoved:gesture withEvent:nil];
             else [touchSurface touchesEnded:gesture withEvent:nil];

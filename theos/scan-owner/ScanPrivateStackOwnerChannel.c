@@ -37,11 +37,11 @@ static bool current(ohc_private_stack_owner_channel *c) {
     if(now<0 || now<c->last_now || now>=c->deadline)return false;
     c->last_now=now;return true;
 }
-static bool issuer_live(const ohc_private_stack_owner_channel *c) {
-    ohc_private_stack_peer_identity actual={0};
-    const bool ok=c->writer?ohc_private_stack_identity_self(&actual):
-        ohc_private_stack_peer_identity_read(c->fd,&actual);
-    return ok && ohc_private_stack_peer_identity_equal(&actual,&c->issuer);
+static bool identities_live(const ohc_private_stack_owner_channel *c) {
+    ohc_private_stack_peer_identity self={0},peer={0};
+    return ohc_private_stack_identity_self(&self) && ohc_private_stack_peer_identity_read(c->fd,&peer) &&
+        ohc_private_stack_peer_identity_equal(&self,c->writer?&c->issuer:&c->daemon) &&
+        ohc_private_stack_peer_identity_equal(&peer,c->writer?&c->daemon:&c->issuer);
 }
 void ohc_private_stack_owner_channel_close(ohc_private_stack_owner_channel *c) {
     if(!c)return;
@@ -65,12 +65,12 @@ bool ohc_private_stack_owner_channel_adopt(ohc_private_stack_owner_channel *c,in
     if(c && c->active && c->fd==fd)return false;
     if(!c || c->attempted) {if(fd>=0)(void)close(fd);return false;}
     *c=(ohc_private_stack_owner_channel){.fd=fd,.attempted=true,.writer=writer,.active=fd>=0};
-    if(!pins || !hash || !ohc_private_stack_peer_identity_valid(&pins->issuer) ||
+    if(!pins || !hash || !ohc_private_stack_peer_identity_valid(&pins->issuer) || !ohc_private_stack_peer_identity_valid(&pins->daemon) ||
        memcmp(hash,(uint8_t[20]){0},20)==0 ||
        !prefix(c->bytes,&pins->transaction))goto deny;
-    c->deadline=pins->transaction.binding.launch.deadline;c->issuer=pins->issuer;
+    c->deadline=pins->transaction.binding.launch.deadline;c->issuer=pins->issuer;c->daemon=pins->daemon;
     memcpy(c->expected_hash,hash,sizeof(c->expected_hash));
-    if(current(c) && c->deadline-c->last_now<=OHC_LEASE_MAX_MS && connected(fd) && issuer_live(c) && current(c))return true;
+    if(current(c) && c->deadline-c->last_now<=OHC_LEASE_MAX_MS && connected(fd) && identities_live(c) && current(c))return true;
 deny:
     ohc_private_stack_owner_channel_close(c);return false;
 }
@@ -80,7 +80,7 @@ bool ohc_private_stack_owner_channel_publish(ohc_private_stack_owner_channel *c,
     if(!c || !c->writer || !c->active)return false;
     if(c->bound || !current(c) || !prefix(frame,p) || memcmp(frame,c->bytes,OHC_STACK_OWNER_PREFIX) ||
        !ohc_private_stack_peer_identity_valid(owner) || memcmp(owner->code_hash,c->expected_hash,20) ||
-       !issuer_live(c) || !ohc_private_stack_identity_from_token(owner->token,&actual) ||
+       !identities_live(c) || !ohc_private_stack_identity_from_token(owner->token,&actual) ||
        !ohc_private_stack_peer_identity_equal(owner,&actual) || !current(c))goto deny;
     uint8_t *out=frame+OHC_STACK_OWNER_PREFIX;
     for(unsigned i=0;i<8;i++)number(&out,actual.token[i],4);
@@ -100,6 +100,7 @@ bool ohc_private_stack_owner_channel_matches(const ohc_private_stack_owner_chann
     uint8_t expected[OHC_STACK_OWNER_PREFIX];
     return c && c->active && !c->writer && pins &&
         ohc_private_stack_peer_identity_equal(&pins->issuer,&c->issuer) &&
+        ohc_private_stack_peer_identity_equal(&pins->daemon,&c->daemon) &&
         prefix(expected,&pins->transaction) && !memcmp(expected,c->bytes,sizeof(expected));
 }
 ohc_stack_owner_state ohc_private_stack_owner_channel_lookup(void *context,const ohc_private_stack_role_pins *pins,
@@ -108,7 +109,7 @@ ohc_stack_owner_state ohc_private_stack_owner_channel_lookup(void *context,const
     if(!out)return OHC_STACK_OWNER_REVOKED;
     *out=(ohc_private_stack_peer_identity){0};
     if(!c || c->writer || !c->active)return OHC_STACK_OWNER_REVOKED;
-    if(!current(c) || !ohc_private_stack_owner_channel_matches(c,pins) || !issuer_live(c))goto deny;
+    if(!current(c) || !ohc_private_stack_owner_channel_matches(c,pins) || !identities_live(c))goto deny;
     if(!c->bound) {
         /* Preserve the original prefix, including while bytes arrive in
          * fragments. Incoming bytes can only match it, never update it. */
@@ -134,7 +135,7 @@ ohc_stack_owner_state ohc_private_stack_owner_channel_lookup(void *context,const
     }
     char extra;
     const ssize_t got=recv(c->fd,&extra,1,MSG_DONTWAIT|MSG_PEEK);
-    if(got>=0 || (errno!=EAGAIN && errno!=EWOULDBLOCK) || !issuer_live(c) || !current(c))goto deny;
+    if(got>=0 || (errno!=EAGAIN && errno!=EWOULDBLOCK) || !identities_live(c) || !current(c))goto deny;
     *out=c->owner;return OHC_STACK_OWNER_BOUND;
 deny:
     ohc_private_stack_owner_channel_close(c);return OHC_STACK_OWNER_REVOKED;

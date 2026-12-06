@@ -12,12 +12,16 @@ typedef struct {
     pid_t pid;
     int control;
     ohc_recovery_child state;
-    bool attempted;
+    bool attempted,readiness_attempted,ready;
 } ohc_private_stack_child;
 /* Fixed arguments --session-dir <canonical path> --guard-fd 3, empty environment.
  * fd3 EOF cancels the daemon. Spawn intent is fsynced before posix_spawn. */
 bool ohc_private_stack_child_spawn(ohc_private_stack_child *,ohc_recovery_journal *,
     const ohc_private_stack_session *,const char *authenticated_executable);
+/* One-shot bounded consumption of the direct child's fixed exec marker. Failure
+ * consumes the attempt. Caller must quiesce the original child on failure.
+ * Readiness permits identity capture only, never authority or endpoint use. */
+bool ohc_private_stack_child_ready(ohc_private_stack_child *,int64_t not_after);
 /* Capture the live direct child's kernel incarnation on the original control
  * stream after its readiness byte has been consumed. The expected code hash
  * is independently pinned by the authenticated original issuer. The child

@@ -5,6 +5,7 @@
 #include "ScanLeaseChannel.h"
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <signal.h>
 #include <spawn.h>
 #include <sys/socket.h>
@@ -73,6 +74,36 @@ bool ohc_private_stack_child_spawn(ohc_private_stack_child *child,ohc_recovery_j
 #else
     (void)child;(void)journal;(void)session;(void)executable;return false;
 #endif
+}
+
+bool ohc_private_stack_child_ready(ohc_private_stack_child *child,int64_t not_after) {
+    if(!child || child->readiness_attempted)return false;
+    child->readiness_attempted=true;
+    if(!child->attempted || child->pid<=0 || child->control<0 || child->state!=OHC_R_RUNNING ||
+       !child->journal || !child->journal->writable || child->journal->failed ||
+       child->journal->last.revoked || child->journal->last.stack_child!=OHC_R_RUNNING ||
+       !child->journal->last.stack_session_inode ||
+       not_after>child->journal->last.binding.launch.deadline)return false;
+    int64_t previous=ohc_lease_now();
+    for(;;) {
+        const int64_t now=ohc_lease_now();
+        if(previous<0 || now<previous || now>=not_after)return false;
+        previous=now;
+        char byte;
+        const ssize_t received=recv(child->control,&byte,1,MSG_DONTWAIT);
+        if(received>=0) {
+            const int64_t after=ohc_lease_now();
+            child->ready=received==1 && byte=='R' && after>=now && after<not_after;
+            return child->ready;
+        }
+        if(errno==EINTR)continue;
+        if(errno!=EAGAIN && errno!=EWOULDBLOCK)return false;
+        /* Cap each wait so cancellation/time checks stay bounded even if the
+         * original deadline is much farther away than this startup turn. */
+        const int wait_ms=not_after-now>100?100:(int)(not_after-now);
+        struct pollfd pending={.fd=child->control,.events=POLLIN};
+        if(poll(&pending,1,wait_ms)<0 && errno!=EINTR)return false;
+    }
 }
 
 bool ohc_private_stack_child_quiesce(ohc_private_stack_child *child,int64_t not_after) {

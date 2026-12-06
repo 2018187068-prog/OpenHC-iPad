@@ -110,9 +110,12 @@ static bool stop_stack(ohc_native_authority *a) {
 bool ohc_on_demand_guard_quiesce(ohc_native_authority *a) {return stop_stack(a);}
 static bool start_stack(ohc_native_authority *a,ohc_recovery_journal *j) {
     if(!ohc_private_stack_child_spawn(&a->stack_child,j,&a->session,a->missing_executable?"/openhc-fixture-nonexistent/daemon":fixture_executable))return false;
-    struct pollfd ready={.fd=a->stack_child.control,.events=POLLIN};
+    int64_t readiness_end=ohc_lease_now()+2000;
+    if(readiness_end>j->last.binding.launch.deadline)readiness_end=j->last.binding.launch.deadline;
+    bool ok=ohc_private_stack_child_ready(&a->stack_child,readiness_end);
+#if defined(OHC_ON_DEMAND_TARGET_OBSERVER) && defined(__APPLE__)
     char byte;
-    bool ok=poll(&ready,1,2000)>0 && read(ready.fd,&byte,1)==1 && byte=='R';
+#endif
 #if defined(OHC_ON_DEMAND_TARGET_OBSERVER) && defined(__APPLE__)
     /* Test-only fixed executable code pin. Production pins must instead come
      * from the authenticated original issuer's configured daemon identity. */
@@ -374,10 +377,46 @@ static int inert_daemon(const char *path) {
     const bool closed=ohc_private_stack_endpoint_close(&endpoint);
     close(directory);return closed?0:2;
 }
+/* The readiness mechanism uses a synthetic journal binding here. Actual
+ * journal persistence and direct exec are exercised by run() below. */
+static void readiness_cases(void) {
+    for(unsigned mode=0;mode<9;mode++) {
+        int pair[2];assert(!socketpair(AF_UNIX,SOCK_STREAM,0,pair));
+        const pid_t pid=fork();assert(pid>=0);
+        if(!pid) {
+            close(pair[0]);
+            if(mode!=2 && mode!=3) {
+                const char *bytes=mode==1?"X":mode==8?"RA":"R";
+                const size_t size=mode==8?2:1;
+                if(write(pair[1],bytes,size)!=(ssize_t)size)_exit(2);
+            }
+            if(mode!=2) {char byte;while(read(pair[1],&byte,1)<0 && errno==EINTR){}}
+            close(pair[1]);_exit(0);
+        }
+        close(pair[1]);
+        const int64_t now=ohc_lease_now();
+        ohc_recovery_journal journal={.writable=true};
+        journal.last.binding.launch.deadline=now+2000;
+        journal.last.stack_child=OHC_R_RUNNING;journal.last.stack_session_inode=1;
+        journal.last.revoked=mode==5;journal.failed=mode==6;
+        ohc_private_stack_child child={.journal=&journal,.pid=pid,.control=pair[0],
+            .state=OHC_R_RUNNING,.attempted=true};
+        const int64_t end=mode==4?now:mode==7?now+3000:now+80;
+        const bool expected=mode==0 || mode==8;
+        assert(ohc_private_stack_child_ready(&child,end)==expected);
+        assert(child.readiness_attempted && child.ready==expected);
+        assert(!ohc_private_stack_child_ready(&child,now+1000));
+        if(mode==8) {char byte;assert(recv(pair[0],&byte,1,MSG_DONTWAIT)==1 && byte=='A');}
+        assert(ohc_private_stack_child_quiesce(&child,ohc_lease_now()+2000));
+        assert(child.pid==-1 && child.control==-1 && child.state==OHC_R_EXITED);
+    }
+    puts("SCAN_PRIVATE_STACK_READINESS_OK=9;ONE_SHOT;BOUNDED;DIRECT_REAP;NO_RADIO");
+}
 int main(int argc,char **argv) {
     if(argc==5 && !strcmp(argv[1],"--session-dir") && !strcmp(argv[3],"--guard-fd") &&
        !strcmp(argv[4],"3"))return inert_daemon(argv[2]);
     char executable[PATH_MAX];assert(realpath(argv[0],executable));fixture_executable=executable;
+    readiness_cases();
     for(unsigned mode=0;mode<15;mode++)run(mode);
     puts("SCAN_ON_DEMAND_GUARD_OK=15;REAL_IPC_JOURNAL_REAP_PRIVATE_SOCKET;SYNTHETIC_SERVICES;NO_RADIO");
     return 0;

@@ -8,7 +8,7 @@ bool ohc_private_stack_child_identity(const ohc_private_stack_child *child,
     if(expected_code_hash)memcpy(code_hash,expected_code_hash,sizeof(code_hash));
     *out=(ohc_private_stack_peer_identity){0};
     const int64_t before=ohc_lease_now();
-    if(!expected_code_hash || !child || !child->attempted || child->pid<=0 || child->control<0 ||
+    if(!expected_code_hash || !child || !child->attempted || !child->ready || child->pid<=0 || child->control<0 ||
        child->state!=OHC_R_RUNNING || !child->journal || !child->journal->writable || child->journal->failed ||
        child->journal->last.revoked || child->journal->last.stack_child!=OHC_R_RUNNING ||
        !child->journal->last.stack_session_inode || before<0 || before>=not_after ||

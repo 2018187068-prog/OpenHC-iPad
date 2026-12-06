@@ -1,3 +1,4 @@
+#define _DARWIN_C_SOURCE 1
 #define _GNU_SOURCE 1
 #define _XOPEN_SOURCE 700
 #include "../theos/scan-owner/ScanPrivateStackSession.h"

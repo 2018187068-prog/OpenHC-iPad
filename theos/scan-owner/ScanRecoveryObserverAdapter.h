@@ -1,6 +1,6 @@
 #ifndef OHC_SCAN_RECOVERY_OBSERVER_ADAPTER_H
 #define OHC_SCAN_RECOVERY_OBSERVER_ADAPTER_H
-#include "ScanNativeRecoveryCandidate.h"
+#include "ScanOnDemandFacts.h"
 
 /* Internal Guard adapter, not a wire record. The linked observer must be a
  * separately authenticated live collector, pinned to the original Guard
@@ -15,6 +15,11 @@ typedef struct {
     /* Authenticated live Guard cleanup milestone, not the Owner's ACK.
      * Required for FINAL and must precede this query. */
     int64_t cleanup_at;
+    /* Only the separately provisioned OHCO03 on-demand wire carries these facts.
+     * Guard-local child proof never crosses this transport. */
+    ohc_on_demand_endpoint endpoint;
+    uint64_t session_device,session_inode,endpoint_inode;
+    ohc_native_presence competing_session;
 } ohc_observer_reply;
 typedef struct {
     void *context;
@@ -49,6 +54,12 @@ bool ohc_recovery_observer_init(ohc_recovery_observer *, const ohc_recovery_sour
  * Guard still owns all effect, original-child wait, and finalize decisions. */
 bool ohc_recovery_observer_sample(ohc_recovery_observer *, uint64_t query,
     ohc_observer_phase, ohc_native_sample *);
+/* Fresh RUNNING observation for a future Guard-to-launcher handoff. Bounds
+ * collection by the original Start deadline and PREARM freshness window;
+ * does not authorize delivery, recovery, or FE35 readiness. The caller must
+ * separately establish persisted ACTIVE and the direct child's wait relation. */
+bool ohc_recovery_observer_sample_foreground(ohc_recovery_observer *, uint64_t query,
+    ohc_native_sample *);
 bool ohc_recovery_observer_admits(const ohc_recovery_observer *, const ohc_native_binding *,
     const uint8_t guard[16], int64_t now);
 /* Fixed link until a genuine independent target observer exists. */

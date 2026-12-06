@@ -345,6 +345,29 @@ static void receiverControllerProjection(void) {
             R(n>0);ackBytes+=(size_t)n;return ackBytes==OHC_VIDEO_RESULT_FRAME;
         });
         if(scenario==Stop) {
+            UIWindow *window=[[UIWindow alloc] initWithFrame:c.view.frame];
+            window.rootViewController=c;window.hidden=NO;
+            [c.view layoutIfNeeded];
+            socketFrame(owner,@"FIRST_FRAME_ENQUEUED",generation,deadline);
+            socketFrame(owner,@"TOUCH_READY",generation,deadline);
+            awaitSocket(^BOOL{return surface.userInteractionEnabled;});
+            OHCProjectionTestPoint *finger=[OHCProjectionTestPoint new];
+            CGRect rect=[c projectedVideoRect];
+            finger.point=[surface convertPoint:CGPointMake(CGRectGetMidX(rect),CGRectGetMidY(rect)) fromView:c.view];
+            NSSet *gesture=(NSSet *)[NSSet setWithObject:finger];
+            [surface touchesBegan:gesture withEvent:nil];
+            [surface touchesEnded:gesture withEvent:nil];
+            for(unsigned event=0;event<2;event++) {
+                enum { touchSize=11 };
+                __block size_t count=0; char command[touchSize]; char *bytes=command;
+                awaitSocket(^BOOL{
+                    ssize_t n=recv(owner,bytes+count,touchSize-count,MSG_DONTWAIT);
+                    if(n<0){R(errno==EAGAIN || errno==EWOULDBLOCK || errno==EINTR);return NO;}
+                    R(n>0);count+=(size_t)n;return count==touchSize;
+                });
+                R(command[0]=='T' && command[1]=='0'+event && command[10]=='\n');
+                socketFrame(owner,@"TOUCH_DRAINED",generation,deadline);
+            }
             /* Exercise the actual Stop action after the first enqueue. The
              * local UI must withdraw immediately, before any recovery reply. */
             R(c.stopButton.enabled);
@@ -362,6 +385,8 @@ static void receiverControllerProjection(void) {
             });
             R(!memcmp(stop,"STOP\n",stopSize));
             projectionNoBytesAndEOF(owner);
+            window.hidden=YES;
+            puts("RECEIVER_PROJECTION_TOUCH_OWNER_SOCKET_STOP_OK=1");
         }
         else if(scenario==Home)[c invalidateForBackground];
         else if(scenario==ControlEOF){close(owner);owner=-1;}

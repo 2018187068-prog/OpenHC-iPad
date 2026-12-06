@@ -614,6 +614,7 @@ static bool verifyReceiptResponder(const audit_token_t *sender, void *context) {
 }
 - (void)enableProjectionInputForGeneration:(uint64_t)generation {
     __weak OHCScanOwnerForeground *client=_client;
+    __weak OHCReceiverController *weak=self;
     int64_t deadline=_projectionDeadline;
     [self bindProjectionInputForClient:client generation:generation deadline:deadline ready:^BOOL{
         return [client canSubmitTouchForGeneration:generation deadline:deadline];
@@ -621,7 +622,12 @@ static bool verifyReceiptResponder(const audit_token_t *sender, void *context) {
         OHCScanOwnerForeground *strong=client;
         if(strong)[strong submitTouchForGeneration:generation deadline:deadline action:action x:x y:y completion:completion];
         else completion(NO);
-    } revoke:^{}];
+    } revoke:^{
+        OHCReceiverController *strong=weak;
+        if(strong && client && strong->_client==client && strong->_projectionView &&
+           strong->_ownerFence.generation==generation && strong->_projectionDeadline==deadline)
+            [strong stopReceiver];
+    }];
 }
 - (void)attachProjectionForGeneration:(uint64_t)generation attempt:(NSUInteger)attempt {
     if(_projectionPipe || !_accepting || !_foreground || _attempt!=attempt ||

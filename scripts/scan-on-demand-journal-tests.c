@@ -21,7 +21,10 @@ static void append(ohc_recovery_journal *j, ohc_native_state state, ohc_recovery
     unsigned intent, bool revoked) {
     ohc_recovery_record r=j->last;
     r.sequence++;r.state=state;r.child=child;r.intent=intent;r.revoked=revoked;
-    assert(ohc_recovery_journal_write(j,&r));
+    const bool written=ohc_recovery_journal_write(j,&r);
+    if(!written)fprintf(stderr,"journal edge rejected seq=%llu state=%d->%d child=%d->%d intent=%u->%u\n",
+        (unsigned long long)r.sequence,j->last.state,r.state,j->last.child,r.child,j->last.intent,r.intent);
+    assert(written);
 }
 
 static bool collector(void *context,uint64_t q,ohc_observer_phase phase,int64_t end,ohc_observer_reply *out) {
@@ -165,6 +168,7 @@ static void scenario(unsigned mode) {
         assert(ohc_on_demand_stack_spawned(&j));
         assert(j.last.stack_child==OHC_R_RUNNING &&
             j.last.stack_session_device==session.device && j.last.stack_session_inode==session.inode);
+        append(&j,OHC_N_RELEASE_STACK,child,0,false);
         append(&j,OHC_N_START,child,0,false);
         append(&j,OHC_N_START,OHC_R_SPAWN_INTENT,OHC_N_START_ORIGINAL+1,false);
         if(mode==1) {

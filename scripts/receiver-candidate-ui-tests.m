@@ -329,19 +329,13 @@ static void originalMachDelivery(void) {
                 R(NSThread.isMainThread);completed++;delivered=client;
             });
         R(!completed);
-        /* Wait for only the request; cancellation can then discard any late
-         * encoded grant without relying on cancelling before request send. */
-        if(scenario==Cancel) {
-            awaitSocket(^BOOL{
-                mach_port_status_t status={0};mach_msg_type_number_t n=MACH_PORT_RECEIVE_STATUS_COUNT;
-                R(mach_port_get_attributes(mach_task_self(),port,MACH_PORT_RECEIVE_STATUS,(mach_port_info_t)&status,&n)==KERN_SUCCESS);
-                return status.mps_msgcount==1;
-            });
-            cancel();
-        }
         awaitSocket(^BOOL{
             (void)ohc_receipt_receive_with_owner(port,machFixtureReject,machFixtureGate,machFixtureGrant,(__bridge void *)f);
-            return f->grants==1;
+            if(f->grants!=1)return NO;
+            /* Reply was encoded in this main-queue turn, so UIKit cannot
+             * settle it before the cancellation below. */
+            if(scenario==Cancel)cancel();
+            return YES;
         });
         if(scenario!=Cancel) {
             awaitSocket(^BOOL{return completed!=0;});

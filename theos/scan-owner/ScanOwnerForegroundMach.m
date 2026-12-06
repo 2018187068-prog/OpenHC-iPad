@@ -76,6 +76,7 @@
         /* Once the request has been sent only the reply capability is needed. */
         mach_port_deallocate(mach_task_self(),turn->service);turn->service=MACH_PORT_NULL;
         turn->_poll=dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER,0,0,turn->_io);
+        if(!turn->_poll){[turn complete:(ohc_owner_session)OHC_OWNER_SESSION_EMPTY];return;}
         dispatch_source_set_timer(turn->_poll,DISPATCH_TIME_NOW,10*NSEC_PER_MSEC,1*NSEC_PER_MSEC);
         dispatch_source_set_event_handler(turn->_poll,^{
             if(atomic_load(&turn->_cancelled)){[turn closeRequest];return;}

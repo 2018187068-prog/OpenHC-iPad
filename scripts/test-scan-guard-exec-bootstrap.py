@@ -23,7 +23,7 @@ def main():
             'ScanStartRoleIssuer', 'ScanPrivateDescriptors', 'ScanNativeRecoveryCandidate',
             'ScanNativeAuthorityUnavailable', 'ScanNativeFixedCandidate', 'ScanRecoveryJournal', 'ScanRecoveryRecord', 'ScanLeaseChannel', 'ScanLeaseProtocol')]
         for exe, extra in zip(roles, (['-DOHC_EXEC_BOOTSTRAP_UI_PROBE'], [], ['-DOHC_EXEC_BOOTSTRAP_GUARD_PROBE'])):
-            sp.run([*cc, *extra, str(TEST), *common, '-o', str(exe)], check=True, timeout=60)
+            sp.run([*cc, *extra, '-DOHC_EXEC_CUSTODY_TEST_TRACE', str(TEST), *common, '-o', str(exe)], check=True, timeout=60)
             sp.run(['codesign', '--force', '--sign', '-', str(exe)], check=True, timeout=30, capture_output=True)
         hashes = []
         for exe in roles:

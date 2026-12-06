@@ -13,6 +13,12 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#ifdef OHC_EXEC_CUSTODY_TEST_TRACE
+#include <stdio.h>
+#define TRACE(...) fprintf(stderr,__VA_ARGS__)
+#else
+#define TRACE(...) ((void)0)
+#endif
 
 #define OHC_EXEC_OFFER_MS 2000
 #define OHC_NS_PER_MS UINT64_C(1000000)
@@ -98,10 +104,14 @@ bool ohc_guard_exec_offer(ohc_guard_exec_bootstrap *b,ohc_guard_exec_roles *role
             memcpy(frame.tag,offer_tag,sizeof(frame.tag));
             const int flags=transmit_flags(fd);
             char accepted=0;
-            ok=flags>=0 && until(start,end) && write_offer(fd,&frame,roles,flags) &&
-                shutdown(fd,SHUT_WR)==0 && receive(fd,&accepted,1,NULL,0,start,end)==1 && accepted=='A';
+            const bool sent=flags>=0 && until(start,end) && write_offer(fd,&frame,roles,flags);
+            const bool eof=sent && shutdown(fd,SHUT_WR)==0;
+            const ssize_t reply=eof?receive(fd,&accepted,1,NULL,0,start,end):-1;
+            ok=reply==1 && accepted=='A';
+            TRACE("EXEC_CUSTODY_TX send=%d eof=%d reply=%ld ack=%d\n",sent,eof,(long)reply,ok);
         }
     }
+    TRACE("EXEC_CUSTODY_TX_DONE=%d\n",ok);
     ohc_guard_exec_roles_close(roles);
     return ok;
 }
@@ -136,6 +146,8 @@ static ssize_t receive(int fd,void *data,size_t size,ohc_guard_exec_roles *roles
                 received++;
             }
         }
+        TRACE("EXEC_CUSTODY_RECV wanted=%lu observed=%lu headers=%lu bytes=%ld cflags=%x parse=%d\n",
+            (unsigned long)expected,(unsigned long)received,(unsigned long)headers,(long)n,m.msg_flags,ok);
         return ok && received==expected && headers==(expected?1u:0u) && until(start,end)?n:-1;
     }
 }
@@ -155,8 +167,9 @@ bool ohc_guard_exec_accept(int fd,const ohc_start_trust_policy *policy,ohc_guard
     offer_frame frame={0};char marker=0;
     const int64_t start=ohc_lease_now();
     int64_t end=start>=0 && start<=INT64_MAX-OHC_EXEC_OFFER_MS?start+OHC_EXEC_OFFER_MS:-1;
-    bool ok=out && start>=0 && end>start && ohc_guard_exec_announce(fd,policy,&offer.launcher) &&
-        read_frame(fd,&frame,&offer.roles,start,end) && !memcmp(frame.tag,offer_tag,sizeof(offer_tag)) &&
+    const bool announced=out && start>=0 && end>start && ohc_guard_exec_announce(fd,policy,&offer.launcher);
+    const bool framed=announced && read_frame(fd,&frame,&offer.roles,start,end);
+    bool ok=framed && !memcmp(frame.tag,offer_tag,sizeof(offer_tag)) &&
         ohc_guard_provision_pins_valid(&frame.pins,ohc_lease_now()) &&
         frame.pins.binding.launch.policy_epoch==policy->epoch &&
         frame.deadline_ns/OHC_NS_PER_MS==(uint64_t)frame.pins.binding.launch.deadline &&
@@ -164,12 +177,15 @@ bool ohc_guard_exec_accept(int fd,const ohc_start_trust_policy *policy,ohc_guard
         !memcmp(self.token,frame.pins.binding.launch.guard_token,sizeof(self.token)) &&
         ohc_private_stack_identity_from_token(frame.pins.binding.launch.caller_token,&caller) &&
         !memcmp(caller.code_hash,policy->hash[OHC_START_UI],sizeof(caller.code_hash));
+    TRACE("EXEC_CUSTODY_RX announce=%d frame=%d proof=%d\n",announced,framed,ok);
     if(ok) {
         if(end>frame.pins.binding.launch.deadline)end=frame.pins.binding.launch.deadline;
         const int flags=transmit_flags(fd);
-        ok=flags>=0 && check_roles(&offer.roles,fd) && receive(fd,&marker,1,NULL,0,start,end)==0 &&
-            ohc_private_stack_peer_identity_matches(fd,&offer.launcher) && until(start,end) &&
-            send(fd,"A",1,flags)==1;
+        const bool roles=flags>=0 && check_roles(&offer.roles,fd);
+        const bool eof=roles && receive(fd,&marker,1,NULL,0,start,end)==0;
+        const bool peer=eof && ohc_private_stack_peer_identity_matches(fd,&offer.launcher);
+        ok=peer && until(start,end) && send(fd,"A",1,flags)==1;
+        TRACE("EXEC_CUSTODY_RX roles=%d eof=%d peer=%d ack=%d\n",roles,eof,peer,ok);
     }
     if(fd>=0)(void)close(fd);
     if(ok) {offer.pins=frame.pins;offer.deadline_ns=frame.deadline_ns;}

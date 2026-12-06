@@ -15,6 +15,9 @@
 #include "../theos/scan-ui/HotspotReadiness.h"
 #include "../theos/platform-status-plugin/PlatformStatusCore.h"
 #include <net/if.h>
+#ifdef OPENHC_MACH_OWNER_FIXTURE
+#import "../theos/scan-owner/ScanOwnerForegroundMach.h"
+#endif
 static unsigned checks;
 extern NSData *OHCAppleVideoTestAnnexB(void);
 extern NSData *OHCAppleVideoTestPacket(NSData *,uint16_t);
@@ -266,6 +269,93 @@ static void projectionNoBytesAndEOF(int peer) {
         R(n==0);return YES;
     });
 }
+#ifdef OPENHC_MACH_OWNER_FIXTURE
+/* Inert simulator-only issuer. The local port and audited token here only
+ * exercise receipt decoding/role custody; no production identity is inferred. */
+@interface OHCMachDeliveryFixture : NSObject {
+@public
+    uint64_t attempt,deadlineNS;
+    ohc_video_binding expected;
+    ohc_owner_session offered;
+    audit_token_t sender;
+    unsigned grants;
+}
+@end
+@implementation OHCMachDeliveryFixture
+@end
+static bool machFixtureIssuer(const audit_token_t *sender,void *context) {
+    OHCMachDeliveryFixture *f=(__bridge OHCMachDeliveryFixture *)context;
+    return memcmp(sender,&f->sender,sizeof(*sender))==0;
+}
+static bool machFixtureGate(const audit_token_t *token,mach_port_t reply,uint64_t attempt,uint64_t deadline,void *context) {
+    OHCMachDeliveryFixture *f=(__bridge OHCMachDeliveryFixture *)context;
+    return MACH_PORT_VALID(reply) && attempt==f->attempt && deadline==f->deadlineNS && machFixtureIssuer(token,context);
+}
+static bool machFixtureReject(const audit_token_t *token,mach_port_t reply,uint64_t attempt,uint64_t deadline,void *context) {
+    (void)token;(void)reply;(void)attempt;(void)deadline;(void)context;return false;
+}
+static bool machFixtureAdmit(const audit_token_t *token,uint64_t attempt,uint64_t deadline,const uint8_t guard[16],
+    const ohc_video_binding *binding,void *context) {
+    OHCMachDeliveryFixture *f=(__bridge OHCMachDeliveryFixture *)context;
+    uint8_t pin[16]={3};
+    return machFixtureIssuer(token,context) && attempt==f->attempt && deadline==f->deadlineNS &&
+        !memcmp(guard,pin,sizeof(pin)) && !memcmp(binding,&f->expected,sizeof(*binding));
+}
+static bool machFixtureGrant(const audit_token_t *token,uint64_t attempt,uint64_t deadline,ohc_owner_session *out,void *context) {
+    OHCMachDeliveryFixture *f=(__bridge OHCMachDeliveryFixture *)context;
+    if(attempt!=f->attempt || deadline!=f->deadlineNS || !machFixtureIssuer(token,context) || f->grants++)return false;
+    *out=f->offered;f->offered=(ohc_owner_session)OHC_OWNER_SESSION_EMPTY;return true;
+}
+static void originalMachDelivery(void) {
+    enum { Grant, WrongPin, Cancel };
+    for(unsigned scenario=Grant;scenario<=Cancel;scenario++) {
+        OHCMachDeliveryFixture *f=[OHCMachDeliveryFixture new];
+        mach_msg_type_number_t info=TASK_AUDIT_TOKEN_COUNT;
+        R(task_info(mach_task_self(),TASK_AUDIT_TOKEN,(task_info_t)&f->sender,&info)==KERN_SUCCESS);
+        f->attempt=990+scenario;
+        f->deadlineNS=(uint64_t)(socketNow()+5000)*UINT64_C(1000000);
+        f->expected=(ohc_video_binding){.generation=880+scenario,.deadline=(int64_t)(f->deadlineNS/UINT64_C(1000000))};
+        f->expected.instance[0]=1;f->expected.peer[0]=2;f->expected.profile[0]=3;
+        int control[2],media[2];R(!socketpair(AF_UNIX,SOCK_STREAM,0,control));R(!socketpair(AF_UNIX,SOCK_STREAM,0,media));
+        f->offered=(ohc_owner_session){.control=control[0],.media=media[0],.guard={3},.video=f->expected};
+        if(scenario==WrongPin)f->offered.video.profile[0]++;
+        mach_port_t port=MACH_PORT_NULL;
+        R(mach_port_allocate(mach_task_self(),MACH_PORT_RIGHT_RECEIVE,&port)==KERN_SUCCESS);
+        R(mach_port_insert_right(mach_task_self(),port,port,MACH_MSG_TYPE_MAKE_SEND)==KERN_SUCCESS);
+        __block OHCScanOwnerForeground *delivered=nil;
+        __block unsigned completed=0;
+        dispatch_block_t cancel=ohc_foreground_connect_original_mach(port,f->attempt,f->deadlineNS,64,64,
+            machFixtureIssuer,machFixtureAdmit,f,^(OHCScanOwnerForeground *client){
+                R(NSThread.isMainThread);completed++;delivered=client;
+            });
+        R(!completed);
+        /* Wait for only the request; cancellation can then discard any late
+         * encoded grant without relying on cancelling before request send. */
+        if(scenario==Cancel) {
+            awaitSocket(^BOOL{
+                mach_port_status_t status={0};mach_msg_type_number_t n=MACH_PORT_RECEIVE_STATUS_COUNT;
+                R(mach_port_get_attributes(mach_task_self(),port,MACH_PORT_RECEIVE_STATUS,(mach_port_info_t)&status,&n)==KERN_SUCCESS);
+                return status.mps_msgcount==1;
+            });
+            cancel();
+        }
+        awaitSocket(^BOOL{
+            (void)ohc_receipt_receive_with_owner(port,machFixtureReject,machFixtureGate,machFixtureGrant,(__bridge void *)f);
+            return f->grants==1;
+        });
+        if(scenario!=Cancel) {
+            awaitSocket(^BOOL{return completed!=0;});
+            R(completed==1 && (delivered!=nil)==(scenario==Grant));
+            [delivered discardUnstartedConnection];
+        }
+        projectionNoBytesAndEOF(control[1]);projectionNoBytesAndEOF(media[1]);
+        if(scenario==Cancel)R(!completed && !delivered);
+        R(mach_port_mod_refs(mach_task_self(),port,MACH_PORT_RIGHT_RECEIVE,-1)==KERN_SUCCESS);
+        close(control[1]);close(media[1]);
+    }
+    puts("RECEIVER_ORIGINAL_MACH_DELIVERY_OK=3;INERT_SIMULATOR_ISSUER");
+}
+#endif
 static void originalStartGrantTerminatesBeforePairing(void) {
     enum { Silent, WrongGeneration, WrongDeadline, Count };
     for(unsigned scenario=0;scenario<Count;scenario++) {
@@ -919,6 +1009,9 @@ void OHCCheckReceiverCandidateUI(void) {
     receiverControllerPendingCancellation();
     receiverControllerTermination();
 #ifdef OPENHC_RECEIVER_PROJECTION_CONSUMER
+#ifdef OPENHC_MACH_OWNER_FIXTURE
+    originalMachDelivery();
+#endif
     originalStartGrantTerminatesBeforePairing();
     receiverControllerProjection();
     projectionResponderInput();

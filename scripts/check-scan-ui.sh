@@ -56,7 +56,15 @@ candidate_flags=()
 candidate_sources=()
 if [[ "$mode" != compile-only ]]; then
   candidate_flags=(-DOPENHC_RECEIVER_OWNER_SIM_FIXTURE -DOPENHC_LOCAL_SESSION_CANDIDATE)
+  candidate_flags+=(-DOPENHC_MACH_OWNER_SESSION -DOPENHC_MACH_OWNER_FIXTURE -DOPENHC_MACH_ISSUER_DIAGNOSTIC)
   candidate_sources=("$repo_root/theos/scan-ui/LocalSessionService.m" "$repo_root/scripts/local-session-ui-tests.m")
+elif [[ "$sdk" == iphoneos ]]; then
+  candidate_flags+=(-DOPENHC_MACH_OWNER_SESSION)
+fi
+if [[ "$mode" != compile-only || "$sdk" == iphoneos ]]; then
+  candidate_sources+=("$repo_root/theos/scan-owner/ScanOwnerForegroundMach.m"
+    "$repo_root/theos/mach-receipt-candidate/MachReceipt.c"
+    "$repo_root/theos/mach-receipt-candidate/OwnerSessionReply.c")
 fi
 if [[ "$mode" == local-session-app ]]; then candidate_flags+=(-DOPENHC_LOCAL_SESSION_APP); fi
 xcrun --sdk "$sdk" clang -arch arm64 "$minimum" \
@@ -191,6 +199,7 @@ grep -q '^RECEIVER_PRODUCTION_CONNECTION_DENIED_OK=1;ASYNC=1;CANCEL_SUPPRESSES_C
 grep -q '^RECEIVER_CONTROLLER_PENDING_CANCEL_OK=4;LATE_EOF_WITHOUT_COMMANDS=1;SIMULATOR_SOCKET_ONLY=1$' "$stdout_log"
 grep -q '^RECEIVER_CONTROLLER_TERMINATION_OK=3;SIMULATOR_SOCKET_ONLY=1$' "$stdout_log"
 grep -qx 'RECEIVER_PROJECTION_CASES_OK=9;SIMULATOR_ONLY=1;VISIBLE_FRAME_NOT_PROVEN=1' "$stdout_log"
+grep -qx 'RECEIVER_ORIGINAL_MACH_DELIVERY_OK=3;INERT_SIMULATOR_ISSUER' "$stdout_log"
 grep -qx 'RECEIVER_ORIGINAL_START_SILENCE_AND_BAD_PIN_STOP_OK=1' "$stdout_log"
 grep -qx 'RECEIVER_PROJECTION_TOUCH_OWNER_SOCKET_STOP_OK=1' "$stdout_log"
 grep -qx 'RECEIVER_PROJECTION_MEDIA_EOF_STOPS_OWNER_OK=1' "$stdout_log"

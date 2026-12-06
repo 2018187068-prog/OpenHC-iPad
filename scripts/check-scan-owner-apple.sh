@@ -84,6 +84,7 @@ for name in (
     'scripts/nearby-receiver-sockets-test.c', 'docs/FE36-RECEIVER-SETUP-LIFECYCLE.md',
     'docs/FE36-DEVICE-MESSAGES.md',
     'theos/OHCAppleVideoSink.h', 'theos/OHCAppleVideoSink.m', 'scripts/apple-video-sink-tests.m',
+    'theos/OHCAppleSpeakerSink.h', 'theos/OHCAppleSpeakerSink.m', 'theos/OHCSpeakerPlaybackQueue.h',
     'scripts/apple-hisight-control-socket-tests.m',
     'theos/OHCAnnexB.h', 'scripts/hisight-annexb-tests.c',
     'scripts/hisight-outbound-socket-tests.c', 'scripts/nearby-receiver-windows-test.h',
@@ -99,6 +100,8 @@ for name in (
     'scripts/test-session-owner-probe.py', 'scripts/check-scan-demo-archive.py',
     'scripts/scan-demo-dpkg-deb.sh',
     'scripts/test-fe35-cli-inbound-simulator.py', 'scripts/check-scan-ui.sh',
+    'theos/mach-receipt-candidate/MachReceipt.c', 'theos/mach-receipt-candidate/MachReceipt.h',
+    'theos/mach-receipt-candidate/OwnerSessionReply.c', 'theos/mach-receipt-candidate/OwnerSessionReply.h',
     'scripts/scan-ui-tests.m', 'scripts/test-scan-qr-cpu.py', 'scripts/build-crypto-backend.sh'):
     paths.add(Path(name))
 for p in sorted(paths):
@@ -198,7 +201,7 @@ for sdk in iphoneos iphonesimulator; do
     xcrun --sdk "$sdk" clang -arch arm64 "$minimum" -std=c11 -Wall -Wextra -Werror \
       -c "theos/scan-owner/$source" -o "$RUNNER_TEMP/$sdk-$source.o"
   done
-  for source in ScanOwnerRuntime.m ScanOwnerForeground.m ScanProcessLeaseAdapter.m OHCForegroundVideoPipe.m ScanOwnerConfiguration.m ScanOwnerConfigurationUnavailable.m ScanOwnerAssembly.m ScanOwnerCandidateMain.m ../fe35-control-bridge.m ../OHCAppleVideoSink.m; do
+  for source in ScanOwnerRuntime.m ScanOwnerForeground.m ScanProcessLeaseAdapter.m OHCForegroundVideoPipe.m ScanOwnerConfiguration.m ScanOwnerConfigurationUnavailable.m ScanOwnerAssembly.m ScanOwnerCandidateMain.m ../fe35-control-bridge.m ../OHCAppleSpeakerSink.m ../OHCAppleVideoSink.m; do
     xcrun --sdk "$sdk" clang -arch arm64 "$minimum" -Wall -Wextra -Werror -fobjc-arc \
       -F"$PWD/bridge/build/bin/$target/releaseFramework" \
       -c "theos/scan-owner/$source" -o "$RUNNER_TEMP/$sdk-$(basename "$source").o"

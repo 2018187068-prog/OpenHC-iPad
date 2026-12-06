@@ -1,0 +1,40 @@
+/* Read-only local Darwin kernel ABI fixture. No HCI or authority is linked. */
+#define _DARWIN_C_SOURCE 1
+#include "../theos/scan-owner/ScanPrivateStackPeerIdentity.h"
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+#include <mach/mach.h>
+#include <sys/socket.h>
+#include <unistd.h>
+int main(void) {
+    audit_token_t token={{0}};
+    mach_msg_type_number_t count=TASK_AUDIT_TOKEN_COUNT;
+    assert(task_info(mach_task_self(),TASK_AUDIT_TOKEN,(task_info_t)&token,&count)==KERN_SUCCESS &&
+        count==TASK_AUDIT_TOKEN_COUNT);
+    ohc_private_stack_peer_identity original={0},peer={0},stale={0};
+    assert(ohc_private_stack_identity_from_token(token.val,&original));
+    assert(original.token[5]==(uint32_t)getpid() && original.token[7]);
+    int pair[2];assert(!socketpair(AF_UNIX,SOCK_STREAM,0,pair));
+    assert(write(pair[0],"P",1)==1);char ready;assert(read(pair[1],&ready,1)==1 && ready=='P');
+    assert(ohc_private_stack_peer_identity_read(pair[1],&peer));
+    assert(ohc_private_stack_peer_identity_equal(&peer,&original));
+    assert(ohc_private_stack_peer_identity_matches(pair[1],&original));
+    stale=original;stale.code_hash[0]^=1;
+    assert(!ohc_private_stack_peer_identity_matches(pair[1],&stale));
+    for(unsigned i=0;i<8;i++) {
+        stale=original;stale.token[i]++;
+        assert(!ohc_private_stack_peer_identity_matches(pair[1],&stale));
+    }
+    uint32_t wrong[8];memcpy(wrong,token.val,sizeof(wrong));wrong[7]++;
+    peer=original;
+    assert(!ohc_private_stack_identity_from_token(wrong,&peer));
+    assert(!memcmp(&peer,&(ohc_private_stack_peer_identity){0},sizeof(peer)));
+    wrong[5]=0;
+    assert(!ohc_private_stack_identity_from_token(wrong,&peer));
+    assert(!ohc_private_stack_peer_identity_read(-1,&peer));
+    assert(!memcmp(&peer,&(ohc_private_stack_peer_identity){0},sizeof(peer)));
+    close(pair[0]);close(pair[1]);
+    puts("SCAN_PRIVATE_STACK_PEER_ABI_OK;LOCAL_PEERTOKEN;CSOPS_AUDITTOKEN;STALE_INCARNATION_DENIED;READ_ONLY");
+    return 0;
+}

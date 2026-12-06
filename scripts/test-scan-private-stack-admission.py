@@ -37,6 +37,17 @@ def main():
             *("-I" + str(path) for path in includes), *(str(path) for path in sources),
             "-o", str(dispatch),
         ], cwd=root, check=True, timeout=120)
+        bound = Path(tmp) / "bound-peer-tests"
+        bound_sources = [source for source in sources if source.name != "scan-private-stack-dispatch-tests.c"]
+        bound_sources.extend(root / name for name in [
+            "scripts/scan-private-stack-peer-roles-tests.c",
+            "theos/scan-owner/ScanPrivateStackPeerIdentity.c",
+            "theos/scan-owner/ScanPrivateStackPeerRoles.c"])
+        subprocess.run([
+            *compiler, "-std=c11", "-DHAVE_UNIX_SOCKETS",
+            *("-I" + str(path) for path in includes), *(str(path) for path in bound_sources),
+            "-o", str(bound),
+        ], cwd=root, check=True, timeout=120)
         if os.name == "nt":
             print("SCAN_PRIVATE_STACK_ADMISSION_COMPILED;NOT_EXECUTED_ON_WINDOWS")
         else:
@@ -44,6 +55,24 @@ def main():
             subprocess.run([str(binary), "legacy"], check=True, timeout=10)
             subprocess.run([str(dispatch)], check=True, timeout=10)
             subprocess.run([str(dispatch), "observer"], check=True, timeout=10)
+            subprocess.run([str(bound), "policy"], check=True, timeout=10)
+            subprocess.run([str(bound)], check=True, timeout=10)
+        if os.name == "posix" and os.uname().sysname == "Darwin":
+            native_sources = ["scripts/scan-private-stack-peer-abi-tests.c",
+                              "theos/scan-owner/ScanPrivateStackPeerIdentity.c",
+                              "theos/scan-owner/ScanPrivateStackPeerIdentityDarwin.c"]
+            abi = Path(tmp) / "peer-abi"
+            strict = ["-std=c11", "-Wall", "-Wextra", "-Werror", "-pedantic"]
+            subprocess.run(["cc", *strict, *native_sources, "-o", str(abi)],
+                           cwd=root, check=True, timeout=120)
+            subprocess.run([str(abi)], check=True, timeout=10)
+            sdk = subprocess.check_output(["xcrun", "--sdk", "iphoneos", "--show-sdk-path"],
+                                          text=True).strip()
+            subprocess.run(["xcrun", "--sdk", "iphoneos", "clang", "-arch", "arm64",
+                            "-isysroot", sdk, "-mios-version-min=15.0", *strict, *native_sources,
+                            "-o", str(Path(tmp) / "peer-abi-arm64")],
+                           cwd=root, check=True, timeout=120)
+            print("SCAN_PRIVATE_STACK_PEER_IOS_LINK_OK;BUILD_ONLY;NOT_DEVICE_EXECUTED")
 
 
 if __name__ == "__main__":

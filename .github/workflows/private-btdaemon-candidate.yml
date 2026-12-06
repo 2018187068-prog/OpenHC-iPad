@@ -59,7 +59,7 @@ jobs:
           directory = Path(os.environ["RUNNER_TEMP"]) / "openhc-diagnostics"
           descriptions = {
               "target-inventory-abi": "Read-only root process inventory and self executable path ABI",
-              "peer-abi-arm64": "Local socketpair identity and inert parser cancellation fixture with synthetic issuer",
+              "peer-abi-arm64": "Local socketpair and direct-child exec identity, EOF reap, inert parser cancellation with synthetic issuer",
           }
           files = []
           for name, purpose in descriptions.items():

@@ -1,4 +1,4 @@
-/* Read-only local Darwin kernel ABI fixture. No HCI or authority is linked. */
+/* Local Darwin identity and inert IPC fixture. No HCI or authority is linked. */
 #define _DARWIN_C_SOURCE 1
 #define main native_legacy_dispatch_main
 #include "scan-private-stack-dispatch-tests.c"
@@ -10,6 +10,83 @@
 #include <mach/mach.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#include <spawn.h>
+#include <sys/wait.h>
+#include <mach-o/dyld.h>
+#include <stdlib.h>
+/* The exec probe only starts another copy of this inert executable. The
+ * independently retained parent self hash is compared after child readiness. */
+static bool exec_io(int fd,void *buffer,size_t bytes,bool writing) {
+    uint8_t *cursor=buffer;
+    const int64_t deadline=ohc_private_stack_peer_now()+2000;
+    while(bytes) {
+        const int64_t now=ohc_private_stack_peer_now();
+        if(now<0 || now>=deadline)return false;
+        struct pollfd event={.fd=fd,.events=writing?POLLOUT:POLLIN};
+        int result=poll(&event,1,(int)(deadline-now));
+        if(result<0 && errno==EINTR)continue;
+        if(result<=0 || !(event.revents & event.events))return false;
+        ssize_t transferred=writing?write(fd,cursor,bytes):read(fd,cursor,bytes);
+        if(transferred<0 && errno==EINTR)continue;
+        if(transferred<=0)return false;
+        cursor+=transferred;bytes-=(size_t)transferred;
+    }
+    return true;
+}
+static int exec_child(void) {
+    alarm(8);
+    char marker=0;
+    ohc_private_stack_peer_identity self={0},parent={0};
+    if(!exec_io(3,&marker,1,false) || marker!='P' ||
+       !ohc_private_stack_identity_self(&self) ||
+       !ohc_private_stack_peer_identity_read(3,&parent) ||
+       parent.token[5]!=(uint32_t)getppid() ||
+       memcmp(parent.code_hash,self.code_hash,sizeof(self.code_hash)) ||
+       !exec_io(3,&self,sizeof(self),true))return 81;
+    struct pollfd event={.fd=3,.events=POLLIN};
+    if(poll(&event,1,2000)<=0 || read(3,&marker,1)!=0)return 82;
+    close(3);
+    return 0;
+}
+static void actual_exec_identity(void) {
+    char raw_path[4096],path[4096];uint32_t capacity=sizeof(raw_path);
+    assert(!_NSGetExecutablePath(raw_path,&capacity) && realpath(raw_path,path));
+    ohc_private_stack_peer_identity original={0},reported={0},actual={0};
+    assert(ohc_private_stack_identity_self(&original));
+    int pair[2];assert(!socketpair(AF_UNIX,SOCK_STREAM,0,pair));
+    int parent=fcntl(pair[0],F_DUPFD_CLOEXEC,8),child=fcntl(pair[1],F_DUPFD_CLOEXEC,8);
+    close(pair[0]);close(pair[1]);assert(parent>=8 && child>=8);
+    int no_sigpipe=1;
+    assert(!setsockopt(parent,SOL_SOCKET,SO_NOSIGPIPE,&no_sigpipe,sizeof(no_sigpipe)));
+    assert(!setsockopt(child,SOL_SOCKET,SO_NOSIGPIPE,&no_sigpipe,sizeof(no_sigpipe)));
+    char marker='P';assert(exec_io(parent,&marker,1,true));
+    posix_spawn_file_actions_t actions;posix_spawnattr_t attributes;
+    assert(!posix_spawn_file_actions_init(&actions));
+    assert(!posix_spawnattr_init(&attributes));
+    assert(!posix_spawnattr_setflags(&attributes,POSIX_SPAWN_CLOEXEC_DEFAULT));
+    assert(!posix_spawn_file_actions_adddup2(&actions,child,3));
+    char *const arguments[]={path,"--exec-child",NULL};
+    char *const environment[]={NULL};pid_t pid=-1;
+    int spawned=posix_spawn(&pid,path,&actions,&attributes,arguments,environment);
+    posix_spawn_file_actions_destroy(&actions);posix_spawnattr_destroy(&attributes);
+    close(child);assert(!spawned && pid>0);
+    bool valid=exec_io(parent,&reported,sizeof(reported),false) &&
+        ohc_private_stack_peer_identity_read(parent,&actual) &&
+        ohc_private_stack_peer_identity_equal(&reported,&actual) &&
+        actual.token[5]==(uint32_t)pid &&
+        memcmp(actual.code_hash,original.code_hash,sizeof(actual.code_hash))==0 &&
+        ohc_private_stack_peer_identity_matches(parent,&actual);
+    if(valid) {
+        ohc_private_stack_peer_identity wrong=actual;wrong.token[7]^=0x400;
+        valid=!ohc_private_stack_peer_identity_matches(parent,&wrong);
+        wrong=actual;wrong.code_hash[0]^=1;
+        valid=valid && !ohc_private_stack_peer_identity_matches(parent,&wrong);
+    }
+    close(parent);int status=0;pid_t reaped;
+    do {reaped=waitpid(pid,&status,0);} while(reaped<0 && errno==EINTR);
+    assert(reaped==pid && WIFEXITED(status) && WEXITSTATUS(status)==0 && valid);
+    puts("SCAN_PRIVATE_STACK_EXEC_IDENTITY_OK;DIRECT_CHILD;PINNED_CODE_HASH;FULL_TOKEN;EOF_REAP;NO_RADIO");
+}
 static bool issuer_live=true;
 static ohc_private_stack_role_pins issuer_pins;
 static bool original_source(void *context,const ohc_private_stack_role_pins *pins,int64_t now) {
@@ -57,6 +134,8 @@ static void actual_bound_parser(const ohc_private_stack_peer_identity *identity,
     puts("SCAN_PRIVATE_STACK_NATIVE_BOUND_PARSER_OK;REAL_KERNEL_IDENTITY_AND_PARSER;SYNTHETIC_ISSUER;NO_RADIO");
 }
 int main(int argc,char **argv) {
+    if(argc==2 && !strcmp(argv[1],"--exec-child"))return exec_child();
+    if(argc==2 && !strcmp(argv[1],"exec")){actual_exec_identity();return 0;}
     audit_token_t token={{0}};
     mach_msg_type_number_t count=TASK_AUDIT_TOKEN_COUNT;
     assert(task_info(mach_task_self(),TASK_AUDIT_TOKEN,(task_info_t)&token,&count)==KERN_SUCCESS &&

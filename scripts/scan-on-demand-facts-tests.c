@@ -1,5 +1,7 @@
 #include "../theos/scan-owner/ScanOnDemandFacts.h"
+#include "../theos/scan-owner/ScanRecoveryJournal.h"
 #include <assert.h>
+#include <string.h>
 #include <stdio.h>
 
 /* Link the observation matcher without the native effect backend. */
@@ -23,7 +25,41 @@ static bool matches(ohc_on_demand_facts facts, ohc_on_demand_checkpoint checkpoi
     return ohc_on_demand_facts_match(&facts, &binding, guard, query, checkpoint);
 }
 
+static void check_transport_fence(void) {
+    ohc_recovery_record load={.sequence=10,.state=OHC_N_RELEASE_STACK,.guard_incarnation={7},
+        .intent=OHC_N_LOAD_STACK+1,.absent_baseline_query=1,
+        .binding={.launch={.instance={1},.caller_token={2},.guard_token={3},.generation=42,
+                          .policy_epoch=1,.connection=1,.deadline=1000},
+                  .video={.instance={1},.peer={1},.profile={1},.generation=42,.deadline=1000}}};
+    ohc_recovery_record spawn=load;
+    spawn.sequence++;spawn.stack_child=OHC_R_SPAWN_INTENT;spawn.stack_session_device=4;spawn.stack_session_inode=5;
+    spawn.stack_transport_blocked=true;
+    assert(ohc_recovery_record_follows(&load,&spawn));
+    ohc_recovery_record running=spawn;
+    running.sequence++;running.stack_child=OHC_R_RUNNING;
+    assert(ohc_recovery_record_follows(&spawn,&running));
+    ohc_recovery_record crash=running;
+    crash.sequence++;crash.state=OHC_N_UNRESOLVED;crash.stack_child=OHC_R_CHILD_UNKNOWN;
+    assert(ohc_recovery_record_follows(&running,&crash));
+    uint8_t bytes[OHC_RECOVERY_RECORD_SIZE];ohc_recovery_record decoded;
+    assert(ohc_recovery_record_encode(&crash,bytes));
+    assert(!memcmp(bytes,"OHCRJ006",8) && ohc_recovery_record_decode(&decoded,bytes) && decoded.stack_transport_blocked);
+    ohc_recovery_record completion=running;
+    completion.sequence++;completion.intent=0;
+    assert(!ohc_recovery_record_follows(&running,&completion));
+    ohc_recovery_record granted=running;
+    granted.sequence++;granted.stack_transport_blocked=false;
+    assert(ohc_recovery_record_follows(&running,&granted));
+    assert(ohc_recovery_record_encode(&granted,bytes));
+    assert(!memcmp(bytes,"OHCRJ004",8) && ohc_recovery_record_decode(&decoded,bytes) && !decoded.stack_transport_blocked);
+    crash.sequence++;assert(!ohc_recovery_record_follows(&granted,&crash));
+    completion.sequence++;completion.stack_transport_blocked=false;
+    assert(!ohc_recovery_record_follows(&spawn,&granted));
+    assert(ohc_recovery_record_follows(&granted,&completion));
+}
+
 int main(void) {
+    check_transport_fence();
     const ohc_on_demand_facts baseline = {
         .sample = {.binding = binding, .guard_incarnation = {7}, .query = query,
             .original = OHC_N_NOT_STARTED, .fence = OHC_N_FENCE_PREARM,
@@ -121,5 +157,5 @@ int main(void) {
     restored.sample.recovery_helpers = OHC_N_PRESENT;
     assert(!matches(restored, OHC_OD_AFTER_FINALIZE));
     assert(ohc_native_authority_acquire() == NULL);
-    puts("SCAN_ON_DEMAND_FACTS_OK;OFFLINE;ADMISSION_DENIED");
+    puts("SCAN_ON_DEMAND_FACTS_OK;DURABLE_PREGRANT_FENCE;OFFLINE;ADMISSION_DENIED");
 }

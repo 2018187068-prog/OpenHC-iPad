@@ -15,7 +15,7 @@
 #include <unistd.h>
 
 static bool spawn_child(ohc_private_stack_child *child,ohc_recovery_journal *journal,
-    const ohc_private_stack_session *session,const char *executable,int issuer) {
+    const ohc_private_stack_session *session,const char *executable,int issuer,bool transport_blocked) {
 #if defined(__APPLE__) || defined(__GLIBC__)
     if(!child || child->attempted || !journal || !session || !session->active || !executable || executable[0]!='/')return false;
     int64_t now=ohc_lease_now();
@@ -62,7 +62,8 @@ static bool spawn_child(ohc_private_stack_child *child,ohc_recovery_journal *jou
     char *const environment[]={NULL};
     now=ohc_lease_now();
     ok=ok && now>=0 && now<journal->last.binding.launch.deadline &&
-        ohc_on_demand_pin_stack_session(journal,session);
+        (transport_blocked?ohc_on_demand_pin_stack_session_blocked(journal,session):
+                   ohc_on_demand_pin_stack_session(journal,session));
     if(ok) {
         child->attempted=true;child->journal=journal;child->control=parent;
         child->pid=-1;child->state=OHC_R_SPAWN_INTENT;
@@ -82,17 +83,22 @@ static bool spawn_child(ohc_private_stack_child *child,ohc_recovery_journal *jou
     }
     return ok;
 #else
-    (void)child;(void)journal;(void)session;(void)executable;(void)issuer;return false;
+    (void)child;(void)journal;(void)session;(void)executable;(void)issuer;(void)transport_blocked;return false;
 #endif
 }
 
 bool ohc_private_stack_child_spawn(ohc_private_stack_child *child,ohc_recovery_journal *journal,
     const ohc_private_stack_session *session,const char *executable) {
-    return spawn_child(child,journal,session,executable,-1);
+    return spawn_child(child,journal,session,executable,-1,false);
 }
 bool ohc_private_stack_child_spawn_with_issuer(ohc_private_stack_child *child,ohc_recovery_journal *journal,
     const ohc_private_stack_session *session,const char *executable,int issuer) {
-    return issuer>=3 && ohc_private_connected_stream(issuer) && spawn_child(child,journal,session,executable,issuer);
+    return issuer>=3 && ohc_private_connected_stream(issuer) && spawn_child(child,journal,session,executable,issuer,false);
+}
+
+bool ohc_private_stack_child_spawn_blocked(ohc_private_stack_child *child,ohc_recovery_journal *journal,
+    const ohc_private_stack_session *session,const char *executable,int issuer) {
+    return issuer>=3 && ohc_private_connected_stream(issuer) && spawn_child(child,journal,session,executable,issuer,true);
 }
 
 bool ohc_private_stack_child_ready(ohc_private_stack_child *child,int64_t not_after) {

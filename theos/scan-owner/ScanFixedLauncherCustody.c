@@ -3,6 +3,7 @@
 #include "ScanFixedLauncherForeground.h"
 #include "ScanGuardExecCustody.h"
 #include "ScanLeaseChannel.h"
+#include "ScanPrivateStackIssuer.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -111,7 +112,8 @@ bool ohc_fixed_launcher_run_exec_custody(void) {
     ohc_fixed_launcher_foreground_input input=OHC_FIXED_LAUNCHER_INPUT_EMPTY;
     ohc_guard_exec_roles custody=OHC_GUARD_EXEC_ROLES_EMPTY;
     ohc_start_role_issuer *retained=NULL;
-    int pair[2]={-1,-1};pid_t child=-1;
+    int pair[2]={-1,-1},stack[2]={-1,-1};pid_t child=-1;
+    int stack_journal=-1;bool stack_issued=false;
     bool offered=false,consumed=false;
     const char *phase="GUARD_SPAWN";
     if(!ohc_guard_exec_begin(&b,&policy,caller,&draft,ns) || socketpair(AF_UNIX,SOCK_STREAM,0,pair) ||
@@ -147,7 +149,14 @@ bool ohc_fixed_launcher_run_exec_custody(void) {
     if(owner.lease<0 || custody.fd[OHC_EXEC_PUBLISHER]<0 || !live(a,issuer,&pin))goto end;
     ohc_private_stack_session_pin private_session;
     custody.fd[OHC_EXEC_RECOVERY_DIRECTORY]=ohc_device_start_ingress_begin_guard_offer(ingress,&private_session);
-    if(custody.fd[OHC_EXEC_RECOVERY_DIRECTORY]<0)goto end;
+    if(custody.fd[OHC_EXEC_RECOVERY_DIRECTORY]<0 ||
+       (stack_journal=fcntl(custody.fd[OHC_EXEC_RECOVERY_DIRECTORY],F_DUPFD_CLOEXEC,9))<0 ||
+       socketpair(AF_UNIX,SOCK_STREAM,0,stack) || fcntl(stack[0],F_SETFD,FD_CLOEXEC) ||
+       fcntl(stack[1],F_SETFD,FD_CLOEXEC) || pin.binding.launch.deadline>INT64_MAX-60000)goto end;
+    custody.fd[OHC_EXEC_STACK_ISSUER]=stack[1];stack[1]=-1;
+    const ohc_stack_issuer_offer stack_offer={.tag=OHC_STACK_ISSUER_TAG,.session=private_session,
+        .roles={.transaction=pin,.issuer=b.launcher,.guard=b.guard,.observer=observer,
+                .recovery_not_after=pin.binding.launch.deadline+60000}};
     phase="GUARD_CUSTODY_ACK";
     offered=true; /* A failed send/receipt can still be ambiguous. */
     const ohc_guard_exec_result decision=ohc_guard_exec_offer(&b,&custody,observer,bluetooth_baseline,&private_session);
@@ -163,14 +172,19 @@ bool ohc_fixed_launcher_run_exec_custody(void) {
     if(!ohc_device_start_ingress_offer(ingress,foreground.input.receive))goto end;
     phase="FOREGROUND_GRANT";
     const struct timespec turn={.tv_nsec=20000000};
-    while(!ohc_device_start_ingress_cancelled(ingress) && ohc_fixed_launcher_foreground_pump(&foreground))
+    while(!ohc_device_start_ingress_cancelled(ingress) && ohc_fixed_launcher_foreground_pump(&foreground)) {
+        if(!stack_issued && !ohc_stack_issuer_launch_turn(stack[0],stack_journal,&stack_offer,&policy,a,issuer,&stack_issued))break;
         (void)nanosleep(&turn,NULL);
+    }
     consumed=foreground.grant.spent;
 end:
     if(!consumed)syslog(LOG_NOTICE,"OPENHC_START_LAUNCHER_NOT_CONSUMED phase=%s generation=%llu",
         phase,(unsigned long long)draft.binding.launch.generation);
     if(pair[0]>=0)close(pair[0]);
     if(pair[1]>=0)close(pair[1]);
+    if(stack[0]>=0)close(stack[0]);
+    if(stack[1]>=0)close(stack[1]);
+    if(stack_journal>=0)close(stack_journal);
     ohc_guard_exec_roles_close(&custody);
     ohc_fixed_launcher_input_close(&input);
     ohc_fixed_launcher_foreground_close(&foreground);

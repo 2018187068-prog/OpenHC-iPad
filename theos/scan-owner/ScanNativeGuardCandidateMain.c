@@ -63,11 +63,12 @@ static void close_foreground(int *fd) {
 #endif
 
 #ifdef OHC_GUARD_EXEC_CUSTODY
-#define OHC_GUARD_RECOVERY_DIRECTORY_FD (OHC_GUARD_FOREGROUND_FD+1)
+#define OHC_GUARD_STACK_ISSUER_FD (OHC_GUARD_FOREGROUND_FD+1)
+#define OHC_GUARD_RECOVERY_DIRECTORY_FD (OHC_GUARD_STACK_ISSUER_FD+1)
 static bool install_custody(ohc_guard_exec_custody *custody) {
     const int slots[OHC_EXEC_ROLE_COUNT]={OHC_GUARD_OWNER_CONTROL_FD,OHC_GUARD_OWNER_MEDIA_FD,
         OHC_GUARD_OWNER_LEASE_FD,OHC_GUARD_OBSERVER_FD,OHC_GUARD_LEASE_FD,OHC_GUARD_FOREGROUND_FD,
-        OHC_GUARD_RECOVERY_DIRECTORY_FD};
+        OHC_GUARD_STACK_ISSUER_FD,OHC_GUARD_RECOVERY_DIRECTORY_FD};
     ohc_guard_exec_roles staged=OHC_GUARD_EXEC_ROLES_EMPTY;
     for(size_t i=0;i<OHC_EXEC_ROLE_COUNT;i++) {
         staged.fd[i]=fcntl(custody->roles.fd[i],F_DUPFD_CLOEXEC,OHC_GUARD_RECOVERY_DIRECTORY_FD+1);
@@ -455,6 +456,14 @@ static int run_on_demand_guard(ohc_native_authority *a,const ohc_guard_provision
         fputs("NATIVE_GUARD_ORIGINAL_OWNER_CUSTODY_DENIED\n",stderr);return 78;
     }
 #ifdef OHC_GUARD_EXEC_CUSTODY
+#ifdef OHC_GUARD_PRIVATE_STACK_EXEC
+    if(!ohc_on_demand_guard_bind_stack(a,custody,lease_quiet,&start)) {
+        ohc_start_role_issuer_release(local);
+        close_foreground(&foreground);
+        *custody_result=OHC_GUARD_EXEC_RECOVERY_BACKEND_UNAVAILABLE;
+        return 78;
+    }
+#endif
     if(!ohc_guard_exec_complete(custody,OHC_GUARD_EXEC_READY)) {
         ohc_start_role_issuer_release(local);
         close_foreground(&foreground);

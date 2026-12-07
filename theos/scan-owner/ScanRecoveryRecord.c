@@ -19,6 +19,10 @@ static bool valid(const ohc_recovery_record *r) {
         ((r->stack_child==OHC_R_NOT_STARTED && !r->stack_session_device && !r->stack_session_inode) ||
          (r->stack_child==OHC_R_CHILD_UNKNOWN) ||
          (r->stack_child>=OHC_R_SPAWN_INTENT && r->stack_session_inode)) &&
+        (!r->stack_transport_blocked || (r->stack_session_inode && !r->stack_endpoint_inode &&
+            (r->stack_child==OHC_R_SPAWN_INTENT || r->stack_child==OHC_R_RUNNING ||
+             r->stack_child==OHC_R_CHILD_UNKNOWN) && r->intent==OHC_N_LOAD_STACK+1 &&
+            (r->state==OHC_N_RELEASE_STACK || r->state==OHC_N_UNRESOLVED))) &&
         (!r->stack_endpoint_inode || (r->stack_session_inode && r->stack_child>=OHC_R_RUNNING)) &&
         (!r->apple_baseline_absent || (r->absent_baseline_query &&
             r->intent!=OHC_N_UNLOAD_DAEMON+1 && r->intent!=OHC_N_UNLOAD_TOOL+1 &&
@@ -45,7 +49,8 @@ bool ohc_recovery_record_encode(const ohc_recovery_record *r,uint8_t out[OHC_REC
      * custody failure (or drop the legacy distinction). */
     if(!r || !out || r->legacy_stack_unknown || r->legacy_endpoint_unknown || !valid(r))return false;
     memset(out,0,OHC_RECOVERY_RECORD_SIZE);
-    memcpy(out,r->apple_baseline_absent?"OHCRJ005":"OHCRJ004",8);
+    memcpy(out,r->stack_transport_blocked?"OHCRJ006":r->apple_baseline_absent?"OHCRJ005":"OHCRJ004",8);
+    if(r->stack_transport_blocked)out[245]=r->apple_baseline_absent?1:0;
     put64(out+8,r->sequence);memcpy(out+16,r->binding.launch.instance,16);
     for(unsigned i=0;i<8;i++) {
         for(unsigned j=0;j<4;j++) {
@@ -66,17 +71,19 @@ bool ohc_recovery_record_encode(const ohc_recovery_record *r,uint8_t out[OHC_REC
 }
 bool ohc_recovery_record_decode(ohc_recovery_record *out,const uint8_t in[OHC_RECOVERY_RECORD_SIZE]) {
     if(!out || !in || get64(in+120)>INT64_MAX || in[211]>1)return false;
+    const bool v6=!memcmp(in,"OHCRJ006",8);
     const bool v5=!memcmp(in,"OHCRJ005",8);
     const bool v4=!memcmp(in,"OHCRJ004",8);
     const bool v3=!memcmp(in,"OHCRJ003",8);
     const bool v2=!memcmp(in,"OHCRJ002",8);
     const bool v1=!memcmp(in,"OHCRJ001",8);
-    if(!v1 && !v2 && !v3 && !v4 && !v5)return false;
+    if(!v1 && !v2 && !v3 && !v4 && !v5 && !v6)return false;
     const uint64_t baseline=get64(in+212);
     if((v1 && baseline) || (v2 && !baseline))return false;
     uint32_t c=0;for(unsigned i=0;i<4;i++)c|=(uint32_t)in[252+i]<<(8*i);
     if(c!=crc(in,252))return false;
-    if(v4 || v5){for(unsigned i=245;i<252;i++)if(in[i])return false;}
+    if(v6){if(in[245]>1)return false;for(unsigned i=246;i<252;i++)if(in[i])return false;}
+    else if(v4 || v5){for(unsigned i=245;i<252;i++)if(in[i])return false;}
     else if(v3){for(unsigned i=237;i<252;i++)if(in[i])return false;}
     else for(unsigned i=220;i<252;i++)if(in[i])return false;
     ohc_recovery_record r={0};r.sequence=get64(in+8);memcpy(r.binding.launch.instance,in+16,16);
@@ -91,9 +98,10 @@ bool ohc_recovery_record_decode(ohc_recovery_record *out,const uint8_t in[OHC_RE
     memcpy(r.binding.video.peer,in+128,32);memcpy(r.binding.video.profile,in+160,32);
     memcpy(r.guard_incarnation,in+192,16);r.state=(ohc_native_state)in[208];
     r.child=(ohc_recovery_child)in[209];r.intent=in[210];r.revoked=in[211]!=0;r.absent_baseline_query=baseline;
-    r.apple_baseline_absent=v5;
-    if(v5 || v4 || v3){r.stack_child=(ohc_recovery_child)in[220];r.stack_session_device=get64(in+221);r.stack_session_inode=get64(in+229);
-        r.stack_endpoint_inode=(v4 || v5)?get64(in+237):0;
+    r.apple_baseline_absent=v5 || (v6 && in[245]);
+    r.stack_transport_blocked=v6;
+    if(v6 || v5 || v4 || v3){r.stack_child=(ohc_recovery_child)in[220];r.stack_session_device=get64(in+221);r.stack_session_inode=get64(in+229);
+        r.stack_endpoint_inode=(v4 || v5 || v6)?get64(in+237):0;
         r.legacy_endpoint_unknown=v3 && r.stack_child!=OHC_R_NOT_STARTED;
     }
     else { r.stack_child=baseline?OHC_R_CHILD_UNKNOWN:OHC_R_NOT_STARTED;
@@ -146,6 +154,13 @@ bool ohc_recovery_record_follows(const ohc_recovery_record *a,const ohc_recovery
      * state-only checkpoint erase it. Completion stays at its original state. */
     if(b->absent_baseline_query && a->intent &&
        ((b->intent && b->intent!=a->intent) || (!b->intent && b->state!=a->state)))return false;
+    if(a->stack_transport_blocked!=b->stack_transport_blocked &&
+       (b->stack_transport_blocked?
+        !(a->stack_child==OHC_R_NOT_STARTED && b->stack_child==OHC_R_SPAWN_INTENT &&
+          a->state==OHC_N_RELEASE_STACK && a->intent==OHC_N_LOAD_STACK+1):
+        !(a->state==OHC_N_RELEASE_STACK && b->state==a->state && !a->revoked && !b->revoked &&
+          a->intent==OHC_N_LOAD_STACK+1 && b->intent==a->intent &&
+          a->stack_child==OHC_R_RUNNING && b->stack_child==a->stack_child)))return false;
     if(a->stack_child==OHC_R_CHILD_UNKNOWN &&
        (b->stack_child!=OHC_R_CHILD_UNKNOWN ||
         b->stack_session_device!=a->stack_session_device ||

@@ -20,8 +20,10 @@ bool ohc_private_stack_daemon_admission_begin_with_owner_channel(ohc_private_sta
 void ohc_private_stack_daemon_admission_revoke(ohc_private_stack_daemon_admission *);
 /* Serial run-loop tick. Failure permanently revokes this admission. */
 bool ohc_private_stack_daemon_admission_refresh(ohc_private_stack_daemon_admission *);
-/* Fixed deployment link. Authenticate the original issuer/Guard and provision
- * this daemon before any transport initialization. The current deployment link
- * refuses, while isolated links supply an inert original issuer fixture. */
+/* Fixed entry before transport initialization; the session argument is an
+ * independently checked canonical directory, never an authority source. */
+bool ohc_private_stack_daemon_provision_session(ohc_private_stack_daemon_admission *,int guard,const char *session);
+/* The unmodified vendor recipe still builds a refusing candidate. */
 bool ohc_private_stack_daemon_provision(ohc_private_stack_daemon_admission *,int guard);
+bool ohc_private_stack_daemon_listening(ohc_private_stack_daemon_admission *);
 #endif

@@ -7,7 +7,7 @@
  * foreground proof, not either foreground media/control socket. The last
  * role is the reserved recovery directory transferred from the launcher. */
 enum { OHC_EXEC_OWNER_CTL,OHC_EXEC_OWNER_MEDIA,OHC_EXEC_OWNER_LEASE,
-    OHC_EXEC_OBSERVER,OHC_EXEC_GUARD_LEASE,OHC_EXEC_PUBLISHER,OHC_EXEC_RECOVERY_DIRECTORY,OHC_EXEC_ROLE_COUNT };
+    OHC_EXEC_OBSERVER,OHC_EXEC_GUARD_LEASE,OHC_EXEC_PUBLISHER,OHC_EXEC_STACK_ISSUER,OHC_EXEC_RECOVERY_DIRECTORY,OHC_EXEC_ROLE_COUNT };
 typedef enum {
     OHC_GUARD_EXEC_UNKNOWN=0,
     OHC_GUARD_EXEC_READY=1,
@@ -15,7 +15,7 @@ typedef enum {
     OHC_GUARD_EXEC_RECOVERY_BACKEND_UNAVAILABLE=3,
 } ohc_guard_exec_result;
 typedef struct {int fd[OHC_EXEC_ROLE_COUNT];} ohc_guard_exec_roles;
-#define OHC_GUARD_EXEC_ROLES_EMPTY { .fd={-1,-1,-1,-1,-1,-1,-1} }
+#define OHC_GUARD_EXEC_ROLES_EMPTY { .fd={-1,-1,-1,-1,-1,-1,-1,-1} }
 void ohc_guard_exec_roles_close(ohc_guard_exec_roles *);
 /* After capture, move all original roles on the SAME retained rendezvous.
  * Consumes and closes the local roles on every result. An attempted send is
@@ -39,7 +39,7 @@ typedef struct {
 #define OHC_GUARD_EXEC_CUSTODY_EMPTY { .roles=OHC_GUARD_EXEC_ROLES_EMPTY, .reply_fd=-1 }
 /* Takes ownership of the rendezvous. The separately loaded policy must
  * pin the launcher, this exec, and the original UIKit audit-token image. One
- * framed offer, six stream rights plus the reserved directory, EOF, no renewal. Certificates/Keychain,
+ * framed offer, seven stream rights plus the reserved directory, EOF, no renewal. Certificates/Keychain,
  * platform effects, config, and recovery directory must still come from the
  * sealed provider before this bundle authorizes any native work. */
 bool ohc_guard_exec_accept(int rendezvous,const ohc_start_trust_policy *,ohc_guard_exec_custody *);
@@ -51,6 +51,7 @@ bool ohc_guard_exec_complete(ohc_guard_exec_custody *,ohc_guard_exec_result);
  * recovery and observer sources. The borrowed custody packet alone cannot
  * constitute ohc_native_authority. No default provider is supplied. */
 ohc_native_authority *ohc_native_authority_provision_guard_custody(const ohc_guard_exec_custody *,ohc_guard_exec_result *);
+bool ohc_on_demand_guard_bind_stack(ohc_native_authority *,ohc_guard_exec_custody *,bool (*)(void *),void *);
 /* Guard-only cleanup after the original transaction ends. */
 void ohc_device_guard_custody_close(void);
 /* Recheck the Launcher that made the original signed custody offer. */

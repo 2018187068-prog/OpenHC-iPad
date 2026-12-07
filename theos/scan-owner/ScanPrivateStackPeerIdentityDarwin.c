@@ -10,6 +10,9 @@
 #include <unistd.h>
 extern int csops_audittoken(pid_t,unsigned int,void *,size_t,audit_token_t *)
     __attribute__((weak_import));
+/* This Darwin API accepts only an opaque array of pid_t. The child list is
+ * checked for truncation and both sides of the query revalidate CDHash/token. */
+extern int proc_listchildpids(pid_t,void *,int) __attribute__((weak_import));
 enum { ohc_code_directory_hash=5 };
 _Static_assert(sizeof(audit_token_t)==sizeof(((ohc_private_stack_peer_identity *)0)->token),
     "audit token must retain all kernel fields");
@@ -66,6 +69,29 @@ bool ohc_private_stack_peer_identity_read(int fd,ohc_private_stack_peer_identity
     *out=identity;return true;
 #else
     (void)fd;return false;
+#endif
+}
+
+bool ohc_private_stack_identity_direct_child(const ohc_private_stack_peer_identity *child,
+    const ohc_private_stack_peer_identity *parent) {
+#if defined(__APPLE__)
+    ohc_private_stack_peer_identity live;
+    if(!ohc_private_stack_peer_identity_valid(parent) || !ohc_private_stack_peer_identity_valid(child) ||
+       child->token[5]==parent->token[5] || !proc_listchildpids ||
+       !ohc_private_stack_identity_from_token(parent->token,&live) ||
+       !ohc_private_stack_peer_identity_equal(parent,&live) ||
+       !ohc_private_stack_identity_from_token(child->token,&live) ||
+       !ohc_private_stack_peer_identity_equal(child,&live))return false;
+    pid_t children[32]={0};
+    const int count=proc_listchildpids((pid_t)parent->token[5],children,sizeof(children));
+    if(count<=0 || (size_t)count>=sizeof(children)/sizeof(children[0]))return false;
+    unsigned found=0;
+    for(int i=0;i<count;i++)if((uint32_t)children[i]==child->token[5])found++;
+    return found==1 && ohc_private_stack_identity_from_token(child->token,&live) &&
+        ohc_private_stack_peer_identity_equal(child,&live) &&
+        ohc_private_stack_identity_from_token(parent->token,&live) && ohc_private_stack_peer_identity_equal(parent,&live);
+#else
+    (void)child;(void)parent;return false;
 #endif
 }
 

@@ -32,7 +32,7 @@ typedef struct {
     ohc_private_stack_session_pin private_session;
     uint8_t receiver_config_digest[OHC_START_CONFIG_DIGEST_SIZE];
 } offer_frame;
-static const char offer_tag[8]={'O','H','C','E','X','E','0','6'};
+static const char offer_tag[8]={'O','H','C','E','X','E','0','7'};
 
 static bool well_formed_private_pin(const ohc_private_stack_session_pin *pin) {
     if(!pin || !pin->inode || memcmp(pin->name,"ohc-",4) || pin->name[28])return false;

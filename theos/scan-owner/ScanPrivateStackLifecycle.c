@@ -36,13 +36,21 @@ bool ohc_private_stack_start(ohc_private_stack_child *child,ohc_recovery_journal
     ohc_private_stack_peer_identity self={0},daemon={0},confirmed={0};
     if(!ohc_private_stack_identity_self(&self) || !ohc_private_stack_peer_identity_equal(&self,&pins.guard) ||
        !provider.live(provider.context,&pins) || !current_since(start,cutoff) ||
+#ifdef OHC_GUARD_PRIVATE_STACK_EXEC
+       !(provider.fence_transport?
+           (provider.pass_issuer && ohc_private_stack_child_spawn_blocked(child,journal,session,executable,provider.issuer_fd)):
+           (provider.pass_issuer?ohc_private_stack_child_spawn_with_issuer(child,journal,session,executable,provider.issuer_fd):
+               ohc_private_stack_child_spawn(child,journal,session,executable))) ||
+#else
        !(provider.pass_issuer?ohc_private_stack_child_spawn_with_issuer(child,journal,session,executable,provider.issuer_fd):
            ohc_private_stack_child_spawn(child,journal,session,executable)) ||
+#endif
        !ohc_private_stack_child_ready(child,cutoff) ||
        !ohc_private_stack_child_identity(child,pins.expected_daemon_hash,cutoff,&daemon) ||
        !provider.live(provider.context,&pins) || !current_since(start,cutoff) ||
        !bound(journal,&pins,OHC_R_RUNNING) || !ohc_private_stack_guard_channel_live(child->control) ||
        !provider.provision(provider.context,child->control,&daemon,cutoff) ||
+       journal->last.stack_transport_blocked ||
        !provider.live(provider.context,&pins) || !current_since(start,cutoff) ||
        !bound(journal,&pins,OHC_R_RUNNING) || child->journal!=journal ||
        journal->last.stack_session_device!=session->device || journal->last.stack_session_inode!=session->inode ||

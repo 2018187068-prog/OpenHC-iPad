@@ -19,6 +19,7 @@ def render(original):
         'LDFLAGS=( -framework Foundation': 'LDFLAGS=( -framework Security -framework Foundation',
         '  $OPENHC_ROOT/theos/scan-owner/ScanPrivateStackDaemonProvisionUnavailable.c ${LDFLAGS[@]} -o $OUT':
             '  $OPENHC_ROOT/theos/mach-receipt-candidate/StartTrustPolicy.c \\\n'
+            '  $OPENHC_ROOT/theos/scan-owner/ScanPrivateStackIssuer.c \\\n'
             '  $OPENHC_ROOT/theos/scan-owner/ScanPrivateStackDaemonProvisionUnavailable.c ${LDFLAGS[@]} -o $OUT',
         'SDK=${SDK:?set SDK to the local iPhoneOS SDK path}':
             'SDK=${SDK:?set SDK to the local iPhoneOS SDK path}\n'
@@ -60,6 +61,13 @@ def render_daemon(source):
             '    }\n'
             '    btstack_run_loop_set_timer(timer,100);',
     }
+    patches.update({
+        'ohc_private_stack_daemon_provision(&openhc_admission,3)':
+            'ohc_private_stack_daemon_provision_session(&openhc_admission,3,btstack_server_storage_path)',
+        '    socket_connection_register_packet_callback(&daemon_client_handler);':
+            '    socket_connection_register_packet_callback(&daemon_client_handler);\n'
+            '    if (!ohc_private_stack_daemon_listening(&openhc_admission)) return -1;',
+    })
     for before, after in patches.items():
         source = replace(source, before, after)
     return source

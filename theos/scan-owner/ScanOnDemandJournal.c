@@ -43,7 +43,8 @@ bool ohc_on_demand_verify_recovery(const ohc_recovery_journal *journal,
         evidence.child_proof = OHC_OD_CHILD_PROOF_DIRECTLY_REAPED;
     return ohc_on_demand_facts_match(&evidence, &r->binding, r->guard_incarnation, query, checkpoint);
 }
-bool ohc_on_demand_pin_stack_session(ohc_recovery_journal *journal,const ohc_private_stack_session *session_handle) {
+static bool pin_stack_session(ohc_recovery_journal *journal,const ohc_private_stack_session *session_handle,
+    bool transport_blocked) {
     struct stat session,named,record_directory,path_stat;
     char canonical[PATH_MAX];
     if(!journal || !journal->writable || journal->failed || !session_handle || !session_handle->active ||
@@ -64,8 +65,23 @@ bool ohc_on_demand_pin_stack_session(ohc_recovery_journal *journal,const ohc_pri
        journal->last.stack_session_device || journal->last.stack_session_inode ||
        journal->last.intent!=OHC_N_LOAD_STACK+1 || journal->last.revoked)return false;
     ohc_recovery_record next=journal->last;
-    next.sequence++;next.stack_child=OHC_R_SPAWN_INTENT;next.legacy_stack_unknown=false;
+    next.sequence++;next.stack_transport_blocked=transport_blocked;next.stack_child=OHC_R_SPAWN_INTENT;next.legacy_stack_unknown=false;
     next.stack_session_device=(uint64_t)session.st_dev;next.stack_session_inode=(uint64_t)session.st_ino;
+    return ohc_recovery_journal_write(journal,&next);
+}
+
+bool ohc_on_demand_pin_stack_session(ohc_recovery_journal *journal,const ohc_private_stack_session *session) {
+    return pin_stack_session(journal,session,false);
+}
+bool ohc_on_demand_pin_stack_session_blocked(ohc_recovery_journal *journal,const ohc_private_stack_session *session) {
+    return pin_stack_session(journal,session,true);
+}
+bool ohc_on_demand_stack_grant_transport(ohc_recovery_journal *journal) {
+    if(!journal || !journal->writable || journal->failed || !journal->last.stack_transport_blocked ||
+       journal->last.state!=OHC_N_RELEASE_STACK || journal->last.revoked ||
+       journal->last.intent!=OHC_N_LOAD_STACK+1 || journal->last.stack_child!=OHC_R_RUNNING)return false;
+    ohc_recovery_record next=journal->last;
+    next.sequence++;next.stack_transport_blocked=false;
     return ohc_recovery_journal_write(journal,&next);
 }
 

@@ -42,7 +42,7 @@ OHC_P1_NETWORK = $(OHC_OWNER_SOURCE)/ScanDeviceNearbyNetwork.m $(OHC_OWNER_SOURC
     $(OHC_OWNER_SOURCE)/ScanHotspotMIS.m $(OHC_OWNER_SOURCE)/ScanHotspotLifecycle.c
 OHC_OWNER_CONFIG_PROVIDER = $(OHC_OWNER_SOURCE)/ScanDeviceOwnerConfiguration.m $(OHC_P1_NETWORK)
 OHC_P1_PEER = $(OHC_OWNER_SOURCE)/ScanPrivateStackPeerIdentity.c $(OHC_OWNER_SOURCE)/ScanPrivateStackPeerIdentityDarwin.c
-OHC_P1_EXEC = $(OHC_OWNER_SOURCE)/ScanGuardExecBootstrap.c $(OHC_OWNER_SOURCE)/ScanGuardExecCustody.c
+OHC_P1_EXEC = $(OHC_OWNER_SOURCE)/ScanGuardExecBootstrap.c $(OHC_OWNER_SOURCE)/ScanGuardExecCustody.c $(OHC_OWNER_SOURCE)/ScanPrivateStackIssuer.c
 OHC_P1_RELEASE = $(OHC_OWNER_SOURCE)/ScanOwnerExecRelease.c $(OHC_OWNER_SOURCE)/ScanOwnerExecReleaseUnavailable.c $(OHC_OWNER_SOURCE)/ScanPrivateStackOwnerChannel.c
 OHC_P1_POLICY = $(OHC_MACH_SOURCE)/StartTrustPolicy.c
 OHC_P1_KEYCHAIN = $(OHC_OWNER_SOURCE)/ScanOwnerKeychainIdentity.m
@@ -55,7 +55,7 @@ openhc-native-launcher_OBJCFLAGS += -fobjc-arc $(OHC_P1_KEYCHAIN_FLAGS)
 openhc-native-guard_FILES += $(OHC_P1_KEYCHAIN) $(OHC_OWNER_SOURCE)/ScanOwnerIdentityConfiguration.m $(OHC_OWNER_SOURCE)/ScanLocalControllerIdentity.c $(OHC_OWNER_SOURCE)/ScanOwnerProtectedTrust.m
 openhc-native-guard_OBJCFLAGS += $(OHC_P1_KEYCHAIN_FLAGS) -DOHC_START_GUARD_RECEIVER_PREFLIGHT -DOHC_GUARD_EXEC_CUSTODY
 openhc-scan-owner_OBJCFLAGS += $(OHC_P1_KEYCHAIN_FLAGS)
-openhc-native-launcher_FILES += $(OHC_P1_PEER) $(OHC_P1_EXEC) $(OHC_P1_POLICY) $(OHC_MACH_SOURCE)/StartIngressMach.c $(OHC_OWNER_SOURCE)/ScanFixedLauncherCustody.c $(OHC_OWNER_SOURCE)/ScanDeviceStartIngress.c $(OHC_OWNER_SOURCE)/ScanStartDeviceProfile.c $(OHC_OWNER_SOURCE)/ScanStartDevicePlatformUnavailable.c
+openhc-native-launcher_FILES += $(OHC_P1_PEER) $(OHC_P1_EXEC) $(OHC_P1_POLICY) $(OHC_MACH_SOURCE)/StartIngressMach.c $(OHC_OWNER_SOURCE)/ScanFixedLauncherCustody.c $(OHC_OWNER_SOURCE)/ScanPrivateStackIssuerLaunch.c $(OHC_OWNER_SOURCE)/ScanDeviceStartIngress.c $(OHC_OWNER_SOURCE)/ScanStartDeviceProfile.c $(OHC_OWNER_SOURCE)/ScanStartDevicePlatformUnavailable.c
 OHC_P1_SESSION = $(OHC_OWNER_SOURCE)/ScanDevicePrivateStackRoot.c $(OHC_OWNER_SOURCE)/ScanPrivateStackSessionCreate.c
 openhc-native-launcher_FILES += $(OHC_OWNER_SOURCE)/ScanStartObserver.c $(OHC_OWNER_SOURCE)/ScanRecoveryObserverChannel.c $(OHC_P1_SESSION)
 TOOL_NAME += openhc-start-observer
@@ -75,7 +75,7 @@ openhc-native-guard_FILES += $(OHC_OWNER_SOURCE)/ScanRecoveryPreparation.c \
     $(OHC_OWNER_SOURCE)/ScanPrivateStackChild.c \
     $(OHC_OWNER_SOURCE)/ScanPrivateStackChildIdentity.c \
     $(OHC_OWNER_SOURCE)/ScanPrivateStackGuardChannel.c
-openhc-native-guard_CFLAGS += -DOHC_GUARD_ON_DEMAND_CANDIDATE -DOHC_GUARD_EXEC_CUSTODY -DOHC_GUARD_PRIVATE_OWNER_RELEASE -DOHC_OWNER_EXEC_CONFIG_CUSTODY -DOHC_START_GUARD_ROLES -I$(OPENHC_START_POLICY_INCLUDE_DIR)
+openhc-native-guard_CFLAGS += -DOHC_GUARD_ON_DEMAND_CANDIDATE -DOHC_GUARD_EXEC_CUSTODY -DOHC_GUARD_PRIVATE_STACK_EXEC -DOHC_GUARD_PRIVATE_OWNER_RELEASE -DOHC_OWNER_EXEC_CONFIG_CUSTODY -DOHC_START_GUARD_ROLES -I$(OPENHC_START_POLICY_INCLUDE_DIR)
 openhc-native-guard_FRAMEWORKS += CoreFoundation Security LocalAuthentication
 openhc-scan-owner_FILES += $(OHC_OWNER_SOURCE)/ScanHotspotNeighbor.c $(OHC_OWNER_SOURCE)/ScanHotspotRadio.c $(OHC_P1_PEER) $(OHC_P1_SESSION) $(OHC_OWNER_SOURCE)/ScanPrivateStackEndpoint.c $(OHC_OWNER_SOURCE)/ScanOwnerExecRelease.c $(OHC_OWNER_SOURCE)/ScanDeviceOwnerCustody.c $(OHC_P1_POLICY) \
     $(OHC_OWNER_SOURCE)/ScanOwnerKeychainIdentity.m \

@@ -32,13 +32,12 @@ static bool verify_private_peer(int fd,uint32_t pid,int64_t cutoff,void *context
     device_observer_peer *p=context;
     const int64_t begin=ohc_lease_now();
     ohc_private_stack_peer_identity peer,guard;
-    ohc_t_process proc;
     ohc_recovery_record record;
     char executable[OHC_T_PATH_BYTES];
     if(begin<0 || begin>=cutoff || !pid || !ohc_private_stack_peer_identity_read(fd,&peer) || peer.token[1]!=0 ||
        peer.token[5]!=pid || memcmp(peer.code_hash,p->policy->hash[OHC_START_BTDAEMON],sizeof(peer.code_hash)) ||
        !ohc_private_stack_identity_from_token(p->guard->token,&guard) || !ohc_private_stack_peer_identity_equal(p->guard,&guard) ||
-       !ohc_t_os_process(pid,cutoff,&proc) || proc.pid!=pid || proc.parent!=p->guard->token[5] || proc.uid!=0 ||
+       !ohc_private_stack_identity_direct_child(&peer,p->guard) ||
        !ohc_t_os_path(pid,executable,cutoff) || strcmp(executable,p->program) ||
        !ohc_recovery_journal_read_bound(p->journal_directory,&p->pins->binding,p->pins->guard_incarnation,&record) ||
        record.intent || record.stack_child!=OHC_R_RUNNING || record.stack_session_device!=p->session->device ||

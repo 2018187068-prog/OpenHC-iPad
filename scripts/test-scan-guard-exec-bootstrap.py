@@ -39,7 +39,8 @@ def main():
         for source in common[:2]:
             sp.run([*ipad, '-c', source, '-o', str(d / (Path(source).stem + '.o'))], check=True, timeout=60)
         definitions = ['-D' + name for name in ('OHC_GUARD_ON_DEMAND_CANDIDATE', 'OHC_GUARD_DIRECT_OWNER',
-                       'OHC_GUARD_FOREGROUND_HANDOFF', 'OHC_GUARD_PRIVATE_OWNER_RELEASE', 'OHC_GUARD_EXEC_CUSTODY')]
+                       'OHC_GUARD_FOREGROUND_HANDOFF', 'OHC_GUARD_PRIVATE_OWNER_RELEASE', 'OHC_GUARD_EXEC_CUSTODY',
+                       'OHC_GUARD_PRIVATE_STACK_EXEC')]
         sp.run([*ipad, *definitions, '-c', str(OWNER / 'ScanNativeGuardCandidateMain.c'),
                 '-o', str(d / 'ipad-guard.o')], check=True, timeout=60)
         # Compile both sides of the production-selected exec configuration ABI
@@ -47,6 +48,11 @@ def main():
         for role, flags, sources in (
             ('guard', [*definitions, '-DOHC_START_GUARD_ROLES'], ['ScanOwnerExecRelease', 'ScanDeviceGuardCustody']),
             ('guard-backend', definitions, ['ScanOnDemandGuardUnavailable']),
+            ('daemon-policy', ['-DOHC_START_BTDAEMON_POLICY'], ['ScanPrivateStackDaemonProvisionUnavailable', 'ScanPrivateStackIssuer']),
+            ('launcher', ['-D' + flag for flag in ('OHC_FIXED_LAUNCHER_EXEC_CUSTODY', 'OHC_FIXED_LAUNCHER_FOREGROUND',
+                 'OHC_FIXED_OWNER_GRANT', 'OHC_OWNER_GRANT_GUARD_HANDOFF', 'OPENHC_MACH_OWNER_SESSION',
+                 'OPENHC_MACH_RENDEZVOUS_IDENTITY', 'OPENHC_MACH_RENDEZVOUS_RESPONDER')],
+                 ['ScanFixedLauncherCustody', 'ScanPrivateStackIssuerLaunch']),
             ('observer', [], ['ScanStartObserverMain', 'ScanDevicePrivateStackRoot', 'ScanStartObserver']),
             ('owner', ['-DOHC_OWNER_EXEC_IMPORT'], ['ScanOwnerExecRelease', 'ScanDeviceOwnerCustody']),
         ):

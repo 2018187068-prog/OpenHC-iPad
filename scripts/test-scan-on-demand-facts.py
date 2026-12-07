@@ -64,6 +64,7 @@ def main():
             *compiler, '-std=c11', '-Wall', '-Wextra', '-Werror', '-pedantic',
             'scripts/scan-on-demand-facts-tests.c',
             str(owner / 'ScanOnDemandFacts.c'),
+            str(owner / 'ScanRecoveryRecord.c'),
             str(owner / 'ScanNativeRecoveryCandidate.c'),
             str(owner / 'ScanNativeAuthorityUnavailable.c'),
             '-o', str(fixture),

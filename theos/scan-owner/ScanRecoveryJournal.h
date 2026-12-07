@@ -35,6 +35,9 @@ typedef struct {
      * continue as legacy UNKNOWN, but cannot be treated as a new unresolved
      * record or silently upgraded into custody. */
     bool legacy_stack_unknown;
+    /* Persisted before exec and cleared before sending the one transport grant.
+     * Old records and records after the grant remain conservatively fenced. */
+    bool stack_transport_blocked;
 } ohc_recovery_record;
 bool ohc_recovery_record_encode(const ohc_recovery_record *,uint8_t[OHC_RECOVERY_RECORD_SIZE]);
 bool ohc_recovery_record_decode(ohc_recovery_record *,const uint8_t[OHC_RECOVERY_RECORD_SIZE]);

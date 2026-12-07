@@ -21,6 +21,9 @@ typedef struct {
     void *context;
     /* Explicit opt-in by the sealed provider. Borrowed during spawn only. */
     bool pass_issuer;
+#ifdef OHC_GUARD_PRIVATE_STACK_EXEC
+    bool fence_transport;
+#endif
     int issuer_fd;
 } ohc_private_stack_start_provider;
 

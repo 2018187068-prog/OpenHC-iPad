@@ -632,7 +632,9 @@ static bool takeover(recovery_service *s,int64_t end) {
            ohc_recovery_journal_inspect(s->directory,&r)==OHC_R_OUTSTANDING &&
            ohc_native_bindings_equal(&r.binding,&s->channel->binding) &&
            !memcmp(r.guard_incarnation,s->channel->guard,sizeof(r.guard_incarnation)) && original_baseline(s,&r)) {
-            if(!safe_after_private_stack(s,&r))return false;
+            /* No activation could cross a still-blocked grant. Independently
+             * require the original Guard, daemon and session listener absent. */
+            if(!r.stack_transport_blocked && !safe_after_private_stack(s,&r))return false;
             /* Retain the original journal. A crash repair cannot manufacture
              * a clean direct-child reap or a normal Guard FINAL receipt. */
             const int64_t sample_end=slice(end,OHC_OBSERVER_WINDOW_MS);

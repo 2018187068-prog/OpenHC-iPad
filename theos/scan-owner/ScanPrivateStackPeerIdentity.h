@@ -23,4 +23,8 @@ bool ohc_private_stack_peer_identity_read(int fd,ohc_private_stack_peer_identity
  * is a borrowed, issuer-pinned identity. The caller separately checks the
  * original Guard, issuer, session and deadline before and after observation. */
 bool ohc_private_stack_peer_identity_matches(int fd,void *expected_identity);
+/* Verify a live kernel identity is in this parent's direct-child inventory.
+ * An incomplete process-list query, PID-only match or missing ABI denies. */
+bool ohc_private_stack_identity_direct_child(const ohc_private_stack_peer_identity *,
+    const ohc_private_stack_peer_identity *parent);
 #endif

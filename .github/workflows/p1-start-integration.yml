@@ -97,6 +97,7 @@ jobs:
           set -euo pipefail
           make -C theos/scan-ui package FINALPACKAGE=1 TARGET_CODESIGN=ldid TARGET_CODESIGN_FLAGS=-S 2>&1 | tee artifacts/p1/app-build.log
           make -C theos/scan-owner-candidate package FINALPACKAGE=1 TARGET_CODESIGN=ldid TARGET_CODESIGN_FLAGS=-S 2>&1 | tee artifacts/p1/roles-build.log
+          cp theos/scan-ui/packages/*.deb theos/scan-owner-candidate/packages/*.deb artifacts/p1/
           python3 scripts/collect-p1-build.py artifacts/p1 "$(command -v ldid)"
       - uses: actions/upload-artifact@v4
         if: always()

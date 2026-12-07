@@ -12,7 +12,11 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 
 def run(*args):
-    return subprocess.check_output(args, cwd=ROOT, text=True, stderr=subprocess.STDOUT)
+    result = subprocess.run(args, cwd=ROOT, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    if result.returncode:
+        print(result.stdout, file=sys.stderr)
+        result.check_returncode()
+    return result.stdout
 
 def sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
@@ -36,6 +40,12 @@ def main():
                     auxiliary_roles='Real issuer/observer/BTdaemon providers not provisioned',
                     public_key_sha256=sha(out / 'build-only-public.pem'),
                     packages=[], roles={})
+    manifest['build_tools'] = dict(signer_path=signer, signer_sha256=sha(Path(signer).resolve()),
+                                  theos_sha=run('git', '-C', os.environ['THEOS'], 'rev-parse', 'HEAD').strip(),
+                                  xcode=run('xcodebuild', '-version').strip(),
+                                  sdk=run('xcrun', '--sdk', 'iphoneos', '--show-sdk-version').strip())
+    framework = Path(os.environ['OPENHC_BRIDGE_FRAMEWORK_DIR']) / 'OpenHCBridge.framework' / 'OpenHCBridge'
+    manifest['framework'] = dict(source_sha=source, sha256=sha(framework))
     roles = {
         'App': ('var/jb/Applications/OpenHCScanProbe.app/OpenHCScanProbe', '_ohc_start_mach_begin'),
         'Launcher': ('var/jb/usr/libexec/openhc-owner-candidate/openhc-native-launcher', '_ohc_fixed_launcher_run_exec_custody'),
@@ -59,8 +69,10 @@ def main():
                 binary = Path(temp) / relative
                 if not binary.exists():
                     continue
-                run('lipo', '-verify_arch', 'arm64', str(binary))
-                hashes = run(signer, '-h', str(binary))
+                run('lipo', str(binary), '-verify_arch', 'arm64')
+                hashes = run('codesign', '-d', '--verbose=4', str(binary))
+                (out / (role + '-signature.txt')).write_text(hashes)
+                (out / (role + '-ldid.txt')).write_text(run(signer, '-h', str(binary)))
                 match = re.findall(r'^CDHash=([a-fA-F0-9]{40})$', hashes, re.M)
                 if len(match) != 1:
                     raise RuntimeError('MISSING_UNIQUE_CDHASH:' + role)

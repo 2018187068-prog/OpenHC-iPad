@@ -10,7 +10,7 @@ enum { OHC_EXEC_OWNER_CTL,OHC_EXEC_OWNER_MEDIA,OHC_EXEC_OWNER_LEASE,
 typedef struct {int fd[OHC_EXEC_ROLE_COUNT];} ohc_guard_exec_roles;
 #define OHC_GUARD_EXEC_ROLES_EMPTY { .fd={-1,-1,-1,-1,-1,-1,-1} }
 void ohc_guard_exec_roles_close(ohc_guard_exec_roles *);
-/* After capture, move all six original ends on the SAME retained rendezvous.
+/* After capture, move all original roles on the SAME retained rendezvous.
  * Consumes and closes the local roles on every result. An attempted send is
  * never retried. False is not a claim that no bits/rights reached the Guard. */
 bool ohc_guard_exec_offer(ohc_guard_exec_bootstrap *,ohc_guard_exec_roles *);

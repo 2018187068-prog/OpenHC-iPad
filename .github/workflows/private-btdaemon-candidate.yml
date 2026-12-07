@@ -34,6 +34,7 @@ jobs:
           python3 scripts/test-start-trust-policy.py
           python3 scripts/test-scan-target-recovery-facts.py --inventory-root --export-dir "$RUNNER_TEMP/openhc-diagnostics"
           python3 scripts/test-scan-guard-exec-bootstrap.py
+          python3 scripts/test-start-ingress-mach.py
       - name: Build unsigned arm64 candidate
         env:
           OUT: ${{ runner.temp }}/OpenHC-BTdaemon-candidate

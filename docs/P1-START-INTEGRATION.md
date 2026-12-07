@@ -78,6 +78,16 @@ The private Darwin routing-table read is bounded and never initiates ARP.
 An unavailable or redacted table denies. Target support for that read still
 needs device validation.
 
+The Guard checks that system Personal Hotspot reports OFF and that
+`bridge100` is down before considering network admission. The owned hotspot
+lifecycle can request ON once from that baseline, but treats ON as ready only
+when the system reports ON and the bridge has IPv4. After a possibly delivered
+ON, Stop issues one compensating OFF and requires a new OFF/down observation;
+request success alone is not cleanup. The effect backend is not a grant and
+is not yet invoked by the Owner. Starting the system service, obtaining
+session-valid hotspot credentials and independent cleanup after Owner death
+remain gated; no Wi-Fi discovery or power overrides are made by this link.
+
 The earlier Apple Simulator regression in run 47732052841 at 8bccedee
 failed at `same-peer-video-clean-control-eof:388`. Run 47753055405 at
 `ffd31af` passed that case and `original-association-revoked-stops-media`.

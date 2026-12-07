@@ -38,7 +38,8 @@ ifeq ($(OPENHC_P1_START_LINK),1)
 ifeq ($(strip $(OPENHC_START_POLICY_INCLUDE_DIR)),)
 $(error OPENHC_START_POLICY_INCLUDE_DIR must contain independently supplied StartTrustPolicyKey.h)
 endif
-OHC_P1_NETWORK = $(OHC_OWNER_SOURCE)/ScanDeviceNearbyNetworkUnavailable.m
+OHC_P1_NETWORK = $(OHC_OWNER_SOURCE)/ScanDeviceNearbyNetworkUnavailable.m \
+    $(OHC_OWNER_SOURCE)/ScanHotspotMIS.m $(OHC_OWNER_SOURCE)/ScanHotspotLifecycle.c
 OHC_OWNER_CONFIG_PROVIDER = $(OHC_OWNER_SOURCE)/ScanDeviceOwnerConfiguration.m $(OHC_P1_NETWORK)
 OHC_P1_PEER = $(OHC_OWNER_SOURCE)/ScanPrivateStackPeerIdentity.c $(OHC_OWNER_SOURCE)/ScanPrivateStackPeerIdentityDarwin.c
 OHC_P1_EXEC = $(OHC_OWNER_SOURCE)/ScanGuardExecBootstrap.c $(OHC_OWNER_SOURCE)/ScanGuardExecCustody.c

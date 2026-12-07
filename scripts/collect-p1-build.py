@@ -132,7 +132,7 @@ def main():
                 if role == 'Guard':
                     for config_symbol in ('_ohc_start_guard_receiver_identity_preflight',
                                           '_ohc_start_guard_media_matches', '_ohc_device_guard_configuration_preflight',
-                                          '_ohc_start_guard_protected_trust_available'):
+                                          '_ohc_start_guard_protected_trust_available', '_ohc_hotspot_mis_baseline_off'):
                         if not re.search(r'\b[Tt]\s+' + re.escape(config_symbol) + r'$', symbols, re.M):
                             raise RuntimeError('GUARD_CONFIG_SYMBOL_NOT_LINKED:' + config_symbol)
                 entitlements = run(signer, '-e', str(binary))

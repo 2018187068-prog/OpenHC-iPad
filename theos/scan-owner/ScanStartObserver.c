@@ -60,10 +60,13 @@ ohc_native_presence ohc_start_observer_baseline(const ohc_start_trust_policy *po
     }
     close(pair[0]);
     if(child>0) {
-        int status=0;
-        (void)kill(child,SIGKILL);
-        pid_t reaped;
-        do {reaped=waitpid(child,&status,0);} while(reaped<0 && errno==EINTR);
+        /* Before binding there is no reservation or device effect to undo.
+         * Closing the channel wakes the baseline Observer; do not signal a
+         * PID or block Start indefinitely when the handshake was rejected. */
+        const int64_t now=ohc_lease_now();
+        const int64_t end=now>=0 && now<=INT64_MAX-2000?now+2000:now;
+        if(!ohc_start_observer_reap_until(child,ohc_lease_now,end))
+            syslog(LOG_NOTICE,"OPENHC_START_OBSERVER_BASELINE_EXIT_UNCONFIRMED");
 
     }
     return OHC_N_UNKNOWN;

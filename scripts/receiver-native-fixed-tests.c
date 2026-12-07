@@ -16,6 +16,10 @@ static int64_t monotonic_ms(void) {
     assert(!clock_gettime(CLOCK_MONOTONIC,&t));
     return (int64_t)t.tv_sec*1000+t.tv_nsec/1000000;
 }
+static int64_t rollback_clock(void) {
+    static unsigned calls;
+    return calls++?9:10;
+}
 static void observer_reap_cases(void) {
     int held[2];assert(!pipe(held));
     const pid_t child=fork();assert(child>=0);
@@ -25,6 +29,8 @@ static void observer_reap_cases(void) {
     }
     close(held[0]);
     assert(!ohc_start_observer_reap_until(child,monotonic_ms,monotonic_ms()+25));
+    assert(waitpid(child,NULL,WNOHANG)==0);
+    assert(!ohc_start_observer_reap_until(child,rollback_clock,100));
     assert(waitpid(child,NULL,WNOHANG)==0);
     close(held[1]);
     assert(ohc_start_observer_reap_until(child,monotonic_ms,monotonic_ms()+2000));

@@ -6,6 +6,7 @@
 #endif
 #include "ScanPrivateStackSessionCreate.h"
 #include <errno.h>
+#include <dirent.h>
 #include <fcntl.h>
 #include <limits.h>
 #include <stdio.h>
@@ -42,16 +43,43 @@ static bool same_directory(int parent,const char *name,int child,uint64_t device
         (uint64_t)pinned.st_ino==inode && pinned.st_dev==named.st_dev && pinned.st_ino==named.st_ino;
 }
 
-bool ohc_private_stack_session_create(ohc_private_stack_session *out,int parent_fd,
-    const char *canonical_parent) {
-    if(!out || out->active || parent_fd<0 || !canonical_parent || canonical_parent[0]!='/' ||
+static bool canonical_directory(int parent_fd,const char *canonical_parent) {
+    if(parent_fd<0 || !canonical_parent || canonical_parent[0]!='/' ||
        strlen(canonical_parent)>=OHC_PRIVATE_STACK_SESSION_PATH_MAX)return false;
     struct stat parent,visible;
     char resolved[PATH_MAX];
-    if(!realpath(canonical_parent,resolved) || strcmp(resolved,canonical_parent) ||
-       fstat(parent_fd,&parent) || !S_ISDIR(parent.st_mode) || parent.st_uid!=geteuid() ||
-       (parent.st_mode&0022) || lstat(resolved,&visible) || !S_ISDIR(visible.st_mode) ||
-       visible.st_dev!=parent.st_dev || visible.st_ino!=parent.st_ino || visible.st_uid!=geteuid())return false;
+    return realpath(canonical_parent,resolved) && !strcmp(resolved,canonical_parent) &&
+        !fstat(parent_fd,&parent) && S_ISDIR(parent.st_mode) && parent.st_uid==geteuid() &&
+        !(parent.st_mode&0022) && !lstat(resolved,&visible) && S_ISDIR(visible.st_mode) &&
+        visible.st_dev==parent.st_dev && visible.st_ino==parent.st_ino && visible.st_uid==geteuid();
+}
+
+static bool session_name(const char name[29]) {
+    if(memcmp(name,"ohc-",4) || name[28])return false;
+    for(unsigned i=4;i<28;i++)if(!((name[i]>='0' && name[i]<='9') || (name[i]>='a' && name[i]<='f')))return false;
+    return true;
+}
+
+bool ohc_private_stack_parent_exclusive(int parent_fd,const char *allowed_name) {
+    if(parent_fd<0 || (allowed_name && (strlen(allowed_name)!=28 || !session_name(allowed_name))))return false;
+    const int scan=openat(parent_fd,".",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+    if(scan<0)return false;
+    DIR *dir=fdopendir(scan);
+    if(!dir) {close(scan);return false;}
+    bool found=false,ok=true;
+    errno=0;
+    for(struct dirent *entry;(entry=readdir(dir));) {
+        if(!strcmp(entry->d_name,".") || !strcmp(entry->d_name,".."))continue;
+        if(found || !allowed_name || strcmp(entry->d_name,allowed_name)) {ok=false;break;}
+        found=true;
+    }
+    ok=ok && !errno && found==(allowed_name!=NULL);
+    return closedir(dir)==0 && ok;
+}
+
+bool ohc_private_stack_session_create(ohc_private_stack_session *out,int parent_fd,
+    const char *canonical_parent) {
+    if(!out || out->active || !canonical_directory(parent_fd,canonical_parent))return false;
     ohc_private_stack_session fresh={.parent_fd=-1,.directory_fd=-1};
     fresh.parent_fd=fcntl(parent_fd,F_DUPFD_CLOEXEC,8);
     if(fresh.parent_fd<0)return false;
@@ -96,4 +124,40 @@ bool ohc_private_stack_session_close_empty(ohc_private_stack_session *session) {
     const bool parent_closed=!close(session->parent_fd);
     *session=(ohc_private_stack_session){.parent_fd=-1,.directory_fd=-1};
     return pinned && removed && child_closed && parent_closed;
+}
+
+
+bool ohc_private_stack_session_export(const ohc_private_stack_session *s,ohc_private_stack_session_pin *out) {
+    if(!out)return false;
+    *out=(ohc_private_stack_session_pin){0};
+    if(!s || !s->active || !s->inode || !session_name(s->name) ||
+       !same_directory(s->parent_fd,s->name,s->directory_fd,s->device,s->inode))return false;
+    out->device=s->device;out->inode=s->inode;
+    memcpy(out->name,s->name,sizeof(out->name));
+    return true;
+}
+
+bool ohc_private_stack_session_reopen(ohc_private_stack_session *out,int parent_fd,
+    const char *parent,const ohc_private_stack_session_pin *pin) {
+    if(!out || out->active || !pin || !pin->inode || !session_name(pin->name) || !canonical_directory(parent_fd,parent))return false;
+    ohc_private_stack_session fresh={.parent_fd=-1,.directory_fd=-1,.device=pin->device,.inode=pin->inode};
+    memcpy(fresh.name,pin->name,sizeof(pin->name));
+    const int written=snprintf(fresh.path,sizeof(fresh.path),"%s/%s",parent,pin->name);
+    if(written<0 || (size_t)written+sizeof("/stack.sock")>sizeof(fresh.path))return false;
+    fresh.parent_fd=fcntl(parent_fd,F_DUPFD_CLOEXEC,8);
+    if(fresh.parent_fd<0)return false;
+    fresh.directory_fd=openat(fresh.parent_fd,pin->name,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+    if(fresh.directory_fd<0 || !same_directory(fresh.parent_fd,pin->name,fresh.directory_fd,pin->device,pin->inode) ||
+       !canonical_directory(fresh.parent_fd,parent)) {
+        if(fresh.directory_fd>=0)close(fresh.directory_fd);
+        close(fresh.parent_fd);return false;
+    }
+    fresh.active=true;*out=fresh;
+    return true;
+}
+void ohc_private_stack_session_release(ohc_private_stack_session *s) {
+    if(!s || !s->active)return;
+    if(s->directory_fd>=0)close(s->directory_fd);
+    if(s->parent_fd>=0)close(s->parent_fd);
+    *s=(ohc_private_stack_session){.parent_fd=-1,.directory_fd=-1};
 }

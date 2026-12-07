@@ -40,6 +40,9 @@ typedef struct {
     uint64_t device,inode;
     bool (*verify_peer)(int fd,uint32_t independently_observed_pid,int64_t not_after,void *);
     void *context;
+    /* Optional live check for the provisioner's exclusive namespace, not
+     * for shared /tmp. The device Observer supplies it for every turn. */
+    bool (*namespace_clean)(void *);
 } ohc_target_private_stack;
 bool ohc_target_recovery_serve_on_demand(ohc_observer_channel *,int64_t idle_limit,
     const ohc_target_recovery_transaction *,const ohc_target_private_stack *);

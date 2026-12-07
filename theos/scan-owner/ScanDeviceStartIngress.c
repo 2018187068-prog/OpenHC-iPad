@@ -7,6 +7,7 @@
 #include "ScanRecoveryJournal.h"
 #include "ScanStartObserver.h"
 #include <fcntl.h>
+#include <errno.h>
 #include <stdint.h>
 #include <syslog.h>
 #include <stdlib.h>
@@ -58,7 +59,15 @@ void ohc_device_start_ingress_close(ohc_device_start_ingress *s,bool guard_reape
     if(!s)return;
     ohc_start_request_close(&s->request);drop_receive(s->cancel);
     if(s->platform)ohc_start_device_platform_close(s->platform);
-    ohc_start_observer_close(&s->observer);
+    bool clear_stack=!s->guard_offer_attempted;
+    if(!clear_stack && guard_reaped && s->recovery_directory>=0) {
+        ohc_recovery_record record;
+        struct stat entry;
+        const bool no_journal=fstatat(s->recovery_directory,"recovery.journal",&entry,AT_SYMLINK_NOFOLLOW)<0 && errno==ENOENT;
+        clear_stack=no_journal || (ohc_recovery_journal_read_bound(s->recovery_directory,&s->sealed.binding,
+            s->sealed.guard_incarnation,&record) && record.state==OHC_N_RESTORED);
+    }
+    ohc_start_observer_close(&s->observer,clear_stack);
     if(s->recovery_directory>=0) {
         if(!s->guard_offer_attempted || guard_reaped)
             (void)ohc_recovery_start_discard_empty(s->recovery_root,s->recovery_lock,s->recovery_directory);

@@ -127,7 +127,8 @@ static inventory read_inventory(const char *private_program,int64_t end) {
         if(!*name){complete=false;continue;}
         if(!strcmp(name,"bluetoothd") || !strcmp(name,"BlueTool") || !strcmp(name,"BTLEServer"))apple=true;
         if(!strcmp(path,programs[OHC_T_JOB_DAEMON])){daemons++;daemon_pid=pids[i];}
-        if(!strcmp(name,"BTdaemon") || (private_program && !strcmp(path,private_program)))
+        if(!strcmp(name,"BTdaemon") || !strcmp(name,"OpenHC-BTdaemon-candidate") ||
+           (private_program && !strcmp(path,private_program)))
             {stacks++;stack_pid=pids[i];}
         if(!strcmp(name,"CarDisplaySim") || !strcmp(name,"carplay_bt"))helper=true;
     }
@@ -402,7 +403,8 @@ static bool collect_live_journal(void *context,uint64_t query,ohc_observer_phase
     const ohc_observer_channel *channel=live->journal.channel;
     const ohc_target_private_stack *stack=live->stack;
     ohc_recovery_record r,after;
-    if(!read_record(&live->journal,end,&r) || r.sequence<state->last_sequence ||
+    if((stack->namespace_clean && !stack->namespace_clean(stack->context)) ||
+       !read_record(&live->journal,end,&r) || r.sequence<state->last_sequence ||
        (r.stack_session_inode && (r.stack_session_inode!=stack->inode || r.stack_session_device!=stack->device)))return false;
     const bool final=r.state==OHC_N_VERIFY_FINAL;
     const int64_t now=ohc_lease_now();
@@ -417,7 +419,8 @@ static bool collect_live_journal(void *context,uint64_t query,ohc_observer_phase
     if(!transaction_from_record(r,final?state->independently_clean_at:0,&target.transaction) ||
        !ohc_recovery_record_encode(&r,before_bytes) || !collect(&target,query,phase,end,reply) ||
        !read_record(&live->journal,end,&after) || !ohc_recovery_record_encode(&after,after_bytes) ||
-       memcmp(before_bytes,after_bytes,sizeof(before_bytes)))return false;
+       memcmp(before_bytes,after_bytes,sizeof(before_bytes)) ||
+       (stack->namespace_clean && !stack->namespace_clean(stack->context)))return false;
     const bool verify=r.state==OHC_N_VERIFY_OFF || final;
     if(verify && !independently_clean(&r,reply))return false;
     state->last_sequence=r.sequence;

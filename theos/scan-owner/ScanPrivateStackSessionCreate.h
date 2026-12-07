@@ -24,4 +24,17 @@ bool ohc_private_stack_session_create(ohc_private_stack_session *,int parent_fd,
 /* Closes pinned descriptors and removes only this exact, still-empty directory.
  * Returns false and leaves it in place on identity mismatch or any residue. */
 bool ohc_private_stack_session_close_empty(ohc_private_stack_session *);
+/* Identity-only transfer. The receiver supplies the expected canonical
+ * parent, never a child-supplied path, and acquires its own descriptor. */
+typedef struct {
+    uint64_t device,inode;
+    char name[29];
+} ohc_private_stack_session_pin;
+bool ohc_private_stack_session_export(const ohc_private_stack_session *,ohc_private_stack_session_pin *);
+bool ohc_private_stack_session_reopen(ohc_private_stack_session *,int parent_fd,
+    const char *canonical_parent,const ohc_private_stack_session_pin *);
+/* Only check the provisioner's dedicated namespace, never system /tmp. */
+bool ohc_private_stack_parent_exclusive(int parent_fd,const char *allowed_name);
+/* Drop a borrowed/reopened handle without removing any filesystem object. */
+void ohc_private_stack_session_release(ohc_private_stack_session *);
 #endif

@@ -1,5 +1,7 @@
 #define _DARWIN_C_SOURCE 1
 #include "ScanStartObserver.h"
+#include "ScanDevicePrivateStackRoot.h"
+#include <syslog.h>
 #include "ScanPrivateStackPeerIdentity.h"
 #include "ScanLeaseChannel.h"
 #include <errno.h>
@@ -74,7 +76,16 @@ bool ohc_start_observer_bind_guard(ohc_start_observer *observer, const ohc_guard
     if (fstat(recovery_directory, &directory) || !S_ISDIR(directory.st_mode)) return false;
     ohc_start_observer_binding binding = {.pins=*pins, .directory_device=(uint64_t)directory.st_dev,
         .directory_inode=(uint64_t)directory.st_ino};
-    if (send(observer->control, &binding, sizeof(binding), MSG_DONTWAIT) != (ssize_t)sizeof(binding)) return false;
+    const int root=ohc_device_stack_open_root(true);
+    if(root<0) {syslog(LOG_NOTICE,"OPENHC_START_PRIVATE_STACK_NAMESPACE_DENIED");return false;}
+    const bool reserved=ohc_private_stack_parent_exclusive(root,NULL) &&
+        ohc_private_stack_session_create(&observer->private_session,root,OHC_DEVICE_STACK_ROOT) &&
+        ohc_private_stack_session_export(&observer->private_session,&binding.private_session) &&
+        ohc_private_stack_parent_exclusive(root,binding.private_session.name);
+    close(root);
+    if(!reserved) {syslog(LOG_NOTICE,"OPENHC_START_PRIVATE_STACK_RESERVATION_DENIED");return false;}
+    if (!ohc_guard_provision_pins_valid(pins,ohc_lease_now()) ||
+        send(observer->control, &binding, sizeof(binding), MSG_DONTWAIT) != (ssize_t)sizeof(binding)) return false;
     int64_t remaining = pins->binding.launch.deadline - now;
     struct pollfd response = {.fd=observer->control,.events=POLLIN};
     uint8_t ack = 0;
@@ -84,9 +95,16 @@ bool ohc_start_observer_bind_guard(ohc_start_observer *observer, const ohc_guard
         ohc_guard_provision_pins_valid(pins, ohc_lease_now());
 }
 
-void ohc_start_observer_close(ohc_start_observer *observer) {
+void ohc_start_observer_close(ohc_start_observer *observer,bool clear_reserved_session) {
     if(!observer || observer->child<=0)return;
     if(observer->control>=0)close(observer->control);
-    while(waitpid(observer->child,NULL,0)<0 && errno==EINTR) {}
+    pid_t reaped;
+    do {reaped=waitpid(observer->child,NULL,0);} while(reaped<0 && errno==EINTR);
+    if(observer->private_session.active) {
+        if(clear_reserved_session && reaped==observer->child) {
+            if(!ohc_private_stack_session_close_empty(&observer->private_session))
+                syslog(LOG_NOTICE,"OPENHC_START_PRIVATE_STACK_RESERVATION_NOT_EMPTY");
+        } else ohc_private_stack_session_release(&observer->private_session);
+    }
     *observer=(ohc_start_observer){.control=-1};
 }

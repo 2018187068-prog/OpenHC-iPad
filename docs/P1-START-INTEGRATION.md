@@ -90,25 +90,26 @@ is not yet invoked by the Owner. Starting the system service, obtaining
 session-valid hotspot credentials and independent cleanup after Owner death
 remain gated; no Wi-Fi discovery or power overrides are made by this link.
 
-The signed Observer now takes over its verified endpoint from the Launcher
-and handles one bound PREARM query from the original Guard. The Launcher
-retires its control descriptor before transfer; the Observer checks the Guard
-only after its first write so it does not mistake the inherited socket's
-previous Launcher audit token for the Guard. The journal must match the
-sealed Start and original Guard before live Apple jobs and process inventory
-are sampled. This unprovisioned path deliberately leaves private endpoint,
-competition and controller OFF unknown, never contacts the shared BTstack
-socket, and rejects RUNNING/FINAL. It cannot pass ARM. Full service looping
-still needs the actual private session pins. Its provisioned journal collector
-now has a separate turn-by-turn implementation: it checks the same journal
-snapshot before and after sampling; records an Observer-local timestamp only
-when VERIFY_OFF independently matches the Apple baseline and the private
-listener/process are absent; and requires a fresh equivalent sample at FINAL.
-It rejects a new Observer without the prior checkpoint, a changed baseline,
-or a skipped finalize sequence. This timestamp is not inferred from the
-journal, and this collector does not replace the earlier authenticated HCI
-OFF witness while the original private daemon is still live. It is not yet
-connected to a provisioned device Observer.
+The Launcher now reserves an exclusive, root-only private BTstack namespace
+under its Start lock and supplies only the exact session name and device/inode
+pin to the signed Observer. Observer independently opens that directory,
+checks it is the only entry in the namespace, and does not use shared BTstack.
+After the Guard's authenticated turn, it serves the bound PREARM / RUNNING /
+FINAL loop. The live private daemon must match its signed CDHash, installed
+program, sole process, original Guard parent, retained incarnation and durable
+session pin before the Observer asks for controller state. No standalone
+BTdaemon is installed or executed by this change. The Guard still lacks the
+private daemon launch/provision and Owner release links; an unfinished
+transaction preserves its private session and recovery data rather than
+clearing them on an unverified exit.
+
+The collector checks the same journal snapshot before and after sampling;
+records an Observer-local timestamp only when VERIFY_OFF independently matches
+the Apple baseline and the private listener/process are absent; and requires
+a fresh equivalent sample at FINAL. It rejects a restarted Observer without
+the prior checkpoint, a changed baseline or a skipped finalize sequence. This
+timestamp does not replace the earlier authenticated HCI OFF witness while
+the original private daemon is still live.
 
 ### First device scan: gating and signature inputs
 
@@ -116,7 +117,7 @@ connected to a provisioned device Observer.
 | --- | --- |
 | App Start / authenticated Launcher request | Offline-project P-256 public key and epoch embedded in the build; matching detached-signed `OHCST005` installed. Package CDHashes alone are not the Start policy. |
 | Launcher/Guard admission and original Owner | Approved exact v1 receiver digest, same Keychain access group on Launcher/Guard/Owner, actual protected item, local Bluetooth address and protected trust. Signed media peer/profile/dimensions are currently bound into Start and checked before QR; live frames and media transport are not. |
-| Before Bluetooth effects | Independent PREARM with the private session pinned, private BTdaemon provision/release, and independent Stop/recovery. The unprovisioned Observer cannot authorize ARM. |
+| Before Bluetooth effects | Independent PREARM with the private session pinned, private BTdaemon provision/release, and independent Stop/recovery. The Guard still needs its private daemon executor and Owner release transport. |
 | Original Owner to iPad QR | FE35 dual readiness and original foreground fence. App logs `PAIRING_QR_DISPLAYED` after rendering without QR text or PIN. Then check `CONTROL_CONNECTED` and `FE36_AUTHENTICATED` for the same generation. |
 | After FE36 key commit | Hotspot eligibility, AP/credential facts, association, scoped TCP, and then live HiCar video. None is claimed by QR display. |
 

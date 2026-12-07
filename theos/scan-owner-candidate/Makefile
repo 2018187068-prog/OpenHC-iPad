@@ -56,13 +56,14 @@ openhc-native-guard_FILES += $(OHC_P1_KEYCHAIN) $(OHC_OWNER_SOURCE)/ScanOwnerIde
 openhc-native-guard_OBJCFLAGS += $(OHC_P1_KEYCHAIN_FLAGS) -DOHC_START_GUARD_RECEIVER_PREFLIGHT -DOHC_GUARD_EXEC_CUSTODY
 openhc-scan-owner_OBJCFLAGS += $(OHC_P1_KEYCHAIN_FLAGS)
 openhc-native-launcher_FILES += $(OHC_P1_PEER) $(OHC_P1_EXEC) $(OHC_P1_POLICY) $(OHC_MACH_SOURCE)/StartIngressMach.c $(OHC_OWNER_SOURCE)/ScanFixedLauncherCustody.c $(OHC_OWNER_SOURCE)/ScanDeviceStartIngress.c $(OHC_OWNER_SOURCE)/ScanStartDeviceProfile.c $(OHC_OWNER_SOURCE)/ScanStartDevicePlatformUnavailable.c
-openhc-native-launcher_FILES += $(OHC_OWNER_SOURCE)/ScanStartObserver.c $(OHC_OWNER_SOURCE)/ScanRecoveryObserverChannel.c
+OHC_P1_SESSION = $(OHC_OWNER_SOURCE)/ScanDevicePrivateStackRoot.c $(OHC_OWNER_SOURCE)/ScanPrivateStackSessionCreate.c
+openhc-native-launcher_FILES += $(OHC_OWNER_SOURCE)/ScanStartObserver.c $(OHC_OWNER_SOURCE)/ScanRecoveryObserverChannel.c $(OHC_P1_SESSION)
 TOOL_NAME += openhc-start-observer
 openhc-start-observer_CODESIGN_FLAGS = -S
 openhc-start-observer_INSTALL_PATH = /usr/libexec/openhc-owner-candidate
 openhc-start-observer_CFLAGS = -I$(OPENHC_START_POLICY_INCLUDE_DIR) -Wall -Wextra -Werror
 openhc-start-observer_FRAMEWORKS = Security CoreFoundation
-openhc-start-observer_FILES = $(OHC_OWNER_COMMON) $(OHC_P1_PEER) $(OHC_P1_POLICY) $(OHC_OWNER_SOURCE)/ScanStartObserverMain.c $(OHC_OWNER_SOURCE)/ScanTargetRecoveryFacts.c \
+openhc-start-observer_FILES = $(OHC_OWNER_COMMON) $(OHC_P1_SESSION) $(OHC_P1_PEER) $(OHC_P1_POLICY) $(OHC_OWNER_SOURCE)/ScanStartObserverMain.c $(OHC_OWNER_SOURCE)/ScanTargetRecoveryFacts.c \
     $(OHC_OWNER_SOURCE)/ScanRecoveryObserverChannel.c \
     $(OHC_OWNER_SOURCE)/ScanPrivateStackObservation.c \
     $(OHC_OWNER_SOURCE)/ScanPrivateStackEndpoint.c

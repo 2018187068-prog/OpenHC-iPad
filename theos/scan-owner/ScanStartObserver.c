@@ -1,5 +1,6 @@
 #define _DARWIN_C_SOURCE 1
 #include "ScanStartObserver.h"
+#include "ScanStartObserverReap.h"
 #include "ScanDevicePrivateStackRoot.h"
 #include <syslog.h>
 #include "ScanPrivateStackPeerIdentity.h"
@@ -98,10 +99,12 @@ bool ohc_start_observer_bind_guard(ohc_start_observer *observer, const ohc_guard
 void ohc_start_observer_close(ohc_start_observer *observer,bool clear_reserved_session) {
     if(!observer || observer->child<=0)return;
     if(observer->control>=0)close(observer->control);
-    pid_t reaped;
-    do {reaped=waitpid(observer->child,NULL,0);} while(reaped<0 && errno==EINTR);
+    const int64_t now=ohc_lease_now();
+    const int64_t deadline=now>=0 && now<=INT64_MAX-2000?now+2000:now;
+    const bool reaped=ohc_start_observer_reap_until(observer->child,ohc_lease_now,deadline);
+    if(!reaped)syslog(LOG_NOTICE,"OPENHC_START_OBSERVER_EXIT_UNCONFIRMED");
     if(observer->private_session.active) {
-        if(clear_reserved_session && reaped==observer->child) {
+        if(clear_reserved_session && reaped) {
             if(!ohc_private_stack_session_close_empty(&observer->private_session))
                 syslog(LOG_NOTICE,"OPENHC_START_PRIVATE_STACK_RESERVATION_NOT_EMPTY");
         } else ohc_private_stack_session_release(&observer->private_session);

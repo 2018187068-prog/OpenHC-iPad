@@ -1,14 +1,42 @@
+#ifndef _WIN32
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include "../theos/scan-owner/ScanNativeRecoveryCandidate.h"
 #ifndef _WIN32
 #include "../theos/scan-owner/ScanOnDemandGuard.h"
+#include "../theos/scan-owner/ScanStartObserverReap.h"
+#include <unistd.h>
 #endif
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
+#ifndef _WIN32
+static int64_t monotonic_ms(void) {
+    struct timespec t;
+    assert(!clock_gettime(CLOCK_MONOTONIC,&t));
+    return (int64_t)t.tv_sec*1000+t.tv_nsec/1000000;
+}
+static void observer_reap_cases(void) {
+    int held[2];assert(!pipe(held));
+    const pid_t child=fork();assert(child>=0);
+    if(child==0) {
+        close(held[1]);char byte;
+        _exit(read(held[0],&byte,1)==0?0:1);
+    }
+    close(held[0]);
+    assert(!ohc_start_observer_reap_until(child,monotonic_ms,monotonic_ms()+25));
+    assert(waitpid(child,NULL,WNOHANG)==0);
+    close(held[1]);
+    assert(ohc_start_observer_reap_until(child,monotonic_ms,monotonic_ms()+2000));
+    assert(!ohc_start_observer_reap_until(child,monotonic_ms,monotonic_ms()+2000));
+    puts("OBSERVER_CLOSE_REAP_TIMEOUT_AND_EOF_OK;NO_DEVICE_EFFECTS");
+}
+#endif
 int main(void) {
     assert(ohc_native_authority_acquire()==NULL);
 #ifndef _WIN32
     assert(!ohc_on_demand_guard_recovery_ready(NULL,NULL));
+    observer_reap_cases();
 #endif
     ohc_native_binding binding;memset(&binding,0xa5,sizeof(binding));
     assert(!ohc_native_authority_binding(NULL,&binding));

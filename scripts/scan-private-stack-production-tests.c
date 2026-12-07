@@ -159,7 +159,9 @@ static bool sample(void *opaque,uint64_t query,ohc_observer_phase phase,int64_t 
         r.sample.stack_process=OHC_N_PRESENT;
         r.endpoint=OHC_OD_ENDPOINT_OWNED;
         r.session_device=session->device;r.session_inode=session->inode;r.endpoint_inode=listener.st_ino;
-        r.sample.off=state->off_sampled?OHC_N_OFF_OBSERVED:OHC_N_OFF_UNKNOWN;
+        /* Owner start needs a positive OFF sample. The LOAD-only case instead
+         * holds the first stop sample at UNKNOWN to exercise the unload fence. */
+        r.sample.off=state->exercise_owner || state->off_sampled?OHC_N_OFF_OBSERVED:OHC_N_OFF_UNKNOWN;
         if(state->exercise_owner && state->off_sampled)r.sample.original=OHC_N_CHILD_EXITED;
         state->off_sampled=true;
     }

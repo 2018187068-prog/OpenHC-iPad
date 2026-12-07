@@ -1,0 +1,129 @@
+#define _DARWIN_C_SOURCE 1
+#include "ScanFixedLauncherCustody.h"
+#include "ScanFixedLauncherForeground.h"
+#include "ScanGuardExecCustody.h"
+#include "ScanLeaseChannel.h"
+#include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <spawn.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+#define OHC_FIXED_CUSTODY_GUARD "/var/jb/usr/libexec/openhc-owner-candidate/openhc-native-guard"
+
+static bool spawn_guard(int fd,pid_t *child,int64_t deadline) {
+    const int source=fcntl(fd,F_DUPFD_CLOEXEC,OHC_GUARD_PINS_FD+1);
+    if(source<0)return false;
+    posix_spawn_file_actions_t actions;
+    posix_spawnattr_t attr;
+    const bool own_actions=posix_spawn_file_actions_init(&actions)==0;
+    const bool own_attr=posix_spawnattr_init(&attr)==0;
+    sigset_t clear,defaults;
+    sigemptyset(&clear);sigemptyset(&defaults);
+    sigaddset(&defaults,SIGPIPE);sigaddset(&defaults,SIGTERM);sigaddset(&defaults,SIGCHLD);
+    bool ok=own_actions && own_attr &&
+        !posix_spawnattr_setflags(&attr,POSIX_SPAWN_CLOEXEC_DEFAULT|POSIX_SPAWN_SETSIGDEF|POSIX_SPAWN_SETSIGMASK) &&
+        !posix_spawnattr_setsigdefault(&attr,&defaults) && !posix_spawnattr_setsigmask(&attr,&clear) &&
+        !posix_spawn_file_actions_adddup2(&actions,source,OHC_GUARD_PINS_FD);
+    for(int i=0;ok && i<=2;i++)ok=!posix_spawn_file_actions_addopen(&actions,i,"/dev/null",i?O_WRONLY:O_RDONLY,0);
+    char path[]=OHC_FIXED_CUSTODY_GUARD;
+    char *const argv[]={path,NULL},*const environment[]={NULL};
+    const int64_t now=ohc_lease_now();
+    pid_t spawned=-1;
+    if(ok)ok=now>=0 && now<deadline && !posix_spawn(&spawned,path,&actions,&attr,argv,environment) && spawned>0;
+    if(ok)*child=spawned; /* No wait relation inferred from an error output. */
+    if(own_attr)posix_spawnattr_destroy(&attr);
+    if(own_actions)posix_spawn_file_actions_destroy(&actions);
+    close(source);
+    return ok;
+}
+static bool wait_guard(pid_t child,int64_t deadline,bool ever_offered) {
+    if(child<=0)return false;
+    const int64_t begin=ohc_lease_now();
+    const struct timespec turn={.tv_nsec=20000000};
+    for(;;) {
+        int status=0;
+        const pid_t reaped=waitpid(child,&status,WNOHANG);
+        if(reaped==child)return WIFEXITED(status) && WEXITSTATUS(status)==0;
+        if(reaped<0 && errno!=EINTR)return false;
+        const int64_t now=ohc_lease_now();
+        if(begin<0 || now<begin || (ever_offered?(now>=deadline && now-deadline>=61000):now-begin>=3000))return false;
+        (void)nanosleep(&turn,NULL);
+    }
+}
+static bool live(ohc_native_authority *a,ohc_start_role_issuer *issuer,const ohc_start_role_pin *pin) {
+    return ohc_start_role_issuer_pinned(issuer,a,pin) && ohc_start_role_issuer_refresh(issuer);
+}
+bool ohc_fixed_launcher_run_exec_custody(void) {
+    /* The dedicated single-transaction launcher, not a long-lived daemon. */
+    static bool attempted;
+    if(attempted)return false;
+    attempted=true;
+    ohc_start_trust_policy policy;
+    if(!ohc_start_trust_policy_load(&policy))return false;
+    ohc_guard_provision_pins draft={0},sealed={0};
+    uint32_t caller[8]={0};uint64_t ns=0;
+    ohc_device_start_ingress *ingress=ohc_device_start_ingress_take(&policy,&draft,caller,&ns);
+    if(!ingress)return false;
+    ohc_guard_exec_bootstrap b={0};
+    ohc_fixed_launcher_foreground foreground={0};
+    ohc_fixed_launcher_foreground_input input=OHC_FIXED_LAUNCHER_INPUT_EMPTY;
+    ohc_guard_exec_roles custody=OHC_GUARD_EXEC_ROLES_EMPTY;
+    ohc_start_role_issuer *retained=NULL;
+    int pair[2]={-1,-1};pid_t child=-1;
+    bool offered=false,consumed=false;
+    if(!ohc_guard_exec_begin(&b,&policy,caller,&draft,ns) || socketpair(AF_UNIX,SOCK_STREAM,0,pair) ||
+       fcntl(pair[0],F_SETFD,FD_CLOEXEC)<0 || fcntl(pair[1],F_SETFD,FD_CLOEXEC)<0 ||
+       !spawn_guard(pair[1],&child,draft.binding.launch.deadline))goto end;
+    close(pair[1]);pair[1]=-1;
+    if(!ohc_guard_exec_capture(&b,pair[0],child,&sealed))goto end;
+    ohc_native_authority *a=ohc_device_start_ingress_finalize(ingress,&sealed,&b.guard);
+    ohc_start_role_pin pin={.attempt=sealed.attempt,.binding=sealed.binding},issued={0};
+    memcpy(pin.guard,sealed.guard_incarnation,sizeof(pin.guard));
+    ohc_start_role_issuer *issuer=a?ohc_native_authority_start_roles(a,&issued):NULL;
+    if(!live(a,issuer,&pin) || issued.attempt!=pin.attempt || memcmp(issued.guard,pin.guard,sizeof(pin.guard)) ||
+       !ohc_native_bindings_equal(&pin.binding,&issued.binding) || !ohc_start_role_issuer_retain(issuer))goto end;
+    retained=issuer;
+    if(!ohc_native_authority_take_launcher_foreground(a,&pin,&input) ||
+       input.proof.pin.deadline_ns!=b.deadline_ns ||
+       memcmp(input.sender.val,b.caller.token,sizeof(b.caller.token)) ||
+       memcmp(input.identity.hash,b.caller.code_hash,sizeof(b.caller.code_hash)) ||
+       !ohc_fixed_launcher_foreground_adopt(&foreground,a,issuer,&pin,&input))goto end;
+    ohc_start_guard_roles guard=ohc_start_role_take_guard(issuer,a,&pin);
+    if(guard.pins_fd<0) {ohc_start_guard_roles_close(&guard);goto end;}
+    custody.fd[OHC_EXEC_OBSERVER]=guard.observer;guard.observer=-1;
+    custody.fd[OHC_EXEC_GUARD_LEASE]=guard.lease;guard.lease=-1;
+    /* The compatibility issuer copy was created AFTER post-exec binding.
+     * Never deliver it through the old Guard entry. */
+    ohc_start_guard_roles_close(&guard);
+    ohc_start_owner_roles owner=ohc_start_role_take_owner(issuer,a,&pin);
+    custody.fd[OHC_EXEC_OWNER_CTL]=owner.control;custody.fd[OHC_EXEC_OWNER_MEDIA]=owner.media;
+    custody.fd[OHC_EXEC_OWNER_LEASE]=owner.lease;
+    custody.fd[OHC_EXEC_PUBLISHER]=ohc_fixed_launcher_foreground_take_publisher(&foreground);
+    if(owner.lease<0 || custody.fd[OHC_EXEC_PUBLISHER]<0 || !live(a,issuer,&pin))goto end;
+    offered=true; /* A failed send/receipt can still be ambiguous. */
+    if(!ohc_guard_exec_offer(&b,&custody))goto end;
+    close(pair[0]);pair[0]=-1;
+    if(!ohc_device_start_ingress_offer(ingress,foreground.input.receive))goto end;
+    const struct timespec turn={.tv_nsec=20000000};
+    while(!ohc_device_start_ingress_cancelled(ingress) && ohc_fixed_launcher_foreground_pump(&foreground))
+        (void)nanosleep(&turn,NULL);
+    consumed=foreground.grant.spent;
+end:
+    if(pair[0]>=0)close(pair[0]);
+    if(pair[1]>=0)close(pair[1]);
+    ohc_guard_exec_roles_close(&custody);
+    ohc_fixed_launcher_input_close(&input);
+    ohc_fixed_launcher_foreground_close(&foreground);
+    ohc_start_role_issuer_revoke(retained);
+    ohc_start_role_issuer_release(retained);
+    /* On EOF the same Guard decides recovery. No PID signaling or fabricated
+     * restore result. Preserve the ingress until the child finishes. */
+    const bool finished=wait_guard(child,draft.binding.launch.deadline,offered);
+    ohc_device_start_ingress_close(ingress);
+    return consumed && finished;
+}

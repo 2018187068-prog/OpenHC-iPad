@@ -7,7 +7,9 @@
 #include <stddef.h>
 #include <time.h>
 #ifdef OPENHC_MACH_OWNER_FIXTURE
+#include <inttypes.h>
 #include <stdio.h>
+#include <string.h>
 #endif
 
 #if !defined(OPENHC_MACH_OWNER_FIXTURE) && (!TARGET_OS_IOS || TARGET_OS_SIMULATOR || TARGET_OS_MACCATALYST || !defined(__arm64__))
@@ -112,6 +114,12 @@ bool ohc_receipt_begin_typed(ohc_receipt_attempt *state, mach_port_t service_sen
     };
     mach_msg_return_t result = mach_msg(&request.header, MACH_SEND_MSG | MACH_SEND_TIMEOUT,
         sizeof(request), 0, MACH_PORT_NULL, 0, MACH_PORT_NULL);
+#ifdef OPENHC_MACH_OWNER_FIXTURE
+    fprintf(stderr, "Mach send result=%#x id=%#x bits=%#x size=%u remote=%u local=%u voucher=%u attempt=%" PRIu64 " deadline=%" PRIu64 "\n",
+        (unsigned)result, (unsigned)id, request.header.msgh_bits, request.header.msgh_size,
+        request.header.msgh_remote_port, request.header.msgh_local_port, request.header.msgh_voucher_port,
+        attempt, deadline_ns);
+#endif
     if (result == MACH_MSG_SUCCESS) return true;
 
     /* A pseudo-receive can return both rights. Drop the extra destination
@@ -171,13 +179,44 @@ bool ohc_receipt_cancel_diagnostic_delay(void) {
 }
 #endif
 
+#ifdef OPENHC_MACH_OWNER_SESSION
+static void handle_owner_request(received_message *buffer, mach_port_t service,
+    ohc_receipt_gate gate, ohc_owner_grant grant, void *context) {
+    receipt_message *request = &buffer->message;
+    mach_port_t reply = request->header.msgh_remote_port;
+    if (!gate || !matches(buffer, service, OHC_OWNER_REQUEST_ID,
+            MACH_MSG_TYPE_PORT_SEND_ONCE, MACH_MSG_TYPE_PORT_SEND) || !MACH_PORT_VALID(reply) ||
+        !request->attempt || !unexpired(request->deadline_ns) ||
+        !gate(&buffer->trailer.msgh_audit, reply, request->attempt, request->deadline_ns, context)) {
+        mach_msg_destroy(&request->header);
+        return;
+    }
+    (void)ohc_owner_reply(reply, request->attempt, request->deadline_ns,
+        &buffer->trailer.msgh_audit, grant, context);
+}
+
+void ohc_receipt_receive_owner(mach_port_t service, ohc_receipt_gate gate,
+    ohc_owner_grant grant, void *context) {
+    if (!gate || !grant || !holds_right(service, MACH_PORT_TYPE_RECEIVE)) return;
+    received_message buffer = {0};
+    if (receive_one(service, &buffer) != MACH_MSG_SUCCESS) return;
+    handle_owner_request(&buffer, service, gate, grant, context);
+}
+#endif
+
+#ifndef OHC_FIXED_LAUNCHER_FOREGROUND
 #if defined(OPENHC_MACH_ISSUER_DIAGNOSTIC)
 static bool receive_gated(mach_port_t service_receive, ohc_receipt_gate gate,
 #ifdef OPENHC_MACH_OWNER_SESSION
     ohc_receipt_gate owner_gate, ohc_owner_grant grant,
 #endif
     void *context) {
-    if (!gate || !holds_right(service_receive, MACH_PORT_TYPE_RECEIVE)) return false;
+    if (!gate || !holds_right(service_receive, MACH_PORT_TYPE_RECEIVE)) {
+#ifdef OPENHC_MACH_OWNER_FIXTURE
+        fprintf(stderr, "Mach receive entry rejected service=%u gate=%d\n", service_receive, gate != NULL);
+#endif
+        return false;
+    }
 #else
 bool ohc_receipt_receive(mach_port_t service_receive, ohc_receipt_peer_policy sender_policy,
     void *context
@@ -192,30 +231,28 @@ bool ohc_receipt_receive(mach_port_t service_receive, ohc_receipt_peer_policy se
     mach_msg_return_t received = receive_one(service_receive, &buffer);
     if (received != MACH_MSG_SUCCESS) {
 #ifdef OPENHC_MACH_OWNER_FIXTURE
-        if (received != MACH_RCV_TIMED_OUT) fprintf(stderr, "Mach request receive error=%#x\n", (unsigned)received);
+        fprintf(stderr, "Mach request receive service=%u result=%#x\n", service_receive, (unsigned)received);
 #endif
         return false;
     }
     receipt_message *request = &buffer.message;
 #ifdef OPENHC_MACH_OWNER_FIXTURE
-    fprintf(stderr, "Mach request id=%#x bits=%#x size=%u remote=%u local=%u service=%u voucher=%u audit=%u/%u expected=%zu pid=%u uid=%u live=%d\n",
+    /* Locate the actual trailer even for a short, malformed request. */
+    size_t size = round_msg(request->header.msgh_size);
+    mach_msg_audit_trailer_t audit = {0};
+    if (size <= sizeof(buffer) - sizeof(audit))
+        memcpy(&audit, (const unsigned char *)&buffer + size, sizeof(audit));
+    const unsigned int *v = audit.msgh_audit.val;
+    fprintf(stderr, "Mach request id=%#x bits=%#x size=%u remote=%u local=%u service=%u voucher=%u audit=%u/%u seq=%u security=%u,%u token=%u,%u,%u,%u,%u,%u,%u,%u\n",
         (unsigned)request->header.msgh_id, request->header.msgh_bits, request->header.msgh_size,
         request->header.msgh_remote_port, request->header.msgh_local_port, service_receive,
-        request->header.msgh_voucher_port, buffer.trailer.msgh_trailer_type, buffer.trailer.msgh_trailer_size,
-        sizeof(buffer.trailer), buffer.trailer.msgh_audit.val[5], buffer.trailer.msgh_audit.val[1], unexpired(request->deadline_ns));
+        request->header.msgh_voucher_port, audit.msgh_trailer_type, audit.msgh_trailer_size,
+        audit.msgh_seqno, audit.msgh_sender.val[0], audit.msgh_sender.val[1],
+        v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]);
 #endif
 #if defined(OPENHC_MACH_OWNER_SESSION) && defined(OPENHC_MACH_ISSUER_DIAGNOSTIC)
     if (request->header.msgh_id == OHC_OWNER_REQUEST_ID) {
-        mach_port_t reply = request->header.msgh_remote_port;
-        if (!owner_gate || !matches(&buffer, service_receive, OHC_OWNER_REQUEST_ID,
-                MACH_MSG_TYPE_PORT_SEND_ONCE, MACH_MSG_TYPE_PORT_SEND) || !MACH_PORT_VALID(reply) ||
-            !request->attempt || !unexpired(request->deadline_ns) ||
-            !owner_gate(&buffer.trailer.msgh_audit, reply, request->attempt, request->deadline_ns, context)) {
-            mach_msg_destroy(&request->header);
-            return false;
-        }
-        (void)ohc_owner_reply(reply, request->attempt, request->deadline_ns,
-            &buffer.trailer.msgh_audit, grant, context);
+        handle_owner_request(&buffer, service_receive, owner_gate, grant, context);
         return false; /* No diagnostic receipt was sent. */
     }
 #endif
@@ -291,4 +328,5 @@ bool ohc_receipt_receive_with_owner(mach_port_t service, ohc_receipt_gate gate,
 }
 #endif
 #endif
+#endif /* diagnostic receipt responder */
 #endif

@@ -4,6 +4,9 @@
 #include "ReceiptIdentity.h"
 #include "../scan-owner/ScanRecoveryObserverAdapter.h"
 #include "../scan-owner/ScanStartRoleIssuer.h"
+#ifdef OHC_OWNER_GRANT_GUARD_HANDOFF
+#include "../scan-owner/ScanGuardForegroundHandoff.h"
+#endif
 
 /* Private, zero-initialized state for ONE Start on the fixed launcher/issuer's
  * serial executor. Never copy, reuse, or initialize from an Owner request.
@@ -22,6 +25,9 @@ typedef struct {
     ohc_native_authority *authority;
     ohc_start_role_issuer *issuer;
     const ohc_recovery_observer *observer;
+#ifdef OHC_OWNER_GRANT_GUARD_HANDOFF
+    const ohc_guard_foreground_receiver *guard_handoff;
+#endif
     ohc_start_role_pin pin;
     ohc_receipt_identity foreground_identity;
     audit_token_t foreground_sender;
@@ -33,6 +39,14 @@ bool ohc_owner_grant_init(ohc_owner_grant_context *, ohc_native_authority *,
     ohc_start_role_issuer *, const ohc_start_role_pin *, const ohc_recovery_observer *,
     const ohc_receipt_identity *, const audit_token_t *, uint64_t original_deadline_ns);
 
+#ifdef OHC_OWNER_GRANT_GUARD_HANDOFF
+/* The trusted receiver is borrowed and must be kept live on
+ * the same serialized executor, with its original exclusive descriptor. */
+bool ohc_owner_grant_init_guard_handoff(ohc_owner_grant_context *, ohc_native_authority *,
+    ohc_start_role_issuer *, const ohc_start_role_pin *, const ohc_guard_foreground_receiver *,
+    const ohc_receipt_identity *, const audit_token_t *, uint64_t original_deadline_ns);
+#endif
+
 /* Compatible with ohc_owner_grant. Encoder owns out's transferred FDs on
  * every result. Any subsequent attempt to take this bundle is denied. */
 bool ohc_owner_grant_foreground(const audit_token_t *, uint64_t, uint64_t,
@@ -43,9 +57,8 @@ bool ohc_owner_grant_foreground(const audit_token_t *, uint64_t, uint64_t,
  * must cancel/close and the launcher/Guard still own native Stop/recovery. */
 void ohc_owner_grant_cancel(ohc_owner_grant_context *);
 
-#ifdef OPENHC_MACH_ISSUER_DIAGNOSTIC
-/* Separate owner-only responder seam; never accepts diagnostic requests.
- * Handles at most one message. The existing authenticated receive gate and
- * encoder own the borrowed service receive / per-request send-once handling. */
+#if defined(OPENHC_MACH_ISSUER_DIAGNOSTIC) || defined(OHC_FIXED_OWNER_GRANT)
+/* Dedicated Start responder. Handles at most one message. The receive gate
+ * and encoder manage the per-request send-once right. */
 void ohc_owner_grant_receive(mach_port_t service, ohc_owner_grant_context *);
 #endif

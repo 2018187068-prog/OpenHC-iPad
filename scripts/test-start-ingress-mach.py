@@ -33,9 +33,20 @@ def main():
         pins = d / 'pins'
         pins.write_bytes(b''.join(hashes))
         sp.run([roles[1], roles[0], pins], check=True, timeout=45)
-        sp.run(['xcrun', '--sdk', 'iphoneos', 'clang', '-arch', 'arm64', '-miphoneos-version-min=15.0',
-                *cc[4:], '-c', source[0], '-o', d / 'start-ipad.o'], check=True, timeout=60)
-        print('START_MACH_INGRESS_IPADOS_ARM64_OBJECT_OK;NOT_DEPLOYED')
+        ipad = ('xcrun', '--sdk', 'iphoneos', 'clang', '-arch', 'arm64', '-miphoneos-version-min=15.0',
+                *cc[4:], '-DOPENHC_MACH_RENDEZVOUS_IDENTITY', '-DOPENHC_MACH_OWNER_SESSION')
+        for name in ('StartIngressMach', 'OwnerSessionGrant'):
+            sp.run([*ipad, '-DOHC_OWNER_GRANT_GUARD_HANDOFF', '-DOHC_FIXED_OWNER_GRANT', '-c',
+                    MACH / (name + '.c'), '-o', d / (name + '.o')], check=True, timeout=60)
+        for name in ('ScanDeviceStartIngress', 'ScanFixedLauncherCustody', 'ScanFixedLauncherForeground',
+                     'ScanNativeLauncherCandidateMain'):
+            sp.run([*ipad, '-DOHC_OWNER_GRANT_GUARD_HANDOFF', '-DOHC_FIXED_OWNER_GRANT',
+                    '-DOHC_FIXED_LAUNCHER_EXEC_CUSTODY', '-c', OWNER / (name + '.c'),
+                    '-o', d / (name + '.o')], check=True, timeout=60)
+        for name in ('ScanOwnerForegroundStartMach', 'ScanOwnerForegroundMach'):
+            sp.run([*ipad, '-fobjc-arc', '-c', OWNER / (name + '.m'), '-o', d / (name + '.o')],
+                   check=True, timeout=60)
+        print('START_MACH_INGRESS_IPADOS_ARM64_OBJECTS_OK=8;LAUNCHER_AND_FOREGROUND;NOT_LINKED_OR_DEPLOYED')
 
 
 if __name__ == '__main__':

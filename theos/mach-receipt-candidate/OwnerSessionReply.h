@@ -1,5 +1,6 @@
 #pragma once
 #include "MachReceipt.h"
+#include "../scan-owner/ScanVideoChannel.h"
 
 /* Compile MachReceipt.c and the issuer with OPENHC_MACH_OWNER_SESSION and link
  * this module to opt in. Without that flag the diagnostic build is unchanged.
@@ -7,18 +8,20 @@
  * exact original CLOCK_MONOTONIC nanoseconds. Guard incarnation is pinned by
  * the sealed issuer, never supplied by the app. */
 enum { OHC_OWNER_REQUEST_ID = 0x4f484303, OHC_OWNER_DENIED_ID = 0x4f484304,
-    OHC_OWNER_SESSION_ID = 0x4f484305 };
+    OHC_OWNER_SESSION_ID = 0x4f484306 };
 typedef struct {
     int control, media;
     uint8_t guard[16];
+    ohc_video_binding video;
 } ohc_owner_session;
-#define OHC_OWNER_SESSION_EMPTY { -1, -1, {0} }
+#define OHC_OWNER_SESSION_EMPTY { .control = -1, .media = -1 }
 
 /* Mandatory independently trusted admission checks. The issuer policy checks
  * the actual kernel audit token; admission binds the returned Guard to the
- * original attempt/deadline, not to a self-asserted identity or FD shape. */
+ * original attempt/deadline and media profile, not to a self-asserted
+ * identity or FD shape. The video binding is borrowed for this call only. */
 typedef bool (*ohc_owner_admission)(const audit_token_t *, uint64_t, uint64_t,
-    const uint8_t guard[16], void *);
+    const uint8_t guard[16], const ohc_video_binding *, void *);
 typedef struct {
     ohc_receipt_attempt request;
     ohc_owner_admission admits;
@@ -53,6 +56,9 @@ bool ohc_receipt_begin_typed(ohc_receipt_attempt *, mach_port_t, uint64_t,
 /* Consumes the validated request's send-once right. */
 bool ohc_owner_reply(mach_port_t reply, uint64_t attempt, uint64_t deadline_ns,
     const audit_token_t *, ohc_owner_grant, void *);
+/* Drain at most one request from a dedicated Start receive right. Every other
+ * message type is discarded with its resources, without a diagnostic receipt. */
+void ohc_receipt_receive_owner(mach_port_t, ohc_receipt_gate, ohc_owner_grant, void *);
 #ifdef OPENHC_MACH_ISSUER_DIAGNOSTIC
 bool ohc_receipt_receive_with_owner(mach_port_t, ohc_receipt_gate diagnostic_gate,
     ohc_receipt_gate owner_gate, ohc_owner_grant, void *);

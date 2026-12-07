@@ -26,10 +26,12 @@ typedef struct {
     uint32_t reserved;
     uint64_t attempt, deadline;
     uint8_t guard[16];
+    ohc_video_binding video;
 } session;
 _Static_assert(sizeof(denial) == 40, "denial frame");
 _Static_assert(offsetof(session, roles) == 28 && offsetof(session, attempt) == 56 &&
-    sizeof(session) == 88, "session frame");
+    offsetof(session, video) == 88 && sizeof(ohc_video_binding) == 96 &&
+    sizeof(session) == 184, "versioned session frame");
 typedef union {
     mach_msg_header_t header;
     struct { session frame; mach_msg_audit_trailer_t audit; } grant;
@@ -48,6 +50,17 @@ static bool live(uint64_t deadline) {
 static bool guard_present(const uint8_t guard[16]) {
     static const uint8_t zero[16];
     return memcmp(guard, zero, 16) != 0;
+}
+static bool nonzero(const uint8_t *bytes, size_t count) {
+    uint8_t any=0;
+    for(size_t i=0;i<count;i++)any|=bytes[i];
+    return any!=0;
+}
+static bool video_bound(const ohc_video_binding *v,uint64_t deadline) {
+    return v->generation && v->generation<=INT64_MAX && v->deadline>0 &&
+        (uint64_t)v->deadline==deadline/UINT64_C(1000000) &&
+        nonzero(v->instance,sizeof(v->instance)) && nonzero(v->peer,sizeof(v->peer)) &&
+        nonzero(v->profile,sizeof(v->profile));
 }
 static bool connected(int fd) {
     int type = 0; socklen_t n = sizeof(type);
@@ -115,14 +128,17 @@ ohc_owner_result ohc_owner_poll(ohc_owner_attempt *s, uint64_t attempt,
             f->roles[0].disposition == MACH_MSG_TYPE_PORT_SEND && f->roles[1].disposition == MACH_MSG_TYPE_PORT_SEND &&
             MACH_PORT_VALID(f->roles[0].name) && MACH_PORT_VALID(f->roles[1].name) &&
             f->roles[0].name != f->roles[1].name && f->attempt == attempt && f->deadline == r->deadline_ns &&
-            guard_present(f->guard) && audited(r, a) && s->admits &&
-            s->admits(&a->msgh_audit, attempt, r->deadline_ns, f->guard, r->policy_context) && live(r->deadline_ns)) {
+            guard_present(f->guard) && video_bound(&f->video,r->deadline_ns) && audited(r, a) && s->admits &&
+            s->admits(&a->msgh_audit, attempt, r->deadline_ns, f->guard, &f->video, r->policy_context) && live(r->deadline_ns)) {
             result.control = fileport_makefd(f->roles[0].name);
             result.media = fileport_makefd(f->roles[1].name);
             ok = connected(result.control) && connected(result.media) &&
                 fcntl(result.control, F_SETFD, FD_CLOEXEC) == 0 &&
                 fcntl(result.media, F_SETFD, FD_CLOEXEC) == 0 && live(r->deadline_ns);
-            if (ok) memcpy(result.guard, f->guard, sizeof(result.guard));
+            if (ok) {
+                memcpy(result.guard, f->guard, sizeof(result.guard));
+                result.video=f->video;
+            }
         }
         mach_msg_destroy(&b.header);
     } else if ((kr & ~MACH_MSG_MASK) == MACH_RCV_BODY_ERROR) mach_msg_destroy(&b.header);
@@ -137,6 +153,7 @@ ohc_owner_result ohc_owner_poll(ohc_owner_attempt *s, uint64_t attempt,
 }
 #endif
 
+#ifndef OHC_MACH_OWNER_CLIENT_ONLY
 static void drop(mach_port_t p) {
     if (MACH_PORT_VALID(p)) mach_port_deallocate(mach_task_self(), p);
 }
@@ -162,7 +179,7 @@ bool ohc_owner_reply(mach_port_t reply, uint64_t attempt, uint64_t deadline,
         drop(reply); return false;
     }
     bool granted = grant && grant(sender, attempt, deadline, &roles, context) &&
-        guard_present(roles.guard) && roles.control != roles.media &&
+        guard_present(roles.guard) && video_bound(&roles.video,deadline) && roles.control != roles.media &&
         connected(roles.control) && connected(roles.media) && live(deadline) &&
         fileport_makeport(roles.control, &ports[0]) == 0 &&
         fileport_makeport(roles.media, &ports[1]) == 0;
@@ -171,6 +188,7 @@ bool ohc_owner_reply(mach_port_t reply, uint64_t attempt, uint64_t deadline,
         .msgh_size = sizeof(f), .msgh_remote_port = reply, .msgh_id = OHC_OWNER_SESSION_ID },
         .body = {.msgh_descriptor_count = 2}, .attempt = attempt, .deadline = deadline };
     memcpy(f.guard, roles.guard, sizeof(f.guard));
+    f.video=roles.video;
     ohc_owner_session_close(&roles);
     if (granted && live(deadline)) {
         for (unsigned i = 0; i < 2; ++i) f.roles[i] = (mach_msg_port_descriptor_t){
@@ -184,3 +202,4 @@ bool ohc_owner_reply(mach_port_t reply, uint64_t attempt, uint64_t deadline,
         .attempt = attempt, .deadline = deadline };
     return send_reply(&d.header);
 }
+#endif

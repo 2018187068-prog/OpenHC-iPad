@@ -36,6 +36,7 @@ def checked_config_custody(header):
         # The generated header types the gate's selectors. The test supplies
         # synthetic objects; there is no load/link of an iOS Bridge binary.
         subprocess.run(cc + ['-fobjc-arc', '-Wall', '-Wextra', '-Werror',
+                             '-DOHC_OWNER_REQUIRE_PRIVATE_RELEASE',
                              '-isystem', tmp, '-framework', 'Foundation',
                              'scripts/receiver-config-custody-darwin-tests.m',
                              OWNER + 'ScanOwnerConfiguration.m',

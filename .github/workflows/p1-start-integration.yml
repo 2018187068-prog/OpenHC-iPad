@@ -75,7 +75,10 @@ jobs:
           bash scripts/build-dmsdp-adapter.sh 2>&1 | tee artifacts/p1/dmsdp.log
           python3 scripts/resolve-owner-dependencies.py artifacts/p1/dependency-resolution
           gradle :bridge:linkReleaseFrameworkIosArm64 --no-daemon --stacktrace 2>&1 | tee artifacts/p1/framework.log
-          echo "OPENHC_BRIDGE_FRAMEWORK_DIR=$PWD/bridge/build/bin/iosArm64/releaseFramework" >> "$GITHUB_ENV"
+          framework_dir="$PWD/bridge/build/bin/iosArm64/releaseFramework"
+          python3 scripts/test-receiver-native-transaction.py --checked-config-custody \
+            "$framework_dir/OpenHCBridge.framework/Headers/OpenHCBridge.h" 2>&1 | tee artifacts/p1/owner-config-custody.log
+          echo "OPENHC_BRIDGE_FRAMEWORK_DIR=$framework_dir" >> "$GITHUB_ENV"
       - name: Prepare build-only public key and packaging tools
         shell: bash
         run: |

@@ -2,6 +2,8 @@
 #include "../theos/scan-owner/ScanOwnerConfigurationGate.h"
 #import "../theos/scan-owner/ScanOwnerKeychainIdentity.h"
 #include "../theos/scan-owner/ScanLeaseChannel.h"
+#include "../theos/scan-owner/ScanPrivateStackPeerIdentity.h"
+#include "../theos/mach-receipt-candidate/StartTrustPolicy.h"
 #include "../theos/scan-owner/ScanConfigRecordFD.h"
 #include "../theos/scan-owner/ScanConfigSnapshotInert.h"
 #include "../theos/scan-owner/ScanConfigRoleTransferInert.h"
@@ -47,11 +49,27 @@
 
 static int64_t fakeKeychainTime, fakeKeychainReadTime;
 static unsigned keychainReads;
+static ohc_start_trust_policy installedPolicy;
+static bool policyAvailable, ownerMatches;
+bool ohc_start_trust_policy_load(ohc_start_trust_policy *out) {
+    *out=policyAvailable?installedPolicy:(ohc_start_trust_policy){0};
+    return policyAvailable;
+}
+bool ohc_start_trust_policy_has_receiver_config(const ohc_start_trust_policy *policy) {
+    const uint8_t zero[OHC_START_CONFIG_DIGEST_SIZE]={0};
+    return memcmp(policy->receiver_config_digest,zero,sizeof(zero))!=0;
+}
+bool ohc_private_stack_identity_self(ohc_private_stack_peer_identity *owner) {
+    *owner=(ohc_private_stack_peer_identity){.code_hash={9}};
+    if(!ownerMatches)owner->code_hash[0]=8;
+    return true;
+}
 int64_t ohc_lease_now(void) { return fakeKeychainTime; }
 
 BOOL ohc_owner_with_keychain_identity(NSString *accessGroup,const uint8_t *digest,
         BOOL (^consume)(const uint8_t *,NSUInteger)) {
-    CHECK(accessGroup.length && digest);
+    CHECK(accessGroup.length && digest &&
+          !memcmp(digest,installedPolicy.receiver_config_digest,OHC_START_CONFIG_DIGEST_SIZE));
     keychainReads++;
     const uint8_t asset[] = {0x51};
     fakeKeychainTime = fakeKeychainReadTime;
@@ -76,6 +94,19 @@ static void keychain_budget(ohc_native_binding binding) {
     };
     fakeKeychainTime = 102;
     fakeKeychainReadTime = 103;
+    installedPolicy=(ohc_start_trust_policy){.epoch=binding.launch.policy_epoch,
+        .hash={[OHC_START_OWNER]={9}}};
+    CHECK(load(300)==nil && keychainReads==0); // missing policy
+    policyAvailable=true;
+    CHECK(load(300)==nil && keychainReads==0); // missing digest
+    installedPolicy.receiver_config_digest[0]=2;
+    CHECK(load(300)==nil && keychainReads==0); // wrong asset
+    memcpy(installedPolicy.receiver_config_digest,digest,sizeof(digest));
+    CHECK(load(300)==nil && keychainReads==0); // wrong Owner image
+    ownerMatches=true;
+    ++installedPolicy.epoch;
+    CHECK(load(300)==nil && keychainReads==0); // wrong epoch
+    installedPolicy.epoch=binding.launch.policy_epoch;
     CHECK(load(297)==nil && keychainReads==0);
     CHECK(load(300)==(id)fields && keychainReads==1);
     fakeKeychainTime = 399;
@@ -85,7 +116,7 @@ static void keychain_budget(ohc_native_binding binding) {
     fakeKeychainTime = 110;
     fakeKeychainReadTime = 109;
     CHECK(load(300)==nil && keychainReads==3);
-    puts("OWNER_KEYCHAIN_CONFIGURATION_ORIGINAL_BUDGET_OK;SYNTHETIC_KEYCHAIN");
+    puts("OWNER_KEYCHAIN_CONFIGURATION_ORIGINAL_BUDGET_OK;POLICY_REFUSALS_BEFORE_KEYCHAIN;SYNTHETIC_POLICY_AND_KEYCHAIN");
 }
 
 static struct ohc_native_authority issuer;

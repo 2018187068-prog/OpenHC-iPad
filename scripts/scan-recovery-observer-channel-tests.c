@@ -88,16 +88,20 @@ static bool fixture_peer(int fd,void *context) {
 }
 static void verified_peer_cases(void) {
     for(unsigned limit=0;limit<4;limit++) {
-        int pair[2];assert(!socketpair(AF_UNIX,SOCK_STREAM,0,pair));
+        int pair[2],ready[2];
+        assert(!socketpair(AF_UNIX,SOCK_STREAM,0,pair) && !pipe(ready));
         const pid_t pid=fork();assert(pid>=0);
         if(!pid) {
-            close(pair[0]);
+            close(pair[0]);close(ready[0]);
             ohc_observer_channel child={0};
             assert(ohc_observer_channel_adopt_on_demand(&child,pair[1],&binding,guard));
+            assert(write(ready[1],"R",1)==1);close(ready[1]);
             assert(ohc_observer_channel_serve(&child,ohc_lease_now()+4000,collect,NULL)==(limit>=2));
             ohc_observer_channel_close(&child);_exit(0);
         }
-        close(pair[1]);
+        close(pair[1]);close(ready[1]);
+        /* Keep the socket connected until the child has adopted its end. */
+        char marker;assert(read(ready[0],&marker,1)==1 && marker=='R');close(ready[0]);
         ohc_observer_channel channel={0};
         peer_fixture peer={.fd=pair[0],.checks_left=limit};
         const bool adopted=ohc_observer_channel_adopt_verified_on_demand(&channel,pair[0],

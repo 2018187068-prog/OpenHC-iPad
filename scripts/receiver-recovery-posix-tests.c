@@ -664,7 +664,12 @@ static void snapshot_read_role(ohc_config_role_receiver *role,int64_t now,ohc_co
     CHECK(sigemptyset(&ignore.sa_mask)==0 && sigaction(SIGPIPE,&ignore,&saved)==0);
     CHECK(send(fd,"!",1,MSG_DONTWAIT)==-1 && errno==EPIPE);
     CHECK(sigaction(SIGPIPE,&saved,NULL)==0);
-    CHECK(ohc_config_record_read_owned(fd,role->original.launch.deadline,snapshot_clock,&now,record));
+    ohc_config_read_evidence evidence={0};
+    const bool complete=ohc_config_record_read_owned_evidence(fd,role->original.launch.deadline,
+        snapshot_clock,&now,record,&evidence);
+    if(!complete)fprintf(stderr,"snapshot_record_read stage=%u queued_bytes=%zu recv_errno=%d close_errno=%d\n",
+        (unsigned)evidence.stage,evidence.bytes_stored,evidence.recv_errno,evidence.close_errno);
+    CHECK(complete);
     CHECK(fcntl(fd,F_GETFD)==-1 && errno==EBADF);
     CHECK(record->size==sizeof(snapshot_a) && !memcmp(record->bytes,snapshot_a,record->size));
     fe35_bridge_input input;

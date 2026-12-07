@@ -17,7 +17,8 @@ DRIVER = ("ScanPrivateStackIssuerLaunch", "ScanOnDemandGuard", "ScanOnDemandGuar
           "ScanPrivateStackSessionCreate", "ScanPrivateStackChild", "ScanPrivateStackChildIdentity",
           "ScanPrivateStackLifecycle", "ScanPrivateDescriptors", "ScanRecoveryObserverChannel",
           "ScanStartRoleIssuer", "ScanNativeRecoveryCandidate", "ScanNativeAuthorityUnavailable",
-          "ScanRecoveryJournal", "ScanRecoveryRecord", "ScanLeaseChannel", "ScanLeaseProtocol")
+          "ScanRecoveryJournal", "ScanRecoveryRecord", "ScanLeaseChannel", "ScanLeaseProtocol", "ScanOwnerExecRelease",
+          "ScanOwnerExecReleaseUnavailable")
 DAEMON = ("ScanPrivateStackDaemonProvisionUnavailable", "ScanPrivateStackDaemonAdmission",
           "ScanPrivateStackPeerRoles", "ScanPrivateStackClientAdmission")
 
@@ -56,14 +57,14 @@ def main():
         identities = (code_hash(probe), code_hash(daemon))
         assert identities[0] != identities[1]
         (directory / "hashes").write_bytes(b"".join(identities))
-        stack, normal, deny = (directory / name for name in ("stack", "normal", "deny"))
-        sp.run(["sudo", "-n", "install", "-d", "-m", "0700", stack, normal, deny], check=True, timeout=20)
+        stack, normal, deny, bound = (directory / name for name in ("stack", "normal", "deny", "bound"))
+        sp.run(["sudo", "-n", "install", "-d", "-m", "0700", stack, normal, deny, bound], check=True, timeout=20)
         sp.run(["sudo", "-n", "chown", "0", daemon], check=True, timeout=20)
         try:
-            for journal in (normal, deny):
+            for journal in (normal, deny, bound):
                 sp.run(["sudo", "-n", probe, journal, journal.name], check=True, timeout=25)
         finally:
-            sp.run(["sudo", "-n", "chown", "-R", str(os.getuid()), stack, normal, deny, daemon], check=True, timeout=20)
+            sp.run(["sudo", "-n", "chown", "-R", str(os.getuid()), stack, normal, deny, bound, daemon], check=True, timeout=20)
 
 
 if __name__ == "__main__":

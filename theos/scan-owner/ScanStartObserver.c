@@ -10,6 +10,7 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 static pid_t spawn_observer(int socket_fd) {
@@ -65,11 +66,15 @@ ohc_native_presence ohc_start_observer_baseline(const ohc_start_trust_policy *po
     return OHC_N_UNKNOWN;
 }
 
-bool ohc_start_observer_bind_guard(ohc_start_observer *observer, const ohc_guard_provision_pins *pins) {
+bool ohc_start_observer_bind_guard(ohc_start_observer *observer, const ohc_guard_provision_pins *pins, int recovery_directory) {
     int64_t now = ohc_lease_now();
     if (!observer || observer->child <= 0 || !ohc_guard_provision_pins_valid(pins, now) ||
         !ohc_private_stack_peer_identity_matches(observer->control, &observer->identity)) return false;
-    if (send(observer->control, pins, sizeof(*pins), MSG_DONTWAIT) != (ssize_t)sizeof(*pins)) return false;
+    struct stat directory;
+    if (fstat(recovery_directory, &directory) || !S_ISDIR(directory.st_mode)) return false;
+    ohc_start_observer_binding binding = {.pins=*pins, .directory_device=(uint64_t)directory.st_dev,
+        .directory_inode=(uint64_t)directory.st_ino};
+    if (send(observer->control, &binding, sizeof(binding), MSG_DONTWAIT) != (ssize_t)sizeof(binding)) return false;
     int64_t remaining = pins->binding.launch.deadline - now;
     struct pollfd response = {.fd=observer->control,.events=POLLIN};
     uint8_t ack = 0;

@@ -5,6 +5,8 @@
 #include "ScanLeaseChannel.h"
 #include "../mach-receipt-candidate/StartTrustPolicy.h"
 #include <string.h>
+#include <fcntl.h>
+#include <sys/stat.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <unistd.h>
@@ -33,17 +35,28 @@ int main(void) {
     /* Receive the original transaction after the Guard has started. */
     timeout = (struct timeval){.tv_sec=OHC_LEASE_MAX_MS/1000+1};
     if (setsockopt(channel, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout))) return 78;
-    ohc_guard_provision_pins pins;
-    ssize_t received = recv(channel, &pins, sizeof(pins), MSG_WAITALL);
+    ohc_start_observer_binding binding = {0};
+    ssize_t received = recv(channel, &binding, sizeof(binding), MSG_WAITALL);
     if (received == 0) return 0;
+    const ohc_guard_provision_pins pins = binding.pins;
     ohc_private_stack_peer_identity guard, caller;
-    if (received != (ssize_t)sizeof(pins) || !ohc_guard_provision_pins_valid(&pins, ohc_lease_now()) ||
+    if (received != (ssize_t)sizeof(binding) || !ohc_guard_provision_pins_valid(&pins, ohc_lease_now()) ||
         pins.binding.launch.policy_epoch != policy.epoch ||
         !ohc_private_stack_peer_identity_matches(channel, &launcher) ||
         !ohc_private_stack_identity_from_token(pins.binding.launch.guard_token, &guard) ||
         memcmp(guard.code_hash, policy.hash[OHC_START_GUARD], sizeof(guard.code_hash)) ||
         !ohc_private_stack_identity_from_token(pins.binding.launch.caller_token, &caller) ||
-        memcmp(caller.code_hash, policy.hash[OHC_START_UI], sizeof(caller.code_hash)) ||
-        send(channel, "G", 1, 0) != 1) return 78;
-    return recv(channel, &ack, sizeof(ack), 0) == 0 ? 0 : 78;
+        memcmp(caller.code_hash, policy.hash[OHC_START_UI], sizeof(caller.code_hash))) return 78;
+    int directory = open("/var/jb/var/db/openhc-owner-candidate/active", O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+    if (directory < 0) return 78;
+    struct stat held;
+    if (fstat(directory, &held) || held.st_uid != geteuid() || (held.st_mode & 07777) != 0700 ||
+        (uint64_t)held.st_dev != binding.directory_device || (uint64_t)held.st_ino != binding.directory_inode ||
+        !ohc_guard_provision_pins_valid(&pins, ohc_lease_now()) || send(channel, "G", 1, 0) != 1) {
+        close(directory);
+        return 78;
+    }
+    int result = recv(channel, &ack, sizeof(ack), 0) == 0 ? 0 : 78;
+    close(directory);
+    return result;
 }

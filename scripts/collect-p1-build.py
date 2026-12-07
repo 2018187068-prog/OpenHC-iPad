@@ -79,6 +79,10 @@ def main():
                 symbols = run('nm', '-g', str(binary))
                 if not re.search(r'\b[Tt]\s+' + re.escape(symbol) + r'$', symbols, re.M):
                     raise RuntimeError('START_SYMBOL_NOT_LINKED:' + role + ':' + symbol)
+                if role == 'Owner':
+                    for config_symbol in ('_ohc_owner_configuration_from_keychain', '_ohc_owner_open_protected_trust'):
+                        if not re.search(r'\b[Tt]\s+' + re.escape(config_symbol) + r'$', symbols, re.M):
+                            raise RuntimeError('OWNER_CONFIG_SYMBOL_NOT_LINKED:' + config_symbol)
                 (out / (role + '-entitlements.plist')).write_text(run(signer, '-e', str(binary)))
                 (out / (role + '-dependencies.txt')).write_text(run('otool', '-L', str(binary)))
                 manifest['roles'][role] = dict(source_sha=source, path=relative,

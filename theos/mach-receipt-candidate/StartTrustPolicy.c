@@ -40,9 +40,11 @@ bool ohc_start_trust_policy_verify(const uint8_t *bytes,size_t size,ohc_start_tr
     if(!out)return false;
     *out=(ohc_start_trust_policy){0};
     if(!bytes || size<OHC_START_POLICY_BODY_SIZE+8 || size>OHC_START_POLICY_MAX_SIZE)return false;
-    const bool with_config=!memcmp(bytes,"OHCST002",8);
+    const bool presentation=!memcmp(bytes,"OHCST003",8);
+    const bool with_config=presentation || !memcmp(bytes,"OHCST002",8);
     if(!with_config && memcmp(bytes,"OHCST001",8))return false;
-    const size_t body_size=with_config?OHC_START_POLICY_CONFIG_BODY_SIZE:OHC_START_POLICY_BODY_SIZE;
+    const size_t body_size=presentation?OHC_START_POLICY_PRESENTATION_BODY_SIZE:
+        with_config?OHC_START_POLICY_CONFIG_BODY_SIZE:OHC_START_POLICY_BODY_SIZE;
     if(size<body_size+8 || size>body_size+72 || bytes[body_size]!=0x30 ||
        bytes[body_size+1]!=size-body_size-2)return false;
     ohc_start_trust_policy candidate={0};
@@ -58,6 +60,17 @@ bool ohc_start_trust_policy_verify(const uint8_t *bytes,size_t size,ohc_start_tr
         memcpy(candidate.receiver_config_digest,bytes+OHC_START_POLICY_BODY_SIZE,
             sizeof(candidate.receiver_config_digest));
         if(!ohc_start_trust_policy_has_receiver_config(&candidate))return false;
+    }
+    if(presentation) {
+        const uint8_t *fields=bytes+OHC_START_POLICY_CONFIG_BODY_SIZE;
+        const uint8_t empty[32]={0};
+        memcpy(candidate.media_peer,fields,32);
+        memcpy(candidate.media_profile,fields+32,32);
+        candidate.video_width=(uint16_t)((fields[64]<<8)|fields[65]);
+        candidate.video_height=(uint16_t)((fields[66]<<8)|fields[67]);
+        if(!memcmp(candidate.media_peer,empty,32) || !memcmp(candidate.media_profile,empty,32) ||
+           !candidate.video_width || candidate.video_width>4096 ||
+           !candidate.video_height || candidate.video_height>4096)return false;
     }
     if(!signature(bytes,body_size,size))return false;
     *out=candidate;

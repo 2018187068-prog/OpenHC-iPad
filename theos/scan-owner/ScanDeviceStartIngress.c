@@ -110,6 +110,12 @@ ohc_device_start_ingress *ohc_device_start_ingress_take(const ohc_start_trust_po
         syslog(LOG_ERR,"OPENHC_START_RECEIVER_KEYCHAIN_DENIED");
         goto fail;
     }
+    /* Bind the foreground dimensions and commitments to the signed receiver
+     * deployment. The platform still independently checks live custody. */
+    if (!policy->video_width || !policy->video_height) {
+        syslog(LOG_ERR,"OPENHC_START_SIGNED_PRESENTATION_MISSING");
+        goto fail;
+    }
     ohc_start_device_profile profile={0};
     s->platform=ohc_start_device_platform_pin(policy,&s->caller,&profile);
     if(!s->platform || !profile.width || !profile.height || profile.width>4096 || profile.height>4096 ||

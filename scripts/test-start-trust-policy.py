@@ -24,11 +24,16 @@ int main(int argc,char **argv) {
         assert(!ferror(fp) && !fclose(fp));
         ohc_start_trust_policy out;
         memset(&out,255,sizeof(out));
-        assert(ohc_start_trust_policy_verify(bytes,used,&out)==(i<=2));
-        if(i<=2) {
-            assert(ohc_start_trust_policy_has_receiver_config(&out)==(i==2));
+        assert(ohc_start_trust_policy_verify(bytes,used,&out)==(i<=3));
+        if(i<=3) {
+            assert(ohc_start_trust_policy_has_receiver_config(&out)==(i>=2));
             for(size_t b=0;b<OHC_START_CONFIG_DIGEST_SIZE;b++)
-                assert(out.receiver_config_digest[b]==(i==2?0xA5:0));
+                assert(out.receiver_config_digest[b]==(i>=2?0xA5:0));
+            assert(out.video_width==(i==3?1280:0) && out.video_height==(i==3?720:0));
+            for(size_t b=0;b<32;b++) {
+                assert(out.media_peer[b]==(i==3?0x33:0));
+                assert(out.media_profile[b]==(i==3?0x44:0));
+            }
             assert(out.epoch==42);
             for(size_t role=0;role<OHC_START_ROLE_COUNT;role++)
                 for(size_t b=0;b<OHC_START_CDHASH_SIZE;b++)assert(out.hash[role][b]==(uint8_t)(role+1));
@@ -67,6 +72,16 @@ def main():
                 pass
             else:
                 raise AssertionError('Malformed receiver digest encoded')
+        media = (bytes([0x33])*32, bytes([0x44])*32, 1280, 720)
+        presentation = policy_body(42, pin, config_digest, media)
+        assert presentation == b'OHCST003' + configured[8:] + media[0] + media[1] + bytes.fromhex('050002d0')
+        for bad in [(bytes(32), *media[1:]), (*media[:2], 0, 720), (*media[:3], 4097)]:
+            try:
+                policy_body(42, pin, config_digest, bad)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError('Malformed presentation encoded')
         if sys.platform != 'darwin':
             print('START_TRUST_POLICY_SHAPE_OK;SECURITY_FRAMEWORK_NOT_RUN')
             return
@@ -103,13 +118,17 @@ def main():
         configured_signed = signed(configured)
         invalid += [signed(configured[:-32]+bytes(32)), configured_signed[:len(body)]+b'\xA4'+configured_signed[len(body)+1:],
                     signed(b'OHCST001'+configured[8:]), signed(configured, foreign)]
+        sealed = signed(presentation)
+        invalid += [signed(presentation[:-4] + bytes(4)), signed(presentation[:-2] + bytes.fromhex('1001')),
+                    signed(presentation[:-68] + bytes(32) + presentation[-36:]),
+                    signed(presentation, foreign), sealed[:len(presentation)-1] + b'X' + sealed[len(presentation):]]
         inputs = []
-        for pos, payload in enumerate([valid, configured_signed] + invalid):
+        for pos, payload in enumerate([valid, configured_signed, sealed] + invalid):
             path = d / str(pos)
             path.write_bytes(payload)
             inputs.append(str(path))
         run(str(d / 'probe'), *inputs)
-        print('START_TRUST_POLICY_SECURITY_OK=15;SIGNED_RECEIVER_DIGEST;EXACT_EPOCH;DISTINCT_ROLE_PINS;IPADOS_ARM64_OBJECT;NOT_DEPLOYED')
+        print('START_TRUST_POLICY_SECURITY_OK;SIGNED_PRESENTATION;SIGNED_RECEIVER_DIGEST;EXACT_EPOCH;DISTINCT_ROLE_PINS;IPADOS_ARM64_OBJECT;NOT_DEPLOYED')
 
 
 if __name__ == '__main__':

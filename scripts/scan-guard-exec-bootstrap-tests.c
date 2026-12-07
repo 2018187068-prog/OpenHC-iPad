@@ -15,7 +15,9 @@
 #include <unistd.h>
 
 typedef struct {ohc_start_trust_policy policy;int transfer;} test_config;
+#if !defined(OHC_EXEC_BOOTSTRAP_UI_PROBE) && !defined(OHC_EXEC_BOOTSTRAP_OBSERVER_PROBE)
 static const ohc_private_stack_session_pin private_session={.device=2,.inode=3,.name="ohc-0123456789abcdef01234567"};
+#endif
 
 #ifdef OHC_EXEC_BOOTSTRAP_UI_PROBE
 int main(void) {

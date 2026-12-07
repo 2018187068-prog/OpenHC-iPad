@@ -67,9 +67,15 @@ static bool effect(ohc_on_demand_guard *g,ohc_native_effect e) {
         (unsigned)e+1,r.revoked || e==OHC_N_REVOKE))return false;
     const int64_t now=ohc_lease_now(),deadline=r.binding.launch.deadline;
     const bool starting=r.state<OHC_N_WAIT_EXIT && e!=OHC_N_REVOKE;
-    if(now<0 || (starting && (now>=deadline || !g->start_live(g->start_context))) ||
-       (e!=OHC_N_REVOKE && now>=deadline && now-deadline>=60000) ||
-       !bound(g))return false;
+    if(now<0 || !bound(g))return false;
+    if(starting && (now>=deadline || !g->start_live(g->start_context))) {
+        /* Both the intent and this check are in the same serial Guard. No
+         * Apple command was invoked, so settle only that unattempted intent. */
+        if(e==OHC_N_UNLOAD_DAEMON || e==OHC_N_UNLOAD_TOOL)
+            (void)append(g,r.state,r.child,0,r.revoked);
+        return false;
+    }
+    if(e!=OHC_N_REVOKE && now>=deadline && now-deadline>=60000)return false;
     const bool direct=g->direct_owner && (e==OHC_N_START_ORIGINAL || e==OHC_N_REVOKE);
     if(!(direct?g->direct_owner(g->authority,g->journal,e):ohc_on_demand_guard_effect(g->authority,g->journal,e))) {
         /* Only the fixed direct executor can finish failed START this way.

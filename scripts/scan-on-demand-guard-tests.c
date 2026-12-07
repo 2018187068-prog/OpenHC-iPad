@@ -494,7 +494,7 @@ static void run(unsigned mode) {
         }
     }
     assert(done);
-    const bool restored=mode<2 || mode==9 || (mode>=15 && mode<20);
+    const bool restored=mode<2 || mode==9 || (mode>=15 && mode<20) || mode==21;
     if(a.cancel_after_daemon_unload) {
         assert(a.effects[OHC_N_UNLOAD_DAEMON]==1 && !a.effects[OHC_N_UNLOAD_TOOL] &&
             !a.effects[OHC_N_LOAD_TOOL] && !a.effects[OHC_N_LOAD_STACK] && !a.effects[OHC_N_START_ORIGINAL]);

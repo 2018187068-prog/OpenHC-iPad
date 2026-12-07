@@ -215,7 +215,7 @@ grep -qx 'SPEAKER_NATIVE_PCM_RENDER_CASES_OK=4' "$stdout_log"
 grep -q '^HISIGHT_APPLE_CONTROL_SOCKET_CASES_OK=31$' "$stdout_log"
 grep -Eq '^HISIGHT_APPLE_CONTROL_SOCKET_ASSERTIONS_OK=[1-9][0-9]*$' "$stdout_log"
 grep -q '^HISIGHT_APPLE_CONTROL_SOCKET_DECODE_ENQUEUE_OK=5$' "$stdout_log"
-test "$(grep -c '^HISIGHT_APPLE_CONTROL_SOCKET_CASE_OK=' "$stdout_log")" = 30
+test "$(grep -c '^HISIGHT_APPLE_CONTROL_SOCKET_CASE_OK=' "$stdout_log")" = 31
 test "$(cat "$data_dir/Documents/scan-ui-result")" = PASS
 cp "$data_dir/Documents/scan-ui-"*.png "$repo_root/artifacts/scan-ui/"
 cp "$stdout_log" "$stderr_log" "$repo_root/artifacts/scan-ui/"

@@ -25,7 +25,8 @@ def main():
         binary = Path(tmp) / ("admission-tests.elf" if os.name == "nt" else "admission-tests")
         subprocess.run([
             *compiler, "-std=c11", "-Wall", "-Wextra", "-Werror", "-pedantic",
-            "-Itheos/scan-owner", "scripts/scan-private-stack-client-admission-tests.c",
+            "-DOHC_START_BTDAEMON_POLICY", "-Itheos/scan-owner",
+            "scripts/scan-private-stack-client-admission-tests.c",
             "theos/scan-owner/ScanPrivateStackClientAdmission.c", "-o", str(binary),
         ], cwd=root, check=True, timeout=120)
         vendor = root / "vendor/btstack-personal"
@@ -65,6 +66,7 @@ def main():
             print("SCAN_PRIVATE_STACK_ADMISSION_COMPILED;NOT_EXECUTED_ON_WINDOWS")
         else:
             subprocess.run([str(binary)], check=True, timeout=10)
+            subprocess.run([str(binary), "p1-scan"], check=True, timeout=10)
             subprocess.run([str(binary), "legacy"], check=True, timeout=10)
             subprocess.run([str(dispatch)], check=True, timeout=10)
             subprocess.run([str(dispatch), "observer"], check=True, timeout=10)

@@ -62,6 +62,14 @@ jobs:
           cc -std=c11 -Wall -Wextra -Werror -pedantic scripts/scan-private-stack-lifecycle-tests.c \
             theos/scan-owner/ScanPrivateStackLifecycle.c -o "$RUNNER_TEMP/scan-private-stack-lifecycle-tests"
           "$RUNNER_TEMP/scan-private-stack-lifecycle-tests" | tee artifacts/p1/stack-failed-start.log
+      - name: Exercise the restricted P1 BTdaemon request policy
+        shell: bash
+        run: |
+          set -euo pipefail
+          cc -std=c11 -Wall -Wextra -Werror -pedantic -DOHC_START_BTDAEMON_POLICY \
+            -Itheos/scan-owner scripts/scan-private-stack-client-admission-tests.c \
+            theos/scan-owner/ScanPrivateStackClientAdmission.c -o "$RUNNER_TEMP/scan-p1-request-tests"
+          "$RUNNER_TEMP/scan-p1-request-tests" p1-scan | tee artifacts/p1/stack-owner-request-policy.log
       - name: Exercise original Owner publication preflight against real local sockets
         shell: bash
         run: |

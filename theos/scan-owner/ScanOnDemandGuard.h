@@ -4,13 +4,15 @@
 #include "ScanRecoveryObserverChannel.h"
 
 /* Uninstalled candidate. Caller owns the fresh journal and the exclusive,
- * independently provisioned OHCO03 channel. Neither pointer authorizes effects. */
+ * independently provisioned OHCO04 channel. Neither pointer authorizes effects. */
 typedef bool (*ohc_on_demand_owner_effect)(ohc_native_authority *,const ohc_recovery_journal *,ohc_native_effect);
 typedef struct {
     ohc_recovery_journal *journal;
     ohc_recovery_source observer;
     ohc_native_authority *authority;
     uint64_t query;
+    /* Successful unloads owned by this still-live Guard, after durable intent completion. */
+    bool daemon_unloaded, tool_unloaded;
     int64_t off_pending_since;
     bool (*start_live)(void *);
     void *start_context;

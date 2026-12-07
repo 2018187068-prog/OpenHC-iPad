@@ -26,7 +26,7 @@ typedef enum {
     WRONG_PROCESS_PATH, WRONG_PROCESS_PARENT, REUSED_PROCESS, WRONG_PEER_PID, WRONG_PEER_PATH,
     WRONG_PEER_UID, CHANGED_PEER, MALFORMED_EVENT, BAD_CHANNEL, WORKING, EVENT_TIMEOUT,
     EXPIRED_SAMPLE, CONFLICT_SIM, CONFLICT_BT, SUFFIX_HELPER, DUP_STACK, PARTIAL_PIDS, MISSING_PATH,
-    PID_CHURN, LAUNCHD_SOCKET, KERNEL_LISTENER_DENIED, DIFFERENT_STACK_AFTER, PREARM, FINAL, FINAL_UNSPAWNED_SHARED, ABSENT_WITH_LE_PROCESS, BAD_METADATA, BASELINE_DAEMON_CHANGED
+    PID_CHURN, LAUNCHD_SOCKET, KERNEL_LISTENER_DENIED, DIFFERENT_STACK_AFTER, PREARM, FINAL, FINAL_UNSPAWNED_SHARED, ABSENT_WITH_LE_PROCESS, BAD_METADATA, BASELINE_DAEMON_CHANGED, MIXED_APPLE_JOBS
 } scenario;
 static scenario mode;
 static int private_mode=-1;
@@ -41,7 +41,7 @@ bool ohc_t_os_job(unsigned which,int64_t end,ohc_t_job_output *out) {
     const char *label=labels[which];bool running=which!=OHC_T_JOB_TOOL;
     if(mode==ALIAS_JOB && which==OHC_T_JOB_LE)label="com.apple.BTServer.le.extra";
     bool absent=(private_mode>=0 && which==OHC_T_JOB_STACK && private_mode!=4 &&
-        !(private_mode==9 && jobs[which]>1)) || mode==ABSENT || mode==ABSENT_WITH_LE_PROCESS || (mode==NOT_FOUND_WRONG_LABEL && which==OHC_T_JOB_LE);
+        !(private_mode==9 && jobs[which]>1)) || (mode==MIXED_APPLE_JOBS && which==OHC_T_JOB_TOOL) || mode==ABSENT || mode==ABSENT_WITH_LE_PROCESS || (mode==NOT_FOUND_WRONG_LABEL && which==OHC_T_JOB_LE);
     int n;
     if(absent) {
         out->status=private_mode==11?1:113;
@@ -206,9 +206,10 @@ static bool verify_private(int fd,uint32_t pid,int64_t end,void *context) {
     return private_mode!=3 && !(private_mode==10 && peers>1);
 }
 static void run_private(int which) {
-    const bool final=which>=16;
+    const bool final=which>=16 && which<=19;
     const bool accepted=which!=17 && which!=18 && which!=19;
-    private_mode=final?0:which;
+    private_mode=final || which==20?0:which;
+    mode=which==20?MIXED_APPLE_JOBS:GOOD;
     const ohc_observer_phase phase=final?OHC_OBSERVE_FINAL:OHC_OBSERVE_RUNNING;
     const int64_t cleanup=final && which!=19?ohc_lease_now():0;
 #ifdef __APPLE__
@@ -250,6 +251,9 @@ static void run_private(int which) {
     if(accepted) {
         if(final)assert(reply.sample.original==OHC_N_NOT_STARTED && reply.sample.fence==OHC_N_FENCE_FINALIZED &&
             reply.cleanup_at==cleanup && reply.sample.stack_process==OHC_N_ABSENT);
+        assert(reply.apple_daemon_job==OHC_N_PRESENT &&
+            reply.apple_tool_job==(which==20?OHC_N_ABSENT:OHC_N_PRESENT));
+        assert(reply.sample.apple_jobs==(which==20?OHC_N_UNKNOWN:OHC_N_PRESENT));
         bool owned=which==1 || which==2 || which==12 || which==15;
         assert(reply.endpoint==(private_mode==0?OHC_OD_ENDPOINT_ABSENT:owned?OHC_OD_ENDPOINT_OWNED:OHC_OD_ENDPOINT_UNKNOWN));
         assert(reply.competing_session==((private_mode==0 || owned)?OHC_N_ABSENT:OHC_N_UNKNOWN));
@@ -296,11 +300,11 @@ int main(void) {
     }
     printf("SCAN_TARGET_RECOVERY_FACTS_OK=%d;OS_FIXTURE_ONLY;NO_RADIO\n",BAD_METADATA+1);
     mode=GOOD;
-    for(int which=0;which<20;which++) {
+    for(int which=0;which<21;which++) {
         binding.launch.deadline=binding.video.deadline=ohc_lease_now()+2000;
         run_private(which);
     }
-    puts("SCAN_TARGET_PRIVATE_STACK_FACTS_OK=20;FINAL_UNSPAWNED;REAL_OHCO03_SOCKET;OS_FIXTURE_ONLY;NO_RADIO");
+    puts("SCAN_TARGET_PRIVATE_STACK_FACTS_OK=21;SEPARATE_APPLE_JOBS;FINAL_UNSPAWNED;REAL_OHCO04_SOCKET;OS_FIXTURE_ONLY;NO_RADIO");
     run_bluetooth_baseline();
     return 0;
 }

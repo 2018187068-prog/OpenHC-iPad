@@ -289,6 +289,8 @@ static bool collect(void *p,uint64_t query,ohc_observer_phase phase,int64_t end,
         .stack_process=inv.stack,.recovery_helpers=inv.helpers,.off=off?OHC_N_OFF_OBSERVED:OHC_N_OFF_UNKNOWN},
         .sampled_at=now,.cleanup_at=t->cleanup_at};
     if(ctx->private_stack) {
+        reply->apple_daemon_job=daemon.registration;
+        reply->apple_tool_job=tool.registration;
         reply->endpoint=private_facts.endpoint;
         reply->session_device=private_facts.session_device;
         reply->session_inode=private_facts.session_inode;

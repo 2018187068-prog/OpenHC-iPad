@@ -60,9 +60,12 @@ struct ohc_native_authority {
     ohc_private_stack_session session;
     int observer_fd, snapshot_fd;
     const char *path;
+    ohc_native_presence daemon_job,tool_job;
     int64_t cleanup;
     unsigned effects[OHC_N_EFFECT_COUNT];
     bool reject_spawn;
+    bool cancel_after_daemon_unload;
+    bool hide_daemon_during_restore;
     bool omit_stack_custody;
     bool missing_executable;
     bool fail_storage_after_spawn;
@@ -112,6 +115,7 @@ static bool reap(ohc_native_authority *a) {
 bool ohc_native_fixed_quiesce(ohc_native_authority *a) {return reap(a);}
 #endif
 static void apple(ohc_native_authority *a,ohc_native_presence value) {
+    a->daemon_job=a->tool_job=value;
     a->facts.sample.apple_jobs=a->facts.sample.apple_processes=a->facts.sample.apple_btserver_le_job=value;
 }
 static void stack(ohc_native_authority *a,bool own) {
@@ -279,7 +283,12 @@ bool ohc_on_demand_guard_effect(ohc_native_authority *a,ohc_recovery_journal *j,
     assert(++a->effects[e]==1);
     switch(e) {
         case OHC_N_ARM:a->facts.sample.fence=OHC_N_FENCE_ARMED;return true;
-        case OHC_N_UNLOAD_DAEMON:return true;
+        case OHC_N_UNLOAD_DAEMON:
+            if(a->cancel_after_daemon_unload) {
+                a->daemon_job=OHC_N_ABSENT;
+                a->facts.sample.apple_jobs=a->facts.sample.apple_processes=OHC_N_UNKNOWN;
+            }
+            return true;
         case OHC_N_UNLOAD_TOOL:apple(a,OHC_N_ABSENT);return true;
         case OHC_N_LOAD_STACK:
             if(a->omit_stack_custody)return true; /* malicious/buggy provider postcondition negative */
@@ -360,14 +369,18 @@ static bool collect(void *context,uint64_t q,ohc_observer_phase phase,int64_t en
 }
 static void fixture_snapshot(int fd,const ohc_native_authority *a) {
     snapshot data={.reply={.sample=a->facts.sample,.cleanup_at=a->cleanup,
-        .competing_session=a->facts.competing_session},
+        .competing_session=a->facts.competing_session,
+        .apple_daemon_job=a->daemon_job,.apple_tool_job=a->tool_job},
         .stack_pid=a->facts.endpoint==OHC_OD_ENDPOINT_UNKNOWN?getpid():a->stack_child.pid};
 #ifdef OHC_ON_DEMAND_TARGET_OBSERVER
     data.daemon_identity=a->daemon_identity;
 #endif
     assert(write(fd,&data,sizeof(data))==(ssize_t)sizeof(data));
 }
-static bool start_live(void *context) {return context!=NULL;}
+static bool start_live(void *context) {
+    ohc_native_authority *a=context;
+    return a && (!a->cancel_after_daemon_unload || !a->effects[OHC_N_UNLOAD_DAEMON]);
+}
 static void run(unsigned mode) {
 #ifdef __APPLE__
     char dir[]="/private/tmp/ohc-guard-inert-XXXXXX";
@@ -382,6 +395,8 @@ static void run(unsigned mode) {
     assert(ohc_private_stack_session_create(&a.session,d,dir));
     a.directory=a.session.directory_fd; /* borrowed; session handle owns it */
     a.verify_issuer_fd=mode==0;
+    a.cancel_after_daemon_unload=mode==21 || mode==22;
+    a.hide_daemon_during_restore=mode==22;
     a.path=a.session.path;
     uint8_t guard[16]={7};
     a.binding.launch.generation=a.binding.video.generation=42;
@@ -461,6 +476,7 @@ static void run(unsigned mode) {
         if((mode==13 || mode==14) && state==OHC_N_START)
             a.facts.sample.stack_job=mode==13?OHC_N_PRESENT:OHC_N_UNKNOWN;
         if(mode==20 && state==OHC_N_VERIFY_FINAL)apple(&a,OHC_N_PRESENT);
+        if(state==OHC_N_RESTORE_STACK_ABSENT && a.hide_daemon_during_restore)a.daemon_job=OHC_N_UNKNOWN;
         if(!stop)fixture_snapshot(in[1],&a);
         bool ok=ohc_on_demand_guard_tick(&g,stop);
         assert(ok==!g.failed);
@@ -478,14 +494,23 @@ static void run(unsigned mode) {
         }
     }
     assert(done);
-    const bool restored=mode<2 || mode==9 || (mode>=15 && mode!=20);
+    const bool restored=mode<2 || mode==9 || (mode>=15 && mode<20);
+    if(a.cancel_after_daemon_unload) {
+        assert(a.effects[OHC_N_UNLOAD_DAEMON]==1 && !a.effects[OHC_N_UNLOAD_TOOL] &&
+            !a.effects[OHC_N_LOAD_TOOL] && !a.effects[OHC_N_LOAD_STACK] && !a.effects[OHC_N_START_ORIGINAL]);
+        assert(j.last.revoked && !j.last.intent && j.last.child==OHC_R_NOT_STARTED && j.last.stack_child==OHC_R_NOT_STARTED);
+        assert(j.last.state==(mode==21?OHC_N_RESTORED:OHC_N_UNRESOLVED));
+        assert(a.effects[OHC_N_LOAD_DAEMON]==(mode==21) && a.effects[OHC_N_FINALIZE]==(mode==21));
+    }
     if(absent_at_start)assert(!a.effects[OHC_N_UNLOAD_DAEMON] && !a.effects[OHC_N_UNLOAD_TOOL] &&
         !a.effects[OHC_N_LOAD_TOOL] && !a.effects[OHC_N_LOAD_DAEMON]);
     assert(exit_race_observed==(mode==15));
     assert(foreground_checked==(mode==16 || mode==17));
     if(mode==4)assert(off_waits>=1 && g.off_pending_since>=0);
     if(mode==18)assert(off_waits==2 && g.off_pending_since>=0);
-    if(restored) {
+    if(a.cancel_after_daemon_unload) {
+        assert(g.failed==(mode==22));
+    } else if(restored) {
         assert(j.last.state==OHC_N_RESTORED && j.last.child==((mode==0 || mode>=15)?OHC_R_EXITED:OHC_R_NOT_STARTED));
         assert(j.last.stack_child==(mode!=1?OHC_R_EXITED:OHC_R_NOT_STARTED));
         assert(a.effects[OHC_N_LOAD_STACK]==(mode!=1) && a.effects[OHC_N_UNLOAD_STACK]==(mode!=1));
@@ -615,8 +640,8 @@ int main(int argc,char **argv) {
        !strcmp(argv[4],"3"))return inert_daemon(argv[2]);
     char executable[PATH_MAX];assert(realpath(argv[0],executable));fixture_executable=executable;
     readiness_cases();
-    for(unsigned mode=0;mode<21;mode++)run(mode);
+    for(unsigned mode=0;mode<23;mode++)run(mode);
     puts("SCAN_PRIVATE_STACK_ISSUER_FD_EXEC_OK;PRIVATE_STREAM;JOURNAL_CUSTODY;NO_RADIO");
-    puts("SCAN_ON_DEMAND_GUARD_OK=21;APPLE_ABSENT_BASELINE;REAL_IPC_JOURNAL_REAP_PRIVATE_SOCKET;SYNTHETIC_SERVICES;NO_RADIO");
+    puts("SCAN_ON_DEMAND_GUARD_OK=23;PARTIAL_APPLE_ROLLBACK;APPLE_ABSENT_BASELINE;REAL_IPC_JOURNAL_REAP_PRIVATE_SOCKET;SYNTHETIC_SERVICES;NO_RADIO");
     return 0;
 }

@@ -34,7 +34,8 @@ static bool bound(ohc_on_demand_guard *g) {
         ohc_native_authority_binding(g->authority,&actual) && ohc_native_bindings_equal(&actual,&r->binding) &&
         g->observer.matches(g->observer.context,&r->binding,r->guard_incarnation);
 }
-static bool observe(ohc_on_demand_guard *g,ohc_observer_phase phase,bool starting,ohc_on_demand_facts *f) {
+static bool observe(ohc_on_demand_guard *g,ohc_observer_phase phase,bool starting,
+    ohc_on_demand_facts *f,ohc_observer_reply *details) {
     const ohc_recovery_record *r=&g->journal->last;
     if(g->query==UINT64_MAX || !bound(g))return false;
     int64_t now=ohc_lease_now();
@@ -56,6 +57,7 @@ static bool observe(ohc_on_demand_guard *g,ohc_observer_phase phase,bool startin
         .session_device=reply.session_device,.session_inode=reply.session_inode,
         .endpoint_inode=reply.endpoint_inode,
         .competing_session=reply.competing_session};
+    if(details)*details=reply;
     return true;
 }
 static bool effect(ohc_on_demand_guard *g,ohc_native_effect e) {
@@ -105,7 +107,7 @@ static bool begin(ohc_on_demand_guard *g,ohc_recovery_journal *j,
     g->off_pending_since=-1;
     ohc_on_demand_facts f;
     if(!ohc_observer_channel_source(channel,&g->observer) ||
-       !observe(g,OHC_OBSERVE_PREARM,true,&f) ||
+       !observe(g,OHC_OBSERVE_PREARM,true,&f,NULL) ||
        ohc_native_fixed_original_state(a)!=OHC_N_NOT_STARTED ||
        !ohc_on_demand_pin_baseline(j,&f,g->query) || !effect(g,OHC_N_ARM) || !advance(g,OHC_N_RELEASE_APPLE))
         return fail(g);
@@ -147,7 +149,7 @@ bool ohc_on_demand_guard_observe_foreground(ohc_on_demand_guard *g,ohc_native_ca
     const ohc_recovery_record *r=&g->journal->last;
     ohc_on_demand_facts f;
     if(r->state!=OHC_N_ACTIVE || r->revoked || r->intent || r->child!=OHC_R_RUNNING ||
-       !r->stack_endpoint_inode || !observe(g,OHC_OBSERVE_RUNNING,true,&f) ||
+       !r->stack_endpoint_inode || !observe(g,OHC_OBSERVE_RUNNING,true,&f,NULL) ||
        f.sample.fence!=OHC_N_FENCE_ARMED || f.sample.original!=OHC_N_CHILD_RUNNING ||
        f.competing_session!=OHC_N_ABSENT || f.sample.recovery_helpers!=OHC_N_ABSENT ||
        !owned_stack(g,&f) || ohc_native_fixed_original_state(g->authority)!=OHC_N_CHILD_RUNNING)return false;
@@ -155,6 +157,33 @@ bool ohc_on_demand_guard_observe_foreground(ohc_on_demand_guard *g,ohc_native_ca
     memcpy(view->guard_incarnation,r->guard_incarnation,sizeof(view->guard_incarnation));
     *sample=f.sample;
     return true;
+}
+static bool cancel_start(ohc_on_demand_guard *g) {
+    return effect(g,OHC_N_REVOKE) && advance(g,OHC_N_WAIT_EXIT);
+}
+static bool release_apple(ohc_on_demand_guard *g) {
+    if(g->journal->last.apple_baseline_absent)return advance(g,OHC_N_RELEASE_STACK);
+    if(!effect(g,OHC_N_UNLOAD_DAEMON))return !g->journal->last.intent && cancel_start(g);
+    g->daemon_unloaded=true;
+    /* A cancellation between the two operations must retain the completed
+     * first unload. An outstanding second intent remains fenced. */
+    if(!effect(g,OHC_N_UNLOAD_TOOL))return !g->journal->last.intent && cancel_start(g);
+    g->tool_unloaded=true;
+    return advance(g,OHC_N_RELEASE_STACK);
+}
+static bool restore_apple(ohc_on_demand_guard *g,const ohc_observer_reply *details) {
+    const ohc_recovery_record *record=&g->journal->last;
+    if(ohc_on_demand_apple_baseline_matches(record,&details->sample))return true;
+    if(record->apple_baseline_absent)return false;
+    ohc_native_presence daemon=details->apple_daemon_job,tool=details->apple_tool_job;
+    /* Coherent aggregate samples carry the same positive registration result.
+     * For mixed samples require both exact job lookups, never UNKNOWN. */
+    if(ohc_on_demand_apple_services(&details->sample)==OHC_N_ABSENT)
+        daemon=tool=OHC_N_ABSENT;
+    if(daemon==OHC_N_UNKNOWN || tool==OHC_N_UNKNOWN ||
+       (daemon==OHC_N_ABSENT && !g->daemon_unloaded) || (tool==OHC_N_ABSENT && !g->tool_unloaded))return false;
+    return (tool==OHC_N_PRESENT || effect(g,OHC_N_LOAD_TOOL)) &&
+        (daemon==OHC_N_PRESENT || effect(g,OHC_N_LOAD_DAEMON));
 }
 /* Reuse the original states; VERIFY_BASELINE does not reload the old/shared
  * daemon in this branch. Grouped Apple effects still get separate intents. */
@@ -177,7 +206,8 @@ bool ohc_on_demand_guard_tick(ohc_on_demand_guard *g,bool stop) {
     }
     const bool final=r->state==OHC_N_VERIFY_FINAL;
     ohc_on_demand_facts f;
-    if(!observe(g,final?OHC_OBSERVE_FINAL:OHC_OBSERVE_RUNNING,r->state<OHC_N_WAIT_EXIT,&f))return fail(g);
+    ohc_observer_reply details;
+    if(!observe(g,final?OHC_OBSERVE_FINAL:OHC_OBSERVE_RUNNING,r->state<OHC_N_WAIT_EXIT,&f,&details))return fail(g);
     if(r->state<OHC_N_ACTIVE && !g->start_live(g->start_context)) {
         if(!effect(g,OHC_N_REVOKE) || !advance(g,OHC_N_WAIT_EXIT))return fail(g);
         return true;
@@ -208,10 +238,15 @@ bool ohc_on_demand_guard_tick(ohc_on_demand_guard *g,bool stop) {
     switch(r->state) {
         case OHC_N_RELEASE_APPLE:
             ok=checkpoint(g,&f,OHC_OD_BEFORE_RELEASE_APPLE) && ohc_on_demand_apple_baseline_matches(r,&f.sample) &&
-                (r->apple_baseline_absent || (effect(g,OHC_N_UNLOAD_DAEMON) && effect(g,OHC_N_UNLOAD_TOOL))) &&
-                advance(g,OHC_N_RELEASE_STACK);break;
+                release_apple(g);break;
         case OHC_N_RELEASE_STACK:
-            ok=checkpoint(g,&f,OHC_OD_BEFORE_LOAD) && effect(g,OHC_N_LOAD_STACK) && advance(g,OHC_N_START);break;
+            if(!checkpoint(g,&f,OHC_OD_BEFORE_LOAD)) {
+                /* Live original Guard, no private daemon or Owner was started.
+                 * Recovery will require fresh independent per-job observations. */
+                ok=g->daemon_unloaded && f.sample.original==OHC_N_NOT_STARTED && stack_absent(g,&f) && cancel_start(g);
+                break;
+            }
+            ok=effect(g,OHC_N_LOAD_STACK) && advance(g,OHC_N_START);break;
         case OHC_N_START:
             ok=checkpoint(g,&f,OHC_OD_BEFORE_OWNER) && owned_stack(g,&f) &&
                 effect(g,OHC_N_START_ORIGINAL) &&
@@ -237,9 +272,7 @@ bool ohc_on_demand_guard_tick(ohc_on_demand_guard *g,bool stop) {
         case OHC_N_RESTORE_STACK_ABSENT:
             /* No restore on unknown or residual stack state. Backend loads only
              * the fixed Apple services, idempotently, under the original fence. */
-            ok=quiet && stack_absent(g,&f) && (ohc_on_demand_apple_baseline_matches(r,&f.sample) ||
-                (!r->apple_baseline_absent && ohc_on_demand_apple_services(&f.sample)==OHC_N_ABSENT &&
-                 effect(g,OHC_N_LOAD_TOOL) && effect(g,OHC_N_LOAD_DAEMON))) &&
+            ok=quiet && stack_absent(g,&f) && restore_apple(g,&details) &&
                 advance(g,OHC_N_RESTORE_APPLE);break;
         case OHC_N_RESTORE_APPLE:
             ok=quiet && stack_absent(g,&f) && advance(g,OHC_N_VERIFY_BASELINE);break;

@@ -11,7 +11,8 @@
 
 static const char *const targets[OHC_T_JOB_COUNT]={
     "system/com.apple.bluetoothd", "system/com.apple.BlueTool",
-    "system/com.apple.BTServer.le", "system/ch.ringwald.BTstack"
+    "system/com.apple.BTServer.le", "system/ch.ringwald.BTstack",
+    "system/io.github.gcbond.openhc.stage0-power-recovery"
 };
 static const char *const programs[OHC_T_JOB_COUNT]={
     "/usr/sbin/bluetoothd", "/usr/sbin/BlueTool", "/usr/sbin/BTLEServer", OHC_T_STACK_PROGRAM
@@ -52,7 +53,9 @@ static job read_job(unsigned which,int64_t end) {
         int n=snprintf(exact,sizeof(exact),"Could not find service \"%s\" in domain for system\n",targets[which]+7);
         return n>0 && (size_t)n==r.size && !memcmp(r.bytes,exact,r.size)?(job){OHC_N_ABSENT,0,false}:unknown;
     }
-    if(r.status!=0)return unknown;
+    /* No registered legacy recovery job is compatible with this transaction.
+     * The only admissible result for this label is the exact absence above. */
+    if(which==OHC_T_JOB_LEGACY_RECOVERY || r.status!=0)return unknown;
     int n=snprintf(exact,sizeof(exact),"%s = {\n",targets[which]);
     if(n<=0 || (size_t)n>=r.size || memcmp(r.bytes,exact,(size_t)n))return unknown;
     bool domain=false,program=false,state=false,running=false,pid=false,activation=false;
@@ -150,7 +153,8 @@ ohc_native_presence ohc_target_bluetooth_baseline(int64_t end) {
     for(unsigned i=0;i<OHC_T_JOB_COUNT;i++)before[i]=read_job(i,end);
     const ohc_native_presence apple=before[OHC_T_JOB_DAEMON].registration;
     if(apple==OHC_N_UNKNOWN || before[OHC_T_JOB_TOOL].registration!=apple ||
-       before[OHC_T_JOB_LE].registration!=apple || before[OHC_T_JOB_STACK].registration!=OHC_N_ABSENT)
+       before[OHC_T_JOB_LE].registration!=apple || before[OHC_T_JOB_STACK].registration!=OHC_N_ABSENT ||
+       before[OHC_T_JOB_LEGACY_RECOVERY].registration!=OHC_N_ABSENT)
         return OHC_N_UNKNOWN;
     const inventory inv=read_inventory(NULL,end);
     if(inv.apple!=apple || inv.stack!=OHC_N_ABSENT || inv.helpers!=OHC_N_ABSENT ||
@@ -280,6 +284,7 @@ static bool collect(void *p,uint64_t query,ohc_observer_phase phase,int64_t end,
     /* Reserve time for the authenticated reply even after an OS timeout.
      * The channel still refuses a reply if an OS call overruns the hard end. */
     int64_t work_end=end-before>25?end-25:0;
+    if(read_job(OHC_T_JOB_LEGACY_RECOVERY,work_end).registration!=OHC_N_ABSENT)return false;
     job daemon=read_job(OHC_T_JOB_DAEMON,work_end),tool=read_job(OHC_T_JOB_TOOL,work_end);
     job le=read_job(OHC_T_JOB_LE,work_end),stack=read_job(OHC_T_JOB_STACK,work_end);
     inventory inv=read_inventory(ctx->private_stack?ctx->private_stack->authenticated_program:NULL,work_end);

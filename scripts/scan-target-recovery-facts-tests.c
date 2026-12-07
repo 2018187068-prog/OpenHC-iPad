@@ -31,18 +31,27 @@ typedef enum {
     WRONG_PROCESS_PATH, WRONG_PROCESS_PARENT, REUSED_PROCESS, WRONG_PEER_PID, WRONG_PEER_PATH,
     WRONG_PEER_UID, CHANGED_PEER, MALFORMED_EVENT, BAD_CHANNEL, WORKING, EVENT_TIMEOUT,
     EXPIRED_SAMPLE, CONFLICT_SIM, CONFLICT_BT, SUFFIX_HELPER, DUP_STACK, PARTIAL_PIDS, MISSING_PATH,
-    PID_CHURN, LAUNCHD_SOCKET, KERNEL_LISTENER_DENIED, DIFFERENT_STACK_AFTER, PREARM, FINAL, FINAL_UNSPAWNED_SHARED, ABSENT_WITH_LE_PROCESS, BAD_METADATA, BASELINE_DAEMON_CHANGED, MIXED_APPLE_JOBS
+    PID_CHURN, LAUNCHD_SOCKET, KERNEL_LISTENER_DENIED, DIFFERENT_STACK_AFTER, PREARM, FINAL, FINAL_UNSPAWNED_SHARED, ABSENT_WITH_LE_PROCESS, BAD_METADATA, BASELINE_DAEMON_CHANGED, MIXED_APPLE_JOBS,
+    LEGACY_RECOVERY_PRESENT, LEGACY_RECOVERY_UNKNOWN
 } scenario;
 static scenario mode;
 static int private_mode=-1;
 static unsigned connects,sends,reads,closes,peers,lists,processes,jobs[OHC_T_JOB_COUNT];
-static const char *const labels[]={"com.apple.bluetoothd","com.apple.BlueTool","com.apple.BTServer.le","ch.ringwald.BTstack"};
+static const char *const labels[]={"com.apple.bluetoothd","com.apple.BlueTool","com.apple.BTServer.le","ch.ringwald.BTstack",
+    "io.github.gcbond.openhc.stage0-power-recovery"};
 static const char *const paths[]={"/usr/sbin/bluetoothd","/usr/sbin/BlueTool","/usr/sbin/BTLEServer",OHC_T_STACK_PROGRAM};
 
 bool ohc_t_os_job(unsigned which,int64_t end,ohc_t_job_output *out) {
     assert(which<OHC_T_JOB_COUNT && ohc_lease_now()<end);
     jobs[which]++;
     if(mode==JOB_TIMEOUT && which==OHC_T_JOB_LE)return false;
+    if(which==OHC_T_JOB_LEGACY_RECOVERY) {
+        if(mode==LEGACY_RECOVERY_UNKNOWN)return false;
+        out->status=mode==LEGACY_RECOVERY_PRESENT?0:113;
+        const char *format=out->status==0?"system/%s = {\n}\n":"Could not find service \"%s\" in domain for system\n";
+        int n=snprintf(out->bytes,sizeof(out->bytes),format,labels[which]);
+        assert(n>0 && (size_t)n<sizeof(out->bytes));out->size=(size_t)n;return true;
+    }
     const char *label=labels[which];bool running=which!=OHC_T_JOB_TOOL;
     if(mode==ALIAS_JOB && which==OHC_T_JOB_LE)label="com.apple.BTServer.le.extra";
     bool absent=(private_mode>=0 && which==OHC_T_JOB_STACK && private_mode!=4 &&
@@ -477,6 +486,7 @@ static void run_bluetooth_baseline(void) {
         {BASELINE_DAEMON_CHANGED,0,OHC_N_UNKNOWN}, {CONFLICT_BT,0,OHC_N_UNKNOWN},
         {PID_CHURN,0,OHC_N_UNKNOWN}, {WRONG_DAEMON_JOB_PID,0,OHC_N_UNKNOWN},
         {ABSENT_WITH_LE_PROCESS,0,OHC_N_UNKNOWN}, {JOB_TIMEOUT,0,OHC_N_UNKNOWN},
+        {LEGACY_RECOVERY_PRESENT,0,OHC_N_UNKNOWN}, {LEGACY_RECOVERY_UNKNOWN,0,OHC_N_UNKNOWN},
     };
     for(size_t i=0;i<sizeof(cases)/sizeof(cases[0]);i++) {
         mode=cases[i].mode;private_mode=cases[i].private_mode;

@@ -35,7 +35,8 @@ static bool target_recovery_source(void *context,const ohc_private_stack_role_pi
 }
 #endif
 static const char *const target_labels[]={
-    "com.apple.bluetoothd","com.apple.BlueTool","com.apple.BTServer.le","ch.ringwald.BTstack"
+    "com.apple.bluetoothd","com.apple.BlueTool","com.apple.BTServer.le","ch.ringwald.BTstack",
+    "io.github.gcbond.openhc.stage0-power-recovery"
 };
 static const char *const target_paths[]={
     "/usr/sbin/bluetoothd","/usr/sbin/BlueTool","/usr/sbin/BTLEServer",OHC_T_STACK_PROGRAM
@@ -43,7 +44,8 @@ static const char *const target_paths[]={
 static bool target_live(int64_t end) {return ohc_lease_now()>=0 && ohc_lease_now()<end;}
 bool ohc_t_os_job(unsigned which,int64_t end,ohc_t_job_output *out) {
     assert(which<OHC_T_JOB_COUNT && target_live(end));
-    bool absent=which==OHC_T_JOB_STACK || target_snapshot.reply.sample.apple_jobs==OHC_N_ABSENT;
+    bool absent=which==OHC_T_JOB_STACK || which==OHC_T_JOB_LEGACY_RECOVERY ||
+        target_snapshot.reply.sample.apple_jobs==OHC_N_ABSENT;
     int n;
     if(absent) {
         out->status=113;

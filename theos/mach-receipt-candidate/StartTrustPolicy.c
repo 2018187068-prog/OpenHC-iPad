@@ -127,22 +127,28 @@ bool ohc_start_trust_policy_has_receiver_config(const ohc_start_trust_policy *po
     return policy && memcmp(policy->receiver_config_digest,zero,sizeof(zero))!=0;
 }
 
-bool ohc_start_trust_policy_load(ohc_start_trust_policy *out) {
-    if(!out)return false;
+ohc_start_policy_load_result ohc_start_trust_policy_load_checked(ohc_start_trust_policy *out) {
+    if(!out)return OHC_START_POLICY_INVALID;
     *out=(ohc_start_trust_policy){0};
     const int fd=open("/var/jb/usr/share/openhc/start-identity.policy",O_RDONLY|O_NONBLOCK|O_NOFOLLOW|O_CLOEXEC);
-    if(fd<0)return false;
+    if(fd<0)return errno==ENOENT?OHC_START_POLICY_MISSING:OHC_START_POLICY_UNREADABLE;
     uint8_t bytes[OHC_START_POLICY_MAX_SIZE+1];size_t used=0;
     struct stat s;
-    if(fstat(fd,&s) || !S_ISREG(s.st_mode) || s.st_size<OHC_START_POLICY_BODY_SIZE+8 ||
-       s.st_size>OHC_START_POLICY_MAX_SIZE) {close(fd);return false;}
+    if(fstat(fd,&s)) {close(fd);return OHC_START_POLICY_UNREADABLE;}
+    if(!S_ISREG(s.st_mode) || s.st_size<OHC_START_POLICY_BODY_SIZE+8 ||
+       s.st_size>OHC_START_POLICY_MAX_SIZE) {close(fd);return OHC_START_POLICY_INVALID;}
     while(used<sizeof(bytes)) {
         const ssize_t n=read(fd,bytes+used,sizeof(bytes)-used);
         if(n<0 && errno==EINTR)continue;
-        if(n<0) {close(fd);return false;}
+        if(n<0) {close(fd);return OHC_START_POLICY_UNREADABLE;}
         if(!n)break;
         used+=(size_t)n;
     }
     close(fd);
-    return used==(size_t)s.st_size && ohc_start_trust_policy_verify(bytes,used,out);
+    return used==(size_t)s.st_size && ohc_start_trust_policy_verify(bytes,used,out)?
+        OHC_START_POLICY_LOADED:OHC_START_POLICY_INVALID;
+}
+
+bool ohc_start_trust_policy_load(ohc_start_trust_policy *out) {
+    return ohc_start_trust_policy_load_checked(out)==OHC_START_POLICY_LOADED;
 }

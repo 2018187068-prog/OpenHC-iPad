@@ -42,5 +42,13 @@ typedef struct {
 bool ohc_start_trust_policy_verify(const uint8_t *,size_t,ohc_start_trust_policy *out);
 /* Image-only policies carry a zero digest and cannot authorize device Start. */
 bool ohc_start_trust_policy_has_receiver_config(const ohc_start_trust_policy *);
-/* No caller-selected path or fallback to diagnostic policy. */
+typedef enum {
+    OHC_START_POLICY_LOADED,
+    OHC_START_POLICY_MISSING,
+    OHC_START_POLICY_UNREADABLE,
+    OHC_START_POLICY_INVALID
+} ohc_start_policy_load_result;
+/* No caller-selected path or fallback to diagnostic policy. A diagnostic
+ * result grants no authority; only LOADED yields a policy. */
+ohc_start_policy_load_result ohc_start_trust_policy_load_checked(ohc_start_trust_policy *out);
 bool ohc_start_trust_policy_load(ohc_start_trust_policy *out);

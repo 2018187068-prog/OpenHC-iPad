@@ -119,7 +119,7 @@ the original private daemon is still live.
 
 | Transition | Requirement |
 | --- | --- |
-| App Start / authenticated Launcher request | Offline-project P-256 public key and epoch embedded in the build; matching detached-signed `OHCST005` installed. Package CDHashes alone are not the Start policy. |
+| App Start / authenticated Launcher request | Offline-project P-256 public key and epoch embedded in the build; matching detached-signed `OHCST005` installed. Package CDHashes alone are not the Start policy. The App checks the fixed policy path before contacting Launcher and logs `OPENHC_START_POLICY_MISSING`, `OPENHC_START_POLICY_UNREADABLE`, or `OPENHC_START_POLICY_INVALID` without policy contents. |
 | Launcher/Guard admission and original Owner | Approved exact v1 receiver digest, same Keychain access group on Launcher/Guard/Owner, actual protected item, local Bluetooth address and protected trust. Signed media peer/profile/dimensions are currently bound into Start and checked before QR; live frames and media transport are not. |
 | Before Bluetooth effects | The device Guard denies a missing recovery backend after configuration preflight and before opening the recovery journal or arming PREARM (`OPENHC_START_GUARD_RECOVERY_BACKEND_UNAVAILABLE`). A complete backend still needs pinned private BTdaemon provision/release and independent Stop/recovery. |
 | Original Owner to iPad QR | FE35 dual readiness and original foreground fence. App logs `PAIRING_QR_DISPLAYED` after rendering without QR text or PIN. Then check `CONTROL_CONNECTED` and `FE36_AUTHENTICATED` for the same generation. |

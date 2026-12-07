@@ -11,13 +11,43 @@ MODULES = ROOT / 'theos/mach-receipt-candidate'
 sys.path.insert(0, str(MODULES))
 from start_trust_policy import audit_verifier_pin, header, media_record, policy_body  # noqa: E402
 
+# Inject only the policy open in the macOS fixture; the iPad build keeps
+# the fixed path and original protection flags without a test override.
+OPEN_SHIM = r'''
+#define _DARWIN_C_SOURCE 1
+#include <fcntl.h>
+int ohc_fixture_policy_open(const char *, int);
+#define open ohc_fixture_policy_open
+'''
+
 PROBE = r'''
 #include "StartTrustPolicy.h"
 #include <assert.h>
+#include <errno.h>
 #include <stdio.h>
 #include <string.h>
+static const char *fixture_policy;
+static int fixture_error;
+int ohc_fixture_policy_open(const char *path,int flags) {
+    assert(!strcmp(path,"/var/jb/usr/share/openhc/start-identity.policy"));
+    assert(flags==(O_RDONLY|O_NONBLOCK|O_NOFOLLOW|O_CLOEXEC));
+    if(fixture_policy)return openat(AT_FDCWD,fixture_policy,flags);
+    errno=fixture_error;
+    return -1;
+}
 int main(int argc,char **argv) {
-    assert(argc>=3);
+    assert(argc>=7);
+    ohc_start_trust_policy loaded;
+    memset(&loaded,255,sizeof(loaded));
+    fixture_error=ENOENT;
+    assert(ohc_start_trust_policy_load_checked(&loaded)==OHC_START_POLICY_MISSING && !loaded.epoch);
+    fixture_error=EACCES;
+    assert(ohc_start_trust_policy_load_checked(&loaded)==OHC_START_POLICY_UNREADABLE && !loaded.epoch);
+    fixture_policy=argv[5];
+    assert(ohc_start_trust_policy_load_checked(&loaded)==OHC_START_POLICY_LOADED && loaded.epoch==42);
+    fixture_policy=argv[6]; /* well-formed signature for the wrong epoch */
+    assert(ohc_start_trust_policy_load_checked(&loaded)==OHC_START_POLICY_INVALID && !loaded.epoch);
+    assert(!ohc_start_trust_policy_load(&loaded));
     for(int i=1;i<argc;i++) {
         uint8_t bytes[OHC_START_POLICY_MAX_SIZE+1];
         FILE *fp=fopen(argv[i],"rb");assert(fp);
@@ -133,9 +163,11 @@ def main():
         primary, public = key('test'); foreign, _ = key('foreign')
         (d / 'StartTrustPolicyKey.h').write_bytes(header(public, 42))
         (d / 'probe.c').write_text(PROBE)
+        (d / 'open-shim.h').write_text(OPEN_SHIM)
         flags = ('-std=c11', '-Wall', '-Wextra', '-Werror', '-pedantic', '-I', str(d), '-I', str(MODULES))
         source = str(MODULES / 'StartTrustPolicy.c')
-        run('xcrun', '--sdk', 'macosx', 'clang', *flags, source, str(d / 'probe.c'), '-framework',
+        run('xcrun', '--sdk', 'macosx', 'clang', *flags, '-include', str(d / 'open-shim.h'),
+            source, str(d / 'probe.c'), '-framework',
             'CoreFoundation', '-framework', 'Security', '-o', str(d / 'probe'))
         run('xcrun', '--sdk', 'iphoneos', 'clang', '-arch', 'arm64', '-miphoneos-version-min=15.0',
             *flags, '-c', source, '-o', str(d / 'target.o'))

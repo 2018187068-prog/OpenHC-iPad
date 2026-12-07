@@ -41,14 +41,18 @@ static bool spawn_guard(int fd,pid_t *child,int64_t deadline) {
     close(source);
     return ok;
 }
-static bool wait_guard(pid_t child,int64_t deadline,bool ever_offered) {
+static bool wait_guard(pid_t child,int64_t deadline,bool ever_offered,bool *guard_reaped) {
+    *guard_reaped=false;
     if(child<=0)return false;
     const int64_t begin=ohc_lease_now();
     const struct timespec turn={.tv_nsec=20000000};
     for(;;) {
         int status=0;
         const pid_t reaped=waitpid(child,&status,WNOHANG);
-        if(reaped==child)return WIFEXITED(status) && WEXITSTATUS(status)==0;
+        if(reaped==child) {
+            *guard_reaped=true;
+            return WIFEXITED(status) && WEXITSTATUS(status)==0;
+        }
         if(reaped<0 && errno!=EINTR)return false;
         const int64_t now=ohc_lease_now();
         if(begin<0 || now<begin || (ever_offered?(now>=deadline && now-deadline>=61000):now-begin>=3000))return false;
@@ -148,7 +152,8 @@ end:
     ohc_start_role_issuer_release(retained);
     /* On EOF the same Guard decides recovery. No PID signaling or fabricated
      * restore result. Preserve the ingress until the child finishes. */
-    const bool finished=wait_guard(child,draft.binding.launch.deadline,offered);
-    ohc_device_start_ingress_close(ingress);
+    bool guard_reaped;
+    const bool finished=wait_guard(child,draft.binding.launch.deadline,offered,&guard_reaped);
+    ohc_device_start_ingress_close(ingress,guard_reaped);
     return consumed && finished;
 }

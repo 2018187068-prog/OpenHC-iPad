@@ -153,7 +153,7 @@ static void scenario(unsigned mode) {
         assert(inspected.sequence==1 && inspected.state==OHC_N_NEW);
     }
     assert(ohc_recovery_start_reserve(root,custody)<0);
-    assert(!ohc_recovery_start_discard_unoffered(root,custody,fd));
+    assert(!ohc_recovery_start_discard_empty(root,custody,fd));
     ohc_on_demand_facts facts={.sample={.binding=pin.binding,.query=1,.original=OHC_N_NOT_STARTED,
         .fence=OHC_N_FENCE_PREARM,.apple_jobs=OHC_N_PRESENT,.apple_processes=OHC_N_PRESENT,
         .apple_btserver_le_job=OHC_N_PRESENT,.stack_job=OHC_N_ABSENT,.stack_process=OHC_N_ABSENT,
@@ -296,8 +296,8 @@ static void scenario(unsigned mode) {
         assert(next>=0);
         assert(ohc_recovery_journal_inspect(fd,&inspected)==OHC_R_FINALIZED);
         assert(ohc_recovery_journal_inspect(next,&inspected)==OHC_R_STORAGE_ERROR);
-        assert(!ohc_recovery_start_discard_unoffered(root,custody,fd));
-        assert(ohc_recovery_start_discard_unoffered(root,custody,next));
+        assert(!ohc_recovery_start_discard_empty(root,custody,fd));
+        assert(ohc_recovery_start_discard_empty(root,custody,next));
         assert(!close(next));
     } else assert(next<0);
     assert(!unlinkat(fd,"recovery.journal",0) && !unlinkat(fd,"recovery.lock",0));

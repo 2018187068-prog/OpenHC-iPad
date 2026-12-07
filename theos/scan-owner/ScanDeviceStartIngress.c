@@ -52,13 +52,13 @@ static bool make_send(mach_port_t receive,mach_port_t *out) {
         !mach_port_extract_right(mach_task_self(),receive,MACH_MSG_TYPE_MAKE_SEND,out,&kind) &&
         kind==MACH_MSG_TYPE_PORT_SEND && MACH_PORT_VALID(*out);
 }
-void ohc_device_start_ingress_close(ohc_device_start_ingress *s) {
+void ohc_device_start_ingress_close(ohc_device_start_ingress *s,bool guard_reaped) {
     if(!s)return;
     ohc_start_request_close(&s->request);drop_receive(s->cancel);
     if(s->platform)ohc_start_device_platform_close(s->platform);
     if(s->recovery_directory>=0) {
-        if(!s->guard_offer_attempted)
-            (void)ohc_recovery_start_discard_unoffered(s->recovery_root,s->recovery_lock,s->recovery_directory);
+        if(!s->guard_offer_attempted || guard_reaped)
+            (void)ohc_recovery_start_discard_empty(s->recovery_root,s->recovery_lock,s->recovery_directory);
         close(s->recovery_directory);
     }
     if(s->recovery_lock>=0)close(s->recovery_lock);
@@ -150,7 +150,7 @@ ohc_device_start_ingress *ohc_device_start_ingress_take(const ohc_start_trust_po
     *bluetooth_baseline=baseline;
     return s;
 fail:
-    ohc_device_start_ingress_close(s);return NULL;
+    ohc_device_start_ingress_close(s,false);return NULL;
 }
 ohc_native_authority *ohc_device_start_ingress_finalize(ohc_device_start_ingress *s,
     const ohc_guard_provision_pins *sealed,const ohc_private_stack_peer_identity *guard,

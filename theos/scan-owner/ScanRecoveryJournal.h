@@ -72,9 +72,11 @@ int ohc_recovery_start_lock(int root);
  * Empty, busy, corrupt or outstanding active directories keep Start fenced.
  * The returned directory belongs to the original Guard transaction. */
 int ohc_recovery_start_reserve(int root,int lock);
-/* Release only an empty reservation this process still holds exclusively and
- * has never offered to another process. The active inode must match exactly. */
-bool ohc_recovery_start_discard_unoffered(int root,int lock,int reservation);
+/* Release only an empty reservation this process still holds exclusively.
+ * The active inode must match exactly. If custody was offered, the caller must
+ * first reap the original Guard. A Guard cannot change platform state without
+ * creating the journal, and rmdir preserves every nonempty reservation. */
+bool ohc_recovery_start_discard_empty(int root,int lock,int reservation);
 bool ohc_recovery_journal_write(ohc_recovery_journal *,const ohc_recovery_record *);
 void ohc_recovery_journal_close(ohc_recovery_journal *);
 /* Native guard attaches its fresh locked journal before ARM. Every native

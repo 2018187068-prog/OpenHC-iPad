@@ -152,7 +152,7 @@ int ohc_recovery_start_reserve(int root,int lock) {
     if(reservation>=0)close(reservation);
     return -1;
 }
-bool ohc_recovery_start_discard_unoffered(int root,int lock,int reservation) {
+bool ohc_recovery_start_discard_empty(int root,int lock,int reservation) {
     return start_locked(root,lock) && recovery_directory(reservation) &&
         same_named_inode(root,active_slot,reservation) &&
         !unlinkat(root,active_slot,AT_REMOVEDIR) && !fsync(root);

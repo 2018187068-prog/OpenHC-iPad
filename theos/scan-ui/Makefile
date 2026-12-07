@@ -10,7 +10,7 @@ include $(THEOS)/makefiles/common.mk
 override _THEOS_PLATFORM_DPKG_DEB := $(THEOS_PROJECT_DIR)/../../scripts/scan-demo-dpkg-deb.sh
 
 APPLICATION_NAME = OpenHCScanProbe
-OpenHCScanProbe_FILES = main.m ReceiverController.m HotspotReadiness.c ../scan-owner/ScanOwnerForeground.m ../scan-owner/ScanOwnerForegroundMach.m ../scan-owner/ScanOwnerForegroundStartUnavailable.m ../mach-receipt-candidate/MachReceipt.c ../mach-receipt-candidate/OwnerSessionReply.c ScanQRCode.m ScanQRBitmap.c vendor/qrcodegen/qrcodegen.c ../OHCAppleVideoSink.m OHCProjectionSurface.m ../scan-owner/OHCForegroundVideoPipe.m ../scan-owner/ScanVideoChannel.c
+OpenHCScanProbe_FILES = main.m ReceiverController.m HotspotReadiness.c ../scan-owner/ScanOwnerForeground.m ../scan-owner/ScanOwnerForegroundStartUnavailable.m ../mach-receipt-candidate/MachReceipt.c ../mach-receipt-candidate/OwnerSessionReply.c ScanQRCode.m ScanQRBitmap.c vendor/qrcodegen/qrcodegen.c ../OHCAppleVideoSink.m OHCProjectionSurface.m ../scan-owner/OHCForegroundVideoPipe.m ../scan-owner/ScanVideoChannel.c
 OpenHCScanProbe_FRAMEWORKS = UIKit Foundation CoreFoundation CoreGraphics QuartzCore OpenHCBridge VideoToolbox CoreMedia CoreVideo AVFoundation
 OPENHC_BRIDGE_FRAMEWORK_DIR ?= $(THEOS_PROJECT_DIR)/../../artifacts/iosArm64
 OpenHCScanProbe_CFLAGS = -F$(OPENHC_BRIDGE_FRAMEWORK_DIR) -DOPENHC_RECEIVER_PROJECTION_CONSUMER -DOHC_FOREGROUND_ORIGINAL_START -DOHC_MACH_OWNER_CLIENT_ONLY -DOPENHC_MACH_RENDEZVOUS_IDENTITY -DOPENHC_MACH_OWNER_SESSION

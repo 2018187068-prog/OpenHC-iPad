@@ -25,7 +25,9 @@ int main(void) {
     ohc_private_stack_role_pins pins={.issuer=issuer,.daemon=daemon,.transaction={.attempt=7,.guard={1}}};
     pins.transaction.binding.launch=(ohc_launch_binding){.generation=4,.connection=5,.policy_epoch=6,.deadline=1000};
     pins.transaction.binding.video=(ohc_video_binding){.generation=4,.deadline=1000};
-    for(int mode=0;mode<14;mode++) {
+    pins.guard.token[5]=5;
+    pins.observer.token[5]=6;
+    for(int mode=0;mode<16;mode++) {
         ohc_private_stack_owner_channel tx={0},rx={0};
         ohc_private_stack_peer_identity owner={0};int fd[2];
         assert(!socketpair(AF_UNIX,SOCK_STREAM,0,fd));now=10;issuer_live=true;daemon_live=true;writer=true;writer_fd=fd[0];reader_fd=fd[1];exec_peer=child;
@@ -43,6 +45,8 @@ int main(void) {
         if(mode==1)pin.binding.video.profile[8]^=1;
         if(mode==2)exec_peer.token[5]^=1;
         if(mode==3)exec_peer.code_hash[0]^=1;
+        if(mode==14)exec_peer.token[5]=pins.guard.token[5];
+        if(mode==15)exec_peer.token[5]=pins.observer.token[5];
         if(mode==4) {
             assert(write(tx.fd,tx.bytes,9)==9);
             assert(ohc_private_stack_owner_channel_lookup(&rx,&pins,&owner)==OHC_STACK_OWNER_PENDING);
@@ -51,12 +55,13 @@ int main(void) {
             writer=true;
             if(mode==9)daemon_live=false;
             assert(ohc_private_stack_owner_channel_can_publish(&tx,&pin,&journal)==
-                (mode!=1 && mode!=9 && mode<11));
+                (mode!=1 && mode!=9 && (mode<11 || mode>=14)));
             assert(!tx.bound && !tx.acknowledged);
             char queued;
             assert(recv(rx.fd,&queued,1,MSG_DONTWAIT|MSG_PEEK)<0 &&
                 (errno==EAGAIN || errno==EWOULDBLOCK));
-            assert(ohc_private_stack_owner_channel_publish(&tx,&pin,&journal,3,42)==(mode==0 || (mode>=5 && mode<=10 && mode!=9)));
+            assert(ohc_private_stack_owner_channel_publish(&tx,&pin,&journal,mode>=14?(pid_t)exec_peer.token[5]:3,42)==
+                (mode==0 || (mode>=5 && mode<=10 && mode!=9) || mode>=14));
             if(mode==0)assert(ohc_private_stack_owner_channel_receipt(&tx)==OHC_STACK_OWNER_PENDING);
             writer=false;
         }
@@ -69,6 +74,11 @@ int main(void) {
             assert(ohc_private_stack_owner_channel_lookup(&rx,&wrong,&owner)==OHC_STACK_OWNER_REVOKED);
         }
         assert(ohc_private_stack_owner_channel_lookup(&rx,&pins,&owner)==(mode==0?OHC_STACK_OWNER_BOUND:OHC_STACK_OWNER_REVOKED));
+        if(mode>=14) {
+            writer=true;
+            assert(ohc_private_stack_owner_channel_receipt(&tx)==OHC_STACK_OWNER_REVOKED);
+            writer=false;
+        }
         if(mode==0) {
             assert(ohc_private_stack_peer_identity_equal(&owner,&child));
             writer=true;
@@ -82,6 +92,6 @@ int main(void) {
         assert(!rx.active && !ohc_private_stack_peer_identity_valid(&owner));
         ohc_private_stack_owner_channel_close(&tx);ohc_private_stack_owner_channel_close(&rx);
     }
-    puts("SCAN_PRIVATE_STACK_OWNER_CHANNEL_OK=14;ACTUAL_UNIX_STREAM;ONE_SHOT;NO_RADIO");
+    puts("SCAN_PRIVATE_STACK_OWNER_CHANNEL_OK=16;ACTUAL_UNIX_STREAM;ONE_SHOT;NO_RADIO");
     return 0;
 }

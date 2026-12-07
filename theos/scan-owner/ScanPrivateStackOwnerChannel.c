@@ -205,7 +205,12 @@ ohc_stack_owner_state ohc_private_stack_owner_channel_lookup(void *context,const
         const uint8_t *wire=c->bytes+OHC_STACK_OWNER_PREFIX;
         for(unsigned i=0;i<8;i++)for(unsigned j=0;j<4;j++)c->owner.token[i]=c->owner.token[i]<<8|*wire++;
         memcpy(c->owner.code_hash,wire,20);
-        if(!ohc_private_stack_peer_identity_valid(&c->owner) || memcmp(c->owner.code_hash,c->expected_hash,20))goto deny;
+        /* A receipt releases the original Owner. Reject a publication that
+         * aliases any other role before acknowledging it. */
+        const uint32_t owner_pid=c->owner.token[5];
+        if(!ohc_private_stack_peer_identity_valid(&c->owner) || memcmp(c->owner.code_hash,c->expected_hash,20) ||
+           owner_pid==pins->issuer.token[5] || owner_pid==pins->daemon.token[5] ||
+           owner_pid==pins->guard.token[5] || owner_pid==pins->observer.token[5])goto deny;
         c->bound=true;
     }
     if(!no_extra_input(c->fd) || !identities_live(c) || !current(c))goto deny;

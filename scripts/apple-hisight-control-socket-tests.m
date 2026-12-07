@@ -86,6 +86,7 @@ static void closedFD(int fd){if(fd<0)return;errno=0;T(fcntl(fd,F_GETFD)==-1 && e
 @property(nonatomic) int fd;
 @property(nonatomic) unsigned closes;
 @property(nonatomic) BOOL denySpeaker, denyAssociation;
+@property(nonatomic) uint16_t deniedPeerPort;
 @end
 @implementation IHNetwork
 - (OHCBWifiNetworkConfig *)poll{return nil;}
@@ -98,7 +99,8 @@ static void closedFD(int fd){if(fd<0)return;errno=0;T(fcntl(fd,F_GETFD)==-1 && e
     struct sockaddr_in peer={0};socklen_t size=sizeof(peer);
     return !self.denyAssociation && fd>=0 && generation==1 && deadline==240010 &&
         !getpeername(fd,(struct sockaddr *)&peer,&size) && size==sizeof(peer) &&
-        peer.sin_family==AF_INET && peer.sin_addr.s_addr==htonl(INADDR_LOOPBACK);
+        peer.sin_family==AF_INET && peer.sin_addr.s_addr==htonl(INADDR_LOOPBACK) &&
+        (!self.deniedPeerPort || ntohs(peer.sin_port)!=self.deniedPeerPort);
 }
 - (BOOL)permitsSpeakerSocket:(int)fd generation:(int64_t)generation deadline:(int64_t)deadline
     ticket:(int32_t)ticket dataSessionId:(NSString *)session listener:(int64_t)listener accepted:(int64_t)accepted {
@@ -407,6 +409,14 @@ void OHCCheckAppleHiSightControlSockets(CALayer *parent){
      * peer on close with unread data; all other peers still require FIN. */
     peerEnd(r,r->videoPeer,YES);T(close(r->videoPeer)==0);r->videoPeer=-1;
     releasePeers(r);
+    caseName="video-association-denied-with-bootstrap-still-authorized";r=begin(parent,NO,64);play(r,NO);
+    T(!r->done && r->mainEOF && !r.sink.calls);
+    r.network.deniedPeerPort=portOf(r->videoListener);
+    T(r.network.deniedPeerPort!=portOf(r->mainPeer));
+    sendAll(r->videoPeer,revokedPacket);queued(r,4,revokedPacket.length);
+    ended(r,@"NATIVE_REJECTED");T(!r.sink.calls && r->cleanupOK);
+    peerEnd(r,r->videoPeer,YES);T(close(r->videoPeer)==0);r->videoPeer=-1;
+    releasePeers(r);
     caseName="required-remote-decode-teardown-order";r=begin(parent,NO,64);play(r,YES);decoded(r,annex);teardown(r,15);releasePeers(r);
     const char *commands[]={"STOP\n","BACKGROUND\n",NULL};const char *names[]={"original-owner-stop","original-owner-background","original-owner-absolute-expiry"};
     for(int i=0;i<3;i++){caseName=names[i];r=begin(parent,NO,64);play(r,NO);if(commands[i])[r stop:commands[i]];else [r expireOriginalOwner];T(r.sink.calls==0);fin(r,r->controlPeer);releasePeers(r);}
@@ -582,5 +592,5 @@ void OHCCheckAppleHiSightControlSockets(CALayer *parent){
         T(dispatch_semaphore_wait(settled,DISPATCH_TIME_NOW)!=0);
         releasePeers(r);
     }
-    T(cases==30 && decodeEnqueue==5);printf("HISIGHT_APPLE_CONTROL_SOCKET_ASSERTIONS_OK=%u\nHISIGHT_APPLE_CONTROL_SOCKET_CASES_OK=%u\nHISIGHT_APPLE_CONTROL_SOCKET_DECODE_ENQUEUE_OK=%u\n",assertions,cases,decodeEnqueue);fflush(stdout);
+    T(cases==31 && decodeEnqueue==5);printf("HISIGHT_APPLE_CONTROL_SOCKET_ASSERTIONS_OK=%u\nHISIGHT_APPLE_CONTROL_SOCKET_CASES_OK=%u\nHISIGHT_APPLE_CONTROL_SOCKET_DECODE_ENQUEUE_OK=%u\n",assertions,cases,decodeEnqueue);fflush(stdout);
 }

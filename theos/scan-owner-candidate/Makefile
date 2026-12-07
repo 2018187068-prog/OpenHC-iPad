@@ -49,6 +49,7 @@ openhc-native-launcher_FILES += $(OHC_P1_KEYCHAIN)
 openhc-native-launcher_OBJCFLAGS += -fobjc-arc $(OHC_P1_KEYCHAIN_FLAGS)
 openhc-native-guard_FILES += $(OHC_P1_KEYCHAIN)
 openhc-native-guard_OBJCFLAGS += $(OHC_P1_KEYCHAIN_FLAGS)
+openhc-scan-owner_OBJCFLAGS += $(OHC_P1_KEYCHAIN_FLAGS)
 openhc-native-launcher_FILES += $(OHC_P1_PEER) $(OHC_P1_EXEC) $(OHC_P1_POLICY) $(OHC_MACH_SOURCE)/StartIngressMach.c $(OHC_OWNER_SOURCE)/ScanFixedLauncherCustody.c $(OHC_OWNER_SOURCE)/ScanDeviceStartIngress.c $(OHC_OWNER_SOURCE)/ScanStartDevicePlatformUnavailable.c
 openhc-native-launcher_FILES += $(OHC_OWNER_SOURCE)/ScanTargetRecoveryFacts.c \
     $(OHC_OWNER_SOURCE)/ScanRecoveryObserverChannel.c \

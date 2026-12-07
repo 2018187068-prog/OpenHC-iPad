@@ -28,6 +28,9 @@ OHCScanOwnerConfiguration *ohc_owner_configuration_from_keychain(
        !ohc_private_stack_identity_self(&owner) ||
        memcmp(owner.code_hash,policy.hash[OHC_START_OWNER],sizeof(owner.code_hash)))return nil;
     expectedDigest=policy.receiver_config_digest;
+#ifdef OHC_START_KEYCHAIN_ACCESS_GROUP
+    if (![accessGroup isEqualToString:@OHC_START_KEYCHAIN_ACCESS_GROUP]) return nil;
+#endif
 #endif
     __block OHCScanOwnerConfiguration *snapshot=nil;
     const BOOL loaded=ohc_owner_with_keychain_identity(accessGroup,expectedDigest,

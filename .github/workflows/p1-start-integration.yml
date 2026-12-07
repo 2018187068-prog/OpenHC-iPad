@@ -10,6 +10,10 @@ on:
         description: Deployment policy epoch for that public key
         type: string
         required: false
+      start_keychain_group:
+        description: Authorized OpenHC receiver Keychain access group
+        type: string
+        required: false
   push:
     branches: [openhc-p1-real-device]
 permissions:
@@ -92,6 +96,7 @@ jobs:
         env:
           OHC_START_PUBLIC_KEY: ${{ inputs.start_public_key }}
           OHC_START_POLICY_EPOCH: ${{ inputs.start_policy_epoch }}
+          OHC_START_KEYCHAIN_GROUP: ${{ inputs.start_keychain_group }}
         shell: bash
         run: |
           set -euo pipefail
@@ -126,13 +131,28 @@ jobs:
           echo "OHC_START_KEY_SOURCE=$key_source" >> "$GITHUB_ENV"
           echo "OHC_START_BUILD_EPOCH=$epoch" >> "$GITHUB_ENV"
           echo "OPENHC_START_POLICY_INCLUDE_DIR=$RUNNER_TEMP/p1-policy" >> "$GITHUB_ENV"
+          if [[ -n "$OHC_START_KEYCHAIN_GROUP" ]]; then
+            if [[ "$key_source" != offline-project || ! "$OHC_START_KEYCHAIN_GROUP" =~ ^[A-Z0-9]{10}\.io\.github\.gcbond\.openhc\.receiver$ ]]; then
+              echo 'A receiver Keychain group requires the offline key and a team-qualified OpenHC receiver group.' >&2
+              exit 1
+            fi
+            python3 - "$OHC_START_KEYCHAIN_GROUP" "$RUNNER_TEMP/p1-policy/StartReceiverEntitlements.plist" <<'PY'
+          import plistlib
+          import sys
+          with open(sys.argv[2], 'wb') as output:
+              plistlib.dump({'keychain-access-groups': [sys.argv[1]]}, output)
+          PY
+            echo "OPENHC_START_KEYCHAIN_ACCESS_GROUP=$OHC_START_KEYCHAIN_GROUP" >> "$GITHUB_ENV"
+            echo "OHC_START_RECEIVER_ENTITLEMENTS=$RUNNER_TEMP/p1-policy/StartReceiverEntitlements.plist" >> "$GITHUB_ENV"
+          fi
           echo OPENHC_P1_START_LINK=1 >> "$GITHUB_ENV"
       - name: Link App Launcher Guard Owner from one SHA (denied providers)
         shell: bash
         run: |
           set -euo pipefail
           make -C theos/scan-ui package FINALPACKAGE=1 TARGET_CODESIGN=ldid TARGET_CODESIGN_FLAGS=-S 2>&1 | tee artifacts/p1/app-build.log
-          make -C theos/scan-owner-candidate package FINALPACKAGE=1 TARGET_CODESIGN=ldid TARGET_CODESIGN_FLAGS=-S 2>&1 | tee artifacts/p1/roles-build.log
+          make -C theos/scan-owner-candidate package FINALPACKAGE=1 TARGET_CODESIGN=ldid \
+            "TARGET_CODESIGN_FLAGS=-S${OHC_START_RECEIVER_ENTITLEMENTS:-}" 2>&1 | tee artifacts/p1/roles-build.log
           cp theos/scan-ui/packages/*.deb theos/scan-owner-candidate/packages/*.deb artifacts/p1/
           python3 scripts/collect-p1-build.py artifacts/p1 "$(command -v ldid)"
       - uses: actions/upload-artifact@v4

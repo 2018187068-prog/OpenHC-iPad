@@ -37,11 +37,13 @@ def main():
     from receipt_identity_policy import public_point
 
     expected_public_point = public_point(public_key)
+    keychain_group = os.environ.get('OPENHC_START_KEYCHAIN_ACCESS_GROUP', '')
     manifest = dict(source_sha=source, run_id=os.environ['GITHUB_RUN_ID'],
                     run_attempt=os.environ['GITHUB_RUN_ATTEMPT'],
                     mode='actual-mach-exec-wiring-with-unavailable-platform',
                     signing='CI ad-hoc; no deployment approval',
                     policy_issued=False, receiver_configuration='absent',
+                    receiver_keychain_access_group=keychain_group or None,
                     legal_start_verified=False, device_installed=False,
                     auxiliary_roles='Real issuer/observer/BTdaemon providers not provisioned',
                     public_key_source=os.environ['OHC_START_KEY_SOURCE'],
@@ -110,7 +112,15 @@ def main():
                                           '_ohc_owner_open_protected_trust', '_ohc_start_trust_policy_load'):
                         if not re.search(r'\b[Tt]\s+' + re.escape(config_symbol) + r'$', symbols, re.M):
                             raise RuntimeError('OWNER_CONFIG_SYMBOL_NOT_LINKED:' + config_symbol)
-                (out / (role + '-entitlements.plist')).write_text(run(signer, '-e', str(binary)))
+                if role in ('Launcher', 'Guard') and not re.search(
+                        r'\b[Tt]\s+_ohc_start_receiver_keychain_matches$', symbols, re.M):
+                    raise RuntimeError('RECEIVER_KEYCHAIN_CHECK_NOT_LINKED:' + role)
+                entitlements = run(signer, '-e', str(binary))
+                (out / (role + '-entitlements.plist')).write_text(entitlements)
+                signed_entitlements = plistlib.loads(entitlements.encode()) if entitlements.strip() else {}
+                expected_groups = [keychain_group] if keychain_group and role != 'App' else []
+                if signed_entitlements.get('keychain-access-groups', []) != expected_groups:
+                    raise RuntimeError('KEYCHAIN_GROUP_ENTITLEMENT_MISMATCH:' + role)
                 (out / (role + '-dependencies.txt')).write_text(run('otool', '-L', str(binary)))
                 manifest['roles'][role] = dict(source_sha=source, path=relative,
                                                sha256=sha(binary), cdhash=match[0].lower(),

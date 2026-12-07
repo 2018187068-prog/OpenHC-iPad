@@ -58,6 +58,11 @@ ohc_recovery_open_result ohc_recovery_journal_open(ohc_recovery_journal *,int di
  * authority. Busy, missing, untrusted and corrupt data all return STORAGE_ERROR
  * and clear out. FINALIZED is historical and never proves current idle. */
 ohc_recovery_open_result ohc_recovery_journal_inspect(int directory,ohc_recovery_record *out);
+/* Observe a validated snapshot while Guard holds its exclusive journal lock.
+ * Directory and exact transaction pins come from sealed Observer custody.
+ * A snapshot is transaction metadata, never proof of an effect or live idle. */
+bool ohc_recovery_journal_read_bound(int directory,const ohc_native_binding *,
+    const uint8_t guard_incarnation[16],ohc_recovery_record *out);
 /* Deployment-wide Start serialization. The caller supplies its protected
  * recovery root from deployment policy and holds the returned lock until the
  * original Guard has exited. The lock does not authorize platform effects. */

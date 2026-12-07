@@ -143,6 +143,15 @@ static void scenario(unsigned mode) {
     assert(ohc_recovery_journal_open(&j,fd,&pin.binding,pin.guard_incarnation)==OHC_R_FRESH);
     inspected=pin;
     assert(ohc_recovery_journal_inspect(fd,&inspected)==OHC_R_STORAGE_ERROR && !inspected.sequence);
+    if(mode==0) {
+        uint8_t wrong_guard[16];
+        memcpy(wrong_guard,pin.guard_incarnation,sizeof(wrong_guard));
+        wrong_guard[0]^=1;
+        assert(!ohc_recovery_journal_read_bound(fd,&pin.binding,wrong_guard,&inspected));
+        assert(!inspected.sequence);
+        assert(ohc_recovery_journal_read_bound(fd,&pin.binding,pin.guard_incarnation,&inspected));
+        assert(inspected.sequence==1 && inspected.state==OHC_N_NEW);
+    }
     assert(ohc_recovery_start_reserve(root,custody)<0);
     assert(!ohc_recovery_start_discard_unoffered(root,custody,fd));
     ohc_on_demand_facts facts={.sample={.binding=pin.binding,.query=1,.original=OHC_N_NOT_STARTED,

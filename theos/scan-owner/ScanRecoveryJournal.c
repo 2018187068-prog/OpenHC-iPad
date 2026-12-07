@@ -51,6 +51,8 @@ static bool read_existing(int fd,ohc_recovery_record *out) {
            (at && !ohc_recovery_record_follows(&last,&next)))return false;
         last=next;
     }
+    struct stat after;
+    if(fstat(fd,&after) || after.st_size!=s.st_size)return false;
     *out=last;
     return true;
 }
@@ -93,6 +95,21 @@ static bool same_named_inode(int directory,const char *name,int fd) {
     struct stat held,named;
     return !fstat(fd,&held) && !fstatat(directory,name,&named,AT_SYMLINK_NOFOLLOW) &&
         held.st_dev==named.st_dev && held.st_ino==named.st_ino;
+}
+bool ohc_recovery_journal_read_bound(int directory,const ohc_native_binding *binding,
+    const uint8_t guard_incarnation[16],ohc_recovery_record *out) {
+    if(!out)return false;
+    *out=(ohc_recovery_record){0};
+    if(!binding || !guard_incarnation || !recovery_directory(directory))return false;
+    const int fd=open_existing(directory);
+    if(fd<0)return false;
+    ohc_recovery_record candidate;
+    const bool matches=read_existing(fd,&candidate) && same_named_inode(directory,"recovery.journal",fd) &&
+        ohc_native_bindings_equal(binding,&candidate.binding) &&
+        !memcmp(guard_incarnation,candidate.guard_incarnation,sizeof(candidate.guard_incarnation));
+    close(fd);
+    if(matches)*out=candidate;
+    return matches;
 }
 static bool start_locked(int root,int lock) {
     return recovery_directory(root) && regular(lock) && same_named_inode(root,start_lock,lock) &&

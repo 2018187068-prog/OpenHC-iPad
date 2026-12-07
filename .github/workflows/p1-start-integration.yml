@@ -92,6 +92,19 @@ jobs:
           python3 scripts/test-receiver-native-transaction.py --checked-config-custody \
             "$framework_dir/OpenHCBridge.framework/Headers/OpenHCBridge.h" 2>&1 | tee artifacts/p1/owner-config-custody.log
           echo "OPENHC_BRIDGE_FRAMEWORK_DIR=$framework_dir" >> "$GITHUB_ENV"
+      - name: Build the private Bluetooth daemon against the current device interfaces
+        shell: bash
+        run: |
+          set -euo pipefail
+          vendor_commit=40e17e07aac2fd46901d2a700d4b6cdb5277a3c6
+          vendor_tree=fde9029b73cb4336c34ae5b7847289d147a2eda7
+          test "$(git rev-parse "$vendor_commit:vendor/btstack-personal")" = "$vendor_tree"
+          vendor_dir=$(mktemp -d "$RUNNER_TEMP/openhc-btstack.XXXXXX")
+          git archive "$vendor_tree" | tar -x -C "$vendor_dir"
+          export OPENHC_ROOT="$PWD" SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+          export OUT="$PWD/artifacts/p1/OpenHC-BTdaemon-candidate"
+          zsh "$vendor_dir/build_openhc_candidate.sh"
+          xcrun lipo "$OUT" -verify_arch arm64
       - name: Prepare Start trust input and packaging tools
         env:
           OHC_START_PUBLIC_KEY: ${{ inputs.start_public_key }}

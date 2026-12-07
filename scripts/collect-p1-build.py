@@ -56,6 +56,11 @@ def main():
                                   sdk=run('xcrun', '--sdk', 'iphoneos', '--show-sdk-version').strip())
     framework = Path(os.environ['OPENHC_BRIDGE_FRAMEWORK_DIR']) / 'OpenHCBridge.framework' / 'OpenHCBridge'
     manifest['framework'] = dict(source_sha=source, sha256=sha(framework))
+    daemon = out / 'OpenHC-BTdaemon-candidate'
+    run('lipo', str(daemon), '-verify_arch', 'arm64')
+    manifest['bluetooth_daemon'] = dict(name=daemon.name, sha256=sha(daemon), interface_sha=source,
+        vendor_tree=run('git', 'rev-parse', '40e17e07aac2fd46901d2a700d4b6cdb5277a3c6:vendor/btstack-personal').strip(),
+        packaged=False, device_verified=False)
     roles = {
         'App': ('var/jb/Applications/OpenHCScanProbe.app/OpenHCScanProbe', '_ohc_start_mach_begin'),
         'Launcher': ('var/jb/usr/libexec/openhc-owner-candidate/openhc-native-launcher', '_ohc_fixed_launcher_run_exec_custody'),

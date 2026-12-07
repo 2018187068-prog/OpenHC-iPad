@@ -1,6 +1,15 @@
 name: P1 unified Start wiring (device authority denied)
 on:
   workflow_dispatch:
+    inputs:
+      start_public_key:
+        description: OpenHC offline P-256 signing public key (PEM)
+        type: string
+        required: false
+      start_policy_epoch:
+        description: Deployment policy epoch for that public key
+        type: string
+        required: false
   push:
     branches: [openhc-p1-real-device]
 permissions:
@@ -79,7 +88,10 @@ jobs:
           python3 scripts/test-receiver-native-transaction.py --checked-config-custody \
             "$framework_dir/OpenHCBridge.framework/Headers/OpenHCBridge.h" 2>&1 | tee artifacts/p1/owner-config-custody.log
           echo "OPENHC_BRIDGE_FRAMEWORK_DIR=$framework_dir" >> "$GITHUB_ENV"
-      - name: Prepare build-only public key and packaging tools
+      - name: Prepare Start trust input and packaging tools
+        env:
+          OHC_START_PUBLIC_KEY: ${{ inputs.start_public_key }}
+          OHC_START_POLICY_EPOCH: ${{ inputs.start_policy_epoch }}
         shell: bash
         run: |
           set -euo pipefail
@@ -88,10 +100,31 @@ jobs:
           echo "THEOS=$RUNNER_TEMP/theos" >> "$GITHUB_ENV"
           umask 077
           mkdir "$RUNNER_TEMP/p1-policy"
-          openssl ecparam -name prime256v1 -genkey -noout -out "$RUNNER_TEMP/p1-policy/private.pem"
-          openssl pkey -in "$RUNNER_TEMP/p1-policy/private.pem" -pubout -out artifacts/p1/build-only-public.pem
-          rm "$RUNNER_TEMP/p1-policy/private.pem"
-          python3 theos/mach-receipt-candidate/start_trust_policy.py header artifacts/p1/build-only-public.pem 1 "$RUNNER_TEMP/p1-policy/StartTrustPolicyKey.h"
+          public_key=artifacts/p1/start-policy-public.pem
+          if [[ -n "$OHC_START_PUBLIC_KEY" || -n "$OHC_START_POLICY_EPOCH" ]]; then
+            test -n "$OHC_START_PUBLIC_KEY" && test -n "$OHC_START_POLICY_EPOCH" || {
+              echo 'Supply both the Start policy public key and epoch.' >&2
+              exit 1
+            }
+            printf '%s\n' "$OHC_START_PUBLIC_KEY" > "$RUNNER_TEMP/p1-policy/input-public.pem"
+            epoch="$OHC_START_POLICY_EPOCH"
+            if [[ ! "$epoch" =~ ^[1-9][0-9]{0,19}$ ]]; then
+              echo 'Start policy epoch must be a positive decimal integer.' >&2
+              exit 1
+            fi
+            key_source=offline-project
+          else
+            openssl ecparam -name prime256v1 -genkey -noout -out "$RUNNER_TEMP/p1-policy/private.pem"
+            openssl pkey -in "$RUNNER_TEMP/p1-policy/private.pem" -pubout -out "$RUNNER_TEMP/p1-policy/input-public.pem"
+            rm "$RUNNER_TEMP/p1-policy/private.pem"
+            epoch=1
+            key_source=temporary-build-only
+          fi
+          python3 theos/mach-receipt-candidate/start_trust_policy.py header \
+            "$RUNNER_TEMP/p1-policy/input-public.pem" "$epoch" "$RUNNER_TEMP/p1-policy/StartTrustPolicyKey.h"
+          openssl pkey -pubin -in "$RUNNER_TEMP/p1-policy/input-public.pem" -pubout -out "$public_key"
+          echo "OHC_START_KEY_SOURCE=$key_source" >> "$GITHUB_ENV"
+          echo "OHC_START_BUILD_EPOCH=$epoch" >> "$GITHUB_ENV"
           echo "OPENHC_START_POLICY_INCLUDE_DIR=$RUNNER_TEMP/p1-policy" >> "$GITHUB_ENV"
           echo OPENHC_P1_START_LINK=1 >> "$GITHUB_ENV"
       - name: Link App Launcher Guard Owner from one SHA (denied providers)

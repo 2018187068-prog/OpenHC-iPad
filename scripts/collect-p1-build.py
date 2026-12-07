@@ -32,6 +32,11 @@ def main():
     if source != os.environ['GITHUB_SHA']:
         raise RuntimeError('CI_SOURCE_MISMATCH')
     (out / 'source-blobs.txt').write_text(run('git', 'ls-tree', '-r', 'HEAD'))
+    public_key = out / 'start-policy-public.pem'
+    sys.path.insert(0, str(ROOT / "theos/mach-receipt-candidate"))
+    from receipt_identity_policy import public_point
+
+    expected_public_point = public_point(public_key)
     manifest = dict(source_sha=source, run_id=os.environ['GITHUB_RUN_ID'],
                     run_attempt=os.environ['GITHUB_RUN_ATTEMPT'],
                     mode='actual-mach-exec-wiring-with-unavailable-platform',
@@ -39,7 +44,9 @@ def main():
                     policy_issued=False, receiver_configuration='absent',
                     legal_start_verified=False, device_installed=False,
                     auxiliary_roles='Real issuer/observer/BTdaemon providers not provisioned',
-                    public_key_sha256=sha(out / 'build-only-public.pem'),
+                    public_key_source=os.environ['OHC_START_KEY_SOURCE'],
+                    start_policy_epoch=int(os.environ['OHC_START_BUILD_EPOCH']),
+                    public_key_sha256=sha(public_key),
                     packages=[], roles={})
     manifest['build_tools'] = dict(signer_path=signer, signer_sha256=sha(Path(signer).resolve()),
                                   theos_sha=run('git', '-C', os.environ['THEOS'], 'rev-parse', 'HEAD').strip(),
@@ -91,6 +98,8 @@ def main():
                 match = re.findall(r'^CDHash=([a-fA-F0-9]{40})$', hashes, re.M)
                 if len(match) != 1:
                     raise RuntimeError('MISSING_UNIQUE_CDHASH:' + role)
+                if expected_public_point not in binary.read_bytes():
+                    raise RuntimeError('START_POLICY_PUBLIC_KEY_NOT_LINKED:' + role)
                 symbols = run('nm', '-g', str(binary))
                 if not re.search(r'\b[Tt]\s+' + re.escape(symbol) + r'$', symbols, re.M):
                     raise RuntimeError('START_SYMBOL_NOT_LINKED:' + role + ':' + symbol)

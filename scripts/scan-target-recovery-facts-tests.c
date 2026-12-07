@@ -409,16 +409,19 @@ static void run_preparation(preparation_case which) {
     ohc_native_binding wrong=binding;
     wrong.launch.connection++;
     const bool prepared=which==PREPARED_PRESENT || which==PREPARED_ABSENT;
-    int pair[2];assert(!socketpair(AF_UNIX,SOCK_STREAM,0,pair));
+    int pair[2],ready[2];
+    assert(!socketpair(AF_UNIX,SOCK_STREAM,0,pair) && !pipe(ready));
     pid_t child=fork();assert(child>=0);
     if(!child) {
-        close(pair[0]);close(root);close(lock);
+        close(pair[0]);close(ready[0]);close(root);close(lock);
         mode=which==PREP_NO_BASELINE?MIXED_APPLE_JOBS:which==PREPARED_ABSENT?ABSENT:GOOD;
         private_mode=0;
         memset(jobs,0,sizeof(jobs));connects=sends=reads=0;
         ohc_observer_channel observer={0};
         assert(ohc_observer_channel_adopt_verified_on_demand(&observer,pair[1],
             which==PREP_WRONG_PEER_BINDING?&wrong:&binding,guard,verified_guard,&pair[1]));
+        assert(write(ready[1],"R",1)==1);
+        close(ready[1]);
         preparation_namespace ns={.which=which};
         const ohc_target_private_stack stack={.directory=directory,.canonical_directory=stack_path,
             .device=(uint64_t)st.st_dev,.inode=(uint64_t)st.st_ino,.authenticated_program=OHC_T_STACK_PROGRAM,
@@ -435,6 +438,11 @@ static void run_preparation(preparation_case which) {
     close(pair[1]);
     ohc_observer_channel channel={0};
     assert(ohc_observer_channel_adopt_verified_on_demand(&channel,pair[0],&binding,guard,verified_guard,&pair[0]));
+    /* Wrong local pins can end preparation without sending any request. */
+    close(ready[1]);
+    char adopted;
+    assert(read(ready[0],&adopted,1)==1 && adopted=='R');
+    close(ready[0]);
     struct rlimit original;
     void (*old_handler)(int)=SIG_DFL;
     if(which==PREP_APPEND_FAILURE) {

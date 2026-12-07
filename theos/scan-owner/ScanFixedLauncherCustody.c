@@ -58,6 +58,30 @@ static bool wait_guard(pid_t child,int64_t deadline,bool ever_offered) {
 static bool live(ohc_native_authority *a,ohc_start_role_issuer *issuer,const ohc_start_role_pin *pin) {
     return ohc_start_role_issuer_pinned(issuer,a,pin) && ohc_start_role_issuer_refresh(issuer);
 }
+
+/* The signed policy and captured exec already pin both actors. The launcher
+ * owns these new endpoints and transfers the publisher only in the original
+ * Guard custody offer. This does not create or extend native authority. */
+static bool prepare_foreground(const ohc_guard_exec_bootstrap *bootstrap,
+    ohc_native_authority *authority,ohc_start_role_issuer *issuer,const ohc_start_role_pin *pin,
+    ohc_fixed_launcher_foreground_input *input) {
+    if(!bootstrap->captured || !ohc_guard_provision_pins_valid(&bootstrap->final,ohc_lease_now()) ||
+       !live(authority,issuer,pin))return false;
+    int ends[2];
+    if(socketpair(AF_UNIX,SOCK_STREAM,0,ends))return false;
+    input->proof.fd=ends[0];
+    input->publisher=ends[1];
+    if(!ohc_guard_foreground_prepare(ends[0]) || !ohc_guard_foreground_prepare(ends[1]) ||
+       mach_port_allocate(mach_task_self(),MACH_PORT_RIGHT_RECEIVE,&input->receive)!=KERN_SUCCESS) {
+        ohc_fixed_launcher_input_close(input);
+        return false;
+    }
+    input->proof.pin=(ohc_guard_foreground_pin){.guard=bootstrap->final,.deadline_ns=bootstrap->deadline_ns};
+    memcpy(input->sender.val,bootstrap->caller.token,sizeof(input->sender.val));
+    memcpy(input->identity.hash,bootstrap->caller.code_hash,sizeof(input->identity.hash));
+    input->identity.configured=true;
+    return true;
+}
 bool ohc_fixed_launcher_run_exec_custody(void) {
     /* The dedicated single-transaction launcher, not a long-lived daemon. */
     static bool attempted;
@@ -90,10 +114,7 @@ bool ohc_fixed_launcher_run_exec_custody(void) {
     if(!live(a,issuer,&pin) || issued.attempt!=pin.attempt || memcmp(issued.guard,pin.guard,sizeof(pin.guard)) ||
        !ohc_native_bindings_equal(&pin.binding,&issued.binding) || !ohc_start_role_issuer_retain(issuer))goto end;
     retained=issuer;
-    if(!ohc_native_authority_take_launcher_foreground(a,&pin,&input) ||
-       input.proof.pin.deadline_ns!=b.deadline_ns ||
-       memcmp(input.sender.val,b.caller.token,sizeof(b.caller.token)) ||
-       memcmp(input.identity.hash,b.caller.code_hash,sizeof(b.caller.code_hash)) ||
+    if(!prepare_foreground(&b,a,issuer,&pin,&input) ||
        !ohc_fixed_launcher_foreground_adopt(&foreground,a,issuer,&pin,&input))goto end;
     ohc_start_guard_roles guard=ohc_start_role_take_guard(issuer,a,&pin);
     if(guard.pins_fd<0) {ohc_start_guard_roles_close(&guard);goto end;}

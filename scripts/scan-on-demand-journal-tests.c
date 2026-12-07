@@ -121,8 +121,19 @@ static void legacy_format_compatibility(const ohc_recovery_record *fresh,const o
 static void scenario(unsigned mode) {
     char dir[]="/tmp/ohc-absent-journal-XXXXXX";
     assert(mkdtemp(dir));
-    int fd=open(dir,O_RDONLY|O_DIRECTORY|O_CLOEXEC);
-    assert(fd>=0);
+    const int root=open(dir,O_RDONLY|O_DIRECTORY|O_CLOEXEC);
+    assert(root>=0 && ohc_recovery_start_reserve(root,-1)<0);
+    const int custody=ohc_recovery_start_lock(root);
+    assert(custody>=0);
+    pid_t contender=fork();assert(contender>=0);
+    if(!contender) {
+        close(custody);
+        assert(ohc_recovery_start_lock(root)<0);
+        _exit(0);
+    }
+    int status;assert(waitpid(contender,&status,0)==contender && WIFEXITED(status) && !WEXITSTATUS(status));
+    const int fd=ohc_recovery_start_reserve(root,custody);
+    assert(fd>=0 && ohc_recovery_start_reserve(root,custody)<0);
     ohc_recovery_journal j;
     const ohc_recovery_record pin=test_record();
     ohc_recovery_record inspected=pin;
@@ -132,6 +143,8 @@ static void scenario(unsigned mode) {
     assert(ohc_recovery_journal_open(&j,fd,&pin.binding,pin.guard_incarnation)==OHC_R_FRESH);
     inspected=pin;
     assert(ohc_recovery_journal_inspect(fd,&inspected)==OHC_R_STORAGE_ERROR && !inspected.sequence);
+    assert(ohc_recovery_start_reserve(root,custody)<0);
+    assert(!ohc_recovery_start_discard_unoffered(root,custody,fd));
     ohc_on_demand_facts facts={.sample={.binding=pin.binding,.query=1,.original=OHC_N_NOT_STARTED,
         .fence=OHC_N_FENCE_PREARM,.apple_jobs=OHC_N_PRESENT,.apple_processes=OHC_N_PRESENT,
         .apple_btserver_le_job=OHC_N_PRESENT,.stack_job=OHC_N_ABSENT,.stack_process=OHC_N_ABSENT,
@@ -269,11 +282,29 @@ static void scenario(unsigned mode) {
     if(mode==1 || mode==2) {
         assert(ohc_private_stack_session_close_empty(&session));
     }
+    const int next=ohc_recovery_start_reserve(root,custody);
+    if(expected==OHC_R_FINALIZED) {
+        assert(next>=0);
+        assert(ohc_recovery_journal_inspect(fd,&inspected)==OHC_R_FINALIZED);
+        assert(ohc_recovery_journal_inspect(next,&inspected)==OHC_R_STORAGE_ERROR);
+        assert(!ohc_recovery_start_discard_unoffered(root,custody,fd));
+        assert(ohc_recovery_start_discard_unoffered(root,custody,next));
+        assert(!close(next));
+    } else assert(next<0);
     assert(!unlinkat(fd,"recovery.journal",0) && !unlinkat(fd,"recovery.lock",0));
-    assert(!close(fd) && !rmdir(dir));
+    assert(!close(fd));
+    if(expected==OHC_R_FINALIZED) {
+        char archive[sizeof("recovered-")+2*sizeof(pin.guard_incarnation)];
+        strcpy(archive,"recovered-");
+        for(size_t i=0;i<sizeof(pin.guard_incarnation);i++)
+            assert(snprintf(archive+sizeof("recovered-")-1+i*2,3,"%02x",(unsigned)pin.guard_incarnation[i])==2);
+        assert(!unlinkat(root,archive,AT_REMOVEDIR));
+    } else assert(!unlinkat(root,"active",AT_REMOVEDIR));
+    assert(!unlinkat(root,"start.lock",0));
+    assert(!close(custody) && !close(root) && !rmdir(dir));
 }
 
 int main(void) {
     for(unsigned i=0;i<5;i++)scenario(i);
-    puts("SCAN_ON_DEMAND_JOURNAL_OK=5;READ_ONLY_HISTORY;REAL_FILES_IPC_AND_DIRECT_WAIT;NO_RADIO");
+    puts("SCAN_ON_DEMAND_JOURNAL_OK=5;READ_ONLY_HISTORY;SERIAL_START_RESERVATION;REAL_FILES_IPC_AND_DIRECT_WAIT;NO_RADIO");
 }

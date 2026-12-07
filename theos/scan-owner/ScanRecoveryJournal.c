@@ -4,6 +4,7 @@
 #include "ScanRecoveryJournal.h"
 #include <errno.h>
 #include <fcntl.h>
+#include <stdio.h>
 #include <string.h>
 #include <sys/file.h>
 #include <sys/stat.h>
@@ -84,6 +85,60 @@ ohc_recovery_open_result ohc_recovery_journal_inspect(int directory,ohc_recovery
     }
     close(lock);
     return result;
+}
+static const char start_lock[]="start.lock";
+static const char active_slot[]="active";
+
+static bool same_named_inode(int directory,const char *name,int fd) {
+    struct stat held,named;
+    return !fstat(fd,&held) && !fstatat(directory,name,&named,AT_SYMLINK_NOFOLLOW) &&
+        held.st_dev==named.st_dev && held.st_ino==named.st_ino;
+}
+static bool start_locked(int root,int lock) {
+    return recovery_directory(root) && regular(lock) && same_named_inode(root,start_lock,lock) &&
+        !flock(lock,LOCK_EX|LOCK_NB);
+}
+int ohc_recovery_start_lock(int root) {
+    if(!recovery_directory(root))return -1;
+    const int fd=openat(root,start_lock,O_RDWR|O_CREAT|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK,0600);
+    if(fd<0)return -1;
+    if(start_locked(root,fd))return fd;
+    close(fd);
+    return -1;
+}
+int ohc_recovery_start_reserve(int root,int lock) {
+    if(!start_locked(root,lock))return -1;
+    const int active=openat(root,active_slot,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+    if(active<0 && errno!=ENOENT)return -1;
+    if(active>=0) {
+        ohc_recovery_record record;
+        bool finalized=ohc_recovery_journal_inspect(active,&record)==OHC_R_FINALIZED &&
+            record.absent_baseline_query && !record.legacy_stack_unknown &&
+            !record.legacy_endpoint_unknown && !record.intent && record.revoked;
+        char archive[sizeof("recovered-")+2*sizeof(record.guard_incarnation)]="recovered-";
+        static const char hex[]="0123456789abcdef";
+        for(size_t i=0;finalized && i<sizeof(record.guard_incarnation);i++) {
+            const uint8_t byte=record.guard_incarnation[i];
+            archive[sizeof("recovered-")-1+2*i]=hex[byte>>4];
+            archive[sizeof("recovered-")+2*i]=hex[byte&15];
+        }
+        struct stat existing;
+        finalized=finalized && same_named_inode(root,active_slot,active) &&
+            fstatat(root,archive,&existing,AT_SYMLINK_NOFOLLOW)<0 && errno==ENOENT &&
+            !renameat(root,active_slot,root,archive) && !fsync(root);
+        close(active);
+        if(!finalized)return -1;
+    }
+    if(mkdirat(root,active_slot,0700) || fsync(root))return -1;
+    const int reservation=openat(root,active_slot,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+    if(recovery_directory(reservation) && same_named_inode(root,active_slot,reservation))return reservation;
+    if(reservation>=0)close(reservation);
+    return -1;
+}
+bool ohc_recovery_start_discard_unoffered(int root,int lock,int reservation) {
+    return start_locked(root,lock) && recovery_directory(reservation) &&
+        same_named_inode(root,active_slot,reservation) &&
+        !unlinkat(root,active_slot,AT_REMOVEDIR) && !fsync(root);
 }
 ohc_recovery_open_result ohc_recovery_journal_open(ohc_recovery_journal *j,int directory,
     const ohc_native_binding *binding,const uint8_t incarnation[16]) {

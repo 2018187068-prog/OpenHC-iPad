@@ -58,6 +58,18 @@ ohc_recovery_open_result ohc_recovery_journal_open(ohc_recovery_journal *,int di
  * authority. Busy, missing, untrusted and corrupt data all return STORAGE_ERROR
  * and clear out. FINALIZED is historical and never proves current idle. */
 ohc_recovery_open_result ohc_recovery_journal_inspect(int directory,ohc_recovery_record *out);
+/* Deployment-wide Start serialization. The caller supplies its protected
+ * recovery root from deployment policy and holds the returned lock until the
+ * original Guard has exited. The lock does not authorize platform effects. */
+int ohc_recovery_start_lock(int root);
+/* Reserve a durable active directory while holding that lock, after a fresh
+ * independent idle sample. Archive only a verified on-demand FINALIZED journal.
+ * Empty, busy, corrupt or outstanding active directories keep Start fenced.
+ * The returned directory belongs to the original Guard transaction. */
+int ohc_recovery_start_reserve(int root,int lock);
+/* Release only an empty reservation this process still holds exclusively and
+ * has never offered to another process. The active inode must match exactly. */
+bool ohc_recovery_start_discard_unoffered(int root,int lock,int reservation);
 bool ohc_recovery_journal_write(ohc_recovery_journal *,const ohc_recovery_record *);
 void ohc_recovery_journal_close(ohc_recovery_journal *);
 /* Native guard attaches its fresh locked journal before ARM. Every native

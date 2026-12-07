@@ -31,11 +31,18 @@ static bool collect(void *ctx,uint64_t q,ohc_observer_phase phase,int64_t end,oh
 }
 typedef enum { GOOD, WRONG_GUARD, WRONG_BINDING, EARLY_EXIT, TRUNCATED, STALLED, REPLAY } scenario;
 static void run(scenario mode) {
-    int pair[2],ready[2];assert(!socketpair(AF_UNIX,SOCK_STREAM,0,pair) && !pipe(ready));
+    int pair[2],ready[2],adopted[2];
+    assert(!socketpair(AF_UNIX,SOCK_STREAM,0,pair) && !pipe(ready) && !pipe(adopted));
     pid_t pid=fork();assert(pid>=0);
     if(!pid) {
-        close(pair[0]);close(ready[0]);
-        if(mode==EARLY_EXIT)_exit(0);
+        close(pair[0]);close(ready[0]);close(adopted[1]);
+        if(mode==EARLY_EXIT) {
+            /* Darwin can reject adoption after the last peer FD is closed.
+             * This case exercises a peer exiting after channel adoption. */
+            char marker;assert(read(adopted[0],&marker,1)==0);
+            _exit(0);
+        }
+        close(adopted[0]);
         if(mode==TRUNCATED) { assert(write(pair[1],"OHCO",4)==4);shutdown(pair[1],SHUT_WR);char unused[512];(void)read(pair[1],unused,sizeof(unused));_exit(0); }
         if(mode==STALLED) { char data[512];while(read(pair[1],data,sizeof(data))>0){} _exit(0); }
         ohc_observer_channel child={0};
@@ -51,10 +58,11 @@ static void run(scenario mode) {
         }
         ohc_observer_channel_close(&child);_exit(0);
     }
-    close(pair[1]);close(ready[1]);
+    close(pair[1]);close(ready[1]);close(adopted[0]);
     ohc_observer_channel c={0};ohc_recovery_source source;
     ohc_recovery_observer adapter={0};ohc_native_sample sample;
     assert(ohc_observer_channel_adopt(&c,pair[0],&binding,guard));
+    close(adopted[1]);
     assert(ohc_observer_channel_source(&c,&source));
     assert(ohc_recovery_observer_init(&adapter,&source,&binding,guard,clock_now,NULL));
     int64_t begin=ohc_lease_now();bool positive=mode==GOOD || mode==REPLAY;

@@ -16,8 +16,9 @@ ohc_start_device_platform *ohc_start_device_platform_pin(const ohc_start_trust_p
 }
 ohc_native_authority *ohc_start_device_platform_bind(ohc_start_device_platform *platform,
     const ohc_guard_provision_pins *pins,const ohc_private_stack_peer_identity *guard,
-    uint64_t original_ns,int recovery_directory) {
+    uint64_t original_ns,int recovery_directory,ohc_private_stack_peer_identity *observer) {
     (void)platform;(void)pins;(void)guard;(void)original_ns;(void)recovery_directory;
+    if(observer)*observer=(ohc_private_stack_peer_identity){0};
     return NULL;
 }
 void ohc_start_device_platform_close(ohc_start_device_platform *platform) {(void)platform;}

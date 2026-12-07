@@ -125,8 +125,10 @@ fail:
     ohc_device_start_ingress_close(s);return NULL;
 }
 ohc_native_authority *ohc_device_start_ingress_finalize(ohc_device_start_ingress *s,
-    const ohc_guard_provision_pins *sealed,const ohc_private_stack_peer_identity *guard) {
-    if(!s || s->bind_attempted)return NULL;
+    const ohc_guard_provision_pins *sealed,const ohc_private_stack_peer_identity *guard,
+    ohc_private_stack_peer_identity *observer) {
+    if(observer)*observer=(ohc_private_stack_peer_identity){0};
+    if(!s || s->bind_attempted || !observer)return NULL;
     s->bind_attempted=true;
     ohc_private_stack_peer_identity live_ui={0},live_guard={0};
     const uint64_t now=read_ns();
@@ -143,15 +145,21 @@ ohc_native_authority *ohc_device_start_ingress_finalize(ohc_device_start_ingress
     memcpy(expected.launch.guard_token,guard->token,sizeof(guard->token));
     if(!ohc_native_bindings_equal(&sealed->binding,&expected))return NULL;
     if(s->recovery_directory<0)return NULL;
+    ohc_private_stack_peer_identity issued_observer={0},live_observer={0};
     ohc_native_authority *a=ohc_start_device_platform_bind(s->platform,sealed,guard,s->deadline_ns,
-        s->recovery_directory);
+        s->recovery_directory,&issued_observer);
     struct stat reserved,issued;
     int directory=-1;
     uint8_t incarnation[16];
-    if(!a || !ohc_native_authority_recovery(a,&directory,incarnation) ||
+    if(!a || !ohc_private_stack_peer_identity_valid(&issued_observer) ||
+       memcmp(issued_observer.code_hash,s->policy.hash[OHC_START_OBSERVER],sizeof(issued_observer.code_hash)) ||
+       !ohc_private_stack_identity_from_token(issued_observer.token,&live_observer) ||
+       !ohc_private_stack_peer_identity_equal(&issued_observer,&live_observer) ||
+       !ohc_native_authority_recovery(a,&directory,incarnation) ||
        memcmp(incarnation,sealed->guard_incarnation,sizeof(incarnation)) ||
        fstat(s->recovery_directory,&reserved) || fstat(directory,&issued) ||
        !S_ISDIR(issued.st_mode) || reserved.st_dev!=issued.st_dev || reserved.st_ino!=issued.st_ino)return NULL;
+    *observer=issued_observer;
     s->sealed=*sealed;s->bound=true;
     return a;
 }

@@ -81,7 +81,8 @@ bool ohc_fixed_launcher_run_exec_custody(void) {
        !spawn_guard(pair[1],&child,draft.binding.launch.deadline))goto end;
     close(pair[1]);pair[1]=-1;
     if(!ohc_guard_exec_capture(&b,pair[0],child,&sealed))goto end;
-    ohc_native_authority *a=ohc_device_start_ingress_finalize(ingress,&sealed,&b.guard);
+    ohc_private_stack_peer_identity observer={0};
+    ohc_native_authority *a=ohc_device_start_ingress_finalize(ingress,&sealed,&b.guard,&observer);
     ohc_start_role_pin pin={.attempt=sealed.attempt,.binding=sealed.binding},issued={0};
     memcpy(pin.guard,sealed.guard_incarnation,sizeof(pin.guard));
     ohc_start_role_issuer *issuer=a?ohc_native_authority_start_roles(a,&issued):NULL;
@@ -108,7 +109,7 @@ bool ohc_fixed_launcher_run_exec_custody(void) {
     custody.fd[OHC_EXEC_RECOVERY_DIRECTORY]=ohc_device_start_ingress_begin_guard_offer(ingress);
     if(custody.fd[OHC_EXEC_RECOVERY_DIRECTORY]<0)goto end;
     offered=true; /* A failed send/receipt can still be ambiguous. */
-    if(!ohc_guard_exec_offer(&b,&custody))goto end;
+    if(!ohc_guard_exec_offer(&b,&custody,observer))goto end;
     close(pair[0]);pair[0]=-1;
     if(!ohc_device_start_ingress_offer(ingress,foreground.input.receive))goto end;
     const struct timespec turn={.tv_nsec=20000000};

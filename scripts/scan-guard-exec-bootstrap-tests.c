@@ -23,6 +23,19 @@ int main(void) {
     char byte=0;
     return read(3,&byte,1)==1 && byte=='S'?0:78;
 }
+#elif defined(OHC_EXEC_BOOTSTRAP_OBSERVER_PROBE)
+int main(void) {
+    alarm(8);
+    assert(write(3,"O",1)==1);
+    char request=0;
+    if(read(3,&request,1)!=1)return 78;
+    if(request=='S')return 0;
+    if(request!='T')return 78;
+    const char payload='a'+OHC_EXEC_OBSERVER;
+    assert(write(3,&payload,1)==1);
+    char reply=0;
+    return read(3,&reply,1)==1 && reply=='A'+OHC_EXEC_OBSERVER?0:78;
+}
 #elif defined(OHC_EXEC_BOOTSTRAP_GUARD_PROBE)
 int main(void) {
     alarm(8);
@@ -34,7 +47,7 @@ int main(void) {
     if(config.transfer) {
         ohc_guard_exec_custody offer=OHC_GUARD_EXEC_CUSTODY_EMPTY;
         assert(ohc_guard_exec_accept(3,&config.policy,&offer)==(config.transfer==1));
-        if(config.transfer==2) {
+        if(config.transfer!=1) {
             assert(!offer.pins.attempt && !offer.deadline_ns);
             for(int i=0;i<OHC_EXEC_ROLE_COUNT;i++)assert(offer.roles.fd[i]==-1);
             return 0;
@@ -90,20 +103,20 @@ static void stop(pid_t child,int stream) {
     int status=0;
     assert(waitpid(child,&status,0)==child && WIFEXITED(status) && WEXITSTATUS(status)==0);
 }
-static ohc_private_stack_peer_identity ui_ready(int fd) {
+static ohc_private_stack_peer_identity probe_ready(int fd,char marker) {
     char byte;
     struct pollfd event={.fd=fd,.events=POLLIN};
-    assert(poll(&event,1,1000)==1 && read(fd,&byte,1)==1 && byte=='U');
+    assert(poll(&event,1,1000)==1 && read(fd,&byte,1)==1 && byte==marker);
     ohc_private_stack_peer_identity peer={0};
     assert(ohc_private_stack_peer_identity_read(fd,&peer));
     return peer;
 }
-enum { GOOD, PREFILLED, WRONG_IMAGE, WRONG_CHILD, CALLER_EXITED, WRONG_DEADLINE, WRONG_EPOCH, TRANSFER, TRANSFER_DUP, MODES };
-static void run(int mode,const char *ui,const char *guard,const ohc_start_trust_policy *verified) {
+enum { GOOD, PREFILLED, WRONG_IMAGE, WRONG_CHILD, CALLER_EXITED, WRONG_DEADLINE, WRONG_EPOCH, TRANSFER, TRANSFER_DUP, TRANSFER_OTHER_OBSERVER, MODES };
+static void run(int mode,const char *ui,const char *guard,const char *observer_binary,const ohc_start_trust_policy *verified) {
     int stream[2],exec_pair[2],pipefd[2];
     assert(!socketpair(AF_UNIX,SOCK_STREAM,0,stream));
     pid_t ui_pid=start(ui,stream[1],-1);close(stream[1]);
-    ohc_private_stack_peer_identity caller=ui_ready(stream[0]);
+    ohc_private_stack_peer_identity caller=probe_ready(stream[0],'U');
     assert(caller.token[5]==(uint32_t)ui_pid);
     const int64_t end=ohc_lease_now()+4000;
     uint64_t ns=(uint64_t)end*UINT64_C(1000000)+17;
@@ -123,7 +136,7 @@ static void run(int mode,const char *ui,const char *guard,const ohc_start_trust_
     if(!can_seed){stop(ui_pid,stream[0]);return;}
     if(mode==CALLER_EXITED)stop(ui_pid,stream[0]);
     assert(!socketpair(AF_UNIX,SOCK_STREAM,0,exec_pair) && !pipe(pipefd));
-    const int transfer=mode==TRANSFER?1:mode==TRANSFER_DUP?2:0;
+    const int transfer=mode==TRANSFER?1:mode==TRANSFER_DUP?2:mode==TRANSFER_OTHER_OBSERVER?3:0;
     const test_config config={.policy=*verified,.transfer=transfer};
     assert(write(pipefd[1],&config,sizeof(config))==(ssize_t)sizeof(config));close(pipefd[1]);
     pid_t child=start(guard,exec_pair[1],pipefd[0]);close(pipefd[0]);close(exec_pair[1]);
@@ -148,20 +161,49 @@ static void run(int mode,const char *ui,const char *guard,const ohc_start_trust_
         roles.fd[OHC_EXEC_RECOVERY_DIRECTORY]=fcntl(directory,F_DUPFD_CLOEXEC,9);
         assert(roles.fd[OHC_EXEC_RECOVERY_DIRECTORY]>=0);
         int peers[OHC_EXEC_RECOVERY_DIRECTORY];
+        pid_t observer_child=-1;
+        int observer_control=-1;
+        int expected_peer=-1;
+        pid_t expected_child=-1;
+        ohc_private_stack_peer_identity observer={0};
         for(int i=0;i<OHC_EXEC_RECOVERY_DIRECTORY;i++) {
             int endpoints[2];
             assert(!socketpair(AF_UNIX,SOCK_STREAM,0,endpoints));
             roles.fd[i]=endpoints[0];peers[i]=endpoints[1];
+            if(i==OHC_EXEC_OBSERVER) {
+                observer_child=start(observer_binary,peers[i],-1);
+                close(peers[i]);
+                peers[i]=-1;
+                observer=probe_ready(roles.fd[i],'O');
+                assert(observer.token[5]==(uint32_t)observer_child);
+                assert(!memcmp(observer.code_hash,policy.hash[OHC_START_OBSERVER],sizeof(observer.code_hash)));
+                if(transfer!=3)assert(write(roles.fd[i],transfer==1?"T":"S",1)==1);
+                continue;
+            }
             char byte='a'+i;
             assert(write(peers[i],&byte,1)==1);
         }
         if(transfer==2) {close(roles.fd[1]);roles.fd[1]=roles.fd[0];}
+        if(transfer==3) {
+            int endpoints[2];
+            assert(!socketpair(AF_UNIX,SOCK_STREAM,0,endpoints));
+            expected_child=start(observer_binary,endpoints[1],-1);
+            close(endpoints[1]);
+            expected_peer=endpoints[0];
+            const ohc_private_stack_peer_identity expected=probe_ready(expected_peer,'O');
+            assert(expected.token[5]==(uint32_t)expected_child && expected_child!=observer_child);
+            assert(!memcmp(expected.code_hash,observer.code_hash,sizeof(observer.code_hash)));
+            observer_control=fcntl(roles.fd[OHC_EXEC_OBSERVER],F_DUPFD_CLOEXEC,16);
+            assert(observer_control>=16);
+            observer=expected;
+        }
         const ohc_guard_exec_roles original=roles;
-        assert(ohc_guard_exec_offer(&b,&roles)==(transfer==1));
+        assert(ohc_guard_exec_offer(&b,&roles,observer)==(transfer==1));
         for(int i=0;i<OHC_EXEC_ROLE_COUNT;i++)assert(roles.fd[i]<0 && fcntl(original.fd[i],F_GETFD)<0 && errno==EBADF);
-        assert(!ohc_guard_exec_offer(&b,&roles));
+        assert(!ohc_guard_exec_offer(&b,&roles,observer));
         close(exec_pair[0]);
         for(int i=0;i<OHC_EXEC_RECOVERY_DIRECTORY;i++) {
+            if(peers[i]<0)continue;
             if(transfer==1) {
                 struct pollfd read_ack={.fd=peers[i],.events=POLLIN};char byte=0;
                 assert(poll(&read_ack,1,1000)==1 && read(peers[i],&byte,1)==1 && byte=='A'+i);
@@ -170,19 +212,22 @@ static void run(int mode,const char *ui,const char *guard,const ohc_start_trust_
         }
         int status=0;
         assert(waitpid(child,&status,0)==child && WIFEXITED(status) && WEXITSTATUS(status)==0);
+        if(observer_control>=0)stop(observer_child,observer_control);
+        else assert(waitpid(observer_child,&status,0)==observer_child && WIFEXITED(status) && WEXITSTATUS(status)==0);
+        if(expected_child>0)stop(expected_child,expected_peer);
         assert(!unlinkat(directory,"marker",0) && !close(directory) && !rmdir(path));
     } else stop(child,exec_pair[0]);
     if(mode!=CALLER_EXITED)stop(ui_pid,stream[0]);
 }
 int main(int argc,char **argv) {
-    assert(argc==4);
-    FILE *p=fopen(argv[3],"rb");assert(p);
+    assert(argc==5);
+    FILE *p=fopen(argv[4],"rb");assert(p);
     ohc_start_trust_policy policy={.epoch=42};
-    for(int role=OHC_START_UI;role<=OHC_START_GUARD;role++)
+    for(int role=OHC_START_UI;role<=OHC_START_OBSERVER;role++)
         assert(fread(policy.hash[role],1,OHC_START_CDHASH_SIZE,p)==OHC_START_CDHASH_SIZE);
     assert(fgetc(p)==EOF && !fclose(p));
-    for(int mode=0;mode<MODES;mode++)run(mode,argv[1],argv[2],&policy);
-    puts("GUARD_EXEC_AUTHENTICATED_FINAL_BINDING_OK=9;SIX_STREAMS_AND_RESERVED_DIRECTORY_ONE_SHOT;REAL_DARWIN_PEERTOKEN_DIRECT_CHILD;NO_AUTHORITY_OR_RADIO");
+    for(int mode=0;mode<MODES;mode++)run(mode,argv[1],argv[2],argv[3],&policy);
+    puts("GUARD_EXEC_AUTHENTICATED_FINAL_BINDING_OK=10;SAME_CDHASH_OTHER_OBSERVER_REJECTED;SIX_STREAMS_AND_RESERVED_DIRECTORY_ONE_SHOT;REAL_DARWIN_PEERTOKEN_DIRECT_CHILD;NO_AUTHORITY_OR_RADIO");
     return 0;
 }
 #endif

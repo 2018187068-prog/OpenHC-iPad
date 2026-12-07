@@ -27,8 +27,9 @@ typedef struct {
     char tag[8];
     uint64_t deadline_ns;
     ohc_guard_provision_pins pins;
+    ohc_private_stack_peer_identity observer;
 } offer_frame;
-static const char offer_tag[8]={'O','H','C','E','X','E','0','2'};
+static const char offer_tag[8]={'O','H','C','E','X','E','0','3'};
 
 void ohc_guard_exec_roles_close(ohc_guard_exec_roles *roles) {
     if(!roles)return;
@@ -95,7 +96,8 @@ static bool same_socket(const ohc_guard_exec_bootstrap *b) {
         ohc_private_stack_peer_identity_matches(b->rendezvous,(void *)&b->guard);
 }
 static ssize_t receive(int,void *,size_t,ohc_guard_exec_roles *,size_t,int64_t,int64_t);
-bool ohc_guard_exec_offer(ohc_guard_exec_bootstrap *b,ohc_guard_exec_roles *roles) {
+bool ohc_guard_exec_offer(ohc_guard_exec_bootstrap *b,ohc_guard_exec_roles *roles,
+    ohc_private_stack_peer_identity observer) {
     if(!roles)return false;
     bool ok=false;
     if(b && b->final.attempt && !b->offered) {
@@ -105,16 +107,19 @@ bool ohc_guard_exec_offer(ohc_guard_exec_bootstrap *b,ohc_guard_exec_roles *role
         ohc_private_stack_peer_identity caller={0};
         const int fd=b->rendezvous;
         if(start>=0 && start<end && same_socket(b) && check_roles(roles,fd) &&
+           !memcmp(observer.code_hash,b->observer_hash,sizeof(observer.code_hash)) &&
+           ohc_private_stack_peer_identity_matches(roles->fd[OHC_EXEC_OBSERVER],&observer) &&
            ohc_private_stack_identity_from_token(b->caller.token,&caller) &&
            ohc_private_stack_peer_identity_equal(&caller,&b->caller)) {
-            offer_frame frame={.deadline_ns=b->deadline_ns,.pins=b->final};
+            offer_frame frame={.deadline_ns=b->deadline_ns,.pins=b->final,.observer=observer};
             memcpy(frame.tag,offer_tag,sizeof(frame.tag));
             const int flags=transmit_flags(fd);
             char accepted=0;
             const bool sent=flags>=0 && until(start,end) && write_offer(fd,&frame,roles,flags);
             const bool eof=sent && shutdown(fd,SHUT_WR)==0;
             const ssize_t reply=eof?receive(fd,&accepted,1,NULL,0,start,end):-1;
-            ok=reply==1 && accepted=='A';
+            ok=reply==1 && accepted=='A' &&
+                ohc_private_stack_peer_identity_matches(roles->fd[OHC_EXEC_OBSERVER],&observer);
             TRACE("EXEC_CUSTODY_TX send=%d eof=%d reply=%ld ack=%d\n",sent,eof,(long)reply,ok);
         }
     }
@@ -190,12 +195,14 @@ bool ohc_guard_exec_accept(int fd,const ohc_start_trust_policy *policy,ohc_guard
         const int flags=transmit_flags(fd);
         const bool roles=flags>=0 && check_roles(&offer.roles,fd);
         const bool eof=roles && receive(fd,&marker,1,NULL,0,start,end)==0;
-        const bool peer=eof && ohc_private_stack_peer_identity_matches(fd,&offer.launcher);
+        const bool peer=eof && ohc_private_stack_peer_identity_matches(fd,&offer.launcher) &&
+            !memcmp(frame.observer.code_hash,policy->hash[OHC_START_OBSERVER],sizeof(frame.observer.code_hash)) &&
+            ohc_private_stack_peer_identity_matches(offer.roles.fd[OHC_EXEC_OBSERVER],&frame.observer);
         ok=peer && until(start,end) && send(fd,"A",1,flags)==1;
         TRACE("EXEC_CUSTODY_RX roles=%d eof=%d peer=%d ack=%d\n",roles,eof,peer,ok);
     }
     if(fd>=0)(void)close(fd);
-    if(ok) {offer.pins=frame.pins;offer.deadline_ns=frame.deadline_ns;}
+    if(ok) {offer.pins=frame.pins;offer.deadline_ns=frame.deadline_ns;offer.observer=frame.observer;}
     else ohc_guard_exec_roles_close(&offer.roles);
     if(out)*out=offer;
     return ok;

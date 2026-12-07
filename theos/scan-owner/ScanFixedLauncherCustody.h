@@ -14,7 +14,8 @@ ohc_device_start_ingress *ohc_device_start_ingress_take(const ohc_start_trust_po
  * lease and role issuer. No new lookup, caller, generation, or extension.
  * The ingress owns authority and all issuer sources until close. */
 ohc_native_authority *ohc_device_start_ingress_finalize(ohc_device_start_ingress *,
-    const ohc_guard_provision_pins *sealed,const ohc_private_stack_peer_identity *guard);
+    const ohc_guard_provision_pins *sealed,const ohc_private_stack_peer_identity *guard,
+    ohc_private_stack_peer_identity *observer);
 /* Mark before sending any Guard custody. Once marked, even an ambiguous
  * transfer leaves the durable recovery reservation in place. */
 int ohc_device_start_ingress_begin_guard_offer(ohc_device_start_ingress *);

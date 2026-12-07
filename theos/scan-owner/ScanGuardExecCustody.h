@@ -13,13 +13,15 @@ void ohc_guard_exec_roles_close(ohc_guard_exec_roles *);
 /* After capture, move all original roles on the SAME retained rendezvous.
  * Consumes and closes the local roles on every result. An attempted send is
  * never retried. False is not a claim that no bits/rights reached the Guard. */
-bool ohc_guard_exec_offer(ohc_guard_exec_bootstrap *,ohc_guard_exec_roles *);
+/* Expected Observer identity comes from the original platform transaction. */
+bool ohc_guard_exec_offer(ohc_guard_exec_bootstrap *,ohc_guard_exec_roles *,
+    ohc_private_stack_peer_identity observer);
 
 typedef struct {
     ohc_guard_provision_pins pins;
     ohc_guard_exec_roles roles;
     uint64_t deadline_ns;
-    ohc_private_stack_peer_identity launcher;
+    ohc_private_stack_peer_identity launcher, observer;
 } ohc_guard_exec_custody;
 #define OHC_GUARD_EXEC_CUSTODY_EMPTY { .roles=OHC_GUARD_EXEC_ROLES_EMPTY }
 /* Consumes the rendezvous on every outcome. The separately loaded policy must

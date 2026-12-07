@@ -14,7 +14,7 @@ typedef struct {
     ohc_private_stack_peer_identity caller,launcher,guard;
     int rendezvous;
     uint64_t device,inode;
-    uint8_t guard_hash[OHC_START_CDHASH_SIZE];
+    uint8_t guard_hash[OHC_START_CDHASH_SIZE], observer_hash[OHC_START_CDHASH_SIZE];
     uint64_t deadline_ns;
     bool attempted,seeded,captured,offered;
 } ohc_guard_exec_bootstrap;

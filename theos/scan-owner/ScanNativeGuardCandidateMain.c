@@ -475,13 +475,11 @@ int main(int argc,char **argv) {
 #ifdef OHC_GUARD_EXEC_CUSTODY
     ohc_guard_exec_custody custody=OHC_GUARD_EXEC_CUSTODY_EMPTY;
     ohc_start_trust_policy policy;
-    ohc_private_stack_peer_identity observer_peer={0};
     if(!ohc_start_trust_policy_load(&policy))goto end;
     pins_open=false; /* accept consumes the rendezvous, including on failure */
     if(!ohc_guard_exec_accept(OHC_GUARD_PINS_FD,&policy,&custody) || !install_custody(&custody))goto end;
     pins=custody.pins;
-    if(!ohc_private_stack_peer_identity_read(OHC_GUARD_OBSERVER_FD,&observer_peer) ||
-       memcmp(observer_peer.code_hash,policy.hash[OHC_START_OBSERVER],sizeof(observer_peer.code_hash)) ||
+    if(!ohc_private_stack_peer_identity_matches(OHC_GUARD_OBSERVER_FD,&custody.observer) ||
        !prepare_lease())goto end;
     ohc_native_authority *a=ohc_native_authority_provision_guard_custody(&custody);
     struct stat received,recovery;
@@ -508,7 +506,7 @@ int main(int argc,char **argv) {
     observer_consumed=true;
 #ifdef OHC_GUARD_EXEC_CUSTODY
     if(!ohc_observer_channel_adopt_verified_on_demand(&channel,OHC_GUARD_OBSERVER_FD,
-        &pins.binding,pins.guard_incarnation,ohc_private_stack_peer_identity_matches,&observer_peer))goto end;
+        &pins.binding,pins.guard_incarnation,ohc_private_stack_peer_identity_matches,&custody.observer))goto end;
 #else
     if(!ohc_observer_channel_adopt_on_demand(&channel,OHC_GUARD_OBSERVER_FD,
         &pins.binding,pins.guard_incarnation))goto end;

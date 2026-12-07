@@ -52,6 +52,7 @@ bool ohc_guard_exec_begin(ohc_guard_exec_bootstrap *b,const ohc_start_trust_poli
        !precise_deadline(draft,deadline_ns,ohc_lease_now()))return false;
     b->draft=*draft;b->caller=caller;b->launcher=self;b->deadline_ns=deadline_ns;
     memcpy(b->guard_hash,policy->hash[OHC_START_GUARD],sizeof(b->guard_hash));
+    memcpy(b->observer_hash,policy->hash[OHC_START_OBSERVER],sizeof(b->observer_hash));
     b->seeded=true;
     return true;
 }

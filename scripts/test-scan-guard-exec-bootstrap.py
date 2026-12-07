@@ -1,4 +1,4 @@
-"""Verify post-exec final binding with three distinctly signed no-radio roles."""
+"""Verify post-exec final binding with four distinctly signed no-radio roles."""
 from pathlib import Path
 import re
 import subprocess as sp
@@ -16,13 +16,13 @@ def main():
         return
     with tempfile.TemporaryDirectory(prefix='openhc-guard-exec-') as name:
         d = Path(name)
-        roles = [d / role for role in ('ui', 'launcher', 'guard')]
+        roles = [d / role for role in ('ui', 'launcher', 'guard', 'observer')]
         cc = ('xcrun', '--sdk', 'macosx', 'clang', '-std=c11', '-Wall', '-Wextra', '-Werror', '-pedantic')
         common = [str(OWNER / (unit + '.c')) for unit in (
             'ScanGuardExecBootstrap', 'ScanGuardExecCustody', 'ScanPrivateStackPeerIdentityDarwin', 'ScanPrivateStackPeerIdentity',
             'ScanStartRoleIssuer', 'ScanPrivateDescriptors', 'ScanNativeRecoveryCandidate',
             'ScanNativeAuthorityUnavailable', 'ScanNativeFixedCandidate', 'ScanRecoveryJournal', 'ScanRecoveryRecord', 'ScanLeaseChannel', 'ScanLeaseProtocol')]
-        for exe, extra in zip(roles, (['-DOHC_EXEC_BOOTSTRAP_UI_PROBE'], [], ['-DOHC_EXEC_BOOTSTRAP_GUARD_PROBE'])):
+        for exe, extra in zip(roles, (['-DOHC_EXEC_BOOTSTRAP_UI_PROBE'], [], ['-DOHC_EXEC_BOOTSTRAP_GUARD_PROBE'], ['-DOHC_EXEC_BOOTSTRAP_OBSERVER_PROBE'])):
             sp.run([*cc, *extra, '-DOHC_EXEC_CUSTODY_TEST_TRACE', str(TEST), *common, '-o', str(exe)], check=True, timeout=60)
             sp.run(['codesign', '--force', '--sign', '-', str(exe)], check=True, timeout=30, capture_output=True)
         hashes = []
@@ -31,10 +31,10 @@ def main():
             match = re.findall(rb'^CDHash=([0-9a-f]{40})$', p.stderr, re.M)
             assert len(match) == 1
             hashes.append(bytes.fromhex(match[0].decode()))
-        assert len(set(hashes)) == 3
+        assert len(set(hashes)) == 4
         pins = d / 'pins'
-        pins.write_bytes(hashes[0]+bytes(20)+hashes[1]+hashes[2])
-        sp.run([roles[1], roles[0], roles[2], pins], check=True, timeout=25)
+        pins.write_bytes(hashes[0]+bytes(20)+hashes[1]+hashes[2]+bytes(20)+hashes[3])
+        sp.run([roles[1], roles[0], roles[2], roles[3], pins], check=True, timeout=25)
         ipad = ('xcrun', '--sdk', 'iphoneos', 'clang', '-arch', 'arm64', '-miphoneos-version-min=15.0', *cc[4:])
         for source in common[:2]:
             sp.run([*ipad, '-c', source, '-o', str(d / (Path(source).stem + '.o'))], check=True, timeout=60)

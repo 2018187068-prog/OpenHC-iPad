@@ -28,14 +28,18 @@ static void observer_reap_cases(void) {
         _exit(read(held[0],&byte,1)==0?0:1);
     }
     close(held[0]);
-    assert(!ohc_start_observer_reap_until(child,monotonic_ms,monotonic_ms()+25));
+    assert(ohc_start_observer_reap_until(child,monotonic_ms,monotonic_ms()+25)==OHC_OBSERVER_EXIT_UNCONFIRMED);
     assert(waitpid(child,NULL,WNOHANG)==0);
-    assert(!ohc_start_observer_reap_until(child,rollback_clock,100));
+    assert(ohc_start_observer_reap_until(child,rollback_clock,100)==OHC_OBSERVER_EXIT_UNCONFIRMED);
     assert(waitpid(child,NULL,WNOHANG)==0);
     close(held[1]);
-    assert(ohc_start_observer_reap_until(child,monotonic_ms,monotonic_ms()+2000));
-    assert(!ohc_start_observer_reap_until(child,monotonic_ms,monotonic_ms()+2000));
-    puts("OBSERVER_CLOSE_REAP_TIMEOUT_AND_EOF_OK;NO_DEVICE_EFFECTS");
+    assert(ohc_start_observer_reap_until(child,monotonic_ms,monotonic_ms()+2000)==OHC_OBSERVER_EXIT_CLEAN);
+    assert(ohc_start_observer_reap_until(child,monotonic_ms,monotonic_ms()+2000)==OHC_OBSERVER_EXIT_UNCONFIRMED);
+    const pid_t broken=fork();assert(broken>=0);
+    if(broken==0)_exit(78);
+    assert(ohc_start_observer_reap_until(broken,monotonic_ms,monotonic_ms()+2000)==OHC_OBSERVER_EXIT_ABNORMAL);
+    assert(ohc_start_observer_reap_until(broken,monotonic_ms,monotonic_ms()+2000)==OHC_OBSERVER_EXIT_UNCONFIRMED);
+    puts("OBSERVER_CLOSE_REAP_TIMEOUT_EOF_AND_ABNORMAL_OK;NO_DEVICE_EFFECTS");
 }
 #endif
 int main(void) {

@@ -6,17 +6,25 @@
 #include <sys/wait.h>
 #include <time.h>
 
+typedef enum {
+    OHC_OBSERVER_EXIT_UNCONFIRMED=0,
+    OHC_OBSERVER_EXIT_CLEAN,
+    OHC_OBSERVER_EXIT_ABNORMAL
+} ohc_observer_exit;
+
 /* The caller owns the original direct child. A timeout grants no right to
  * remove its reservation or signal it; it may still be serving the Guard. */
-static inline bool ohc_start_observer_reap_until(pid_t child,int64_t (*clock_ms)(void),int64_t deadline) {
-    if(child<=0 || !clock_ms)return false;
+static inline ohc_observer_exit ohc_start_observer_reap_until(pid_t child,int64_t (*clock_ms)(void),int64_t deadline) {
+    if(child<=0 || !clock_ms)return OHC_OBSERVER_EXIT_UNCONFIRMED;
     int64_t previous=0;
     for(;;) {
-        const pid_t result=waitpid(child,NULL,WNOHANG);
-        if(result==child)return true;
-        if(result<0 && errno!=EINTR)return false;
+        int status=0;
+        const pid_t result=waitpid(child,&status,WNOHANG);
+        if(result==child)return WIFEXITED(status) && WEXITSTATUS(status)==0?
+            OHC_OBSERVER_EXIT_CLEAN:OHC_OBSERVER_EXIT_ABNORMAL;
+        if(result<0 && errno!=EINTR)return OHC_OBSERVER_EXIT_UNCONFIRMED;
         const int64_t now=clock_ms();
-        if(now<previous || now>=deadline)return false;
+        if(now<previous || now>=deadline)return OHC_OBSERVER_EXIT_UNCONFIRMED;
         previous=now;
         const int64_t remaining=deadline-now;
         const struct timespec turn={.tv_nsec=(long)(remaining<20?remaining:20)*1000000L};

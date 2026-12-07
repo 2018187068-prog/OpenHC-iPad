@@ -65,8 +65,11 @@ ohc_native_presence ohc_start_observer_baseline(const ohc_start_trust_policy *po
          * PID or block Start indefinitely when the handshake was rejected. */
         const int64_t now=ohc_lease_now();
         const int64_t end=now>=0 && now<=INT64_MAX-2000?now+2000:now;
-        if(!ohc_start_observer_reap_until(child,ohc_lease_now,end))
+        const ohc_observer_exit exit_result=ohc_start_observer_reap_until(child,ohc_lease_now,end);
+        if(exit_result==OHC_OBSERVER_EXIT_UNCONFIRMED)
             syslog(LOG_NOTICE,"OPENHC_START_OBSERVER_BASELINE_EXIT_UNCONFIRMED");
+        else if(exit_result==OHC_OBSERVER_EXIT_ABNORMAL)
+            syslog(LOG_NOTICE,"OPENHC_START_OBSERVER_BASELINE_REJECTED");
 
     }
     return OHC_N_UNKNOWN;
@@ -104,10 +107,11 @@ void ohc_start_observer_close(ohc_start_observer *observer,bool clear_reserved_s
     if(observer->control>=0)close(observer->control);
     const int64_t now=ohc_lease_now();
     const int64_t deadline=now>=0 && now<=INT64_MAX-2000?now+2000:now;
-    const bool reaped=ohc_start_observer_reap_until(observer->child,ohc_lease_now,deadline);
-    if(!reaped)syslog(LOG_NOTICE,"OPENHC_START_OBSERVER_EXIT_UNCONFIRMED");
+    const ohc_observer_exit exit_result=ohc_start_observer_reap_until(observer->child,ohc_lease_now,deadline);
+    if(exit_result==OHC_OBSERVER_EXIT_UNCONFIRMED)syslog(LOG_NOTICE,"OPENHC_START_OBSERVER_EXIT_UNCONFIRMED");
+    else if(exit_result==OHC_OBSERVER_EXIT_ABNORMAL)syslog(LOG_NOTICE,"OPENHC_START_OBSERVER_EXIT_ABNORMAL");
     if(observer->private_session.active) {
-        if(clear_reserved_session && reaped) {
+        if(clear_reserved_session && exit_result==OHC_OBSERVER_EXIT_CLEAN) {
             if(!ohc_private_stack_session_close_empty(&observer->private_session))
                 syslog(LOG_NOTICE,"OPENHC_START_PRIVATE_STACK_RESERVATION_NOT_EMPTY");
         } else ohc_private_stack_session_release(&observer->private_session);

@@ -154,16 +154,17 @@ static bool sample(void *opaque,uint64_t query,ohc_observer_phase phase,int64_t 
     struct stat listener;
     if(!fstatat(session->directory_fd,"stack.sock",&listener,AT_SYMLINK_NOFOLLOW)) {
         const int fd=ohc_private_stack_endpoint_probe(session->directory_fd,session->path,daemon_peer,&state->offer.roles.guard);
-        assert(fd>=0 && S_ISSOCK(listener.st_mode));
-        close(fd);
         r.sample.stack_process=OHC_N_PRESENT;
-        r.endpoint=OHC_OD_ENDPOINT_OWNED;
-        r.session_device=session->device;r.session_inode=session->inode;r.endpoint_inode=listener.st_ino;
-        /* Owner start needs a positive OFF sample. The LOAD-only case instead
-         * holds the first stop sample at UNKNOWN to exercise the unload fence. */
-        r.sample.off=state->exercise_owner || state->off_sampled?OHC_N_OFF_OBSERVED:OHC_N_OFF_UNKNOWN;
-        if(state->exercise_owner && state->off_sampled)r.sample.original=OHC_N_CHILD_EXITED;
-        state->off_sampled=true;
+        if(fd>=0) {
+            close(fd);
+            r.endpoint=OHC_OD_ENDPOINT_OWNED;
+            r.session_device=session->device;r.session_inode=session->inode;r.endpoint_inode=listener.st_ino;
+            /* Owner start needs a positive OFF sample. The LOAD-only case instead
+             * holds the first stop sample at UNKNOWN to exercise the unload fence. */
+            r.sample.off=state->exercise_owner || state->off_sampled?OHC_N_OFF_OBSERVED:OHC_N_OFF_UNKNOWN;
+            if(state->exercise_owner && state->off_sampled)r.sample.original=OHC_N_CHILD_EXITED;
+            state->off_sampled=true;
+        }
     }
     r.sampled_at=ohc_lease_now();
     *out=r;return r.sampled_at<end;

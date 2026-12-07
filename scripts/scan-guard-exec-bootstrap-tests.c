@@ -236,7 +236,7 @@ static void run(int mode,const char *ui,const char *guard,const char *observer_b
                 continue;
             }
             if(i==OHC_EXEC_PUBLISHER && transfer==1) {
-                const ohc_guard_foreground_pin pin={.guard=final,.deadline_ns=ns};
+                const ohc_guard_foreground_pin pin={.guard=b.final,.deadline_ns=b.deadline_ns};
                 assert(ohc_guard_foreground_prepare(peers[i]));
                 assert(ohc_guard_foreground_offer_issuer(peers[i],&pin));
             } else if(i!=OHC_EXEC_PUBLISHER || (transfer!=7 && transfer!=8)) {

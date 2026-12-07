@@ -28,6 +28,18 @@ official iPad-applicable receiver configuration and separately approved device
 deployment/acceptance. Auxiliary roles must join the same source/signing
 manifest when implemented. Next gates require user confirmation.
 
+The direct Mach Start path uses five cooperating binaries. `OHCST004`
+reserves the old Receipt Issuer slot and pins the five images plus the
+separately built private BTdaemon. The five images must embed the same
+public verifier and epoch. The independently authenticated BTdaemon is
+pinned by its signed arm64 CDHash. The detached policy signature also
+covers the approved receiver asset digest and media presentation fields.
+CI records the daemon CDHash and the five package image CDHashes. An
+operator can prepare and seal the policy with `start_trust_policy.py
+prepare --direct-start` and `seal --direct-start` against those images
+using the independently held signing key. The policy tool receives only
+the public key and the detached signature.
+
 The earlier Apple Simulator regression in run 47732052841 at 8bccedee
 failed at `same-peer-video-clean-control-eof:388`. Run 47753055405 at
 `ffd31af` passed that case and `original-association-revoked-stops-media`.

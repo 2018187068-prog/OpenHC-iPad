@@ -114,6 +114,7 @@ jobs:
         run: |
           set -euo pipefail
           brew install ldid dpkg
+          ldid -S artifacts/p1/OpenHC-BTdaemon-candidate
           git clone --depth 1 --recursive https://github.com/theos/theos.git "$RUNNER_TEMP/theos"
           echo "THEOS=$RUNNER_TEMP/theos" >> "$GITHUB_ENV"
           umask 077

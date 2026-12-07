@@ -27,6 +27,7 @@ typedef struct {
 
 /* P-256/SHA-256 detached signature covers the format tag, big-endian
  * deployment epoch and the ordered, distinct nonzero CDHashes above. The
+ * OHCST004 reserves a zero slot for the legacy issuer. The
  * OHCST002 body also includes the receiver configuration digest. The verification
  * key and exact epoch are compiled into the role executables, not provided
  * by the peer, IPC, or manifest. On denial out is zero, never stale. */

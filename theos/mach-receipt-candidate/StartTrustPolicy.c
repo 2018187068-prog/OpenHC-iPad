@@ -53,7 +53,8 @@ bool ohc_start_trust_policy_verify(const uint8_t *bytes,size_t size,ohc_start_tr
     if(!out)return false;
     *out=(ohc_start_trust_policy){0};
     if(!bytes || size<OHC_START_POLICY_BODY_SIZE+8 || size>OHC_START_POLICY_MAX_SIZE)return false;
-    const bool presentation=!memcmp(bytes,"OHCST003",8);
+    const bool direct_start=!memcmp(bytes,"OHCST004",8);
+    const bool presentation=direct_start || !memcmp(bytes,"OHCST003",8);
     const bool with_config=presentation || !memcmp(bytes,"OHCST002",8);
     if(!with_config && memcmp(bytes,"OHCST001",8))return false;
     const size_t body_size=presentation?OHC_START_POLICY_PRESENTATION_BODY_SIZE:
@@ -66,7 +67,8 @@ bool ohc_start_trust_policy_verify(const uint8_t *bytes,size_t size,ohc_start_tr
     const uint8_t zero[OHC_START_CDHASH_SIZE]={0};
     for(size_t i=0;i<OHC_START_ROLE_COUNT;i++) {
         memcpy(candidate.hash[i],bytes+16+i*OHC_START_CDHASH_SIZE,OHC_START_CDHASH_SIZE);
-        if(!memcmp(candidate.hash[i],zero,sizeof(zero)))return false;
+        const bool absent=memcmp(candidate.hash[i],zero,sizeof(zero))==0;
+        if(absent!=(direct_start && i==OHC_START_ISSUER))return false;
         for(size_t j=0;j<i;j++)if(!memcmp(candidate.hash[i],candidate.hash[j],sizeof(zero)))return false;
     }
     if(with_config) {

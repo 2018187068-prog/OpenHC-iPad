@@ -58,7 +58,12 @@ def main():
     manifest['framework'] = dict(source_sha=source, sha256=sha(framework))
     daemon = out / 'OpenHC-BTdaemon-candidate'
     run('lipo', str(daemon), '-verify_arch', 'arm64')
-    manifest['bluetooth_daemon'] = dict(name=daemon.name, sha256=sha(daemon), interface_sha=source,
+    daemon_signature = run(signer, '-h', str(daemon))
+    (out / 'BTdaemon-ldid.txt').write_text(daemon_signature)
+    daemon_hashes = re.findall(r'^CDHash=([a-fA-F0-9]{40})$', daemon_signature, re.M)
+    if len(daemon_hashes) != 1:
+        raise RuntimeError('MISSING_UNIQUE_CDHASH:BTdaemon')
+    manifest['bluetooth_daemon'] = dict(name=daemon.name, sha256=sha(daemon), cdhash=daemon_hashes[0].lower(), interface_sha=source,
         vendor_tree=run('git', 'rev-parse', '40e17e07aac2fd46901d2a700d4b6cdb5277a3c6:vendor/btstack-personal').strip(),
         packaged=False, device_verified=False)
     roles = {

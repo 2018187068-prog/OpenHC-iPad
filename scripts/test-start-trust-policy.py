@@ -24,19 +24,19 @@ int main(int argc,char **argv) {
         assert(!ferror(fp) && !fclose(fp));
         ohc_start_trust_policy out;
         memset(&out,255,sizeof(out));
-        assert(ohc_start_trust_policy_verify(bytes,used,&out)==(i<=3));
-        if(i<=3) {
+        assert(ohc_start_trust_policy_verify(bytes,used,&out)==(i<=4));
+        if(i<=4) {
             assert(ohc_start_trust_policy_has_receiver_config(&out)==(i>=2));
             for(size_t b=0;b<OHC_START_CONFIG_DIGEST_SIZE;b++)
                 assert(out.receiver_config_digest[b]==(i>=2?0xA5:0));
-            assert(out.video_width==(i==3?1280:0) && out.video_height==(i==3?720:0));
+            assert(out.video_width==(i>=3?1280:0) && out.video_height==(i>=3?720:0));
             for(size_t b=0;b<32;b++) {
-                assert(out.media_peer[b]==(i==3?0x33:0));
-                assert(out.media_profile[b]==(i==3?0x44:0));
+                assert(out.media_peer[b]==(i>=3?0x33:0));
+                assert(out.media_profile[b]==(i>=3?0x44:0));
             }
             assert(out.epoch==42);
             for(size_t role=0;role<OHC_START_ROLE_COUNT;role++)
-                for(size_t b=0;b<OHC_START_CDHASH_SIZE;b++)assert(out.hash[role][b]==(uint8_t)(role+1));
+                for(size_t b=0;b<OHC_START_CDHASH_SIZE;b++)assert(out.hash[role][b]==(uint8_t)((i==4 && role==OHC_START_ISSUER)?0:role+1));
         } else {
             assert(!out.epoch && !ohc_start_trust_policy_has_receiver_config(&out));
             for(size_t role=0;role<OHC_START_ROLE_COUNT;role++)
@@ -82,6 +82,16 @@ def main():
                 pass
             else:
                 raise AssertionError('Malformed presentation encoded')
+        direct_pins = pin[:1] + [bytes(20)] + pin[2:]
+        direct = policy_body(42, direct_pins, config_digest, media, direct_start=True)
+        assert direct == b'OHCST004' + presentation[8:36] + bytes(20) + presentation[56:]
+        for wrong in (pin, direct_pins[:-1] + [bytes(20)], direct_pins[:-1] + [direct_pins[0]]):
+            try:
+                policy_body(42, wrong, config_digest, media, direct_start=True)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError('Malformed direct Start pins encoded')
         if sys.platform != 'darwin':
             print('START_TRUST_POLICY_SHAPE_OK;SECURITY_FRAMEWORK_NOT_RUN')
             return
@@ -130,8 +140,10 @@ def main():
         invalid += [signed(presentation[:-4] + bytes(4)), signed(presentation[:-2] + bytes.fromhex('1001')),
                     signed(presentation[:-68] + bytes(32) + presentation[-36:]),
                     signed(presentation, foreign), sealed[:len(presentation)-1] + b'X' + sealed[len(presentation):]]
+        invalid += [signed(b'OHCST004' + presentation[8:]), signed(b'OHCST003' + direct[8:]),
+                    signed(direct[:16] + bytes(20) + direct[36:]), signed(direct, foreign)]
         inputs = []
-        for pos, payload in enumerate([valid, configured_signed, sealed] + invalid):
+        for pos, payload in enumerate([valid, configured_signed, sealed, signed(direct)] + invalid):
             path = d / str(pos)
             path.write_bytes(payload)
             inputs.append(str(path))

@@ -37,7 +37,7 @@ def main():
                 '-DOHC_TARGET_LIBPROC_OPAQUE_TEST',
                 str(root / 'scripts/scan-target-inventory-abi-tests.c'), collector,
                 *(str(owner / (name + '.c')) for name in (
-                    'ScanRecoveryObserverChannel', 'ScanRecoveryRecord', 'ScanNativeRecoveryCandidate',
+                    'ScanRecoveryObserverChannel', 'ScanRecoveryJournal', 'ScanRecoveryRecord', 'ScanNativeRecoveryCandidate',
                     'ScanNativeAuthorityUnavailable', 'ScanLeaseChannel', 'ScanLeaseProtocol',
                     'ScanPrivateStackEndpoint', 'ScanPrivateStackObservation')),
                 '-o', str(inventory),
@@ -54,7 +54,7 @@ def main():
             subprocess.run([
                 *target, *strict, str(root / 'scripts/scan-target-inventory-abi-tests.c'), collector,
                 *(str(owner / (name + '.c')) for name in (
-                    'ScanRecoveryObserverChannel', 'ScanRecoveryRecord', 'ScanNativeRecoveryCandidate',
+                    'ScanRecoveryObserverChannel', 'ScanRecoveryJournal', 'ScanRecoveryRecord', 'ScanNativeRecoveryCandidate',
                     'ScanNativeAuthorityUnavailable', 'ScanLeaseChannel', 'ScanLeaseProtocol',
                     'ScanPrivateStackEndpoint', 'ScanPrivateStackObservation')),
                 '-o', str(out / 'target-inventory-abi'),
@@ -68,7 +68,7 @@ def main():
             *shlex.split(args.cc), *strict, '-DOHC_TARGET_RECOVERY_TEST_LINK',
             str(root / 'scripts' / 'scan-target-recovery-facts-tests.c'), collector,
             *(str(owner / (name + '.c')) for name in (
-                'ScanRecoveryObserverChannel', 'ScanRecoveryRecord', 'ScanNativeRecoveryCandidate',
+                'ScanRecoveryObserverChannel', 'ScanRecoveryJournal', 'ScanRecoveryRecord', 'ScanNativeRecoveryCandidate',
                 'ScanNativeAuthorityUnavailable', 'ScanLeaseChannel', 'ScanLeaseProtocol',
                 'ScanPrivateStackEndpoint', 'ScanPrivateStackObservation',
             )), '-o', str(fixture),

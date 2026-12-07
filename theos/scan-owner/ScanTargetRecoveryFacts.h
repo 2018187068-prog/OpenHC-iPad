@@ -52,6 +52,12 @@ typedef bool (*ohc_target_recovery_transaction_source)(void *,int64_t not_after,
 bool ohc_target_recovery_serve_bound(ohc_observer_channel *,int64_t idle_limit,
     ohc_target_recovery_transaction_source,void *,const ohc_target_private_stack *);
 
+/* Use the sealed Guard journal for transaction metadata on the verified
+ * channel. The independent cleanup timestamp must already be available to
+ * the Observer before a final query. Zero leaves final verification closed. */
+bool ohc_target_recovery_serve_journal(ohc_observer_channel *,int64_t idle_limit,
+    int recovery_directory,int64_t observed_cleanup_at,const ohc_target_private_stack *);
+
 bool ohc_target_recovery_serve(ohc_observer_channel *, int64_t idle_limit,
     const ohc_target_recovery_transaction *);
 #endif

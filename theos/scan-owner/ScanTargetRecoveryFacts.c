@@ -2,6 +2,7 @@
 #include "ScanTargetRecoveryFactsOS.h"
 #include "ScanPrivateStackObservation.h"
 #include "ScanLeaseChannel.h"
+#include "ScanRecoveryJournal.h"
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -326,6 +327,50 @@ bool ohc_target_recovery_serve_bound(ohc_observer_channel *channel,int64_t idle_
         .transaction_source=source,.source_context=state};
     memcpy(ctx.guard,channel->guard,sizeof(ctx.guard));
     return ohc_observer_channel_serve(channel,idle_limit,collect,&ctx);
+}
+
+typedef struct {
+    const ohc_observer_channel *channel;
+    int directory;
+    int64_t observed_cleanup_at;
+} journal_transaction_source;
+
+static bool read_journal_transaction(void *context,int64_t end,ohc_target_recovery_transaction *out) {
+    const journal_transaction_source *source=context;
+    const ohc_observer_channel *channel=source->channel;
+    ohc_recovery_record record;
+    if(!within(end) || !ohc_recovery_journal_read_bound(source->directory,&channel->binding,
+        channel->guard,&record) || !within(end) || record.intent || record.legacy_stack_unknown ||
+        record.legacy_endpoint_unknown || record.state>OHC_N_VERIFY_FINAL)return false;
+
+    ohc_native_child original;
+    switch(record.child) {
+        case OHC_R_NOT_STARTED:original=OHC_N_NOT_STARTED;break;
+        case OHC_R_RUNNING:original=OHC_N_CHILD_RUNNING;break;
+        case OHC_R_EXITED:original=OHC_N_CHILD_EXITED;break;
+        default:return false;
+    }
+    if(record.state==OHC_N_NEW) {
+        if(record.sequence!=1 || record.revoked || original!=OHC_N_NOT_STARTED)return false;
+        *out=(ohc_target_recovery_transaction){OHC_OBSERVE_PREARM,original,OHC_N_FENCE_PREARM,0};
+        return true;
+    }
+    if(!record.absent_baseline_query)return false;
+    if(record.state==OHC_N_VERIFY_FINAL) {
+        if(!record.revoked || source->observed_cleanup_at<=0 || original==OHC_N_CHILD_RUNNING)return false;
+        *out=(ohc_target_recovery_transaction){OHC_OBSERVE_FINAL,original,OHC_N_FENCE_FINALIZED,
+            source->observed_cleanup_at};
+    } else {
+        *out=(ohc_target_recovery_transaction){OHC_OBSERVE_RUNNING,original,OHC_N_FENCE_ARMED,0};
+    }
+    return true;
+}
+
+bool ohc_target_recovery_serve_journal(ohc_observer_channel *channel,int64_t idle_limit,
+    int recovery_directory,int64_t observed_cleanup_at,const ohc_target_private_stack *stack) {
+    if(recovery_directory<0)return false;
+    journal_transaction_source source={channel,recovery_directory,observed_cleanup_at};
+    return ohc_target_recovery_serve_bound(channel,idle_limit,read_journal_transaction,&source,stack);
 }
 
 bool ohc_target_recovery_serve_on_demand(ohc_observer_channel *channel,int64_t idle_limit,

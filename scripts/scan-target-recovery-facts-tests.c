@@ -36,6 +36,21 @@ typedef enum {
 } scenario;
 static scenario mode;
 static int private_mode=-1;
+static bool service_test, daemon_off, tool_off;
+static unsigned effects;
+bool ohc_native_fixed_recovery_available(void) {return service_test;}
+bool ohc_native_fixed_recovery_command(ohc_native_effect effect,int64_t end) {
+    assert(service_test && ohc_lease_now()<end);
+    switch(effect) {
+        case OHC_N_UNLOAD_DAEMON:assert(!daemon_off && !tool_off);daemon_off=true;break;
+        case OHC_N_UNLOAD_TOOL:assert(daemon_off && !tool_off);tool_off=true;break;
+        case OHC_N_LOAD_TOOL:assert(daemon_off && tool_off);tool_off=false;break;
+        case OHC_N_LOAD_DAEMON:assert(daemon_off && !tool_off);daemon_off=false;break;
+        default:assert(0);
+    }
+    effects++;
+    return true;
+}
 static unsigned connects,sends,reads,closes,peers,lists,processes,jobs[OHC_T_JOB_COUNT];
 static const char *const labels[]={"com.apple.bluetoothd","com.apple.BlueTool","com.apple.BTServer.le","ch.ringwald.BTstack",
     "io.github.gcbond.openhc.stage0-power-recovery"};
@@ -54,7 +69,9 @@ bool ohc_t_os_job(unsigned which,int64_t end,ohc_t_job_output *out) {
     }
     const char *label=labels[which];bool running=which!=OHC_T_JOB_TOOL;
     if(mode==ALIAS_JOB && which==OHC_T_JOB_LE)label="com.apple.BTServer.le.extra";
-    bool absent=(private_mode>=0 && which==OHC_T_JOB_STACK && private_mode!=4 &&
+    const bool service_absent=service_test && ((daemon_off && (which==OHC_T_JOB_DAEMON || which==OHC_T_JOB_LE)) ||
+        (tool_off && which==OHC_T_JOB_TOOL));
+    bool absent=service_absent || (private_mode>=0 && which==OHC_T_JOB_STACK && private_mode!=4 &&
         !(private_mode==9 && jobs[which]>1)) || (mode==MIXED_APPLE_JOBS && which==OHC_T_JOB_TOOL) || mode==ABSENT || mode==ABSENT_WITH_LE_PROCESS || (mode==NOT_FOUND_WRONG_LABEL && which==OHC_T_JOB_LE);
     int n;
     if(absent) {
@@ -91,7 +108,7 @@ bool ohc_t_os_pids(uint32_t pids[OHC_T_PID_LIMIT],size_t *n,int64_t end) {
         return true;
     }
     if(private_mode!=0 && !(private_mode==13 && lists>2))pids[(*n)++]=20;
-    pids[(*n)++]=10;pids[(*n)++]=30;
+    if(!service_test || !daemon_off) {pids[(*n)++]=10;pids[(*n)++]=30;}
     if(private_mode==5 || private_mode==8 || private_mode==14 ||
        mode==CONFLICT_SIM || mode==CONFLICT_BT || mode==SUFFIX_HELPER || mode==DUP_STACK ||
        mode==MISSING_PATH || (mode==PID_CHURN && lists%2==0))pids[(*n)++]=40;
@@ -506,6 +523,111 @@ static void run_bluetooth_baseline(void) {
     private_mode=-1;
     puts("SCAN_TARGET_BLUETOOTH_BASELINE_OK=11;STABLE_JOBS_AND_INVENTORY;OS_FIXTURE_ONLY;NO_RADIO");
 }
+
+static bool service_namespace(void *context) {return context!=NULL;}
+static void recovery_intent(ohc_recovery_journal *j,ohc_native_effect effect) {
+    ohc_recovery_record next=j->last;
+    next.intent=(unsigned)effect+1;next.sequence++;
+    assert(ohc_recovery_journal_write(j,&next));
+}
+static void service_driver(int directory,int fd,const ohc_native_binding *pins,unsigned fault) {
+    ohc_observer_channel channel={0};ohc_recovery_source source;ohc_recovery_journal j;
+    assert(ohc_observer_channel_adopt_verified_on_demand(&channel,fd,pins,guard,verified_guard,&fd));
+    assert(ohc_observer_recovery_request(&channel,OHC_RECOVERY_READY,ohc_lease_now()+1000));
+    assert(ohc_observer_channel_source(&channel,&source));
+    assert(ohc_recovery_journal_open(&j,directory,pins,guard)==OHC_R_FRESH);
+    ohc_observer_reply reply;
+    assert(source.collect(source.context,1,OHC_OBSERVE_PREARM,ohc_lease_now()+1000,&reply));
+    ohc_recovery_record next=j.last;
+    next.absent_baseline_query=1;next.sequence++;
+    assert(ohc_recovery_journal_write(&j,&next));
+    if(fault==2) {
+        assert(!ohc_observer_recovery_request(&channel,OHC_RECOVERY_ARM,ohc_lease_now()+1000));
+        _exit(92);
+    }
+    recovery_intent(&j,OHC_N_ARM);
+    assert(ohc_observer_recovery_request(&channel,OHC_RECOVERY_ARM,ohc_lease_now()+2000));
+    next=j.last;next.intent=0;next.sequence++;
+    assert(ohc_recovery_journal_write(&j,&next));
+    next.state=OHC_N_RELEASE_APPLE;next.sequence++;
+    assert(ohc_recovery_journal_write(&j,&next));
+    assert(source.collect(source.context,2,OHC_OBSERVE_RUNNING,ohc_lease_now()+1000,&reply));
+    recovery_intent(&j,OHC_N_UNLOAD_DAEMON);
+    assert(ohc_observer_recovery_request(&channel,OHC_RECOVERY_UNLOAD_DAEMON,ohc_lease_now()+12000));
+    next=j.last;next.intent=0;next.sequence++;
+    assert(ohc_recovery_journal_write(&j,&next));
+    recovery_intent(&j,OHC_N_UNLOAD_TOOL);
+    assert(ohc_observer_recovery_request(&channel,OHC_RECOVERY_UNLOAD_TOOL,ohc_lease_now()+12000));
+    if(fault==1)_exit(91); /* Live successful effect, no durable completion or orderly close. */
+    next=j.last;next.intent=0;next.sequence++;
+    assert(ohc_recovery_journal_write(&j,&next));
+    write_recovery_step(&j,OHC_N_WAIT_EXIT,0);
+    write_recovery_step(&j,OHC_N_RESTORE_STACK_ABSENT,0);
+    write_recovery_step(&j,OHC_N_RESTORE_STACK_ABSENT,OHC_N_LOAD_TOOL+1);
+    assert(ohc_observer_recovery_request(&channel,OHC_RECOVERY_LOAD_TOOL,ohc_lease_now()+12000));
+    write_recovery_step(&j,OHC_N_RESTORE_STACK_ABSENT,0);
+    write_recovery_step(&j,OHC_N_RESTORE_STACK_ABSENT,OHC_N_LOAD_DAEMON+1);
+    assert(ohc_observer_recovery_request(&channel,OHC_RECOVERY_LOAD_DAEMON,ohc_lease_now()+12000));
+    write_recovery_step(&j,OHC_N_RESTORE_STACK_ABSENT,0);
+    for(int phase=OHC_N_RESTORE_APPLE;phase<=OHC_N_VERIFY_OFF;phase++)
+        write_recovery_step(&j,(ohc_native_state)phase,0);
+    assert(source.collect(source.context,3,OHC_OBSERVE_RUNNING,ohc_lease_now()+1000,&reply));
+    const int64_t independent_sample=reply.sampled_at;
+    write_recovery_step(&j,OHC_N_VERIFY_OFF,OHC_N_FINALIZE+1);
+    assert(ohc_observer_recovery_request(&channel,OHC_RECOVERY_FINALIZE,ohc_lease_now()+1000));
+    write_recovery_step(&j,OHC_N_VERIFY_OFF,0);
+    write_recovery_step(&j,OHC_N_VERIFY_FINAL,0);
+    assert(source.collect(source.context,4,OHC_OBSERVE_FINAL,ohc_lease_now()+1000,&reply));
+    assert(reply.sample.fence==OHC_N_FENCE_FINALIZED && reply.cleanup_at==independent_sample);
+    write_recovery_step(&j,OHC_N_RESTORED,0);
+    ohc_recovery_journal_close(&j);
+    ohc_observer_channel_close(&channel);
+    _exit(0);
+}
+static void run_service(unsigned fault) {
+#ifdef __APPLE__
+    char journal_path[]="/private/tmp/ohc-recovery-service-XXXXXX";
+    char stack_path[]="/private/tmp/ohc-service-stack-XXXXXX";
+#else
+    char journal_path[]="/tmp/ohc-recovery-service-XXXXXX";
+    char stack_path[]="/tmp/ohc-service-stack-XXXXXX";
+#endif
+    assert(mkdtemp(journal_path) && mkdtemp(stack_path));
+    int directory=open(journal_path,O_RDONLY|O_DIRECTORY|O_CLOEXEC);
+    int stack_fd=open(stack_path,O_RDONLY|O_DIRECTORY|O_CLOEXEC);
+    struct stat st;assert(directory>=0 && stack_fd>=0 && !fstat(stack_fd,&st));
+    int pair[2];assert(!socketpair(AF_UNIX,SOCK_STREAM,0,pair));
+    ohc_native_binding pins=binding;
+    pins.launch.deadline=pins.video.deadline=ohc_lease_now()+25000;
+    pid_t driver=fork();assert(driver>=0);
+    if(!driver) {
+        close(pair[1]);close(stack_fd);
+        pins.launch.guard_token[5]=(uint32_t)getpid();
+        service_driver(directory,pair[0],&pins,fault);
+    }
+    close(pair[0]);pins.launch.guard_token[5]=(uint32_t)driver;
+    pid_t service=fork();assert(service>=0);
+    if(!service) {
+        service_test=true;mode=GOOD;private_mode=0;
+        ohc_observer_channel channel={0};
+        assert(ohc_observer_channel_adopt_verified_on_demand(&channel,pair[1],&pins,guard,verified_guard,&pair[1]));
+        const ohc_target_private_stack stack={.directory=stack_fd,.canonical_directory=stack_path,
+            .device=(uint64_t)st.st_dev,.inode=(uint64_t)st.st_ino,.authenticated_program=OHC_T_STACK_PROGRAM,
+            .verify_peer=no_probe,.context=&pins,.namespace_clean=service_namespace};
+        assert(ohc_target_recovery_service(&channel,directory,&stack,OHC_N_PRESENT,(uint32_t)driver)==(fault!=2));
+        assert(!daemon_off && !tool_off && effects==(fault==2?0u:4u));
+        ohc_observer_channel_close(&channel);_exit(0);
+    }
+    close(pair[1]);
+    int status;
+    assert(waitpid(driver,&status,0)==driver && WIFEXITED(status) && WEXITSTATUS(status)==(fault?90+(int)fault:0));
+    assert(waitpid(service,&status,0)==service && WIFEXITED(status) && WEXITSTATUS(status)==0);
+    ohc_recovery_record r;
+    assert(ohc_recovery_journal_inspect(directory,&r)==(fault?OHC_R_OUTSTANDING:OHC_R_FINALIZED));
+    if(fault==1)assert(r.intent==OHC_N_UNLOAD_TOOL+1);
+    assert(!unlinkat(directory,"recovery.journal",0) && !unlinkat(directory,"recovery.lock",0));
+    close(directory);close(stack_fd);assert(!rmdir(journal_path) && !rmdir(stack_path));
+}
 int main(void) {
     binding.launch.generation=binding.video.generation=1;
     binding.launch.connection=2;binding.launch.policy_epoch=3;
@@ -534,5 +656,7 @@ int main(void) {
     }
     puts("SCAN_CURRENT_SESSION_PREPARATION_OK=9;TWO_PREARM_TURNS;NO_FENCE_OR_RADIO_EFFECT");
     run_bluetooth_baseline();
+    for(unsigned fault=0;fault<3;fault++)run_service(fault);
+    puts("P1_RECOVERY_SERVICE_OK;REAL_UNIX_AND_GUARD_EXIT;ARM_FINALIZE_AND_TAKEOVER;INERT_APPLE_OS");
     return 0;
 }

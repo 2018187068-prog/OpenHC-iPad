@@ -397,15 +397,8 @@ static int run_on_demand_guard(ohc_native_authority *a,const ohc_guard_provision
         *custody_result=OHC_GUARD_EXEC_CONFIGURATION_REJECTED;
         return 78;
     }
-    if(!ohc_on_demand_guard_recovery_ready(a,&binding)) {
-        syslog(LOG_ERR,"OPENHC_START_GUARD_RECOVERY_BACKEND_UNAVAILABLE");
-        *custody_result=OHC_GUARD_EXEC_RECOVERY_BACKEND_UNAVAILABLE;
-        return 78;
-    }
-    /* Leave a refused Start on the Observer's pre-turn EOF path. Once
-     * sent, the turn commits the Observer to the bound recovery loop.
-     * The byte updates Darwin LOCAL_PEERTOKEN on this inherited socket;
-     * it neither replaces peer verification nor grants an effect. */
+    /* Once the original Guard turns the channel, the independent Observer
+     * authenticates it and confirms its fixed recovery backend before READY. */
     if(!ohc_guard_provision_pins_valid(pins,ohc_lease_now()) ||
        send(OHC_GUARD_OBSERVER_FD,OHC_START_OBSERVER_TURN,1,MSG_DONTWAIT)!=1) {
         syslog(LOG_ERR,"OPENHC_START_GUARD_OBSERVER_TURN_DENIED");
@@ -415,6 +408,12 @@ static int run_on_demand_guard(ohc_native_authority *a,const ohc_guard_provision
     if(!ohc_observer_channel_adopt_verified_on_demand(observer,OHC_GUARD_OBSERVER_FD,
         &pins->binding,pins->guard_incarnation,ohc_private_stack_peer_identity_matches,&custody->observer)) {
         syslog(LOG_ERR,"OPENHC_START_GUARD_OBSERVER_ADOPTION_DENIED");
+        return 78;
+    }
+    if(!ohc_on_demand_guard_bind_recovery(a,&binding,observer) ||
+       !ohc_on_demand_guard_recovery_ready(a,&binding)) {
+        syslog(LOG_ERR,"OPENHC_START_GUARD_RECOVERY_BACKEND_UNAVAILABLE");
+        *custody_result=OHC_GUARD_EXEC_RECOVERY_BACKEND_UNAVAILABLE;
         return 78;
     }
 #else

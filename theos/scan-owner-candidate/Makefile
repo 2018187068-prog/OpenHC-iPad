@@ -61,7 +61,7 @@ openhc-native-launcher_FILES += $(OHC_OWNER_SOURCE)/ScanStartObserver.c $(OHC_OW
 TOOL_NAME += openhc-start-observer
 openhc-start-observer_CODESIGN_FLAGS = -S
 openhc-start-observer_INSTALL_PATH = /usr/libexec/openhc-owner-candidate
-openhc-start-observer_CFLAGS = -I$(OPENHC_START_POLICY_INCLUDE_DIR) -Wall -Wextra -Werror
+openhc-start-observer_CFLAGS = -DOHC_START_RECOVERY_SERVICE -I$(OPENHC_START_POLICY_INCLUDE_DIR) -Wall -Wextra -Werror
 openhc-start-observer_FRAMEWORKS = Security CoreFoundation
 openhc-start-observer_FILES = $(OHC_OWNER_COMMON) $(OHC_P1_SESSION) $(OHC_P1_PEER) $(OHC_P1_POLICY) $(OHC_OWNER_SOURCE)/ScanStartObserverMain.c $(OHC_OWNER_SOURCE)/ScanTargetRecoveryFacts.c \
     $(OHC_OWNER_SOURCE)/ScanRecoveryObserverChannel.c \

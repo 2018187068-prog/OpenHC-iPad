@@ -28,6 +28,17 @@ bool ohc_observer_channel_adopt_on_demand(ohc_observer_channel *,int,
 bool ohc_observer_channel_adopt_verified_on_demand(ohc_observer_channel *,int,
     const ohc_native_binding *,const uint8_t guard[16],bool (*verify_peer)(int,void *),void *);
 void ohc_observer_channel_close(ohc_observer_channel *);
+/* Fixed recovery turns on the same pre-pinned, exclusive observer channel. */
+typedef enum {
+    OHC_RECOVERY_READY='r', OHC_RECOVERY_ARM='a', OHC_RECOVERY_FINALIZE='f',
+    OHC_RECOVERY_UNLOAD_DAEMON='d', OHC_RECOVERY_UNLOAD_TOOL='t',
+    OHC_RECOVERY_LOAD_TOOL='u', OHC_RECOVERY_LOAD_DAEMON='b',
+} ohc_recovery_turn;
+bool ohc_observer_recovery_request(ohc_observer_channel *,ohc_recovery_turn,int64_t);
+/* A zero byte denotes EOF. Other results require an authenticated peer. */
+bool ohc_observer_recovery_wait(ohc_observer_channel *,int64_t,uint8_t *);
+bool ohc_observer_recovery_accept(ohc_observer_channel *,uint8_t,int64_t);
+bool ohc_observer_recovery_ack(ohc_observer_channel *,uint8_t,int64_t);
 /* Channel outlives the observer. Close it once on teardown. */
 bool ohc_observer_channel_source(ohc_observer_channel *,ohc_recovery_source *);
 /* Collector half. The collector supplies its own live sample and cleanup

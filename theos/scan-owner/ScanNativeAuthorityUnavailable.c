@@ -14,7 +14,9 @@ bool ohc_native_authority_binding(ohc_native_authority *a,ohc_native_binding *b)
 bool ohc_native_authority_sample(ohc_native_authority *a,uint64_t q,ohc_native_sample *s) {
     (void)a;(void)q;if(s)memset(s,0,sizeof(*s));return false;
 }
+#if !defined(OHC_GUARD_EXEC_CUSTODY) || !defined(OHC_START_GUARD_ROLES)
 bool ohc_native_authority_effect(ohc_native_authority *a,ohc_native_effect e) {(void)a;(void)e;return false;}
+#endif
 bool ohc_native_authority_owner_descriptors(ohc_native_authority *a,int64_t n,int *c,int *m) {
     (void)a;(void)n;if(c)*c=-1;if(m)*m=-1;return false;
 }

@@ -57,7 +57,7 @@ static bool namespace_clean(void *context) {
 }
 
 static int serve_private(ohc_observer_channel *channel,int directory,const ohc_start_observer_binding *binding,
-    const ohc_private_stack_peer_identity *guard,const ohc_start_trust_policy *policy) {
+    const ohc_private_stack_peer_identity *guard,const ohc_start_trust_policy *policy,ohc_native_presence baseline) {
     char executable[PATH_MAX];
     struct stat program;
     if(!realpath(OHC_DEVICE_STACK_DAEMON,executable) || lstat(executable,&program) || !S_ISREG(program.st_mode) ||
@@ -75,19 +75,7 @@ static int serve_private(ohc_observer_channel *channel,int directory,const ohc_s
     const ohc_target_private_stack stack={.directory=session.directory_fd,.canonical_directory=session.path,
         .authenticated_program=executable,.device=session.device,.inode=session.inode,
         .verify_peer=verify_private_peer,.context=&peer,.namespace_clean=namespace_clean};
-    const int64_t work_end=binding->pins.binding.launch.deadline;
-    ohc_target_journal_observer state={0};
-    while(work_end<=INT64_MAX-60000 && ohc_target_recovery_serve_next(&state,channel,work_end+60000,directory,&stack) && !state.final_sent) {}
-    /* Keep the original peer live while Guard verifies the FINAL reply and
-     * commits RESTORED. A byte after FINAL is invalid, not a second request. */
-    bool finished=false;
-    if(state.final_sent) {
-        const int64_t now=ohc_lease_now(),end=work_end+60000;
-        struct pollfd exit_turn={.fd=channel->fd,.events=POLLIN};
-        uint8_t unexpected;
-        finished=now>=0 && now<end && poll(&exit_turn,1,(int)(end-now))==1 &&
-            recv(channel->fd,&unexpected,1,MSG_DONTWAIT)==0;
-    }
+    const bool finished=ohc_target_recovery_service(channel,directory,&stack,baseline,guard->token[5]);
     ohc_private_stack_session_release(&session);
     return finished?0:78;
 }
@@ -152,7 +140,7 @@ int main(void) {
     ohc_observer_channel observation={0};
     if(!ohc_observer_channel_adopt_verified_on_demand(&observation,channel,&pins.binding,
         pins.guard_incarnation,ohc_private_stack_peer_identity_matches,&guard)) {close(directory);return 78;}
-    const int result=serve_private(&observation,directory,&binding,&guard,&policy);
+    const int result=serve_private(&observation,directory,&binding,&guard,&policy,(ohc_native_presence)baseline);
     ohc_observer_channel_close(&observation);
     close(directory);
     return result;

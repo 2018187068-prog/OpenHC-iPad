@@ -102,6 +102,41 @@ void ohc_observer_channel_close(ohc_observer_channel *c) {
     const int fd=c->fd;
     memset(c,0,sizeof(*c));c->fd=-1;(void)close(fd);
 }
+static bool verified_recovery(const ohc_observer_channel *c) {
+    return c && c->active && c->on_demand && c->verify_peer && peer_live(c);
+}
+bool ohc_observer_recovery_request(ohc_observer_channel *c,ohc_recovery_turn turn,int64_t end) {
+    if(!verified_recovery(c))return false;
+    uint8_t request=(uint8_t)turn,reply=0;
+    if(transfer(c->fd,&request,1,end,true) && transfer(c->fd,&reply,1,end,false) &&
+       reply==(uint8_t)(request-'a'+'A') && verified_recovery(c))return true;
+    ohc_observer_channel_close(c);
+    return false;
+}
+bool ohc_observer_recovery_wait(ohc_observer_channel *c,int64_t end,uint8_t *turn) {
+    if(!turn || !c || !c->active || !c->on_demand || !c->verify_peer)return false;
+    for(;;) {
+        const int64_t now=ohc_lease_now();
+        if(now<0 || now>=end)return false;
+        struct pollfd wait={.fd=c->fd,.events=POLLIN};
+        const int ready=poll(&wait,1,end-now>1000?1000:(int)(end-now));
+        if(!ready)continue;
+        if(ready<0 && errno==EINTR)continue;
+        if(ready!=1)return false;
+        const ssize_t received=recv(c->fd,turn,1,MSG_PEEK|MSG_DONTWAIT);
+        if(received<0 && (errno==EINTR || errno==EAGAIN || errno==EWOULDBLOCK))continue;
+        if(!received){*turn=0;return true;}
+        return received==1 && *turn && verified_recovery(c);
+    }
+}
+bool ohc_observer_recovery_accept(ohc_observer_channel *c,uint8_t turn,int64_t end) {
+    uint8_t actual;
+    return verified_recovery(c) && transfer(c->fd,&actual,1,end,false) && actual==turn && verified_recovery(c);
+}
+bool ohc_observer_recovery_ack(ohc_observer_channel *c,uint8_t turn,int64_t end) {
+    uint8_t reply=(uint8_t)(turn-'a'+'A');
+    return verified_recovery(c) && transfer(c->fd,&reply,1,end,true) && verified_recovery(c);
+}
 static bool matches(void *context,const ohc_native_binding *b,const uint8_t guard[16]) {
     ohc_observer_channel *c=context;
     return c && c->active && b && guard && !memcmp(c->guard,guard,16) &&

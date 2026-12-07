@@ -46,21 +46,21 @@ def guard_observer_turn_order():
     run, _, entry = on_demand.partition('int main(int argc,')
     ordered = [
         'if(!ohc_device_guard_configuration_preflight(a,&binding,now))',
-        'if(!ohc_on_demand_guard_recovery_ready(a,&binding))',
-        '*custody_result=OHC_GUARD_EXEC_RECOVERY_BACKEND_UNAVAILABLE;\n        return 78;',
         'send(OHC_GUARD_OBSERVER_FD,OHC_START_OBSERVER_TURN',
         '*observer_consumed=true;',
         'ohc_observer_channel_adopt_verified_on_demand(',
+        'if(!ohc_on_demand_guard_bind_recovery(a,&binding,observer) ||',
+        '*custody_result=OHC_GUARD_EXEC_RECOVERY_BACKEND_UNAVAILABLE;\n        return 78;',
         'ohc_guard_exec_complete(custody,OHC_GUARD_EXEC_READY)',
         'ohc_recovery_journal_open(',
     ]
-    assert all(marker in run for marker in ordered), 'device Guard must gate the Observer turn in run_on_demand_guard'
+    assert all(marker in run for marker in ordered), 'Guard must authenticate and check the Observer before READY'
     offsets = [run.index(marker) for marker in ordered]
     assert offsets == sorted(offsets)
     assert source.count('OHC_START_OBSERVER_TURN') == 1
     assert '&custody,&custody_result,&observer_consumed);' in entry
     assert 'else (void)close(OHC_GUARD_OBSERVER_FD);' in entry
-    print('SCAN_DEVICE_GUARD_BACKEND_REFUSAL_PRECEDES_OBSERVER_TURN;SOURCE_ORDER_OK')
+    print('SCAN_DEVICE_GUARD_OBSERVER_RECOVERY_CHECK_PRECEDES_READY;SOURCE_ORDER_OK')
 
 def main():
     fixture_audit()
@@ -73,7 +73,9 @@ def main():
             subprocess.run(cc+common+paths+['-o',str(p)],cwd=ROOT,check=True,timeout=120)
             return str(p)
         if os.name!='nt':
-            p=build('guard-backend-denial',['-DOHC_GUARD_EXEC_CUSTODY','scripts/scan-guard-backend-denial-tests.c',OWNER+'ScanOnDemandGuardUnavailable.c'])
+            p=build('guard-backend-denial',['-DOHC_GUARD_EXEC_CUSTODY','scripts/scan-guard-backend-denial-tests.c',OWNER+'ScanOnDemandGuardUnavailable.c', OWNER+'ScanRecoveryObserverChannel.c',
+                OWNER+'ScanNativeRecoveryCandidate.c', OWNER+'ScanNativeAuthorityUnavailable.c',
+                OWNER+'ScanRecoveryRecord.c', OWNER+'ScanLeaseChannel.c', OWNER+'ScanLeaseProtocol.c'])
             subprocess.run([p],check=True,timeout=10)
         p=build('recovery',['scripts/receiver-native-recovery-tests.c',OWNER+'ScanNativeRecoveryCandidate.c'])
         subprocess.run([p],check=True,timeout=10)

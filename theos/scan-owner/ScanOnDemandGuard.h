@@ -43,6 +43,7 @@ bool ohc_on_demand_guard_observe_foreground(ohc_on_demand_guard *,ohc_native_can
 /* Read-only device preflight. No admission, journal write or service effect.
  * A device backend must prove that it can provision, stop and restore the
  * original transaction before the Guard is allowed to arm it. */
+bool ohc_on_demand_guard_bind_recovery(ohc_native_authority *,const ohc_native_binding *,ohc_observer_channel *);
 bool ohc_on_demand_guard_recovery_ready(ohc_native_authority *,const ohc_native_binding *);
 /* Failure cleanup cancels and reaps only this Guard's private stack child.
  * It grants no OFF evidence, restore, or journal completion. */

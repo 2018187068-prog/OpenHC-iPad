@@ -2,6 +2,7 @@
 #include "ScanGuardExecCustody.h"
 #include "ScanDevicePrivateStackRoot.h"
 #include "ScanGuardForegroundHandoff.h"
+#include "ScanOnDemandGuard.h"
 #include "ScanOwnerExecConfig.h"
 #include "ScanLeaseChannel.h"
 #include "ScanStartReceiverKeychain.h"
@@ -156,6 +157,19 @@ bool ohc_device_guard_original_launcher_live(ohc_native_authority *a) {
         !fstat(fd,&current) && S_ISSOCK(current.st_mode) && same_file(&a->issuer_socket,&current) &&
         ohc_guard_foreground_issuer_live(fd,ohc_private_stack_peer_identity_matches,&a->issuer) &&
         ohc_guard_provision_pins_valid(&a->pins,ohc_lease_now());
+}
+
+bool ohc_native_authority_effect(ohc_native_authority *a,ohc_native_effect effect) {
+    /* This recovery link can cancel an original attempt that never launched
+     * an Owner. A private daemon/Owner start still needs its own authority. */
+    if(a!=&original || a->directory<0 || effect!=OHC_N_REVOKE ||
+       !ohc_on_demand_guard_recovery_ready(a,&a->pins.binding))return false;
+    ohc_recovery_record record;
+    const int64_t now=ohc_lease_now(),deadline=a->pins.binding.launch.deadline;
+    return now>=a->received_at && (now<deadline || now-deadline<60000) &&
+        ohc_recovery_journal_read_bound(a->directory,&a->pins.binding,a->pins.guard_incarnation,&record) &&
+        record.absent_baseline_query && record.revoked && record.intent==OHC_N_REVOKE+1 &&
+        record.state<OHC_N_WAIT_EXIT && record.child==OHC_R_NOT_STARTED;
 }
 
 bool ohc_native_authority_recovery(ohc_native_authority *a,int *directory,uint8_t incarnation[16]) {

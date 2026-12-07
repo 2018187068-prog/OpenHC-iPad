@@ -1,9 +1,16 @@
+#if defined(__linux__) && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include "ScanTargetRecoveryFacts.h"
 #include "ScanTargetRecoveryFactsOS.h"
 #include "ScanPrivateStackObservation.h"
 #include "ScanLeaseChannel.h"
 #include "ScanRecoveryJournal.h"
 #include <limits.h>
+#include <errno.h>
+#include <signal.h>
+#include <time.h>
+#include <unistd.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -104,6 +111,7 @@ static job read_job(unsigned which,int64_t end) {
 typedef struct {
     ohc_native_presence apple,stack,helpers;
     uint32_t sole_stack, daemon_pid;
+    bool mutator;
 } inventory;
 static int cmp_pid(const void *a,const void *b) {
     uint32_t l=*(const uint32_t *)a,r=*(const uint32_t *)b;
@@ -119,7 +127,7 @@ static inventory read_inventory(const char *private_program,int64_t end) {
     uint32_t pids[OHC_T_PID_LIMIT],after[OHC_T_PID_LIMIT],stack_pid=0;
     size_t n=0,m=0,stacks=0,daemons=0;
     uint32_t daemon_pid=0;
-    bool apple=false,helper=false,complete=list(pids,&n,end);
+    bool apple=false,helper=false,mutator=false,complete=list(pids,&n,end);
     if(!complete)return (inventory){0};
     for(size_t i=0;i<n;i++) {
         char path[OHC_T_PATH_BYTES]={0};
@@ -134,6 +142,7 @@ static inventory read_inventory(const char *private_program,int64_t end) {
         if(!strcmp(name,"BTdaemon") || !strcmp(name,"OpenHC-BTdaemon-candidate") ||
            (private_program && !strcmp(path,private_program)))
             {stacks++;stack_pid=pids[i];}
+        if(!strcmp(name,"openhc-scan-owner") || !strcmp(name,"launchctl"))mutator=true;
         if(!strcmp(name,"CarDisplaySim") || !strcmp(name,"carplay_bt"))helper=true;
     }
     /* Re-enumerate after resolving paths; churn/missing rows cannot establish
@@ -145,7 +154,7 @@ static inventory read_inventory(const char *private_program,int64_t end) {
      * at an unexpected path; BTServer.le registration is a separate fact. */
     return (inventory){daemons==1?OHC_N_PRESENT:(!apple?OHC_N_ABSENT:OHC_N_UNKNOWN),
         stacks?OHC_N_PRESENT:OHC_N_ABSENT,helper?OHC_N_PRESENT:OHC_N_ABSENT,
-        stacks==1?stack_pid:0,daemons==1?daemon_pid:0};
+        stacks==1?stack_pid:0,daemons==1?daemon_pid:0,mutator};
 }
 ohc_native_presence ohc_target_bluetooth_baseline(int64_t end) {
     if(!within(end))return OHC_N_UNKNOWN;
@@ -472,6 +481,8 @@ static bool collect_live_journal(void *context,uint64_t query,ohc_observer_phase
        !read_record(&live->journal,end,&r) || r.sequence<state->last_sequence ||
        (r.stack_session_inode && (r.stack_session_inode!=stack->inode || r.stack_session_device!=stack->device)))return false;
     const bool final=r.state==OHC_N_VERIFY_FINAL;
+    if(state->service_owned && (r.state!=OHC_N_NEW && !state->armed && !state->finalized))return false;
+    if(state->service_owned && final!=state->finalized)return false;
     const int64_t now=ohc_lease_now();
     /* VERIFY_OFF -> FINALIZE intent -> completion -> VERIFY_FINAL. An
      * unprovisioned/restarted Observer cannot derive the timestamp from disk. */
@@ -506,6 +517,177 @@ bool ohc_target_recovery_serve_next(ohc_target_journal_observer *state,ohc_obser
     state->failed=true;state->final_sent=false;state->independently_clean_at=0;
     return false;
 }
+
+
+#if defined(OHC_START_RECOVERY_SERVICE) || defined(OHC_TARGET_RECOVERY_TEST_LINK)
+bool ohc_native_fixed_recovery_available(void);
+bool ohc_native_fixed_recovery_command(ohc_native_effect,int64_t);
+
+typedef struct {
+    ohc_target_journal_observer observations;
+    ohc_observer_channel *channel;
+    const ohc_target_private_stack *stack;
+    ohc_native_presence baseline;
+    int directory;
+    uint32_t guard_pid;
+    uint64_t last_effect;
+    bool ready, daemon_attempted, tool_attempted;
+} recovery_service;
+
+static bool recovery_namespace(const recovery_service *s) {
+    const ohc_target_private_stack *stack=s->stack;
+    return stack->namespace_clean(stack->context) && ohc_private_stack_endpoint_absent(stack->directory,
+        stack->canonical_directory,stack->device,stack->inode);
+}
+static bool original_baseline(const recovery_service *s,const ohc_recovery_record *r) {
+    return r->absent_baseline_query &&
+        r->apple_baseline_absent==(s->baseline==OHC_N_ABSENT) &&
+        (!r->stack_session_inode || (r->stack_session_inode==s->stack->inode &&
+            r->stack_session_device==s->stack->device));
+}
+static bool clean_baseline(const recovery_service *s,int64_t end) {
+    return recovery_namespace(s) && ohc_target_bluetooth_baseline(end)==s->baseline && recovery_namespace(s);
+}
+static bool service_turn(recovery_service *s,uint8_t turn,int64_t end) {
+    ohc_target_journal_observer *observations=&s->observations;
+    if(turn==OHC_RECOVERY_READY) {
+        if(s->ready || observations->last_query || !ohc_native_fixed_recovery_available() || !recovery_namespace(s))return false;
+        s->ready=true;
+        return true;
+    }
+    ohc_recovery_record r;
+    if(!s->ready || observations->finalized ||
+       !ohc_recovery_journal_read_bound(s->directory,&s->channel->binding,s->channel->guard,&r) ||
+       !original_baseline(s,&r) || r.sequence<=s->last_effect || r.sequence<=observations->last_sequence ||
+       r.legacy_stack_unknown || r.legacy_endpoint_unknown || !within(end))return false;
+    s->last_effect=r.sequence;
+    if(turn==OHC_RECOVERY_ARM) {
+        if(observations->armed || r.state!=OHC_N_NEW || r.intent!=OHC_N_ARM+1 ||
+           r.revoked || r.child!=OHC_R_NOT_STARTED || r.stack_child!=OHC_R_NOT_STARTED ||
+           r.absent_baseline_query!=observations->last_query || r.sequence!=observations->last_sequence+2 ||
+           !clean_baseline(s,end))return false;
+        observations->armed=true;
+        return true;
+    }
+    if(!observations->armed)return false;
+    if(turn==OHC_RECOVERY_FINALIZE) {
+        if(r.state!=OHC_N_VERIFY_OFF || r.intent!=OHC_N_FINALIZE+1 || !r.revoked ||
+           !observations->independently_clean_at || r.sequence!=observations->last_sequence+1 ||
+           (r.child!=OHC_R_NOT_STARTED && r.child!=OHC_R_EXITED) ||
+           (r.stack_child!=OHC_R_NOT_STARTED && r.stack_child!=OHC_R_EXITED) ||
+           !clean_baseline(s,end))return false;
+        observations->finalized=true;
+        return true;
+    }
+    if(s->baseline!=OHC_N_PRESENT || !recovery_namespace(s))return false;
+    ohc_native_effect effect;
+    switch(turn) {
+        case OHC_RECOVERY_UNLOAD_DAEMON:effect=OHC_N_UNLOAD_DAEMON;break;
+        case OHC_RECOVERY_UNLOAD_TOOL:effect=OHC_N_UNLOAD_TOOL;break;
+        case OHC_RECOVERY_LOAD_TOOL:effect=OHC_N_LOAD_TOOL;break;
+        case OHC_RECOVERY_LOAD_DAEMON:effect=OHC_N_LOAD_DAEMON;break;
+        default:return false;
+    }
+    if(r.intent!=(unsigned)effect+1)return false;
+    if(effect==OHC_N_UNLOAD_DAEMON || effect==OHC_N_UNLOAD_TOOL) {
+        if(r.state!=OHC_N_RELEASE_APPLE || r.revoked || r.child!=OHC_R_NOT_STARTED ||
+           r.stack_child!=OHC_R_NOT_STARTED)return false;
+        if(effect==OHC_N_UNLOAD_DAEMON) {
+            if(s->daemon_attempted || !clean_baseline(s,end))return false;
+        } else {
+            if(!s->daemon_attempted || s->tool_attempted)return false;
+        }
+    } else if(r.state!=OHC_N_RESTORE_STACK_ABSENT || !r.revoked ||
+              (r.child!=OHC_R_NOT_STARTED && r.child!=OHC_R_EXITED) ||
+              (r.stack_child!=OHC_R_NOT_STARTED && r.stack_child!=OHC_R_EXITED) ||
+              (effect==OHC_N_LOAD_TOOL ? !s->tool_attempted : !s->daemon_attempted))return false;
+    const inventory inv=read_inventory(s->stack->authenticated_program,end);
+    if(inv.stack!=OHC_N_ABSENT || inv.helpers!=OHC_N_ABSENT || inv.mutator ||
+       read_job(OHC_T_JOB_STACK,end).registration!=OHC_N_ABSENT ||
+       read_job(OHC_T_JOB_LEGACY_RECOVERY,end).registration!=OHC_N_ABSENT)return false;
+    const int64_t now=ohc_lease_now();
+    if(now<0 || end-now<10000 || !s->channel->verify_peer(s->channel->fd,s->channel->peer_context) ||
+       !recovery_namespace(s))return false;
+    if(effect==OHC_N_UNLOAD_DAEMON)s->daemon_attempted=true;
+    if(effect==OHC_N_UNLOAD_TOOL)s->tool_attempted=true;
+    return ohc_native_fixed_recovery_command(effect,end);
+}
+
+static bool guard_exited(const recovery_service *s) {
+    /* Signal zero verifies absence only. PID reuse denies takeover. */
+    return kill((pid_t)s->guard_pid,0)<0 && errno==ESRCH;
+}
+static bool takeover(recovery_service *s,int64_t end) {
+    bool loaded_tool=false,loaded_daemon=false;
+    while(within(end)) {
+        ohc_recovery_record r;
+        if(guard_exited(s) && recovery_namespace(s) &&
+           ohc_recovery_journal_inspect(s->directory,&r)==OHC_R_OUTSTANDING &&
+           ohc_native_bindings_equal(&r.binding,&s->channel->binding) &&
+           !memcmp(r.guard_incarnation,s->channel->guard,sizeof(r.guard_incarnation)) && original_baseline(s,&r)) {
+            /* Retain the original journal. A crash repair cannot manufacture
+             * a clean direct-child reap or a normal Guard FINAL receipt. */
+            const int64_t sample_end=slice(end,OHC_OBSERVER_WINDOW_MS);
+            const inventory inv=read_inventory(s->stack->authenticated_program,sample_end);
+            if(inv.stack==OHC_N_ABSENT && inv.helpers==OHC_N_ABSENT && !inv.mutator &&
+               read_job(OHC_T_JOB_STACK,sample_end).registration==OHC_N_ABSENT &&
+               read_job(OHC_T_JOB_LEGACY_RECOVERY,sample_end).registration==OHC_N_ABSENT) {
+                if(clean_baseline(s,sample_end))return true;
+                const job tool=read_job(OHC_T_JOB_TOOL,sample_end),daemon=read_job(OHC_T_JOB_DAEMON,sample_end);
+                if(s->baseline==OHC_N_PRESENT && tool.registration!=OHC_N_UNKNOWN &&
+                   daemon.registration!=OHC_N_UNKNOWN && guard_exited(s) && recovery_namespace(s)) {
+                    if(tool.registration==OHC_N_ABSENT && s->tool_attempted && !loaded_tool) {
+                        loaded_tool=true;
+                        if(!ohc_native_fixed_recovery_command(OHC_N_LOAD_TOOL,end))return false;
+                    } else if(tool.registration==OHC_N_PRESENT && daemon.registration==OHC_N_ABSENT &&
+                              s->daemon_attempted && !loaded_daemon) {
+                        loaded_daemon=true;
+                        if(!ohc_native_fixed_recovery_command(OHC_N_LOAD_DAEMON,end))return false;
+                    }
+                }
+            }
+        }
+        const struct timespec delay={.tv_nsec=50000000};
+        (void)nanosleep(&delay,NULL);
+    }
+    return false;
+}
+
+bool ohc_target_recovery_service(ohc_observer_channel *channel,int directory,
+    const ohc_target_private_stack *stack,ohc_native_presence baseline,uint32_t guard_pid) {
+    if(!channel || !channel->active || !channel->on_demand || !channel->verify_peer || channel->last_query ||
+       directory<0 || !private_stack_valid(stack) || !stack->namespace_clean || !guard_pid ||
+       guard_pid>INT32_MAX || channel->binding.launch.guard_token[5]!=guard_pid ||
+       (baseline!=OHC_N_PRESENT && baseline!=OHC_N_ABSENT))return false;
+    const int64_t work_end=channel->binding.launch.deadline;
+    if(work_end>INT64_MAX-60000)return false;
+    const int64_t end=work_end+60000;
+    recovery_service s={.observations={.service_owned=true},.channel=channel,.stack=stack,
+        .baseline=baseline,.directory=directory,.guard_pid=guard_pid};
+    ohc_observer_channel original=*channel;
+    uint8_t turn=0;
+    while(ohc_observer_recovery_wait(channel,end,&turn) && turn) {
+        if(s.observations.final_sent)break;
+        if(turn=='O') {
+            if(!s.ready || !ohc_target_recovery_serve_next(&s.observations,channel,end,directory,stack))break;
+            continue;
+        }
+        const bool working=turn==OHC_RECOVERY_READY || turn==OHC_RECOVERY_ARM ||
+            turn==OHC_RECOVERY_UNLOAD_DAEMON || turn==OHC_RECOVERY_UNLOAD_TOOL;
+        const int64_t turn_end=slice(working?work_end:end,12000);
+        if(!turn_end || !ohc_observer_recovery_accept(channel,turn,turn_end) ||
+           !service_turn(&s,turn,turn_end) || !ohc_observer_recovery_ack(channel,turn,turn_end))break;
+    }
+    if(s.observations.final_sent) {
+        ohc_recovery_record r;
+        if(!turn && ohc_recovery_journal_read_bound(directory,&original.binding,original.guard,&r) &&
+           r.state==OHC_N_RESTORED && !r.intent && original_baseline(&s,&r))return true;
+    }
+    ohc_observer_channel_close(channel);
+    s.channel=&original;
+    return s.observations.armed && takeover(&s,end);
+}
+#endif
 
 static bool read_prearm_transaction(void *context,int64_t end,ohc_target_recovery_transaction *out) {
     return read_journal_transaction(context,end,out) && out->phase==OHC_OBSERVE_PREARM;

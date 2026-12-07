@@ -43,6 +43,7 @@ const char *const *ohc_native_fixed_argv(ohc_native_effect e) {
 #include <spawn.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -221,6 +222,26 @@ static bool command(const char *const *args,int64_t checkedAt,int64_t deadline) 
         struct timespec pause={0,10000000};(void)nanosleep(&pause,NULL);
     }
 }
+#ifdef OHC_START_RECOVERY_SERVICE
+static bool recovery_file(const char *path,mode_t required) {
+    struct stat file;
+    return !stat(path,&file) && S_ISREG(file.st_mode) && file.st_uid==0 &&
+        !(file.st_mode&0022) && (file.st_mode&required)==required;
+}
+bool ohc_native_fixed_recovery_available(void) {
+    return geteuid()==0 && recovery_file(FIXED_SERVICE,S_IXUSR) &&
+        recovery_file(loadTool[2],S_IRUSR) && recovery_file(loadDaemon[2],S_IRUSR);
+}
+bool ohc_native_fixed_recovery_command(ohc_native_effect effect,int64_t end) {
+    if(effect!=OHC_N_UNLOAD_DAEMON && effect!=OHC_N_UNLOAD_TOOL &&
+       effect!=OHC_N_LOAD_TOOL && effect!=OHC_N_LOAD_DAEMON)return false;
+    const int64_t start=now();
+    /* The fixed direct child gets at most eight seconds, plus its bounded
+     * reap. Reserve that budget before invoking any mutating command. */
+    return start>=0 && end>start && end-start>=10000 && ohc_native_fixed_recovery_available() &&
+        command(ohc_native_fixed_argv(effect),start,end);
+}
+#endif
 ohc_native_child ohc_native_fixed_original_state(ohc_native_authority *a) {
     if(a && a==startAuthority && guardReady)(void)start_roles_live();
     if(!a || (originalAuthority && originalAuthority!=a))return OHC_N_CHILD_UNKNOWN;

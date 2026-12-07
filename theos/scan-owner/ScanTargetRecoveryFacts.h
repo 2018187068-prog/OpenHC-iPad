@@ -71,10 +71,17 @@ typedef struct {
     const ohc_observer_channel *original_channel;
     uint64_t last_sequence, last_query;
     int64_t independently_clean_at;
-    bool final_sent, failed;
+    bool final_sent, failed, service_owned;
+    bool armed, finalized;
 } ohc_target_journal_observer;
 bool ohc_target_recovery_serve_next(ohc_target_journal_observer *,ohc_observer_channel *,
     int64_t idle_limit,int recovery_directory,const ohc_target_private_stack *);
+
+/* Formal Observer service, after the signed launcher/Guard turn. The original
+ * baseline comes from this Observer's earlier independent sample. A crash
+ * repair restores fixed Apple jobs and retains an unresolved journal. */
+bool ohc_target_recovery_service(ohc_observer_channel *,int recovery_directory,
+    const ohc_target_private_stack *,ohc_native_presence original_apple,uint32_t guard_pid);
 
 /* Standalone preparation witness, not the formal Start Observer loop.
  * Serve exactly two PREARM turns on a fresh verified channel, using the

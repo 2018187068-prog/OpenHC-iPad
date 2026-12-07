@@ -115,6 +115,18 @@ static bool start_locked(int root,int lock) {
     return recovery_directory(root) && regular(lock) && same_named_inode(root,start_lock,lock) &&
         !flock(lock,LOCK_EX|LOCK_NB);
 }
+int ohc_recovery_open_start_root(int database) {
+    static const char name[]="openhc-owner-candidate";
+    struct stat parent;
+    if(fstat(database,&parent) || !S_ISDIR(parent.st_mode) || parent.st_uid!=geteuid() ||
+       (parent.st_mode & 0022))return -1;
+    if(mkdirat(database,name,0700) && errno!=EEXIST)return -1;
+    const int root=openat(database,name,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+    if(root<0)return -1;
+    if(recovery_directory(root) && same_named_inode(database,name,root) && !fsync(database))return root;
+    close(root);
+    return -1;
+}
 int ohc_recovery_start_lock(int root) {
     if(!recovery_directory(root))return -1;
     const int fd=openat(root,start_lock,O_RDWR|O_CREAT|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK,0600);

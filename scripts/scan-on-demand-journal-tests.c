@@ -314,6 +314,18 @@ static void scenario(unsigned mode) {
 }
 
 int main(void) {
+    char path[]="/tmp/openhc-db-XXXXXX";
+    assert(mkdtemp(path));
+    int db=open(path,O_RDONLY|O_DIRECTORY|O_CLOEXEC);
+    assert(db>=0);
+    int root=ohc_recovery_open_start_root(db), again=ohc_recovery_open_start_root(db);
+    struct stat first,second;
+    assert(root>=0 && again>=0 && !fstat(root,&first) && !fstat(again,&second));
+    assert(first.st_dev==second.st_dev && first.st_ino==second.st_ino && (first.st_mode&07777)==0700);
+    assert(!fchmod(root,0755) && ohc_recovery_open_start_root(db)<0);
+    assert(!close(root) && !close(again) && !unlinkat(db,"openhc-owner-candidate",AT_REMOVEDIR));
+    assert(!symlinkat(".",db,"openhc-owner-candidate") && ohc_recovery_open_start_root(db)<0);
+    assert(!unlinkat(db,"openhc-owner-candidate",0) && !close(db) && !rmdir(path));
     for(unsigned i=0;i<5;i++)scenario(i);
     puts("SCAN_ON_DEMAND_JOURNAL_OK=5;READ_ONLY_HISTORY;SERIAL_START_RESERVATION;REAL_FILES_IPC_AND_DIRECT_WAIT;NO_RADIO");
 }

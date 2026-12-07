@@ -67,6 +67,8 @@ bool ohc_recovery_journal_read_bound(int directory,const ohc_native_binding *,
  * recovery root from deployment policy and holds the returned lock until the
  * original Guard has exited. The lock does not authorize platform effects. */
 int ohc_recovery_start_lock(int root);
+/* Open or create the fixed private recovery root under the trusted database directory. */
+int ohc_recovery_open_start_root(int database);
 /* Reserve a durable active directory while holding that lock, after a fresh
  * independent idle sample. Archive only a verified on-demand FINALIZED journal.
  * Empty, busy, corrupt or outstanding active directories keep Start fenced.

@@ -15,7 +15,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#define DEVICE_RECOVERY_ROOT "/var/jb/var/db/openhc-owner-candidate"
+#define DEVICE_RECOVERY_DATABASE "/var/jb/var/db"
 #define START_WAIT_NS UINT64_C(1200000000)
 #define START_BASELINE_MS INT64_C(1500)
 #define WORK_NS UINT64_C(180000000000)
@@ -97,10 +97,17 @@ ohc_device_start_ingress *ohc_device_start_ingress_take(const ohc_start_trust_po
     s->request=request;s->policy=*policy;s->caller=request.ui;
     if(now<begin || now-begin>=START_WAIT_NS)goto fail;
     s->deadline_ns=now+WORK_NS;
-    /* The privileged installer creates this private 0700 directory. Pin and
-     * take the global lock before the platform samples idle and configuration. */
+    /* Acquire exclusive recovery custody before sampling the device. */
     if(geteuid()!=0)goto fail;
-    s->recovery_root=open(DEVICE_RECOVERY_ROOT,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+    const int database=open(DEVICE_RECOVERY_DATABASE,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+    if(database>=0) {
+        s->recovery_root=ohc_recovery_open_start_root(database);
+        close(database);
+    }
+    if(s->recovery_root<0) {
+        syslog(LOG_ERR,"OPENHC_START_RECOVERY_ROOT_DENIED");
+        goto fail;
+    }
     s->recovery_lock=ohc_recovery_start_lock(s->recovery_root);
     if(s->recovery_lock<0) {
         syslog(LOG_ERR,"OPENHC_START_RECOVERY_LOCK_DENIED");

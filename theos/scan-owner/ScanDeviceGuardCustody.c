@@ -1,5 +1,6 @@
 #define _DARWIN_C_SOURCE 1
 #include "ScanGuardExecCustody.h"
+#include "ScanDevicePrivateStackRoot.h"
 #include "ScanOwnerExecConfig.h"
 #include "ScanLeaseChannel.h"
 #include "ScanStartReceiverKeychain.h"
@@ -17,6 +18,7 @@ struct ohc_native_authority {
     int directory;
     struct stat owner[3];
     ohc_config_record receiver;
+    ohc_private_stack_session private_session;
     int64_t received_at;
     uint64_t deadline_ns;
     uint8_t receiver_config_digest[OHC_START_CONFIG_DIGEST_SIZE];
@@ -89,6 +91,17 @@ ohc_native_authority *ohc_native_authority_provision_guard_custody(const ohc_gua
     }
     const int64_t now=ohc_lease_now();
     if(now<trust_checked || !ohc_guard_provision_pins_valid(&c->pins,now)) {
+        fe35_bridge_input_wipe(&next.receiver,sizeof(next.receiver));
+        close(directory);
+        return NULL;
+    }
+    const int root=ohc_device_stack_open_root(false);
+    const bool session_ok=root>=0 && ohc_private_stack_parent_exclusive(root,c->private_session.name) &&
+        ohc_private_stack_session_reopen(&next.private_session,root,OHC_DEVICE_STACK_ROOT,&c->private_session);
+    if(root>=0)close(root);
+    if(!session_ok || !ohc_guard_provision_pins_valid(&c->pins,ohc_lease_now())) {
+        syslog(LOG_NOTICE,"OPENHC_START_GUARD_PRIVATE_STACK_PIN_DENIED");
+        ohc_private_stack_session_release(&next.private_session);
         fe35_bridge_input_wipe(&next.receiver,sizeof(next.receiver));
         close(directory);
         return NULL;
@@ -188,7 +201,12 @@ bool ohc_device_guard_owner_config_offer(ohc_native_authority *a,const ohc_recov
     return true;
 }
 
+const ohc_private_stack_session *ohc_device_guard_private_session(ohc_native_authority *a) {
+    return a==&original && a->directory>=0 && a->private_session.active?&a->private_session:NULL;
+}
+
 void ohc_device_guard_custody_close(void) {
+    ohc_private_stack_session_release(&original.private_session);
     fe35_bridge_input_wipe(&original.receiver,sizeof(original.receiver));
     if(original.directory>=0)close(original.directory);
     original.directory=-1;

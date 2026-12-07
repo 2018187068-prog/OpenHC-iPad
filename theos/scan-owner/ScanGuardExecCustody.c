@@ -29,9 +29,19 @@ typedef struct {
     ohc_guard_provision_pins pins;
     ohc_private_stack_peer_identity observer;
     uint32_t bluetooth_baseline;
+    ohc_private_stack_session_pin private_session;
     uint8_t receiver_config_digest[OHC_START_CONFIG_DIGEST_SIZE];
 } offer_frame;
-static const char offer_tag[8]={'O','H','C','E','X','E','0','5'};
+static const char offer_tag[8]={'O','H','C','E','X','E','0','6'};
+
+static bool well_formed_private_pin(const ohc_private_stack_session_pin *pin) {
+    if(!pin || !pin->inode || memcmp(pin->name,"ohc-",4) || pin->name[28])return false;
+    for(unsigned i=4;i<28;i++) {
+        const char c=pin->name[i];
+        if(!((c>='0' && c<='9') || (c>='a' && c<='f')))return false;
+    }
+    return true;
+}
 
 void ohc_guard_exec_roles_close(ohc_guard_exec_roles *roles) {
     if(!roles)return;
@@ -99,7 +109,8 @@ static bool same_socket(const ohc_guard_exec_bootstrap *b) {
 }
 static ssize_t receive(int,void *,size_t,ohc_guard_exec_roles *,size_t,int64_t,int64_t);
 bool ohc_guard_exec_offer(ohc_guard_exec_bootstrap *b,ohc_guard_exec_roles *roles,
-    ohc_private_stack_peer_identity observer,ohc_native_presence bluetooth_baseline) {
+    ohc_private_stack_peer_identity observer,ohc_native_presence bluetooth_baseline,
+    const ohc_private_stack_session_pin *private_session) {
     if(!roles)return false;
     bool ok=false;
     if(b && b->final.attempt && !b->offered) {
@@ -108,7 +119,7 @@ bool ohc_guard_exec_offer(ohc_guard_exec_bootstrap *b,ohc_guard_exec_roles *role
         const int64_t end=start>=0 && deadline>start && deadline-start>OHC_EXEC_OFFER_MS?start+OHC_EXEC_OFFER_MS:deadline;
         ohc_private_stack_peer_identity caller={0};
         const int fd=b->rendezvous;
-        if(start>=0 && start<end && same_socket(b) && check_roles(roles,fd) &&
+        if(start>=0 && start<end && same_socket(b) && check_roles(roles,fd) && well_formed_private_pin(private_session) &&
            (bluetooth_baseline==OHC_N_PRESENT || bluetooth_baseline==OHC_N_ABSENT) &&
            !memcmp(observer.code_hash,b->observer_hash,sizeof(observer.code_hash)) &&
            ohc_private_stack_peer_identity_matches(roles->fd[OHC_EXEC_OBSERVER],&observer) &&
@@ -116,6 +127,7 @@ bool ohc_guard_exec_offer(ohc_guard_exec_bootstrap *b,ohc_guard_exec_roles *role
            ohc_private_stack_peer_identity_equal(&caller,&b->caller)) {
             offer_frame frame={.deadline_ns=b->deadline_ns,.pins=b->final,.observer=observer,
                 .bluetooth_baseline=(uint32_t)bluetooth_baseline};
+            frame.private_session=*private_session;
             memcpy(frame.receiver_config_digest,b->receiver_config_digest,sizeof(frame.receiver_config_digest));
             memcpy(frame.tag,offer_tag,sizeof(frame.tag));
             const int flags=transmit_flags(fd);
@@ -186,7 +198,7 @@ bool ohc_guard_exec_accept(int fd,const ohc_start_trust_policy *policy,ohc_guard
     int64_t end=start>=0 && start<=INT64_MAX-OHC_EXEC_OFFER_MS?start+OHC_EXEC_OFFER_MS:-1;
     const bool announced=out && start>=0 && end>start && ohc_guard_exec_announce(fd,policy,&offer.launcher);
     const bool framed=announced && read_frame(fd,&frame,&offer.roles,start,end);
-    bool ok=framed && !memcmp(frame.tag,offer_tag,sizeof(offer_tag)) &&
+    bool ok=framed && !memcmp(frame.tag,offer_tag,sizeof(offer_tag)) && well_formed_private_pin(&frame.private_session) &&
         (frame.bluetooth_baseline==OHC_N_PRESENT || frame.bluetooth_baseline==OHC_N_ABSENT) &&
         ohc_guard_provision_pins_valid(&frame.pins,ohc_lease_now()) &&
         frame.pins.binding.launch.policy_epoch==policy->epoch &&
@@ -216,6 +228,7 @@ bool ohc_guard_exec_accept(int fd,const ohc_start_trust_policy *policy,ohc_guard
         offer.deadline_ns=frame.deadline_ns;
         memcpy(offer.receiver_config_digest,policy->receiver_config_digest,sizeof(offer.receiver_config_digest));
         offer.observer=frame.observer;
+        offer.private_session=frame.private_session;
         offer.bluetooth_baseline=(ohc_native_presence)frame.bluetooth_baseline;
     }
     else {

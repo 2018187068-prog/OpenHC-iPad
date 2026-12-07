@@ -15,6 +15,7 @@
 #include <unistd.h>
 
 typedef struct {ohc_start_trust_policy policy;int transfer;} test_config;
+static const ohc_private_stack_session_pin private_session={.device=2,.inode=3,.name="ohc-0123456789abcdef01234567"};
 
 #ifdef OHC_EXEC_BOOTSTRAP_UI_PROBE
 int main(void) {
@@ -58,6 +59,8 @@ int main(void) {
         }
         assert(offer.bluetooth_baseline==OHC_N_PRESENT);
         assert(offer.reply_fd>=0 && (fcntl(offer.reply_fd,F_GETFD)&FD_CLOEXEC));
+        assert(offer.private_session.device==private_session.device && offer.private_session.inode==private_session.inode &&
+            !strcmp(offer.private_session.name,private_session.name));
         assert(!memcmp(offer.receiver_config_digest,config.policy.receiver_config_digest,
             sizeof(offer.receiver_config_digest)));
         assert(offer.pins.attempt==42 && offer.pins.binding.launch.guard_token[5]==(uint32_t)getpid());
@@ -127,7 +130,7 @@ static ohc_private_stack_peer_identity probe_ready(int fd,char marker) {
     assert(ohc_private_stack_peer_identity_read(fd,&peer));
     return peer;
 }
-enum { GOOD, PREFILLED, WRONG_IMAGE, WRONG_CHILD, CALLER_EXITED, WRONG_DEADLINE, WRONG_EPOCH, TRANSFER, TRANSFER_DUP, TRANSFER_OTHER_OBSERVER, TRANSFER_OTHER_CONFIG, TRANSFER_NOT_READY, MODES };
+enum { GOOD, PREFILLED, WRONG_IMAGE, WRONG_CHILD, CALLER_EXITED, WRONG_DEADLINE, WRONG_EPOCH, TRANSFER, TRANSFER_DUP, TRANSFER_OTHER_OBSERVER, TRANSFER_OTHER_CONFIG, TRANSFER_NOT_READY, TRANSFER_BAD_SESSION, MODES };
 static void run(int mode,const char *ui,const char *guard,const char *observer_binary,const ohc_start_trust_policy *verified) {
     int stream[2],exec_pair[2],pipefd[2];
     assert(!socketpair(AF_UNIX,SOCK_STREAM,0,stream));
@@ -152,7 +155,7 @@ static void run(int mode,const char *ui,const char *guard,const char *observer_b
     if(!can_seed){stop(ui_pid,stream[0]);return;}
     if(mode==CALLER_EXITED)stop(ui_pid,stream[0]);
     assert(!socketpair(AF_UNIX,SOCK_STREAM,0,exec_pair) && !pipe(pipefd));
-    const int transfer=mode==TRANSFER?1:mode==TRANSFER_DUP?2:mode==TRANSFER_OTHER_OBSERVER?3:mode==TRANSFER_OTHER_CONFIG?4:mode==TRANSFER_NOT_READY?5:0;
+    const int transfer=mode==TRANSFER?1:mode==TRANSFER_DUP?2:mode==TRANSFER_OTHER_OBSERVER?3:mode==TRANSFER_OTHER_CONFIG?4:mode==TRANSFER_NOT_READY?5:mode==TRANSFER_BAD_SESSION?6:0;
     test_config config={.policy=*verified,.transfer=transfer};
     if(mode==TRANSFER_OTHER_CONFIG)config.policy.receiver_config_digest[0]^=1;
     assert(write(pipefd[1],&config,sizeof(config))==(ssize_t)sizeof(config));close(pipefd[1]);
@@ -222,9 +225,11 @@ static void run(int mode,const char *ui,const char *guard,const char *observer_b
             observer=expected;
         }
         const ohc_guard_exec_roles original=roles;
-        assert(ohc_guard_exec_offer(&b,&roles,observer,OHC_N_PRESENT)==(transfer==1));
+        ohc_private_stack_session_pin offered_pin=private_session;
+        if(transfer==6)offered_pin.name[7]='/';
+        assert(ohc_guard_exec_offer(&b,&roles,observer,OHC_N_PRESENT,&offered_pin)==(transfer==1));
         for(int i=0;i<OHC_EXEC_ROLE_COUNT;i++)assert(roles.fd[i]<0 && fcntl(original.fd[i],F_GETFD)<0 && errno==EBADF);
-        assert(!ohc_guard_exec_offer(&b,&roles,observer,OHC_N_PRESENT));
+        assert(!ohc_guard_exec_offer(&b,&roles,observer,OHC_N_PRESENT,&private_session));
         close(exec_pair[0]);
         for(int i=0;i<OHC_EXEC_RECOVERY_DIRECTORY;i++) {
             if(peers[i]<0)continue;
@@ -251,7 +256,7 @@ int main(int argc,char **argv) {
         assert(fread(policy.hash[role],1,OHC_START_CDHASH_SIZE,p)==OHC_START_CDHASH_SIZE);
     assert(fgetc(p)==EOF && !fclose(p));
     for(int mode=0;mode<MODES;mode++)run(mode,argv[1],argv[2],argv[3],&policy);
-    puts("GUARD_EXEC_AUTHENTICATED_FINAL_BINDING_OK=12;GUARD_NOT_READY_NO_ACK;OTHER_CONFIG_DIGEST_REJECTED;SAME_CDHASH_OTHER_OBSERVER_REJECTED;SIX_STREAMS_AND_RESERVED_DIRECTORY_ONE_SHOT;REAL_DARWIN_PEERTOKEN_DIRECT_CHILD;NO_AUTHORITY_OR_RADIO");
+    puts("GUARD_EXEC_AUTHENTICATED_FINAL_BINDING_OK=13;INVALID_PRIVATE_SESSION_PIN_DENIED;GUARD_NOT_READY_NO_ACK;OTHER_CONFIG_DIGEST_REJECTED;SAME_CDHASH_OTHER_OBSERVER_REJECTED;SIX_STREAMS_AND_RESERVED_DIRECTORY_ONE_SHOT;REAL_DARWIN_PEERTOKEN_DIRECT_CHILD;NO_AUTHORITY_OR_RADIO");
     return 0;
 }
 #endif

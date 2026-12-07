@@ -1,4 +1,4 @@
-"""Audit four build-only images. Never install, issue policy or contact a device."""
+"""Audit five build-only role images and the standalone daemon. Never install, issue policy or contact a device."""
 import hashlib
 import json
 import os
@@ -45,7 +45,7 @@ def main():
                     policy_issued=False, receiver_configuration='absent',
                     receiver_keychain_access_group=keychain_group or None,
                     legal_start_verified=False, device_installed=False,
-                    auxiliary_roles='Observer pre-start baseline linked; recovery observer handoff, issuer and BTdaemon not provisioned',
+                    auxiliary_roles='Observer scoped PREARM/RUNNING/FINAL linked; native BTdaemon launch and release unavailable',
                     public_key_source=os.environ['OHC_START_KEY_SOURCE'],
                     start_policy_epoch=epoch,
                     public_key_sha256=sha(public_key),
@@ -119,7 +119,8 @@ def main():
                     raise RuntimeError('GUARD_STACK_LIFECYCLE_NOT_LINKED')
                 if role == 'Owner':
                     for config_symbol in ('_ohc_owner_configuration_acquire', '_ohc_device_owner_config_digest',
-                                          '_ohc_device_nearby_network', '_ohc_owner_open_device_trust',
+                                          '_ohc_device_nearby_network', '_ohc_device_nearby_network_platform',
+                                          '_ohc_hotspot_mis_baseline_off', '_ohc_owner_open_device_trust',
                                           '_ohc_hotspot_radio_read', '_ohc_hotspot_radio_has_station',
                                           '_ohc_hotspot_neighbor_matches',
                                           '_ohc_owner_configuration_from_keychain',
@@ -132,9 +133,12 @@ def main():
                 if role == 'Guard':
                     for config_symbol in ('_ohc_start_guard_receiver_identity_preflight',
                                           '_ohc_start_guard_media_matches', '_ohc_device_guard_configuration_preflight',
-                                          '_ohc_start_guard_protected_trust_available', '_ohc_hotspot_mis_baseline_off'):
+                                          '_ohc_start_guard_protected_trust_available'):
                         if not re.search(r'\b[Tt]\s+' + re.escape(config_symbol) + r'$', symbols, re.M):
                             raise RuntimeError('GUARD_CONFIG_SYMBOL_NOT_LINKED:' + config_symbol)
+                if role == 'Observer' and not re.search(
+                        r'\b[Tt]\s+_ohc_target_recovery_serve_next$', symbols, re.M):
+                    raise RuntimeError('OBSERVER_RECOVERY_LOOP_NOT_LINKED')
                 entitlements = run(signer, '-e', str(binary))
                 (out / (role + '-entitlements.plist')).write_text(entitlements)
                 signed_entitlements = plistlib.loads(entitlements.encode()) if entitlements.strip() else {}

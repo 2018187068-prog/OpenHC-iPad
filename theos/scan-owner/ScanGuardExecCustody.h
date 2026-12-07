@@ -1,6 +1,7 @@
 #ifndef OHC_SCAN_GUARD_EXEC_CUSTODY_H
 #define OHC_SCAN_GUARD_EXEC_CUSTODY_H
 #include "ScanGuardExecBootstrap.h"
+#include "ScanPrivateStackSessionCreate.h"
 
 /* Ordered descriptor roles. The publisher is the Guard end of the exclusive
  * foreground proof, not either foreground media/control socket. The last
@@ -15,7 +16,8 @@ void ohc_guard_exec_roles_close(ohc_guard_exec_roles *);
  * never retried. False is not a claim that no bits/rights reached the Guard. */
 /* Expected Observer identity comes from the original platform transaction. */
 bool ohc_guard_exec_offer(ohc_guard_exec_bootstrap *,ohc_guard_exec_roles *,
-    ohc_private_stack_peer_identity observer,ohc_native_presence bluetooth_baseline);
+    ohc_private_stack_peer_identity observer,ohc_native_presence bluetooth_baseline,
+    const ohc_private_stack_session_pin *);
 
 typedef struct {
     ohc_guard_provision_pins pins;
@@ -23,6 +25,7 @@ typedef struct {
     uint64_t deadline_ns;
     uint8_t receiver_config_digest[OHC_START_CONFIG_DIGEST_SIZE];
     ohc_native_presence bluetooth_baseline;
+    ohc_private_stack_session_pin private_session;
     ohc_private_stack_peer_identity launcher, observer;
     int reply_fd;
     int64_t reply_start, reply_end;
@@ -44,4 +47,7 @@ bool ohc_guard_exec_complete(ohc_guard_exec_custody *,bool ready);
 ohc_native_authority *ohc_native_authority_provision_guard_custody(const ohc_guard_exec_custody *);
 /* Guard-only cleanup after the original transaction ends. */
 void ohc_device_guard_custody_close(void);
+/* Original, independently reopened session for the Guard's direct executor.
+ * The returned view does not authorize spawn or confer ownership of its FD. */
+const ohc_private_stack_session *ohc_device_guard_private_session(ohc_native_authority *);
 #endif

@@ -224,8 +224,9 @@ ohc_native_authority *ohc_device_start_ingress_finalize(ohc_device_start_ingress
     s->sealed=*sealed;s->bound=true;
     return a;
 }
-int ohc_device_start_ingress_begin_guard_offer(ohc_device_start_ingress *s) {
-    if(!s || !s->bound || s->guard_offer_attempted)return -1;
+int ohc_device_start_ingress_begin_guard_offer(ohc_device_start_ingress *s,ohc_private_stack_session_pin *session) {
+    if(!s || !s->bound || s->guard_offer_attempted ||
+       !ohc_private_stack_session_export(&s->observer.private_session,session))return -1;
     if(!ohc_start_request_can_reply(&s->request)) {
         syslog(LOG_NOTICE,"OPENHC_START_APP_REPLY_ABANDONED");
         return -1;

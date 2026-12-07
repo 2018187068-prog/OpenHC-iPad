@@ -79,6 +79,8 @@ def main():
                 symbols = run('nm', '-g', str(binary))
                 if not re.search(r'\b[Tt]\s+' + re.escape(symbol) + r'$', symbols, re.M):
                     raise RuntimeError('START_SYMBOL_NOT_LINKED:' + role + ':' + symbol)
+                if role == 'Guard' and not re.search(r'\b[Tt]\s+_ohc_private_stack_start$', symbols, re.M):
+                    raise RuntimeError('GUARD_STACK_LIFECYCLE_NOT_LINKED')
                 if role == 'Owner':
                     for config_symbol in ('_ohc_owner_configuration_from_keychain', '_ohc_owner_open_protected_trust'):
                         if not re.search(r'\b[Tt]\s+' + re.escape(config_symbol) + r'$', symbols, re.M):

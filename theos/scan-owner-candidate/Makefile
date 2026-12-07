@@ -28,4 +28,25 @@ openhc-native-guard_FRAMEWORKS = Foundation OpenHCBridge
 openhc-scan-owner_INSTALL_PATH = /usr/libexec/openhc-owner-candidate
 openhc-native-guard_INSTALL_PATH = /usr/libexec/openhc-owner-candidate
 openhc-native-launcher_INSTALL_PATH = /usr/libexec/openhc-owner-candidate
+
+# P1 production-shaped IPC/exec linkage with explicit unavailable device
+# authority. This builds the path; it is not permission to install or Start.
+# Preserve all core foreground, audio, touch and original-deadline inputs.
+ifeq ($(OPENHC_P1_START_LINK),1)
+ifeq ($(strip $(OPENHC_START_POLICY_INCLUDE_DIR)),)
+$(error OPENHC_START_POLICY_INCLUDE_DIR must contain independently supplied StartTrustPolicyKey.h)
+endif
+OHC_P1_PEER = $(OHC_OWNER_SOURCE)/ScanPrivateStackPeerIdentity.c $(OHC_OWNER_SOURCE)/ScanPrivateStackPeerIdentityDarwin.c
+OHC_P1_EXEC = $(OHC_OWNER_SOURCE)/ScanGuardExecBootstrap.c $(OHC_OWNER_SOURCE)/ScanGuardExecCustody.c
+OHC_P1_RELEASE = $(OHC_OWNER_SOURCE)/ScanOwnerExecRelease.c $(OHC_OWNER_SOURCE)/ScanOwnerExecReleaseUnavailable.c $(OHC_OWNER_SOURCE)/ScanPrivateStackOwnerChannel.c
+OHC_P1_POLICY = $(OHC_MACH_SOURCE)/StartTrustPolicy.c
+openhc-native-launcher_FILES += $(OHC_P1_PEER) $(OHC_P1_EXEC) $(OHC_P1_POLICY) $(OHC_MACH_SOURCE)/StartIngressMach.c $(OHC_OWNER_SOURCE)/ScanFixedLauncherCustody.c $(OHC_OWNER_SOURCE)/ScanDeviceStartIngress.c $(OHC_OWNER_SOURCE)/ScanStartDevicePlatformUnavailable.c
+openhc-native-launcher_CFLAGS += -DOHC_FIXED_LAUNCHER_EXEC_CUSTODY -I$(OPENHC_START_POLICY_INCLUDE_DIR)
+openhc-native-launcher_FRAMEWORKS += CoreFoundation Security
+openhc-native-guard_FILES += $(OHC_P1_PEER) $(OHC_P1_EXEC) $(OHC_P1_RELEASE) $(OHC_P1_POLICY) $(OHC_OWNER_SOURCE)/ScanStartDevicePlatformUnavailable.c $(OHC_OWNER_SOURCE)/ScanOnDemandFacts.c $(OHC_OWNER_SOURCE)/ScanOnDemandGuard.c $(OHC_OWNER_SOURCE)/ScanOnDemandGuardUnavailable.c $(OHC_OWNER_SOURCE)/ScanOnDemandJournal.c $(OHC_OWNER_SOURCE)/ScanPrivateStackSessionCreate.c
+openhc-native-guard_CFLAGS += -DOHC_GUARD_ON_DEMAND_CANDIDATE -DOHC_GUARD_EXEC_CUSTODY -DOHC_GUARD_PRIVATE_OWNER_RELEASE -I$(OPENHC_START_POLICY_INCLUDE_DIR)
+openhc-native-guard_FRAMEWORKS += CoreFoundation Security
+openhc-scan-owner_FILES += $(OHC_P1_PEER) $(OHC_P1_RELEASE)
+openhc-scan-owner_CFLAGS += -DOHC_OWNER_REQUIRE_PRIVATE_RELEASE
+endif
 include $(THEOS_MAKE_PATH)/tool.mk

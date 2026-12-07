@@ -182,14 +182,15 @@ static void reap(pid_t pid,int code) {
 static bool gated_mode(void) {return is("on-demand-owner-release") || is("on-demand-owner-release-denied");}
 static bool demand_mode(void) {return is("on-demand-owner") || gated_mode();}
 static bool release_owner(ohc_native_authority *a,const ohc_recovery_journal *j,pid_t child,int gate,
-    int64_t deadline,void *context) {
+    int64_t deadline,bool *definitely_unsent,void *context) {
+    assert(definitely_unsent);*definitely_unsent=true;
     assert(a==&authority && j->last.intent==OHC_N_START_ORIGINAL+1 && j->last.child==OHC_R_SPAWN_INTENT);
     assert(child==originalChild && child>0 && now()<deadline && j->last.binding.launch.deadline==deadline);
     int peer=*(int *)context;
     struct pollfd radio={.fd=peer,.events=POLLIN};
     tag(gate,'R');assert(poll(&radio,1,0)==0);
     if(is("on-demand-owner-release-denied"))return false;
-    put(gate,'G');return true;
+    *definitely_unsent=false;put(gate,'G');return true;
 }
 static void on_demand_owner(ohc_recovery_journal *j,int lease_peer) {
     ohc_start_owner_roles transfer=ohc_start_role_take_owner(authority.issuer,&authority,&authority.pin);

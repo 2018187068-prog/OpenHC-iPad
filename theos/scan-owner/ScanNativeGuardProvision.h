@@ -12,7 +12,12 @@
 #define OHC_GUARD_OBSERVER_FD 6
 #define OHC_GUARD_LEASE_FD 7
 #define OHC_GUARD_PINS_FD 8
+#ifdef OHC_ON_DEMAND_FOREGROUND_EXEC_FIXTURE
+/* The no-radio test has its synthetic journal at fd 12. */
+#define OHC_GUARD_FOREGROUND_FD 14
+#else
 #define OHC_GUARD_FOREGROUND_FD 12
+#endif
 #define OHC_GUARD_PROVISION_VERSION 1u
 typedef struct {
     uint32_t version, size;

@@ -14,7 +14,8 @@
 /* Canonical pin bytes are reused from the existing record codec. They are
  * compared against local pins, never decoded into authority or recovery state. */
 enum { PIN=8, QUERY=PIN+OHC_RECOVERY_RECORD_SIZE, LIMIT=QUERY+8,
-    SAMPLED=LIMIT+8, CLEANUP=SAMPLED+8, FACTS=CLEANUP+8, FRAME_V1=FACTS+9, FRAME_V2=FRAME_V1+2 };
+    SAMPLED=LIMIT+8, CLEANUP=SAMPLED+8, FACTS=CLEANUP+8, FRAME_V1=FACTS+9,
+    FRAME_V2=FRAME_V1+2, FRAME_V3=FRAME_V2+24, FRAME_V4=FRAME_V3+2 };
 static void put(uint8_t *p,uint64_t v) {
     for(unsigned i=0;i<8;i++)p[i]=(uint8_t)(v>>(i*8));
 }
@@ -111,13 +112,13 @@ static bool collect_remote(void *context,uint64_t q,ohc_observer_phase phase,int
     if(out)memset(out,0,sizeof(*out));
     if(!c || !c->active)return false;
     const int64_t now=ohc_lease_now();
-    uint8_t request[SAMPLED]={0},response[FRAME_V2];
-    memcpy(request,c->on_demand?"OHCO02Q":"OHCO01Q",7);request[7]=(uint8_t)phase;
+    uint8_t request[SAMPLED]={0},response[FRAME_V4];
+    memcpy(request,c->on_demand?"OHCO04Q":"OHCO01Q",7);request[7]=(uint8_t)phase;
     if(!out || q<=c->last_query || !phase_valid(phase) || now<0 || end<=now ||
        end-now>OHC_OBSERVER_WINDOW_MS || !pin(c,request+PIN))goto fail;
     put(request+QUERY,q);put(request+LIMIT,(uint64_t)end);
     if(!transfer(c->fd,request,sizeof(request),end,true) ||
-       !transfer(c->fd,response,c->on_demand?FRAME_V2:FRAME_V1,end,false))goto fail;
+       !transfer(c->fd,response,c->on_demand?FRAME_V4:FRAME_V1,end,false))goto fail;
     request[6]='R';
     if(memcmp(request,response,sizeof(request)) || get(response+SAMPLED)>INT64_MAX ||
        get(response+CLEANUP)>INT64_MAX)goto fail;
@@ -129,6 +130,13 @@ static bool collect_remote(void *context,uint64_t q,ohc_observer_phase phase,int
         if(response[FRAME_V1]>OHC_OD_ENDPOINT_OWNED || response[FRAME_V1+1]>OHC_N_PRESENT)goto fail;
         r.endpoint=(ohc_on_demand_endpoint)response[FRAME_V1];
         r.competing_session=(ohc_native_presence)response[FRAME_V1+1];
+        r.session_device=get(response+FRAME_V2);r.session_inode=get(response+FRAME_V2+8);
+        r.endpoint_inode=get(response+FRAME_V2+16);
+        if(response[FRAME_V3]>OHC_N_PRESENT || response[FRAME_V3+1]>OHC_N_PRESENT)goto fail;
+        r.apple_daemon_job=(ohc_native_presence)response[FRAME_V3];
+        r.apple_tool_job=(ohc_native_presence)response[FRAME_V3+1];
+        if((r.endpoint==OHC_OD_ENDPOINT_OWNED && (!r.session_inode || !r.endpoint_inode)) ||
+           (r.endpoint==OHC_OD_ENDPOINT_ABSENT && (r.session_device || r.session_inode || r.endpoint_inode)))goto fail;
     }
     c->last_query=q;*out=r;return true;
 fail:
@@ -143,9 +151,9 @@ bool ohc_observer_channel_source(ohc_observer_channel *c,ohc_recovery_source *s)
 bool ohc_observer_channel_serve(ohc_observer_channel *c,int64_t idle,
     bool (*collect)(void *,uint64_t,ohc_observer_phase,int64_t,ohc_observer_reply *),void *context) {
     if(!c || !c->active)return false;
-    uint8_t frame[FRAME_V2]={0},expected[OHC_RECOVERY_RECORD_SIZE];
+    uint8_t frame[FRAME_V4]={0},expected[OHC_RECOVERY_RECORD_SIZE];
     if(!collect || !pin(c,expected) || !transfer(c->fd,frame,SAMPLED,idle,false) ||
-       memcmp(frame,c->on_demand?"OHCO02Q":"OHCO01Q",7) || memcmp(frame+PIN,expected,sizeof(expected)))goto fail;
+       memcmp(frame,c->on_demand?"OHCO04Q":"OHCO01Q",7) || memcmp(frame+PIN,expected,sizeof(expected)))goto fail;
     ohc_observer_phase phase=(ohc_observer_phase)frame[7];
     uint64_t q=get(frame+QUERY),budget=get(frame+LIMIT);
     int64_t now=ohc_lease_now();
@@ -169,9 +177,16 @@ bool ohc_observer_channel_serve(ohc_observer_channel *c,int64_t idle,
     frame[6]='R';put(frame+SAMPLED,(uint64_t)r.sampled_at);put(frame+CLEANUP,(uint64_t)r.cleanup_at);
     if(c->on_demand) {
         if((unsigned)r.endpoint>OHC_OD_ENDPOINT_OWNED || (unsigned)r.competing_session>OHC_N_PRESENT)goto fail;
+        if((r.endpoint==OHC_OD_ENDPOINT_OWNED && (!r.session_inode || !r.endpoint_inode)) ||
+           (r.endpoint==OHC_OD_ENDPOINT_ABSENT && (r.session_device || r.session_inode || r.endpoint_inode)))goto fail;
         frame[FRAME_V1]=(uint8_t)r.endpoint;frame[FRAME_V1+1]=(uint8_t)r.competing_session;
+        put(frame+FRAME_V2,r.session_device);put(frame+FRAME_V2+8,r.session_inode);
+        put(frame+FRAME_V2+16,r.endpoint_inode);
+        if((unsigned)r.apple_daemon_job>OHC_N_PRESENT || (unsigned)r.apple_tool_job>OHC_N_PRESENT)goto fail;
+        frame[FRAME_V3]=(uint8_t)r.apple_daemon_job;
+        frame[FRAME_V3+1]=(uint8_t)r.apple_tool_job;
     }
-    if(!transfer(c->fd,frame,c->on_demand?FRAME_V2:FRAME_V1,end,true))goto fail;
+    if(!transfer(c->fd,frame,c->on_demand?FRAME_V4:FRAME_V1,end,true))goto fail;
     c->last_query=q;return true;
 fail:
     ohc_observer_channel_close(c);return false;

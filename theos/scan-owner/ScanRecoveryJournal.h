@@ -20,6 +20,21 @@ typedef struct {
     bool revoked;
     /* Nonzero only for a validated on-demand absent baseline; immutable after pin. */
     uint64_t absent_baseline_query;
+    /* OHCRJ005: all tracked Apple BT jobs/processes were independently absent
+     * at baseline. Prior versions support only the original present baseline. */
+    bool apple_baseline_absent;
+    /* Separate direct-child custody for the private BTstack daemon. The directory
+     * inode is persisted with SPAWN_INTENT before exec; never recover by PID. */
+    ohc_recovery_child stack_child;
+    uint64_t stack_session_device,stack_session_inode;
+    /* First independently observed listener inode, immutable through cleanup. */
+    uint64_t stack_endpoint_inode;
+    /* OHCRJ003 lacks endpoint binding. Decoded records remain status-only. */
+    bool legacy_endpoint_unknown;
+    /* Decode-only marker: OHCRJ002 had no stack-child field. It may
+     * continue as legacy UNKNOWN, but cannot be treated as a new unresolved
+     * record or silently upgraded into custody. */
+    bool legacy_stack_unknown;
 } ohc_recovery_record;
 bool ohc_recovery_record_encode(const ohc_recovery_record *,uint8_t[OHC_RECOVERY_RECORD_SIZE]);
 bool ohc_recovery_record_decode(ohc_recovery_record *,const uint8_t[OHC_RECOVERY_RECORD_SIZE]);
@@ -39,6 +54,22 @@ typedef struct {
  * A partial/corrupt/oversized record retains the file and denies all effects. */
 ohc_recovery_open_result ohc_recovery_journal_open(ohc_recovery_journal *,int directory,
     const ohc_native_binding *,const uint8_t guard_incarnation[16]);
+/* Inspect existing durable history without creating storage or adopting an
+ * authority. Busy, missing, untrusted and corrupt data all return STORAGE_ERROR
+ * and clear out. FINALIZED is historical and never proves current idle. */
+ohc_recovery_open_result ohc_recovery_journal_inspect(int directory,ohc_recovery_record *out);
+/* Deployment-wide Start serialization. The caller supplies its protected
+ * recovery root from deployment policy and holds the returned lock until the
+ * original Guard has exited. The lock does not authorize platform effects. */
+int ohc_recovery_start_lock(int root);
+/* Reserve a durable active directory while holding that lock, after a fresh
+ * independent idle sample. Archive only a verified on-demand FINALIZED journal.
+ * Empty, busy, corrupt or outstanding active directories keep Start fenced.
+ * The returned directory belongs to the original Guard transaction. */
+int ohc_recovery_start_reserve(int root,int lock);
+/* Release only an empty reservation this process still holds exclusively and
+ * has never offered to another process. The active inode must match exactly. */
+bool ohc_recovery_start_discard_unoffered(int root,int lock,int reservation);
 bool ohc_recovery_journal_write(ohc_recovery_journal *,const ohc_recovery_record *);
 void ohc_recovery_journal_close(ohc_recovery_journal *);
 /* Native guard attaches its fresh locked journal before ARM. Every native
@@ -49,10 +80,11 @@ void ohc_recovery_journal_close(ohc_recovery_journal *);
 bool ohc_native_fixed_start_on_demand_owner(ohc_native_authority *,const ohc_recovery_journal *);
 /* Private Guard's sealed release provider must authenticate this direct exec
  * over its dedicated rendezvous and obtain the private daemon's receipt before
- * releasing it. Both journal and rendezvous are borrowed; PID alone is not proof. */
+ * releasing it. Set definitely_unsent only when no release send was attempted.
+ * Both journal and rendezvous are borrowed; PID alone is not proof. */
 #define OHC_OWNER_EXEC_RELEASE_FD 6
 typedef bool (*ohc_owner_exec_release)(ohc_native_authority *,const ohc_recovery_journal *,
-    pid_t,int,int64_t,void *);
+    pid_t,int,int64_t,bool *definitely_unsent,void *);
 bool ohc_native_fixed_start_on_demand_owner_released(ohc_native_authority *,const ohc_recovery_journal *,
     ohc_owner_exec_release,void *);
 /* Cancel only this attached Guard's staged roles and directly owned original,

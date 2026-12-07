@@ -1,0 +1,27 @@
+#ifndef OHC_SCAN_PRIVATE_STACK_SESSION_CREATE_H
+#define OHC_SCAN_PRIVATE_STACK_SESSION_CREATE_H
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <sys/types.h>
+#include <sys/un.h>
+
+enum { OHC_PRIVATE_STACK_SESSION_PATH_MAX=sizeof(((struct sockaddr_un *)0)->sun_path) };
+typedef struct {
+    int parent_fd,directory_fd;
+    char name[32];
+    char path[OHC_PRIVATE_STACK_SESSION_PATH_MAX];
+    uint64_t device,inode;
+    bool active;
+} ohc_private_stack_session;
+/* Zero-initialize the handle. Create a cryptographically unpredictable,
+ * owner-only child beneath a trusted, already-open parent. The parent must be
+ * canonical, same-owner, and not group/other-writable; its platform provisioner
+ * must additionally ensure unauthorized same-UID processes cannot mutate it.
+ * Caller-supplied names are never accepted. */
+bool ohc_private_stack_session_create(ohc_private_stack_session *,int parent_fd,
+    const char *canonical_parent);
+/* Closes pinned descriptors and removes only this exact, still-empty directory.
+ * Returns false and leaves it in place on identity mismatch or any residue. */
+bool ohc_private_stack_session_close_empty(ohc_private_stack_session *);
+#endif

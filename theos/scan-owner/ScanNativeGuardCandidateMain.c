@@ -19,6 +19,9 @@ int main(void) { return ohc_issuer_child_main(OHC_ISSUER_GUARD_ENTRY); }
 #include "ScanRecoveryObserverChannel.h"
 #ifdef OHC_GUARD_ON_DEMAND_CANDIDATE
 #include "ScanOnDemandGuard.h"
+#ifdef OHC_GUARD_PRIVATE_OWNER_RELEASE
+#include "ScanOwnerExecRelease.h"
+#endif
 #endif
 #include <errno.h>
 #include <fcntl.h>
@@ -29,11 +32,23 @@ int main(void) { return ohc_issuer_child_main(OHC_ISSUER_GUARD_ENTRY); }
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
-#if defined(OHC_GUARD_ON_DEMAND_CANDIDATE) && defined(OHC_GUARD_FOREGROUND_HANDOFF)
-#error the on-demand Guard uses a different lifecycle and needs its own foreground binding
+#ifdef OHC_GUARD_EXEC_CUSTODY
+#if !defined(OHC_GUARD_DIRECT_OWNER) || !defined(OHC_GUARD_ON_DEMAND_CANDIDATE) || !defined(OHC_GUARD_FOREGROUND_HANDOFF)
+#error Exec custody is for the private on-demand Guard with foreground handoff only.
 #endif
-#ifdef OHC_GUARD_FOREGROUND_HANDOFF
+#include "ScanGuardExecCustody.h"
+#endif
+#if defined(OHC_GUARD_ON_DEMAND_CANDIDATE) && defined(OHC_GUARD_FOREGROUND_FIXTURE)
+#error the on-demand Guard may not use the existing foreground fixture
+#endif
+#if defined(OHC_GUARD_FOREGROUND_FIXTURE) || defined(OHC_GUARD_FOREGROUND_HANDOFF)
 #include "ScanGuardForegroundHandoff.h"
+#endif
+#ifdef OHC_GUARD_FOREGROUND_FIXTURE
+/* This symbol exists only in the separately linked inert fixture. */
+int ohc_guard_fixture_foreground(ohc_native_authority *,ohc_guard_foreground_pin *);
+#endif
+#if defined(OHC_GUARD_FOREGROUND_FIXTURE) || defined(OHC_GUARD_FOREGROUND_HANDOFF)
 static bool foreground_peer_live(int fd) {
     uint8_t unexpected;
     return recv(fd,&unexpected,1,MSG_DONTWAIT|MSG_PEEK)<0 && (errno==EAGAIN || errno==EWOULDBLOCK);
@@ -43,6 +58,31 @@ static void close_foreground(int *fd) {
 }
 #endif
 
+#ifdef OHC_GUARD_EXEC_CUSTODY
+#define OHC_GUARD_RECOVERY_DIRECTORY_FD (OHC_GUARD_FOREGROUND_FD+1)
+static bool install_custody(ohc_guard_exec_custody *custody) {
+    const int slots[OHC_EXEC_ROLE_COUNT]={OHC_GUARD_OWNER_CONTROL_FD,OHC_GUARD_OWNER_MEDIA_FD,
+        OHC_GUARD_OWNER_LEASE_FD,OHC_GUARD_OBSERVER_FD,OHC_GUARD_LEASE_FD,OHC_GUARD_FOREGROUND_FD,
+        OHC_GUARD_RECOVERY_DIRECTORY_FD};
+    ohc_guard_exec_roles staged=OHC_GUARD_EXEC_ROLES_EMPTY;
+    for(size_t i=0;i<OHC_EXEC_ROLE_COUNT;i++) {
+        staged.fd[i]=fcntl(custody->roles.fd[i],F_DUPFD_CLOEXEC,OHC_GUARD_RECOVERY_DIRECTORY_FD+1);
+        if(staged.fd[i]<0)goto denied;
+    }
+    ohc_guard_exec_roles_close(&custody->roles);
+    for(size_t i=0;i<OHC_EXEC_ROLE_COUNT;i++) {
+        if(dup2(staged.fd[i],slots[i])!=slots[i])goto denied;
+        custody->roles.fd[i]=slots[i];
+        if(fcntl(slots[i],F_SETFD,FD_CLOEXEC)<0)goto denied;
+    }
+    ohc_guard_exec_roles_close(&staged);
+    return true;
+denied:
+    ohc_guard_exec_roles_close(&staged);
+    ohc_guard_exec_roles_close(&custody->roles);
+    return false;
+}
+#else
 static bool read_pins(ohc_guard_provision_pins *pins) {
     const int fd=OHC_GUARD_PINS_FD;
     struct stat st;
@@ -56,6 +96,7 @@ static bool read_pins(ohc_guard_provision_pins *pins) {
     do n=read(fd,&extra,1);while(n<0 && errno==EINTR);
     return n==0 && ohc_guard_provision_pins_valid(pins,ohc_lease_now());
 }
+#endif
 #ifndef OHC_GUARD_ON_DEMAND_CANDIDATE
 static int64_t observer_now(void *context) {
     (void)context;return ohc_lease_now();
@@ -146,6 +187,16 @@ static bool lease_stop(const ohc_guard_provision_pins *pins,ohc_lease_guard *cha
     }
     return stop;
 }
+#if defined(OHC_GUARD_DIRECT_OWNER) && defined(OHC_GUARD_ON_DEMAND_CANDIDATE)
+static ohc_start_role_issuer *import_direct_owner(ohc_native_authority *a,const ohc_guard_provision_pins *pins) {
+    /* Neither the fixed descriptor slots nor foreground proof grant custody. */
+    ohc_start_owner_roles transfer={OHC_GUARD_OWNER_CONTROL_FD,OHC_GUARD_OWNER_MEDIA_FD,OHC_GUARD_OWNER_LEASE_FD};
+    if(!ohc_native_authority_verify_guard_owner(a,pins,transfer.control,transfer.media,transfer.lease))return NULL;
+    ohc_start_role_pin pin={.attempt=pins->attempt,.binding=pins->binding};
+    memcpy(pin.guard,pins->guard_incarnation,sizeof(pin.guard));
+    return ohc_start_role_issuer_import_owner(a,&pin,&transfer);
+}
+#endif
 #ifndef OHC_GUARD_ON_DEMAND_CANDIDATE
 static int run_guard(ohc_native_authority *a,const ohc_guard_provision_pins *pins,
     ohc_recovery_observer *observer,bool *lease_open) {
@@ -292,7 +343,33 @@ end:
     return s.state==OHC_N_RESTORED?0:79;
 }
 #else
-static bool lease_quiet(void *context) {return deny_pending_lease(context)==0;}
+typedef struct {
+    const ohc_guard_provision_pins *pins;
+#ifdef OHC_GUARD_FOREGROUND_HANDOFF
+    int *foreground;
+#endif
+} ohc_on_demand_start;
+static bool lease_quiet(void *context) {
+    const ohc_on_demand_start *start=context;
+#ifdef OHC_GUARD_FOREGROUND_HANDOFF
+    if(!foreground_peer_live(*start->foreground))return false;
+#endif
+    return deny_pending_lease(start->pins)==0;
+}
+#ifdef OHC_GUARD_DIRECT_OWNER
+static bool direct_owner_effect(ohc_native_authority *a,const ohc_recovery_journal *j,ohc_native_effect effect) {
+    switch(effect) {
+        case OHC_N_START_ORIGINAL:
+#ifdef OHC_GUARD_PRIVATE_OWNER_RELEASE
+            return ohc_native_fixed_start_on_demand_owner_released(a,j,ohc_owner_exec_release_guard,NULL);
+#else
+            return ohc_native_fixed_start_on_demand_owner(a,j);
+#endif
+        case OHC_N_REVOKE:return ohc_native_fixed_revoke_on_demand_owner(a,j);
+        default:return false;
+    }
+}
+#endif
 static int run_on_demand_guard(ohc_native_authority *a,const ohc_guard_provision_pins *pins,
     ohc_observer_channel *observer,bool *lease_open) {
     struct sigaction disposition={0};disposition.sa_handler=SIG_DFL;sigemptyset(&disposition.sa_mask);
@@ -302,26 +379,84 @@ static int run_on_demand_guard(ohc_native_authority *a,const ohc_guard_provision
        !ohc_native_authority_binding(a,&binding) || !ohc_native_bindings_equal(&binding,&pins->binding) ||
        !ohc_owner_configuration_preflight(a,&binding,now) ||
        !ohc_native_authority_recovery(a,&directory,incarnation) ||
-       memcmp(incarnation,pins->guard_incarnation,16) || !lease_quiet((void *)pins))return 78;
+       memcmp(incarnation,pins->guard_incarnation,16) || deny_pending_lease(pins)!=0)return 78;
+    ohc_on_demand_start start={.pins=pins};
+#ifdef OHC_GUARD_FOREGROUND_HANDOFF
+    ohc_guard_foreground_pin foreground_pin={0};
+    int foreground=-1;
+    if(ohc_native_authority_verify_guard_foreground(a,pins,OHC_GUARD_FOREGROUND_FD,&foreground_pin))
+        foreground=OHC_GUARD_FOREGROUND_FD;
+    if(foreground<0 || foreground==directory || !ohc_guard_foreground_pin_matches(&foreground_pin,pins) ||
+       !ohc_guard_foreground_prepare(foreground) || !foreground_peer_live(foreground)) {
+        close_foreground(&foreground);return 78;
+    }
+    start.foreground=&foreground;
+    bool published=false,foreground_failed=false;
+#endif
+#ifdef OHC_GUARD_DIRECT_OWNER
+    ohc_start_role_issuer *local=import_direct_owner(a,pins);
+    if(!local) {
+#ifdef OHC_GUARD_FOREGROUND_HANDOFF
+        close_foreground(&foreground);
+#endif
+        fputs("NATIVE_GUARD_ORIGINAL_OWNER_CUSTODY_DENIED\n",stderr);return 78;
+    }
+#endif
     ohc_recovery_journal journal;
     if(ohc_recovery_journal_open(&journal,directory,&binding,incarnation)!=OHC_R_FRESH) {
+#ifdef OHC_GUARD_DIRECT_OWNER
+        ohc_start_role_issuer_release(local);
+#endif
+#ifdef OHC_GUARD_FOREGROUND_HANDOFF
+        close_foreground(&foreground);
+#endif
         ohc_recovery_journal_close(&journal);return 79;
     }
     ohc_on_demand_guard guard={0};ohc_lease_guard lease={0};int64_t started=-1;
-    bool ok=ohc_native_fixed_attach_recovery(a,&journal) &&
-        ohc_on_demand_guard_begin(&guard,&journal,observer,a,lease_quiet,(void *)pins);
+    const bool attached=ohc_native_fixed_attach_recovery(a,&journal);
+#ifdef OHC_GUARD_DIRECT_OWNER
+    const bool pinned=attached && ohc_native_fixed_pin_guard_with_owner(a,pins,local);
+    ohc_start_role_issuer_release(local);
+    bool ok=pinned && ohc_on_demand_guard_begin_direct(&guard,&journal,observer,a,lease_quiet,&start,direct_owner_effect);
+#else
+    /* Standalone synthetic provider and the unavailable deny link. */
+    bool ok=attached && ohc_on_demand_guard_begin(&guard,&journal,observer,a,lease_quiet,&start);
+#endif
     while(ok && journal.last.state!=OHC_N_RESTORED) {
         now=ohc_lease_now();
         const ohc_native_state state=journal.last.state;
         if(state==OHC_N_ACTIVE && started<0)started=now;
-        const bool stop=state>=OHC_N_WAIT_EXIT || now<0 || now>=binding.launch.deadline ||
+        bool cancelled=false;
+#ifdef OHC_GUARD_FOREGROUND_HANDOFF
+        cancelled=foreground_failed || !foreground_peer_live(foreground);
+#endif
+        const bool stop=cancelled || state>=OHC_N_WAIT_EXIT || now<0 || now>=binding.launch.deadline ||
             lease_stop(pins,&lease,state,started,now);
+#ifdef OHC_GUARD_FOREGROUND_HANDOFF
+        if(stop)close_foreground(&foreground);
+#endif
         if(stop && *lease_open) {(void)close(OHC_GUARD_LEASE_FD);*lease_open=false;}
         ok=ohc_on_demand_guard_tick(&guard,stop);
+#ifdef OHC_GUARD_FOREGROUND_HANDOFF
+        if(journal.last.state>=OHC_N_WAIT_EXIT)close_foreground(&foreground);
+        if(ok && !stop && foreground>=0 && !published && journal.last.state==OHC_N_ACTIVE && lease.armed) {
+            ohc_native_candidate view;
+            ohc_native_sample fresh;
+            published=ohc_on_demand_guard_observe_foreground(&guard,&view,&fresh) &&
+                foreground_peer_live(foreground) &&
+                !lease_stop(pins,&lease,OHC_N_ACTIVE,started,ohc_lease_now()) &&
+                ohc_guard_foreground_publish(foreground,&foreground_pin,&view,&journal,&fresh);
+            if(!published) {foreground_failed=true;close_foreground(&foreground);}
+        }
+#endif
         if(ok && journal.last.state!=OHC_N_RESTORED) {
             const struct timespec pause={.tv_nsec=20000000};(void)nanosleep(&pause,NULL);
         }
     }
+#ifdef OHC_GUARD_FOREGROUND_HANDOFF
+    close_foreground(&foreground);
+#endif
+    if(attached && !ok && !guard.failed)(void)ohc_native_fixed_quiesce(a);
     ohc_recovery_journal_close(&journal);
     return ok?0:79;
 }
@@ -336,11 +471,34 @@ int main(int argc,char **argv) {
     ohc_observer_channel channel={0};
     bool observer_consumed=false,lease_open=true,pins_open=true;
     int result=78;
-    if(argc!=1 || fcntl(OHC_GUARD_OBSERVER_FD,F_SETFD,FD_CLOEXEC)<0 ||
+    if(argc!=1)goto end;
+#ifdef OHC_GUARD_EXEC_CUSTODY
+    ohc_guard_exec_custody custody=OHC_GUARD_EXEC_CUSTODY_EMPTY;
+    ohc_start_trust_policy policy;
+    if(!ohc_start_trust_policy_load(&policy))goto end;
+    pins_open=false; /* accept consumes the rendezvous, including on failure */
+    if(!ohc_guard_exec_accept(OHC_GUARD_PINS_FD,&policy,&custody) || !install_custody(&custody))goto end;
+    pins=custody.pins;
+    if(!prepare_lease())goto end;
+    ohc_native_authority *a=ohc_native_authority_provision_guard_custody(&custody);
+    struct stat received,recovery;
+    int directory=-1;
+    uint8_t incarnation[16];
+    if(!a || !ohc_native_authority_recovery(a,&directory,incarnation) ||
+       memcmp(incarnation,pins.guard_incarnation,sizeof(incarnation)) ||
+       fstat(custody.roles.fd[OHC_EXEC_RECOVERY_DIRECTORY],&received) || fstat(directory,&recovery) ||
+       !S_ISDIR(recovery.st_mode) || received.st_dev!=recovery.st_dev || received.st_ino!=recovery.st_ino)goto end;
+#else
+    if(fcntl(OHC_GUARD_OBSERVER_FD,F_SETFD,FD_CLOEXEC)<0 ||
        fcntl(OHC_GUARD_LEASE_FD,F_SETFD,FD_CLOEXEC)<0 ||
        fcntl(OHC_GUARD_PINS_FD,F_SETFD,FD_CLOEXEC)<0 || !read_pins(&pins) || !prepare_lease())goto end;
     (void)close(OHC_GUARD_PINS_FD);pins_open=false;
+#ifdef OHC_GUARD_DIRECT_OWNER
+    for(int fd=OHC_GUARD_OWNER_CONTROL_FD;fd<=OHC_GUARD_OWNER_LEASE_FD;fd++)
+        if(fcntl(fd,F_SETFD,FD_CLOEXEC)<0)goto end;
+#endif
     ohc_native_authority *a=ohc_native_authority_provision_guard(&pins,OHC_GUARD_LEASE_FD,OHC_GUARD_OBSERVER_FD);
+#endif
 #ifdef OHC_GUARD_ON_DEMAND_CANDIDATE
     /* The linked candidate is never selected by argv, env, or wire. */
     if(!a)goto end;

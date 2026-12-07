@@ -15,10 +15,13 @@ typedef struct {
     /* Authenticated live Guard cleanup milestone, not the Owner's ACK.
      * Required for FINAL and must precede this query. */
     int64_t cleanup_at;
-    /* Only separately provisioned on-demand wire carries these facts.
+    /* Only the separately provisioned OHCO04 on-demand wire carries these facts.
      * Guard-local child proof never crosses this transport. */
     ohc_on_demand_endpoint endpoint;
+    uint64_t session_device,session_inode,endpoint_inode;
     ohc_native_presence competing_session;
+    /* Exact individual launchd registrations. A missing/ambiguous lookup is UNKNOWN. */
+    ohc_native_presence apple_daemon_job, apple_tool_job;
 } ohc_observer_reply;
 typedef struct {
     void *context;

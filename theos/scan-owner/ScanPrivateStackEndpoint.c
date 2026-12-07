@@ -50,12 +50,15 @@ bool ohc_private_stack_endpoint_open(ohc_private_stack_endpoint *e,int directory
     int listener=-1;
     if(!fstatat(own_dir,name,&s,AT_SYMLINK_NOFOLLOW) || errno!=ENOENT)goto fail;
     listener=socket(AF_UNIX,SOCK_STREAM,0);
-    if(listener<0 || fcntl(listener,F_SETFD,FD_CLOEXEC) ||
-        bind(listener,(struct sockaddr *)&addr,length))goto fail;
-    if(!directory_matches(own_dir,path) || !socket_node(own_dir,&s))goto fail;
+    if(listener<0 || fcntl(listener,F_SETFD,FD_CLOEXEC))goto fail;
+    mode_t old_mask=umask(0177);
+    int bind_result=bind(listener,(struct sockaddr *)&addr,length);
+    int bind_error=errno;
+    (void)umask(old_mask);
+    errno=bind_error;
+    if(bind_result || !directory_matches(own_dir,path) || !socket_node(own_dir,&s))goto fail;
     const dev_t device=s.st_dev;const ino_t inode=s.st_ino;
-    if(fchmodat(own_dir,name,0600,0) || !socket_node(own_dir,&s) || s.st_dev!=device || s.st_ino!=inode ||
-       (s.st_mode&07777)!=0600 || listen(listener,2)) {
+    if((s.st_mode&07777)!=0600 || listen(listener,2)) {
         (void)remove_ours(own_dir,device,inode);goto fail;
     }
     *e=(ohc_private_stack_endpoint){.directory=own_dir,.listener=listener,.device=device,.inode=inode,.active=true};
@@ -83,6 +86,14 @@ int ohc_private_stack_endpoint_probe(int directory,const char *path,
         return -1;
     const int fd=socket(AF_UNIX,SOCK_STREAM,0);
     if(fd<0)return -1;
+#ifdef __APPLE__
+    /* The verifier may perform bounded state I/O. A disappearing daemon must
+     * fail the probe without terminating the independent observer. */
+    int one=1;
+    if(setsockopt(fd,SOL_SOCKET,SO_NOSIGPIPE,&one,sizeof(one))) {
+        (void)close(fd);return -1;
+    }
+#endif
     /* A would-block queue is not proof. Never block the observer or retry
      * against a newly appeared endpoint within this call. */
     if(fcntl(fd,F_SETFD,FD_CLOEXEC) || fcntl(fd,F_SETFL,O_NONBLOCK) ||

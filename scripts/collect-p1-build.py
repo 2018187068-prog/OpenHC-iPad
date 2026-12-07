@@ -1,0 +1,81 @@
+"""Audit four build-only images. Never install, issue policy or contact a device."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+
+def run(*args):
+    return subprocess.check_output(args, cwd=ROOT, text=True, stderr=subprocess.STDOUT)
+
+def sha(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+def main():
+    out = Path(sys.argv[1]).resolve()
+    signer = sys.argv[2]
+    out.mkdir(parents=True, exist_ok=True)
+    if run('git', 'status', '--porcelain', '--untracked-files=no').strip():
+        raise RuntimeError('TRACKED_SOURCE_DRIFT')
+    source = run('git', 'rev-parse', 'HEAD').strip()
+    if source != os.environ['GITHUB_SHA']:
+        raise RuntimeError('CI_SOURCE_MISMATCH')
+    (out / 'source-blobs.txt').write_text(run('git', 'ls-tree', '-r', 'HEAD'))
+    manifest = dict(source_sha=source, run_id=os.environ['GITHUB_RUN_ID'],
+                    run_attempt=os.environ['GITHUB_RUN_ATTEMPT'],
+                    mode='actual-mach-exec-wiring-with-unavailable-platform',
+                    signing='CI ad-hoc; no deployment approval',
+                    policy_issued=False, receiver_configuration='absent',
+                    legal_start_verified=False, device_installed=False,
+                    auxiliary_roles='Real issuer/observer/BTdaemon providers not provisioned',
+                    public_key_sha256=sha(out / 'build-only-public.pem'),
+                    packages=[], roles={})
+    roles = {
+        'App': ('var/jb/Applications/OpenHCScanProbe.app/OpenHCScanProbe', '_ohc_start_mach_begin'),
+        'Launcher': ('var/jb/usr/libexec/openhc-owner-candidate/openhc-native-launcher', '_ohc_fixed_launcher_run_exec_custody'),
+        'Guard': ('var/jb/usr/libexec/openhc-owner-candidate/openhc-native-guard', '_ohc_guard_exec_accept'),
+        'Owner': ('var/jb/usr/libexec/openhc-owner-candidate/openhc-scan-owner', '_ohc_owner_exec_wait_release'),
+    }
+    for target in ('scan-ui', 'scan-owner-candidate'):
+        packages = list((ROOT / 'theos' / target / 'packages').glob('*.deb'))
+        if len(packages) != 1:
+            raise RuntimeError('EXPECTED_ONE_PACKAGE:' + target)
+        package = packages[0]
+        command = ['python3', 'scripts/check-scan-demo-archive.py', '--require-xz', str(package)]
+        if target == 'scan-owner-candidate':
+            command = ['python3', 'scripts/check-scan-owner-package.py', '--candidate', str(package)]
+        (out / (target + '-archive-audit.log')).write_text(run(*command))
+        shutil.copy2(package, out / package.name)
+        manifest['packages'].append(dict(name=package.name, sha256=sha(package)))
+        with tempfile.TemporaryDirectory(prefix='p1-audit-') as temp:
+            run('dpkg-deb', '-x', str(package), temp)
+            for role, (relative, symbol) in roles.items():
+                binary = Path(temp) / relative
+                if not binary.exists():
+                    continue
+                run('lipo', '-verify_arch', 'arm64', str(binary))
+                hashes = run(signer, '-h', str(binary))
+                match = re.findall(r'^CDHash=([a-fA-F0-9]{40})$', hashes, re.M)
+                if len(match) != 1:
+                    raise RuntimeError('MISSING_UNIQUE_CDHASH:' + role)
+                symbols = run('nm', '-g', str(binary))
+                if not re.search(r'\b[Tt]\s+' + re.escape(symbol) + r'$', symbols, re.M):
+                    raise RuntimeError('START_SYMBOL_NOT_LINKED:' + role + ':' + symbol)
+                (out / (role + '-entitlements.plist')).write_text(run(signer, '-e', str(binary)))
+                (out / (role + '-dependencies.txt')).write_text(run('otool', '-L', str(binary)))
+                manifest['roles'][role] = dict(source_sha=source, path=relative,
+                                               sha256=sha(binary), cdhash=match[0].lower(),
+                                               linked_symbol=symbol, device_verified=False)
+    if set(manifest['roles']) != set(roles):
+        raise RuntimeError('FOUR_ROLES_REQUIRED')
+    (out / 'unified-build-manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
+    print('P1_FOUR_ROLE_UNIFIED_BUILD_AUDITED;NO_LEGAL_START;NO_DEVICE_ACCEPTANCE')
+
+if __name__ == '__main__':
+    main()

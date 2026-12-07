@@ -17,4 +17,16 @@ OpenHCScanProbe_CFLAGS = -F$(OPENHC_BRIDGE_FRAMEWORK_DIR) -DOPENHC_RECEIVER_PROJ
 OpenHCScanProbe_LDFLAGS = -F$(OPENHC_BRIDGE_FRAMEWORK_DIR)
 OpenHCScanProbe_OBJCFLAGS = -fobjc-arc
 
+# Actual Start IPC client; still denied until independent device providers and
+# an authorized receiver configuration are present. No policy/key fallback.
+ifeq ($(OPENHC_P1_START_LINK),1)
+ifeq ($(strip $(OPENHC_START_POLICY_INCLUDE_DIR)),)
+$(error OPENHC_START_POLICY_INCLUDE_DIR must contain independently supplied StartTrustPolicyKey.h)
+endif
+OpenHCScanProbe_FILES := $(filter-out ../scan-owner/ScanOwnerForegroundStartUnavailable.m,$(OpenHCScanProbe_FILES))
+OpenHCScanProbe_FILES += ../scan-owner/ScanOwnerForegroundStartMach.m ../mach-receipt-candidate/StartIngressMach.c ../mach-receipt-candidate/StartTrustPolicy.c ../scan-owner/ScanPrivateStackPeerIdentity.c ../scan-owner/ScanPrivateStackPeerIdentityDarwin.c
+OpenHCScanProbe_CFLAGS += -I$(OPENHC_START_POLICY_INCLUDE_DIR)
+OpenHCScanProbe_FRAMEWORKS += Security
+endif
+
 include $(THEOS_MAKE_PATH)/application.mk

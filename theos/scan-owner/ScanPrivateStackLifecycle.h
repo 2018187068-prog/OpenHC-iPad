@@ -1,0 +1,35 @@
+#ifndef OHC_PRIVATE_STACK_LIFECYCLE_H
+#define OHC_PRIVATE_STACK_LIFECYCLE_H
+#include "ScanPrivateStackChild.h"
+#include "ScanStartRoleIssuer.h"
+
+/* Internal link for the Guard executor. Pins must already be obtained from the
+ * authenticated original issuer. Neither journal contents nor the child may
+ * supply the expected executable, code hash, Guard or transaction pins. */
+typedef struct {
+    ohc_start_role_pin transaction;
+    ohc_private_stack_peer_identity guard;
+    uint8_t expected_daemon_hash[20];
+} ohc_private_stack_start_pins;
+typedef struct {
+    /* Recheck the retained issuer/lease and cancellation, not caller data. */
+    bool (*live)(void *,const ohc_private_stack_start_pins *);
+    /* Exactly one bounded provisioning transaction on the borrowed control
+     * stream. Success means the daemon accepted independently verified issuer
+     * roles, not just that bytes were written. Do not retain or close the fd. */
+    bool (*provision)(void *,int,const ohc_private_stack_peer_identity *,int64_t);
+    void *context;
+    /* Explicit opt-in by the sealed provider. Borrowed during spawn only. */
+    bool pass_issuer;
+    int issuer_fd;
+} ohc_private_stack_start_provider;
+
+/* LOAD_STACK only. Persist launch custody, consume R, verify the live Darwin
+ * child, then provision it. On failure the Guard still owns any spawned child
+ * and must run its existing fail/quiesce path. Never publish identity on
+ * failure or treat success as endpoint, OFF, or restoration evidence. */
+bool ohc_private_stack_start(ohc_private_stack_child *,ohc_recovery_journal *,
+    const ohc_private_stack_session *,const char *authenticated_executable,
+    const ohc_private_stack_start_pins *,ohc_private_stack_start_provider,
+    ohc_private_stack_peer_identity *);
+#endif

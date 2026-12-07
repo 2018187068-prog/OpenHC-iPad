@@ -1,0 +1,101 @@
+name: P1 unified Start wiring (device authority denied)
+on:
+  workflow_dispatch:
+  push:
+    branches: [openhc-p1-real-device]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  lifecycle:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exercise custody and refusal on Linux
+        shell: bash
+        run: |
+          set -uo pipefail
+          mkdir -p artifacts/p1
+          failed=0
+          for suite in test-scan-on-demand-facts scan-fixed-owner-spawn-tests scan-live-guard-tests test-scan-target-recovery-facts test-receiver-native-transaction; do
+            python3 scripts/$suite.py >artifacts/p1/$suite.log 2>&1 || failed=1
+            cat artifacts/p1/$suite.log
+          done
+          exit "$failed"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: p1-linux-${{ github.sha }}
+          path: artifacts/p1/
+  unified-apple:
+    runs-on: macos-15
+    timeout-minutes: 80
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+      - name: Exercise actual Darwin IPC and custody
+        shell: bash
+        run: |
+          set -uo pipefail
+          mkdir -p artifacts/p1
+          failed=0
+          for suite in test-start-trust-policy test-start-ingress-mach test-scan-guard-exec-bootstrap test-scan-on-demand-facts scan-fixed-owner-spawn-tests scan-live-guard-tests test-scan-target-recovery-facts test-receiver-native-transaction; do
+            python3 scripts/$suite.py >artifacts/p1/$suite.log 2>&1 || failed=1
+            cat artifacts/p1/$suite.log
+          done
+          exit "$failed"
+      - name: Rebuild current framework with pinned crypto only
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api repos/2018187068-prog/OpenHC-iPad/actions/artifacts/15145905964/zip > "$RUNNER_TEMP/scan-source.zip"
+          python3 scripts/prepare-scan-owner-crypto.py "$RUNNER_TEMP/scan-source.zip" 2>&1 | tee artifacts/p1/crypto.log
+          bash scripts/build-dmsdp-adapter.sh 2>&1 | tee artifacts/p1/dmsdp.log
+          python3 scripts/resolve-owner-dependencies.py artifacts/p1/dependency-resolution
+          gradle :bridge:linkReleaseFrameworkIosArm64 --no-daemon --stacktrace 2>&1 | tee artifacts/p1/framework.log
+          echo "OPENHC_BRIDGE_FRAMEWORK_DIR=$PWD/bridge/build/bin/iosArm64/releaseFramework" >> "$GITHUB_ENV"
+      - name: Prepare build-only public key and packaging tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          brew install ldid dpkg
+          git clone --depth 1 --recursive https://github.com/theos/theos.git "$RUNNER_TEMP/theos"
+          echo "THEOS=$RUNNER_TEMP/theos" >> "$GITHUB_ENV"
+          umask 077
+          mkdir "$RUNNER_TEMP/p1-policy"
+          openssl ecparam -name prime256v1 -genkey -noout -out "$RUNNER_TEMP/p1-policy/private.pem"
+          openssl pkey -in "$RUNNER_TEMP/p1-policy/private.pem" -pubout -out artifacts/p1/build-only-public.pem
+          rm "$RUNNER_TEMP/p1-policy/private.pem"
+          python3 theos/mach-receipt-candidate/start_trust_policy.py header artifacts/p1/build-only-public.pem 1 "$RUNNER_TEMP/p1-policy/StartTrustPolicyKey.h"
+          echo "OPENHC_START_POLICY_INCLUDE_DIR=$RUNNER_TEMP/p1-policy" >> "$GITHUB_ENV"
+          echo OPENHC_P1_START_LINK=1 >> "$GITHUB_ENV"
+      - name: Link App Launcher Guard Owner from one SHA (denied providers)
+        shell: bash
+        run: |
+          set -euo pipefail
+          make -C theos/scan-ui package FINALPACKAGE=1 TARGET_CODESIGN=ldid TARGET_CODESIGN_FLAGS=-S 2>&1 | tee artifacts/p1/app-build.log
+          make -C theos/scan-owner-candidate package FINALPACKAGE=1 TARGET_CODESIGN=ldid TARGET_CODESIGN_FLAGS=-S 2>&1 | tee artifacts/p1/roles-build.log
+          python3 scripts/collect-p1-build.py artifacts/p1 "$(command -v ldid)"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: p1-unified-apple-${{ github.sha }}-${{ github.run_id }}
+          path: artifacts/p1/

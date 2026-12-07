@@ -18,7 +18,7 @@ typedef struct {
  * Serialize all calls on a single executor per endpoint. */
 bool ohc_observer_channel_adopt(ohc_observer_channel *,int,
     const ohc_native_binding *,const uint8_t guard[16]);
-/* Both ends must be locally provisioned for v2. Never negotiate from wire. */
+/* The on-demand endpoint is locally provisioned for OHCO04 with endpoint/session identity and separate Apple job registrations. Never negotiate from wire; OHCO01 remains unchanged. */
 bool ohc_observer_channel_adopt_on_demand(ohc_observer_channel *,int,
     const ohc_native_binding *,const uint8_t guard[16]);
 void ohc_observer_channel_close(ohc_observer_channel *);

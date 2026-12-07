@@ -1,0 +1,36 @@
+#ifndef OHC_SCAN_GUARD_EXEC_CUSTODY_H
+#define OHC_SCAN_GUARD_EXEC_CUSTODY_H
+#include "ScanGuardExecBootstrap.h"
+
+/* Ordered descriptor roles. The publisher is the Guard end of the exclusive
+ * foreground proof, not either foreground media/control socket. The last
+ * role is the reserved recovery directory transferred from the launcher. */
+enum { OHC_EXEC_OWNER_CTL,OHC_EXEC_OWNER_MEDIA,OHC_EXEC_OWNER_LEASE,
+    OHC_EXEC_OBSERVER,OHC_EXEC_GUARD_LEASE,OHC_EXEC_PUBLISHER,OHC_EXEC_RECOVERY_DIRECTORY,OHC_EXEC_ROLE_COUNT };
+typedef struct {int fd[OHC_EXEC_ROLE_COUNT];} ohc_guard_exec_roles;
+#define OHC_GUARD_EXEC_ROLES_EMPTY { .fd={-1,-1,-1,-1,-1,-1,-1} }
+void ohc_guard_exec_roles_close(ohc_guard_exec_roles *);
+/* After capture, move all original roles on the SAME retained rendezvous.
+ * Consumes and closes the local roles on every result. An attempted send is
+ * never retried. False is not a claim that no bits/rights reached the Guard. */
+bool ohc_guard_exec_offer(ohc_guard_exec_bootstrap *,ohc_guard_exec_roles *);
+
+typedef struct {
+    ohc_guard_provision_pins pins;
+    ohc_guard_exec_roles roles;
+    uint64_t deadline_ns;
+    ohc_private_stack_peer_identity launcher;
+} ohc_guard_exec_custody;
+#define OHC_GUARD_EXEC_CUSTODY_EMPTY { .roles=OHC_GUARD_EXEC_ROLES_EMPTY }
+/* Consumes the rendezvous on every outcome. The separately loaded policy must
+ * pin the launcher, this exec, and the original UIKit audit-token image. One
+ * framed offer, six stream rights plus the reserved directory, EOF, no renewal. Certificates/Keychain,
+ * platform effects, config, and recovery directory must still come from the
+ * sealed provider before this bundle authorizes any native work. */
+bool ohc_guard_exec_accept(int rendezvous,const ohc_start_trust_policy *,ohc_guard_exec_custody *);
+/* Selected only in the custody-enabled Guard build. A separate sealed device
+ * provider must verify the OHC configuration/Keychain and obtain the exact
+ * recovery and observer sources. The borrowed custody packet alone cannot
+ * constitute ohc_native_authority. No default provider is supplied. */
+ohc_native_authority *ohc_native_authority_provision_guard_custody(const ohc_guard_exec_custody *);
+#endif

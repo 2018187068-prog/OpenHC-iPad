@@ -1,0 +1,183 @@
+#define _DARWIN_C_SOURCE 1
+#include "ScanStartDevicePlatform.h"
+#include "../mach-receipt-candidate/StartIngressMach.h"
+#include "../mach-receipt-candidate/Rendezvous.h"
+#include "ScanRecoveryJournal.h"
+#include <fcntl.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+
+#define DEVICE_RECOVERY_ROOT "/var/jb/var/db/openhc-owner-candidate"
+#define START_WAIT_NS UINT64_C(1200000000)
+#define WORK_NS UINT64_C(180000000000)
+#define NS_PER_MS UINT64_C(1000000)
+#define NS_PER_S UINT64_C(1000000000)
+struct ohc_device_start_ingress {
+    ohc_start_trust_policy policy;
+    ohc_start_request request;
+    audit_token_t caller;
+    ohc_start_device_platform *platform;
+    ohc_guard_provision_pins draft,sealed;
+    uint64_t deadline_ns;
+    uint32_t width,height;
+    mach_port_t cancel;
+    int recovery_root,recovery_lock,recovery_directory;
+    bool bind_attempted,bound,guard_offer_attempted,offer_attempted,offered,cancelled;
+};
+static uint64_t read_ns(void) {
+    struct timespec t;
+    if(clock_gettime(CLOCK_MONOTONIC,&t) || t.tv_sec<0 || (uint64_t)t.tv_sec>=UINT64_MAX/NS_PER_S)return 0;
+    return (uint64_t)t.tv_sec*NS_PER_S+(uint64_t)t.tv_nsec;
+}
+static bool not_empty(const uint8_t *bytes,size_t size) {
+    uint8_t v=0;for(size_t i=0;i<size;i++)v|=bytes[i];return v!=0;
+}
+static uint64_t random_positive(void) {
+    uint64_t n;arc4random_buf(&n,sizeof(n));return n&INT64_MAX;
+}
+static void drop_receive(mach_port_t port) {
+    if(MACH_PORT_VALID(port))(void)mach_port_mod_refs(mach_task_self(),port,MACH_PORT_RIGHT_RECEIVE,-1);
+}
+static bool make_send(mach_port_t receive,mach_port_t *out) {
+    mach_msg_type_name_t kind=0;
+    return MACH_PORT_VALID(receive) &&
+        !mach_port_extract_right(mach_task_self(),receive,MACH_MSG_TYPE_MAKE_SEND,out,&kind) &&
+        kind==MACH_MSG_TYPE_PORT_SEND && MACH_PORT_VALID(*out);
+}
+void ohc_device_start_ingress_close(ohc_device_start_ingress *s) {
+    if(!s)return;
+    ohc_start_request_close(&s->request);drop_receive(s->cancel);
+    if(s->platform)ohc_start_device_platform_close(s->platform);
+    if(s->recovery_directory>=0) {
+        if(!s->guard_offer_attempted)
+            (void)ohc_recovery_start_discard_unoffered(s->recovery_root,s->recovery_lock,s->recovery_directory);
+        close(s->recovery_directory);
+    }
+    if(s->recovery_lock>=0)close(s->recovery_lock);
+    if(s->recovery_root>=0)close(s->recovery_root);
+    free(s);
+}
+ohc_device_start_ingress *ohc_device_start_ingress_take(const ohc_start_trust_policy *policy,
+    ohc_guard_provision_pins *draft,uint32_t caller_trailer[8],uint64_t *original_ns) {
+    if(!policy || !draft || !caller_trailer || !original_ns)return NULL;
+    *draft=(ohc_guard_provision_pins){0};memset(caller_trailer,0,8*sizeof(*caller_trailer));*original_ns=0;
+    ohc_private_stack_peer_identity self={0};
+    if(!policy->epoch || !ohc_private_stack_identity_self(&self) ||
+       memcmp(policy->hash[OHC_START_LAUNCHER],self.code_hash,sizeof(self.code_hash)))return NULL;
+    const uint64_t begin=read_ns();
+    if(!begin || begin>UINT64_MAX-WORK_NS-START_WAIT_NS)return NULL;
+    mach_port_t service=MACH_PORT_NULL;
+    if(bootstrap_check_in(bootstrap_port,OHC_START_SERVICE,&service)!=KERN_SUCCESS)return NULL;
+    ohc_start_request request={0};
+    const struct timespec turn={.tv_nsec=10000000};
+    uint64_t now;
+    while((now=read_ns())>=begin && now-begin<START_WAIT_NS) {
+        if(ohc_start_mach_take(service,policy,&request))break;
+        (void)nanosleep(&turn,NULL);
+    }
+    /* Transaction launcher handles only one original request. A new endpoint
+     * is not a retry or renewal for a half-open transaction. */
+    drop_receive(service);
+    if(!MACH_PORT_VALID(request.reply))return NULL;
+    ohc_device_start_ingress *s=calloc(1,sizeof(*s));
+    if(!s) {ohc_start_request_close(&request);return NULL;}
+    s->recovery_root=s->recovery_lock=s->recovery_directory=-1;
+    s->request=request;s->policy=*policy;s->caller=request.ui;
+    if(now<begin || now-begin>=START_WAIT_NS)goto fail;
+    s->deadline_ns=now+WORK_NS;
+    /* The privileged installer creates this private 0700 directory. Pin and
+     * take the global lock before the platform samples idle and configuration. */
+    if(geteuid()!=0)goto fail;
+    s->recovery_root=open(DEVICE_RECOVERY_ROOT,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+    s->recovery_lock=ohc_recovery_start_lock(s->recovery_root);
+    if(s->recovery_lock<0)goto fail;
+    ohc_start_device_profile profile={0};
+    s->platform=ohc_start_device_platform_pin(policy,&s->caller,&profile);
+    if(!s->platform || !profile.width || !profile.height || profile.width>4096 || profile.height>4096 ||
+       !not_empty(profile.peer,sizeof(profile.peer)) || !not_empty(profile.profile,sizeof(profile.profile)))goto fail;
+    s->width=profile.width;s->height=profile.height;
+    const uint64_t attempt=random_positive(),generation=random_positive(),connection=random_positive();
+    const int64_t end=(int64_t)(s->deadline_ns/NS_PER_MS);
+    s->draft=(ohc_guard_provision_pins){.version=OHC_GUARD_PROVISION_VERSION,.size=sizeof(s->draft),.attempt=attempt,
+        .binding={.launch={.generation=generation,.policy_epoch=policy->epoch,.connection=connection,.deadline=end},
+        .video={.generation=generation,.deadline=end}}};
+    arc4random_buf(s->draft.guard_incarnation,sizeof(s->draft.guard_incarnation));
+    arc4random_buf(s->draft.binding.launch.instance,sizeof(s->draft.binding.launch.instance));
+    if(!attempt || !generation || !connection || !ohc_guard_incarnation_valid(s->draft.guard_incarnation) ||
+       !not_empty(s->draft.binding.launch.instance,sizeof(s->draft.binding.launch.instance)))goto fail;
+    memcpy(s->draft.binding.video.instance,s->draft.binding.launch.instance,sizeof(s->draft.binding.video.instance));
+    memcpy(s->draft.binding.video.peer,profile.peer,sizeof(profile.peer));
+    memcpy(s->draft.binding.video.profile,profile.profile,sizeof(profile.profile));
+    const uint64_t checked=read_ns();
+    if(checked<now || checked>=s->deadline_ns)goto fail;
+    /* Refuse outstanding recovery before spawning a Guard. The lock and
+     * fresh idle pin already exist. Until offer, close discards this slot. */
+    s->recovery_directory=ohc_recovery_start_reserve(s->recovery_root,s->recovery_lock);
+    const uint64_t reserved_at=read_ns();
+    if(s->recovery_directory<0 || reserved_at<checked || reserved_at>=s->deadline_ns)goto fail;
+    *draft=s->draft;memcpy(caller_trailer,s->caller.val,sizeof(s->caller.val));*original_ns=s->deadline_ns;
+    return s;
+fail:
+    ohc_device_start_ingress_close(s);return NULL;
+}
+ohc_native_authority *ohc_device_start_ingress_finalize(ohc_device_start_ingress *s,
+    const ohc_guard_provision_pins *sealed,const ohc_private_stack_peer_identity *guard) {
+    if(!s || s->bind_attempted)return NULL;
+    s->bind_attempted=true;
+    ohc_private_stack_peer_identity live_ui={0},live_guard={0};
+    const uint64_t now=read_ns();
+    if(!now || now>=s->deadline_ns || !sealed || !guard || sealed->attempt!=s->draft.attempt ||
+       memcmp(sealed->guard_incarnation,s->draft.guard_incarnation,sizeof(s->draft.guard_incarnation)) ||
+       !ohc_guard_provision_pins_valid(sealed,(int64_t)(now/NS_PER_MS)) ||
+       !ohc_private_stack_identity_from_token(s->caller.val,&live_ui) ||
+       memcmp(live_ui.code_hash,s->policy.hash[OHC_START_UI],sizeof(live_ui.code_hash)) ||
+       !ohc_private_stack_identity_from_token(guard->token,&live_guard) ||
+       !ohc_private_stack_peer_identity_equal(guard,&live_guard) ||
+       memcmp(live_guard.code_hash,s->policy.hash[OHC_START_GUARD],sizeof(live_guard.code_hash)))return NULL;
+    ohc_native_binding expected=s->draft.binding;
+    memcpy(expected.launch.caller_token,s->caller.val,sizeof(s->caller.val));
+    memcpy(expected.launch.guard_token,guard->token,sizeof(guard->token));
+    if(!ohc_native_bindings_equal(&sealed->binding,&expected))return NULL;
+    if(s->recovery_directory<0)return NULL;
+    ohc_native_authority *a=ohc_start_device_platform_bind(s->platform,sealed,guard,s->deadline_ns,
+        s->recovery_directory);
+    struct stat reserved,issued;
+    int directory=-1;
+    uint8_t incarnation[16];
+    if(!a || !ohc_native_authority_recovery(a,&directory,incarnation) ||
+       memcmp(incarnation,sealed->guard_incarnation,sizeof(incarnation)) ||
+       fstat(s->recovery_directory,&reserved) || fstat(directory,&issued) ||
+       !S_ISDIR(issued.st_mode) || reserved.st_dev!=issued.st_dev || reserved.st_ino!=issued.st_ino)return NULL;
+    s->sealed=*sealed;s->bound=true;
+    return a;
+}
+int ohc_device_start_ingress_begin_guard_offer(ohc_device_start_ingress *s) {
+    if(!s || !s->bound || s->guard_offer_attempted)return -1;
+    const int directory=fcntl(s->recovery_directory,F_DUPFD_CLOEXEC,OHC_GUARD_PINS_FD+1);
+    if(directory<0)return -1;
+    s->guard_offer_attempted=true;
+    return directory;
+}
+bool ohc_device_start_ingress_offer(ohc_device_start_ingress *s,mach_port_t grant_receive) {
+    if(!s || !s->guard_offer_attempted || s->offer_attempted)return false;
+    s->offer_attempted=true;
+    if(grant_receive==s->request.reply || mach_port_allocate(mach_task_self(),MACH_PORT_RIGHT_RECEIVE,&s->cancel))return false;
+    ohc_start_offer o={.attempt=s->sealed.attempt,.deadline_ns=s->deadline_ns,.video=s->sealed.binding.video,
+        .width=s->width,.height=s->height};
+    memcpy(o.guard,s->sealed.guard_incarnation,sizeof(o.guard));
+    s->offered=make_send(grant_receive,&o.grant) && make_send(s->cancel,&o.cancel) &&
+        ohc_start_mach_reply(&s->request,&s->policy,&o);
+    ohc_start_offer_close(&o);
+    return s->offered;
+}
+bool ohc_device_start_ingress_cancelled(ohc_device_start_ingress *s) {
+    if(!s || !s->offered)return true;
+    const uint64_t now=read_ns();
+    if(!now || now>=s->deadline_ns || ohc_start_mach_cancelled(s->cancel,&s->policy,&s->caller,s->sealed.attempt,s->deadline_ns))
+        s->cancelled=true;
+    return s->cancelled;
+}

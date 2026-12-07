@@ -1,5 +1,8 @@
 #import "ScanOwnerConfiguration.h"
 #include "ScanLeaseChannel.h"
+#ifdef OHC_OWNER_REQUIRE_PRIVATE_RELEASE
+#include "ScanOwnerExecRelease.h"
+#endif
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -9,6 +12,13 @@ int main(int argc,char **argv) {
     @autoreleasepool {
         if(argc!=1) {close(3);close(4);close(5);return 78;}
         ohc_native_authority *authority=ohc_native_authority_acquire();
+#ifdef OHC_OWNER_REQUIRE_PRIVATE_RELEASE
+        ohc_native_binding provisioned;
+        const bool bound=ohc_native_authority_binding(authority,&provisioned);
+        if(!ohc_owner_exec_wait_release(authority,bound?&provisioned:NULL,OHC_OWNER_EXEC_RELEASE_FD)) {
+            close(3);close(4);close(5);return 78;
+        }
+#endif
         OHCScanOwnerRuntime *runtime=ohc_owner_assemble(authority,3,4,5);
         if(!runtime) {fputs("OWNER_ASSEMBLY_MISSING_OR_UNTRUSTED_DENIED\n",stderr);return 78;}
         ohc_native_binding binding;

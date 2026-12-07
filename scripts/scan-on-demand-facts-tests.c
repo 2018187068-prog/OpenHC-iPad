@@ -34,6 +34,13 @@ int main(void) {
         .endpoint = OHC_OD_ENDPOINT_ABSENT, .competing_session = OHC_N_ABSENT
     };
     assert(matches(baseline, OHC_OD_BEFORE_ARM));
+    ohc_on_demand_facts down=baseline;
+    down.sample.apple_jobs=down.sample.apple_processes=down.sample.apple_btserver_le_job=OHC_N_ABSENT;
+    assert(matches(down,OHC_OD_BEFORE_ARM));
+    down.sample.apple_btserver_le_job=OHC_N_UNKNOWN;
+    assert(!matches(down,OHC_OD_BEFORE_ARM));
+    down.sample.apple_btserver_le_job=OHC_N_PRESENT;
+    assert(!matches(down,OHC_OD_BEFORE_ARM));
     assert(!matches(baseline, OHC_OD_BEFORE_LOAD));
     assert(!matches(baseline, OHC_OD_BEFORE_OWNER));
     assert(!ohc_on_demand_facts_match(&baseline, &binding, guard, query + 1, OHC_OD_BEFORE_ARM));
@@ -59,12 +66,21 @@ int main(void) {
     assert(!matches(released, OHC_OD_BEFORE_LOAD));
 
     ohc_on_demand_facts booted = released;
-    booted.sample.stack_job = OHC_N_PRESENT;
+    booted.sample.stack_job = OHC_N_ABSENT;
     booted.sample.stack_process = OHC_N_PRESENT;
     booted.sample.off = OHC_N_OFF_OBSERVED;
     assert(!matches(booted, OHC_OD_BEFORE_OWNER));
     booted.endpoint = OHC_OD_ENDPOINT_OWNED;
+    booted.session_device=1;booted.session_inode=29;booted.endpoint_inode=30;
     assert(matches(booted, OHC_OD_BEFORE_OWNER));
+    booted.sample.stack_job = OHC_N_PRESENT;
+    assert(!matches(booted, OHC_OD_BEFORE_OWNER));
+    booted.sample.stack_job = OHC_N_UNKNOWN;
+    assert(!matches(booted, OHC_OD_BEFORE_OWNER));
+    booted.sample.stack_job = OHC_N_ABSENT;
+    booted.endpoint_inode=0;
+    assert(!matches(booted,OHC_OD_BEFORE_OWNER));
+    booted.endpoint_inode=30;
     booted.competing_session = OHC_N_UNKNOWN;
     assert(!matches(booted, OHC_OD_BEFORE_OWNER));
     booted.competing_session = OHC_N_PRESENT;

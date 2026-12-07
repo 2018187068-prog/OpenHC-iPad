@@ -26,7 +26,7 @@ typedef enum {
     WRONG_PROCESS_PATH, WRONG_PROCESS_PARENT, REUSED_PROCESS, WRONG_PEER_PID, WRONG_PEER_PATH,
     WRONG_PEER_UID, CHANGED_PEER, MALFORMED_EVENT, BAD_CHANNEL, WORKING, EVENT_TIMEOUT,
     EXPIRED_SAMPLE, CONFLICT_SIM, CONFLICT_BT, SUFFIX_HELPER, DUP_STACK, PARTIAL_PIDS, MISSING_PATH,
-    PID_CHURN, LAUNCHD_SOCKET, KERNEL_LISTENER_DENIED, DIFFERENT_STACK_AFTER, PREARM, FINAL, FINAL_UNSPAWNED_SHARED, ABSENT_WITH_LE_PROCESS, BAD_METADATA
+    PID_CHURN, LAUNCHD_SOCKET, KERNEL_LISTENER_DENIED, DIFFERENT_STACK_AFTER, PREARM, FINAL, FINAL_UNSPAWNED_SHARED, ABSENT_WITH_LE_PROCESS, BAD_METADATA, BASELINE_DAEMON_CHANGED
 } scenario;
 static scenario mode;
 static int private_mode=-1;
@@ -53,7 +53,8 @@ bool ohc_t_os_job(unsigned which,int64_t end,ohc_t_job_output *out) {
         const char *state=mode==INVALID_STATE && which==OHC_T_JOB_STACK?"running-ish":running?"running":"not running";
         const char *program=mode==WRONG_STACK_JOB_PROGRAM && which==OHC_T_JOB_STACK?"/var/tmp/BTdaemon":paths[which];
         unsigned pid=which==OHC_T_JOB_STACK?20:which==OHC_T_JOB_DAEMON?10:30;
-        if((which==OHC_T_JOB_DAEMON && mode==WRONG_DAEMON_JOB_PID) ||
+        if((which==OHC_T_JOB_DAEMON && (mode==WRONG_DAEMON_JOB_PID ||
+            (mode==BASELINE_DAEMON_CHANGED && jobs[which]>1))) ||
            (which==OHC_T_JOB_STACK && (mode==WRONG_STACK_JOB_PID ||
             (mode==DIFFERENT_STACK_AFTER && jobs[which]>1))))pid++;
         char pidline[32]="";
@@ -261,12 +262,35 @@ static void run_private(int which) {
     if(endpoint.active)assert(ohc_private_stack_endpoint_close(&endpoint));
     close(directory);assert(!rmdir(path));private_mode=-1;
 }
+static void run_bluetooth_baseline(void) {
+    static const struct {
+        scenario mode;
+        int private_mode;
+        ohc_native_presence expected;
+    } cases[]={
+        {GOOD,0,OHC_N_PRESENT}, {ABSENT,0,OHC_N_ABSENT},
+        {GOOD,1,OHC_N_UNKNOWN}, {GOOD,4,OHC_N_UNKNOWN},
+        {BASELINE_DAEMON_CHANGED,0,OHC_N_UNKNOWN}, {CONFLICT_BT,0,OHC_N_UNKNOWN},
+        {PID_CHURN,0,OHC_N_UNKNOWN}, {WRONG_DAEMON_JOB_PID,0,OHC_N_UNKNOWN},
+        {ABSENT_WITH_LE_PROCESS,0,OHC_N_UNKNOWN}, {JOB_TIMEOUT,0,OHC_N_UNKNOWN},
+    };
+    for(size_t i=0;i<sizeof(cases)/sizeof(cases[0]);i++) {
+        mode=cases[i].mode;private_mode=cases[i].private_mode;
+        memset(jobs,0,sizeof(jobs));lists=0;connects=sends=reads=0;
+        assert(ohc_target_bluetooth_baseline(ohc_lease_now()+1500)==cases[i].expected);
+        assert(!connects && !sends && !reads);
+    }
+    assert(ohc_target_bluetooth_baseline(ohc_lease_now())==OHC_N_UNKNOWN);
+    private_mode=-1;
+    puts("SCAN_TARGET_BLUETOOTH_BASELINE_OK=11;STABLE_JOBS_AND_INVENTORY;OS_FIXTURE_ONLY;NO_RADIO");
+}
 int main(void) {
     binding.launch.generation=binding.video.generation=1;
     binding.launch.connection=2;binding.launch.policy_epoch=3;
     memset(binding.launch.instance,1,16);memcpy(binding.video.instance,binding.launch.instance,16);
     memset(binding.launch.caller_token,2,32);memset(binding.launch.guard_token,3,32);
     memset(binding.video.peer,4,32);memset(binding.video.profile,5,32);
+    run_bluetooth_baseline();
     for(scenario s=GOOD;s<=BAD_METADATA;s++) {
         binding.launch.deadline=binding.video.deadline=ohc_lease_now()+2000;
         run(s);

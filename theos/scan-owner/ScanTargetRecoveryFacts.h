@@ -12,6 +12,12 @@ typedef struct {
     int64_t cleanup_at;
 } ohc_target_recovery_transaction;
 
+/* Read-only Bluetooth baseline before an original binding exists. Call while
+ * holding the deployment's exclusive start/recovery custody. A known result
+ * describes the Apple jobs and matching live inventory only. The caller must
+ * separately establish hotspot/network state and check durable recovery. */
+ohc_native_presence ohc_target_bluetooth_baseline(int64_t not_after);
+
 /* Independent observer entry. An exclusive already-adopted and pinned channel
  * is required. Does not provision the channel, authorize an effect, or install
  * anything. Run only in the dedicated observer (sole reaper of its subprocess,

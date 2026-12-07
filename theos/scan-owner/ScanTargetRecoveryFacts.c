@@ -141,6 +141,24 @@ static inventory read_inventory(const char *private_program,int64_t end) {
         stacks?OHC_N_PRESENT:OHC_N_ABSENT,helper?OHC_N_PRESENT:OHC_N_ABSENT,
         stacks==1?stack_pid:0,daemons==1?daemon_pid:0};
 }
+ohc_native_presence ohc_target_bluetooth_baseline(int64_t end) {
+    if(!within(end))return OHC_N_UNKNOWN;
+    job before[OHC_T_JOB_COUNT];
+    for(unsigned i=0;i<OHC_T_JOB_COUNT;i++)before[i]=read_job(i,end);
+    const ohc_native_presence apple=before[OHC_T_JOB_DAEMON].registration;
+    if(apple==OHC_N_UNKNOWN || before[OHC_T_JOB_TOOL].registration!=apple ||
+       before[OHC_T_JOB_LE].registration!=apple || before[OHC_T_JOB_STACK].registration!=OHC_N_ABSENT)
+        return OHC_N_UNKNOWN;
+    const inventory inv=read_inventory(NULL,end);
+    if(inv.apple!=apple || inv.stack!=OHC_N_ABSENT || inv.helpers!=OHC_N_ABSENT ||
+       before[OHC_T_JOB_DAEMON].running_pid!=inv.daemon_pid)return OHC_N_UNKNOWN;
+    for(unsigned i=0;i<OHC_T_JOB_COUNT;i++) {
+        const job after=read_job(i,end);
+        if(after.registration!=before[i].registration || after.running_pid!=before[i].running_pid ||
+           after.activation!=before[i].activation)return OHC_N_UNKNOWN;
+    }
+    return within(end)?apple:OHC_N_UNKNOWN;
+}
 static bool exact_path(const char *path,const char *canonical) {
     return memchr(path,0,OHC_T_PATH_BYTES) && (!strcmp(path,OHC_T_STACK_PROGRAM) || !strcmp(path,canonical));
 }

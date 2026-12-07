@@ -10,6 +10,21 @@
 #endif
 #endif
 
+#ifdef OHC_OWNER_REQUIRE_PRIVATE_RELEASE
+#import "ScanOwnerSignedMedia.h"
+
+OHCBHiSightConfig *ohc_owner_signed_media_profile(const ohc_start_media_parameters *media) {
+    @try {
+        return [[OHCBHiSightConfig alloc] initWithScreenWidth:media->screen_width
+            screenHeight:media->screen_height videoWidth:media->video_width
+            videoHeight:media->video_height fps:media->fps dpi:media->dpi
+            gop:media->gop?[OHCBInt numberWithInt:media->gop]:nil
+            bitrate:media->bitrate?[OHCBInt numberWithInt:media->bitrate]:nil
+            touchInput:YES keyInput:NO mediaKeyInput:NO textInput:NO deviceType:media->device_type];
+    } @catch(__unused NSException *exception) {return nil;}
+}
+#endif
+
 /* Transfer the parser's exact v1 record to caller-owned storage. */
 static OHCBOwnerReceiverIdentity *parse_identity(const uint8_t *asset,size_t assetSize,
         NSString *localAddress,int64_t lifetimeMillis,ohc_config_record *record) {

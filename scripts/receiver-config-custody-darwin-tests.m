@@ -3,7 +3,7 @@
 #import "../theos/scan-owner/ScanOwnerKeychainIdentity.h"
 #include "../theos/scan-owner/ScanLeaseChannel.h"
 #include "../theos/scan-owner/ScanPrivateStackPeerIdentity.h"
-#include "../theos/mach-receipt-candidate/StartTrustPolicy.h"
+#import "../theos/scan-owner/ScanOwnerSignedMedia.h"
 #include "../theos/scan-owner/ScanConfigRecordFD.h"
 #include "../theos/scan-owner/ScanConfigSnapshotInert.h"
 #include "../theos/scan-owner/ScanConfigRoleTransferInert.h"
@@ -48,7 +48,7 @@
 @end
 
 static int64_t fakeKeychainTime, fakeKeychainReadTime;
-static unsigned keychainReads;
+static unsigned keychainReads, mediaConstructions;
 static ohc_start_trust_policy installedPolicy;
 static bool policyAvailable, ownerMatches;
 bool ohc_start_trust_policy_load(ohc_start_trust_policy *out) {
@@ -76,11 +76,21 @@ BOOL ohc_owner_with_keychain_identity(NSString *accessGroup,const uint8_t *diges
     return consume(asset,sizeof(asset));
 }
 
+OHCBHiSightConfig *ohc_owner_signed_media_profile(const ohc_start_media_parameters *media) {
+    CHECK(media->screen_width==32 && media->screen_height==32 && media->video_width==32 &&
+          media->video_height==32 && media->fps==30 && media->dpi==160 && media->gop==60 &&
+          !media->bitrate && media->device_type==4);
+    mediaConstructions++;
+    return (id)[ConfigFields new];
+}
+
 OHCScanOwnerConfiguration *ohc_owner_configuration_from_local_controller(ohc_native_binding original,
         const uint8_t *asset,size_t size,int64_t lifetime,id<OHCBTrustStore> trust,id<OHCNearbyNetwork> network,
         OHCBHiSightConfig *profile,NSData *commitment) {
     CHECK(size==1 && asset[0]==0x51 && original.launch.deadline==400 && lifetime==300);
-    CHECK(trust && network && profile && commitment);
+    CHECK(trust && network && profile && (id)profile!=(id)network &&
+          commitment.length==sizeof(original.video.profile) &&
+          !memcmp(commitment.bytes,original.video.profile,sizeof(original.video.profile)));
     return (id)network;
 }
 
@@ -98,6 +108,11 @@ static void keychain_budget(ohc_native_binding binding) {
         .hash={[OHC_START_OWNER]={9}}};
     CHECK(load(300)==nil && keychainReads==0); // missing policy
     policyAvailable=true;
+    CHECK(load(300)==nil && keychainReads==0); // missing profile
+    installedPolicy.has_media_parameters=true;
+    installedPolicy.media=(ohc_start_media_parameters){32,32,32,32,30,160,60,0,4};
+    memcpy(installedPolicy.media_peer,binding.video.peer,sizeof(binding.video.peer));
+    memcpy(installedPolicy.media_profile,binding.video.profile,sizeof(binding.video.profile));
     CHECK(load(300)==nil && keychainReads==0); // missing digest
     installedPolicy.receiver_config_digest[0]=2;
     CHECK(load(300)==nil && keychainReads==0); // wrong asset
@@ -107,7 +122,10 @@ static void keychain_budget(ohc_native_binding binding) {
     ++installedPolicy.epoch;
     CHECK(load(300)==nil && keychainReads==0); // wrong epoch
     installedPolicy.epoch=binding.launch.policy_epoch;
-    CHECK(load(297)==nil && keychainReads==0);
+    installedPolicy.media_profile[0]^=1;
+    CHECK(load(300)==nil && keychainReads==0); // wrong media commitment
+    installedPolicy.media_profile[0]^=1;
+    CHECK(load(297)==nil && keychainReads==0 && !mediaConstructions);
     CHECK(load(300)==(id)fields && keychainReads==1);
     fakeKeychainTime = 399;
     fakeKeychainReadTime = 400;
@@ -116,6 +134,7 @@ static void keychain_budget(ohc_native_binding binding) {
     fakeKeychainTime = 110;
     fakeKeychainReadTime = 109;
     CHECK(load(300)==nil && keychainReads==3);
+    CHECK(mediaConstructions==3);
     puts("OWNER_KEYCHAIN_CONFIGURATION_ORIGINAL_BUDGET_OK;POLICY_REFUSALS_BEFORE_KEYCHAIN;SYNTHETIC_POLICY_AND_KEYCHAIN");
 }
 

@@ -15,8 +15,11 @@ ohc_start_device_platform *ohc_start_device_platform_pin(const ohc_start_trust_p
 /* After direct Guard exec, prepare original transaction/authority/role issuer
  * for this sealed binding. Borrowed objects remain live until close. This
  * call must not change platform services. Guard's independently verified
- * observer and durable recovery fence govern service effects. */
+ * observer and durable recovery fence govern service effects. The launcher
+ * holds exclusive Start custody and lends the reserved directory for this
+ * attempt. The resulting authority must return that same directory inode. */
 ohc_native_authority *ohc_start_device_platform_bind(ohc_start_device_platform *,
-    const ohc_guard_provision_pins *sealed,const ohc_private_stack_peer_identity *guard,uint64_t original_ns);
+    const ohc_guard_provision_pins *sealed,const ohc_private_stack_peer_identity *guard,uint64_t original_ns,
+    int recovery_directory);
 void ohc_start_device_platform_close(ohc_start_device_platform *);
 #endif

@@ -3,11 +3,12 @@
 #include "ScanGuardExecBootstrap.h"
 
 /* Ordered descriptor roles. The publisher is the Guard end of the exclusive
- * foreground proof, not either foreground media/control socket. */
+ * foreground proof, not either foreground media/control socket. The last
+ * role is the reserved recovery directory transferred from the launcher. */
 enum { OHC_EXEC_OWNER_CTL,OHC_EXEC_OWNER_MEDIA,OHC_EXEC_OWNER_LEASE,
-    OHC_EXEC_OBSERVER,OHC_EXEC_GUARD_LEASE,OHC_EXEC_PUBLISHER,OHC_EXEC_ROLE_COUNT };
+    OHC_EXEC_OBSERVER,OHC_EXEC_GUARD_LEASE,OHC_EXEC_PUBLISHER,OHC_EXEC_RECOVERY_DIRECTORY,OHC_EXEC_ROLE_COUNT };
 typedef struct {int fd[OHC_EXEC_ROLE_COUNT];} ohc_guard_exec_roles;
-#define OHC_GUARD_EXEC_ROLES_EMPTY { .fd={-1,-1,-1,-1,-1,-1} }
+#define OHC_GUARD_EXEC_ROLES_EMPTY { .fd={-1,-1,-1,-1,-1,-1,-1} }
 void ohc_guard_exec_roles_close(ohc_guard_exec_roles *);
 /* After capture, move all six original ends on the SAME retained rendezvous.
  * Consumes and closes the local roles on every result. An attempted send is

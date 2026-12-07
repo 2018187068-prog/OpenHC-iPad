@@ -7,8 +7,10 @@
 #include <poll.h>
 #include <spawn.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -38,7 +40,11 @@ int main(void) {
             return 0;
         }
         assert(offer.pins.attempt==42 && offer.pins.binding.launch.guard_token[5]==(uint32_t)getpid());
-        for(int i=0;i<OHC_EXEC_ROLE_COUNT;i++) {
+        const int directory=offer.roles.fd[OHC_EXEC_RECOVERY_DIRECTORY];
+        int marker=openat(directory,"marker",O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
+        char value=0;
+        assert(marker>=0 && read(marker,&value,1)==1 && value=='D' && !close(marker));
+        for(int i=0;i<OHC_EXEC_RECOVERY_DIRECTORY;i++) {
             char byte=0;
             assert(fcntl(offer.roles.fd[i],F_GETFD)&FD_CLOEXEC);
             assert(read(offer.roles.fd[i],&byte,1)==1 && byte=='a'+i);
@@ -133,8 +139,16 @@ static void run(int mode,const char *ui,const char *guard,const ohc_start_trust_
     assert(!ohc_guard_exec_capture(&b,exec_pair[0],child,&final) && !final.attempt);
     if(transfer) {
         ohc_guard_exec_roles roles=OHC_GUARD_EXEC_ROLES_EMPTY;
-        int peers[OHC_EXEC_ROLE_COUNT];
-        for(int i=0;i<OHC_EXEC_ROLE_COUNT;i++) {
+        char path[]="/tmp/ohc-exec-recovery-XXXXXX";
+        assert(mkdtemp(path));
+        const int directory=open(path,O_RDONLY|O_DIRECTORY|O_CLOEXEC);
+        assert(directory>=0);
+        int marker=openat(directory,"marker",O_CREAT|O_EXCL|O_WRONLY|O_CLOEXEC,0600);
+        assert(marker>=0 && write(marker,"D",1)==1 && !close(marker));
+        roles.fd[OHC_EXEC_RECOVERY_DIRECTORY]=fcntl(directory,F_DUPFD_CLOEXEC,9);
+        assert(roles.fd[OHC_EXEC_RECOVERY_DIRECTORY]>=0);
+        int peers[OHC_EXEC_RECOVERY_DIRECTORY];
+        for(int i=0;i<OHC_EXEC_RECOVERY_DIRECTORY;i++) {
             int endpoints[2];
             assert(!socketpair(AF_UNIX,SOCK_STREAM,0,endpoints));
             roles.fd[i]=endpoints[0];peers[i]=endpoints[1];
@@ -147,7 +161,7 @@ static void run(int mode,const char *ui,const char *guard,const ohc_start_trust_
         for(int i=0;i<OHC_EXEC_ROLE_COUNT;i++)assert(roles.fd[i]<0 && fcntl(original.fd[i],F_GETFD)<0 && errno==EBADF);
         assert(!ohc_guard_exec_offer(&b,&roles));
         close(exec_pair[0]);
-        for(int i=0;i<OHC_EXEC_ROLE_COUNT;i++) {
+        for(int i=0;i<OHC_EXEC_RECOVERY_DIRECTORY;i++) {
             if(transfer==1) {
                 struct pollfd read_ack={.fd=peers[i],.events=POLLIN};char byte=0;
                 assert(poll(&read_ack,1,1000)==1 && read(peers[i],&byte,1)==1 && byte=='A'+i);
@@ -156,6 +170,7 @@ static void run(int mode,const char *ui,const char *guard,const ohc_start_trust_
         }
         int status=0;
         assert(waitpid(child,&status,0)==child && WIFEXITED(status) && WEXITSTATUS(status)==0);
+        assert(!unlinkat(directory,"marker",0) && !close(directory) && !rmdir(path));
     } else stop(child,exec_pair[0]);
     if(mode!=CALLER_EXITED)stop(ui_pid,stream[0]);
 }
@@ -167,7 +182,7 @@ int main(int argc,char **argv) {
         assert(fread(policy.hash[role],1,OHC_START_CDHASH_SIZE,p)==OHC_START_CDHASH_SIZE);
     assert(fgetc(p)==EOF && !fclose(p));
     for(int mode=0;mode<MODES;mode++)run(mode,argv[1],argv[2],&policy);
-    puts("GUARD_EXEC_AUTHENTICATED_FINAL_BINDING_OK=9;SIX_ORIGINAL_ROLES_ONE_SHOT;REAL_DARWIN_PEERTOKEN_DIRECT_CHILD;NO_AUTHORITY_OR_RADIO");
+    puts("GUARD_EXEC_AUTHENTICATED_FINAL_BINDING_OK=9;SIX_STREAMS_AND_RESERVED_DIRECTORY_ONE_SHOT;REAL_DARWIN_PEERTOKEN_DIRECT_CHILD;NO_AUTHORITY_OR_RADIO");
     return 0;
 }
 #endif

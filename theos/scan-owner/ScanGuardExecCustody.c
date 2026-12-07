@@ -28,7 +28,7 @@ typedef struct {
     uint64_t deadline_ns;
     ohc_guard_provision_pins pins;
 } offer_frame;
-static const char offer_tag[8]={'O','H','C','E','X','E','0','1'};
+static const char offer_tag[8]={'O','H','C','E','X','E','0','2'};
 
 void ohc_guard_exec_roles_close(ohc_guard_exec_roles *roles) {
     if(!roles)return;
@@ -39,10 +39,17 @@ void ohc_guard_exec_roles_close(ohc_guard_exec_roles *roles) {
         (void)close(fd);
     }
 }
+static bool private_recovery_directory(int fd) {
+    struct stat info;
+    return !fstat(fd,&info) && S_ISDIR(info.st_mode) && info.st_uid==geteuid() &&
+        (info.st_mode&07777)==0700;
+}
 static bool check_roles(const ohc_guard_exec_roles *roles,int stream) {
     for(size_t i=0;i<OHC_EXEC_ROLE_COUNT;i++) {
         const int fd=roles->fd[i];
-        if(fd<=2 || fd==stream || !ohc_private_connected_stream(fd))return false;
+        if(fd<=2 || fd==stream)return false;
+        if(i==OHC_EXEC_RECOVERY_DIRECTORY ? !private_recovery_directory(fd) : !ohc_private_connected_stream(fd))
+            return false;
         for(size_t j=0;j<i;j++)if(roles->fd[j]==fd)return false;
     }
     return true;

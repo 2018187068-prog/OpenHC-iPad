@@ -38,17 +38,8 @@ int main(void) { return ohc_issuer_child_main(OHC_ISSUER_GUARD_ENTRY); }
 #endif
 #include "ScanGuardExecCustody.h"
 #endif
-#if defined(OHC_GUARD_ON_DEMAND_CANDIDATE) && defined(OHC_GUARD_FOREGROUND_FIXTURE)
-#error the on-demand Guard may not use the existing foreground fixture
-#endif
-#if defined(OHC_GUARD_FOREGROUND_FIXTURE) || defined(OHC_GUARD_FOREGROUND_HANDOFF)
+#ifdef OHC_GUARD_FOREGROUND_HANDOFF
 #include "ScanGuardForegroundHandoff.h"
-#endif
-#ifdef OHC_GUARD_FOREGROUND_FIXTURE
-/* This symbol exists only in the separately linked inert fixture. */
-int ohc_guard_fixture_foreground(ohc_native_authority *,ohc_guard_foreground_pin *);
-#endif
-#if defined(OHC_GUARD_FOREGROUND_FIXTURE) || defined(OHC_GUARD_FOREGROUND_HANDOFF)
 static bool foreground_peer_live(int fd) {
     uint8_t unexpected;
     return recv(fd,&unexpected,1,MSG_DONTWAIT|MSG_PEEK)<0 && (errno==EAGAIN || errno==EWOULDBLOCK);
@@ -59,12 +50,14 @@ static void close_foreground(int *fd) {
 #endif
 
 #ifdef OHC_GUARD_EXEC_CUSTODY
+#define OHC_GUARD_RECOVERY_DIRECTORY_FD (OHC_GUARD_FOREGROUND_FD+1)
 static bool install_custody(ohc_guard_exec_custody *custody) {
     const int slots[OHC_EXEC_ROLE_COUNT]={OHC_GUARD_OWNER_CONTROL_FD,OHC_GUARD_OWNER_MEDIA_FD,
-        OHC_GUARD_OWNER_LEASE_FD,OHC_GUARD_OBSERVER_FD,OHC_GUARD_LEASE_FD,OHC_GUARD_FOREGROUND_FD};
+        OHC_GUARD_OWNER_LEASE_FD,OHC_GUARD_OBSERVER_FD,OHC_GUARD_LEASE_FD,OHC_GUARD_FOREGROUND_FD,
+        OHC_GUARD_RECOVERY_DIRECTORY_FD};
     ohc_guard_exec_roles staged=OHC_GUARD_EXEC_ROLES_EMPTY;
     for(size_t i=0;i<OHC_EXEC_ROLE_COUNT;i++) {
-        staged.fd[i]=fcntl(custody->roles.fd[i],F_DUPFD_CLOEXEC,OHC_GUARD_FOREGROUND_FD+1);
+        staged.fd[i]=fcntl(custody->roles.fd[i],F_DUPFD_CLOEXEC,OHC_GUARD_RECOVERY_DIRECTORY_FD+1);
         if(staged.fd[i]<0)goto denied;
     }
     ohc_guard_exec_roles_close(&custody->roles);
@@ -213,18 +206,55 @@ static int run_guard(ohc_native_authority *a,const ohc_guard_provision_pins *pin
     }
     int64_t checked=ohc_lease_now();
     if(checked<before || checked>=binding.launch.deadline)return 78;
+#ifdef OHC_GUARD_FOREGROUND_HANDOFF
+    ohc_guard_foreground_pin foreground_pin={0};
+    int foreground=-1;
+    if(ohc_native_authority_verify_guard_foreground(a,pins,OHC_GUARD_FOREGROUND_FD,&foreground_pin))
+        foreground=OHC_GUARD_FOREGROUND_FD;
+    bool published=false,foreground_failed=false;
+#ifndef OHC_GUARD_FOREGROUND_FIXTURE
+    if(foreground<0) {
+        fputs("NATIVE_GUARD_FOREGROUND_AUTHORITY_UNAVAILABLE_DENIED\n",stderr);return 78;
+    }
+#endif
+    /* The provider must already have authenticated endpoint provenance.
+     * Reject even an authenticated endpoint if its transaction pin changed. */
+    if(foreground>=0) {
+        if(foreground<=OHC_GUARD_PINS_FD || foreground==directory)return 78;
+        if(!ohc_guard_foreground_pin_matches(&foreground_pin,pins) ||
+           !ohc_guard_foreground_prepare(foreground) || !foreground_peer_live(foreground)) {
+            close_foreground(&foreground);return 78;
+        }
+    }
+#endif
+    /* The fixed launcher owns the originals until posix_spawn. The Guard
+     * must verify this exact inherited bundle before opening the journal.
+     * Neither a matching FD number nor the foreground proof grants custody. */
+#ifdef OHC_GUARD_DIRECT_OWNER
+    ohc_start_role_issuer *local=import_direct_owner(a,pins);
+    if(!local) {
+#ifdef OHC_GUARD_FOREGROUND_HANDOFF
+        close_foreground(&foreground);
+#endif
+        fputs("NATIVE_GUARD_ORIGINAL_OWNER_CUSTODY_DENIED\n",stderr);return 78;
+    }
+#endif
     ohc_recovery_journal journal={.directory=-1,.lock=-1,.file=-1};
     ohc_recovery_open_result opened=ohc_recovery_journal_open(&journal,directory,&binding,incarnation);
     ohc_native_candidate s={0};
     bool attached=false;
-#ifdef OHC_GUARD_FOREGROUND_FIXTURE
-    ohc_guard_foreground_pin foreground_pin={0};
-    int foreground=ohc_guard_fixture_foreground(a,&foreground_pin);
-    bool published=false,foreground_failed=false;
-    if(foreground>=0 && !ohc_guard_foreground_prepare(foreground))goto end;
+    bool pinned=false;
+    if(opened==OHC_R_FRESH && (attached=ohc_native_fixed_attach_recovery(a,&journal))) {
+#ifdef OHC_GUARD_DIRECT_OWNER
+        pinned=ohc_native_fixed_pin_guard_with_owner(a,pins,local);
+#else
+        pinned=ohc_native_fixed_pin_guard(a,pins);
 #endif
-    if(opened!=OHC_R_FRESH || !(attached=ohc_native_fixed_attach_recovery(a,&journal)) ||
-       !ohc_native_fixed_pin_guard(a,pins)) {
+    }
+#ifdef OHC_GUARD_DIRECT_OWNER
+    ohc_start_role_issuer_release(local);
+#endif
+    if(!pinned) {
         fputs("NATIVE_GUARD_DURABLE_OWNER_RETAINED_DENIED\n",stderr);goto end;
     }
     if(deny_pending_lease(pins)!=0)goto end;
@@ -238,12 +268,12 @@ static int run_guard(ohc_native_authority *a,const ohc_guard_provision_pins *pin
         int64_t now=ohc_lease_now();
         if(s.state==OHC_N_ACTIVE && owner_started<0)owner_started=now;
         bool cancelled=false;
-#ifdef OHC_GUARD_FOREGROUND_FIXTURE
+#ifdef OHC_GUARD_FOREGROUND_HANDOFF
         cancelled=foreground_failed || (foreground>=0 && !foreground_peer_live(foreground));
 #endif
         if(cancelled || s.state>=OHC_N_WAIT_EXIT || now<0 || now>=binding.launch.deadline ||
            lease_stop(pins,&channel,s.state,owner_started,now)) {
-#ifdef OHC_GUARD_FOREGROUND_FIXTURE
+#ifdef OHC_GUARD_FOREGROUND_HANDOFF
             close_foreground(&foreground);
 #endif
             if(*lease_open) {(void)close(OHC_GUARD_LEASE_FD);*lease_open=false;}
@@ -266,7 +296,7 @@ static int run_guard(ohc_native_authority *a,const ohc_guard_provision_pins *pin
 #endif
         }
         if(!ohc_native_fixed_checkpoint(a,&s)) {s.state=OHC_N_UNRESOLVED;break;}
-#ifdef OHC_GUARD_FOREGROUND_FIXTURE
+#ifdef OHC_GUARD_FOREGROUND_HANDOFF
         if(foreground>=0 && s.state>=OHC_N_WAIT_EXIT)close_foreground(&foreground);
         if(foreground>=0 && !published && s.state==OHC_N_ACTIVE && channel.armed) {
             ohc_native_sample fresh;
@@ -275,8 +305,10 @@ static int run_guard(ohc_native_authority *a,const ohc_guard_provision_pins *pin
                 foreground_peer_live(foreground) &&
                 !lease_stop(pins,&channel,s.state,owner_started,ohc_lease_now()) &&
                 ohc_guard_foreground_publish(foreground,&foreground_pin,&s,&journal,&fresh);
+#ifdef OHC_GUARD_FOREGROUND_FIXTURE
             fprintf(stderr,"fixture publish q=%llu ok=%d observer_failed=%d\n",
                 (unsigned long long)s.query,published,observer->failed);
+#endif
             if(!published) {foreground_failed=true;close_foreground(&foreground);}
         }
 #endif
@@ -285,7 +317,7 @@ static int run_guard(ohc_native_authority *a,const ohc_guard_provision_pins *pin
         }
     }
 end:
-#ifdef OHC_GUARD_FOREGROUND_FIXTURE
+#ifdef OHC_GUARD_FOREGROUND_HANDOFF
     close_foreground(&foreground);
 #endif
     if(attached && s.state!=OHC_N_RESTORED)(void)ohc_native_fixed_quiesce(a);
@@ -431,6 +463,13 @@ int main(int argc,char **argv) {
     pins=custody.pins;
     if(!prepare_lease())goto end;
     ohc_native_authority *a=ohc_native_authority_provision_guard_custody(&custody);
+    struct stat received,recovery;
+    int directory=-1;
+    uint8_t incarnation[16];
+    if(!a || !ohc_native_authority_recovery(a,&directory,incarnation) ||
+       memcmp(incarnation,pins.guard_incarnation,sizeof(incarnation)) ||
+       fstat(custody.roles.fd[OHC_EXEC_RECOVERY_DIRECTORY],&received) || fstat(directory,&recovery) ||
+       !S_ISDIR(recovery.st_mode) || received.st_dev!=recovery.st_dev || received.st_ino!=recovery.st_ino)goto end;
 #else
     if(fcntl(OHC_GUARD_OBSERVER_FD,F_SETFD,FD_CLOEXEC)<0 ||
        fcntl(OHC_GUARD_LEASE_FD,F_SETFD,FD_CLOEXEC)<0 ||

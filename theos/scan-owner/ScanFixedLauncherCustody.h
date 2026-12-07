@@ -15,6 +15,9 @@ ohc_device_start_ingress *ohc_device_start_ingress_take(const ohc_start_trust_po
  * The ingress owns authority and all issuer sources until close. */
 ohc_native_authority *ohc_device_start_ingress_finalize(ohc_device_start_ingress *,
     const ohc_guard_provision_pins *sealed,const ohc_private_stack_peer_identity *guard);
+/* Mark before sending any Guard custody. Once marked, even an ambiguous
+ * transfer leaves the durable recovery reservation in place. */
+int ohc_device_start_ingress_begin_guard_offer(ohc_device_start_ingress *);
 /* Send the single trusted offer only after the actual Guard imported the
  * original role bundle. The Owner grant is still gated on ACTIVE + ARM. */
 bool ohc_device_start_ingress_offer(ohc_device_start_ingress *,mach_port_t grant_receive);

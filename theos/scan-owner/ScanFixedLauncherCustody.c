@@ -105,6 +105,8 @@ bool ohc_fixed_launcher_run_exec_custody(void) {
     custody.fd[OHC_EXEC_OWNER_LEASE]=owner.lease;
     custody.fd[OHC_EXEC_PUBLISHER]=ohc_fixed_launcher_foreground_take_publisher(&foreground);
     if(owner.lease<0 || custody.fd[OHC_EXEC_PUBLISHER]<0 || !live(a,issuer,&pin))goto end;
+    custody.fd[OHC_EXEC_RECOVERY_DIRECTORY]=ohc_device_start_ingress_begin_guard_offer(ingress);
+    if(custody.fd[OHC_EXEC_RECOVERY_DIRECTORY]<0)goto end;
     offered=true; /* A failed send/receipt can still be ambiguous. */
     if(!ohc_guard_exec_offer(&b,&custody))goto end;
     close(pair[0]);pair[0]=-1;

@@ -1,6 +1,11 @@
 #import "ScanOwnerConfiguration.h"
 #import "ScanOwnerKeychainIdentity.h"
 #include "ScanLeaseChannel.h"
+#ifdef OHC_OWNER_REQUIRE_PRIVATE_RELEASE
+#include "../mach-receipt-candidate/StartTrustPolicy.h"
+#include "ScanPrivateStackPeerIdentity.h"
+#include <string.h>
+#endif
 
 OHCScanOwnerConfiguration *ohc_owner_configuration_from_keychain(
         ohc_native_binding original,NSString *accessGroup,const uint8_t *expectedDigest,
@@ -11,6 +16,19 @@ OHCScanOwnerConfiguration *ohc_owner_configuration_from_keychain(
      * load the same policy after some of the original deadline has passed. */
     if(before<0 || original.launch.deadline<=before || lifetimeMillis<=0 ||
        lifetimeMillis>OHC_LEASE_MAX_MS || original.launch.deadline-before>lifetimeMillis)return nil;
+#ifdef OHC_OWNER_REQUIRE_PRIVATE_RELEASE
+    /* Read the policy independently in the Owner process. The digest retained
+     * by the issuer for this session must agree with the installed policy. */
+    ohc_start_trust_policy policy;
+    ohc_private_stack_peer_identity owner;
+    if(!expectedDigest || !ohc_start_trust_policy_load(&policy) ||
+       !ohc_start_trust_policy_has_receiver_config(&policy) ||
+       policy.epoch!=original.launch.policy_epoch ||
+       memcmp(expectedDigest,policy.receiver_config_digest,sizeof(policy.receiver_config_digest)) ||
+       !ohc_private_stack_identity_self(&owner) ||
+       memcmp(owner.code_hash,policy.hash[OHC_START_OWNER],sizeof(owner.code_hash)))return nil;
+    expectedDigest=policy.receiver_config_digest;
+#endif
     __block OHCScanOwnerConfiguration *snapshot=nil;
     const BOOL loaded=ohc_owner_with_keychain_identity(accessGroup,expectedDigest,
         ^BOOL(const uint8_t *bytes,NSUInteger length) {

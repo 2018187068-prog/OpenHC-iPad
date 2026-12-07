@@ -54,11 +54,11 @@ openhc-native-guard_FILES += $(OHC_OWNER_SOURCE)/ScanPrivateStackLifecycle.c \
     $(OHC_OWNER_SOURCE)/ScanPrivateStackGuardChannel.c
 openhc-native-guard_CFLAGS += -DOHC_GUARD_ON_DEMAND_CANDIDATE -DOHC_GUARD_EXEC_CUSTODY -DOHC_GUARD_PRIVATE_OWNER_RELEASE -I$(OPENHC_START_POLICY_INCLUDE_DIR)
 openhc-native-guard_FRAMEWORKS += CoreFoundation Security
-openhc-scan-owner_FILES += $(OHC_P1_PEER) $(OHC_P1_RELEASE) \
+openhc-scan-owner_FILES += $(OHC_P1_PEER) $(OHC_P1_RELEASE) $(OHC_P1_POLICY) \
     $(OHC_OWNER_SOURCE)/ScanOwnerKeychainIdentity.m \
     $(OHC_OWNER_SOURCE)/ScanOwnerKeychainConfiguration.m \
     $(OHC_OWNER_SOURCE)/ScanOwnerProtectedTrust.m
 openhc-scan-owner_FRAMEWORKS += Security LocalAuthentication
-openhc-scan-owner_CFLAGS += -DOHC_OWNER_REQUIRE_PRIVATE_RELEASE
+openhc-scan-owner_CFLAGS += -DOHC_OWNER_REQUIRE_PRIVATE_RELEASE -I$(OPENHC_START_POLICY_INCLUDE_DIR)
 endif
 include $(THEOS_MAKE_PATH)/tool.mk

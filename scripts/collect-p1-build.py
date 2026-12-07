@@ -118,9 +118,12 @@ def main():
                                           '_ohc_owner_open_protected_trust', '_ohc_start_trust_policy_load'):
                         if not re.search(r'\b[Tt]\s+' + re.escape(config_symbol) + r'$', symbols, re.M):
                             raise RuntimeError('OWNER_CONFIG_SYMBOL_NOT_LINKED:' + config_symbol)
-                if role in ('Launcher', 'Guard') and not re.search(
+                if role == 'Launcher' and not re.search(
                         r'\b[Tt]\s+_ohc_start_receiver_keychain_matches$', symbols, re.M):
                     raise RuntimeError('RECEIVER_KEYCHAIN_CHECK_NOT_LINKED:' + role)
+                if role == 'Guard' and not re.search(
+                        r'\b[Tt]\s+_ohc_start_guard_receiver_identity_preflight$', symbols, re.M):
+                    raise RuntimeError('GUARD_RECEIVER_IDENTITY_PREFLIGHT_NOT_LINKED')
                 entitlements = run(signer, '-e', str(binary))
                 (out / (role + '-entitlements.plist')).write_text(entitlements)
                 signed_entitlements = plistlib.loads(entitlements.encode()) if entitlements.strip() else {}

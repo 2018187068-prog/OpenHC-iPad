@@ -54,8 +54,8 @@ ohc_native_authority *ohc_native_authority_provision_guard_custody(const ohc_gua
     }
     /* Read the protected item once, after authenticating every participant.
      * Do not publish a binding if Keychain I/O outlasted the original lease. */
-    if(!ohc_start_receiver_keychain_matches(&policy)) {
-        syslog(LOG_ERR,"OPENHC_START_GUARD_RECEIVER_KEYCHAIN_DENIED");
+    if(!ohc_start_guard_receiver_identity_preflight(&policy,c->pins.binding.launch.deadline)) {
+        syslog(LOG_ERR,"OPENHC_START_GUARD_RECEIVER_IDENTITY_DENIED");
         close(directory);
         return NULL;
     }

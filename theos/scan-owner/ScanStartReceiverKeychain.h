@@ -6,4 +6,7 @@
  * deployment policy. Only report a match. No bytes or Keychain attributes
  * leave this call. Provisioning and profile validation remain separate. */
 bool ohc_start_receiver_keychain_matches(const ohc_start_trust_policy *);
+/* Guard checks the parsed identity against its own controller before Start effects.
+ * The signed policy digest, original deadline, and device address are required. */
+bool ohc_start_guard_receiver_identity_preflight(const ohc_start_trust_policy *,int64_t deadline);
 #endif

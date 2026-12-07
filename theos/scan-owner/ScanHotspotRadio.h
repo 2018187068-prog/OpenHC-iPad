@@ -1,0 +1,16 @@
+#pragma once
+#include <stdbool.h>
+#include <stdint.h>
+
+/* Read only the fixed target AP radio, never en0 or the bridge MAC. This
+ * evidence says nothing about hotspot ownership, IP assignment or cleanup. */
+typedef struct {
+    unsigned interface_index, frequency_mhz;
+    uint8_t bssid[6];
+} ohc_hotspot_radio;
+
+bool ohc_hotspot_parse_mac(const char *,uint8_t out[6]);
+bool ohc_hotspot_radio_read(ohc_hotspot_radio *);
+/* Require the pinned live AP on both sides of a fresh driver station-table
+ * read. A missing/unsupported/full table or ambiguous entry denies. */
+bool ohc_hotspot_radio_has_station(const ohc_hotspot_radio *,const uint8_t station[6]);

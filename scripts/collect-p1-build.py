@@ -120,6 +120,7 @@ def main():
                 if role == 'Owner':
                     for config_symbol in ('_ohc_owner_configuration_acquire', '_ohc_device_owner_config_digest',
                                           '_ohc_device_nearby_network', '_ohc_owner_open_device_trust',
+                                          '_ohc_hotspot_radio_read', '_ohc_hotspot_radio_has_station',
                                           '_ohc_owner_configuration_from_keychain',
                                           '_ohc_owner_open_protected_trust', '_ohc_start_trust_policy_load'):
                         if not re.search(r'\b[Tt]\s+' + re.escape(config_symbol) + r'$', symbols, re.M):

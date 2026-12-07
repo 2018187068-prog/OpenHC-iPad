@@ -5,6 +5,8 @@ package io.github.gcbond.openhc.core.nearby
 class WifiNetworkConfig(mode: WifiMode, phoneIp: String, ssid: String, bssid: String,
     passphrase: String, frequencyMhz: Int, carIp: String) {
     private val validated = WifiConnectionInfo(mode,phoneIp,ssid,bssid,passphrase,frequencyMhz,1,carIp)
+    val mode: WifiMode get() = validated.mode
+    val bssid: String get() = validated.bssid
     val frequencyMhz: Int get() = validated.frequencyMhz
     val phoneIp: String get() = validated.phoneIp
     val carIp: String get() = validated.carIp

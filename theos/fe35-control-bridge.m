@@ -17,6 +17,8 @@
 #ifdef OHC_OWNER_REQUIRE_PRIVATE_RELEASE
 #include <ifaddrs.h>
 #include <net/if.h>
+#include "scan-owner/ScanHotspotRadio.h"
+#include "scan-owner/ScanLeaseChannel.h"
 #endif
 
 #ifdef OHC_OWNER_REQUIRE_PRIVATE_RELEASE
@@ -203,6 +205,9 @@ int fe35_scan_notify(void *context, int64_t generation, const char *kind,
     int64_t _generation, _deadline;
     BOOL _cancelled, _keyStored, _keyTaken, _ready, _begun, _requireOriginalAssociation;
     OHCBWifiNetworkConfig *_networkConfig;
+#ifdef OHC_OWNER_REQUIRE_PRIVATE_RELEASE
+    ohc_hotspot_radio _originalRadio;
+#endif
     uint8_t _key[16];
     OHCBNearbyTcpControlBridge *_tcpControl;
     OHCBScanReceiverConfig *_receiverConfig;
@@ -828,6 +833,13 @@ static fe35_bridge_batch wifiTcpStep(void *p,int fd,const uint8_t *bytes,size_t 
                 if(_requireOriginalAssociation) {
                     NSString *mac=[b wifiStationMacGeneration:_generation connection:1 nowMillis:now];
                     if(!mac)return NULL;
+#ifdef OHC_OWNER_REQUIRE_PRIVATE_RELEASE
+                    uint8_t station[6];
+                    if(!ohc_hotspot_parse_mac(mac.UTF8String,station) ||
+                       !ohc_hotspot_radio_has_station(&_originalRadio,station))return NULL;
+                    const int64_t checked=ohc_lease_now();
+                    if(checked<now || checked>=_deadline)return NULL;
+#endif
                     [_networkLock lock];
                     @try {
                         if(![_network bindReportedStationMAC:mac generation:_generation deadline:_deadline])return NULL;
@@ -869,6 +881,18 @@ static fe35_bridge_batch wifiTcpStep(void *p,int fd,const uint8_t *bytes,size_t 
             @try { info=[_network poll]; }
             @finally { [_networkLock unlock]; }
             if(!info) return retainEvents(@[]);
+#ifdef OHC_OWNER_REQUIRE_PRIVATE_RELEASE
+            if(_requireOriginalAssociation) {
+                ohc_hotspot_radio live;
+                uint8_t bssid[6];
+                if(info.mode!=OHCBWifiMode.hotspot || !ohc_hotspot_parse_mac(info.bssid.UTF8String,bssid) ||
+                   !ohc_hotspot_radio_read(&live) || live.frequency_mhz!=(unsigned)info.frequencyMhz ||
+                   memcmp(live.bssid,bssid,sizeof(bssid)))return NULL;
+                const int64_t checked=ohc_lease_now();
+                if(checked<now || checked>=_deadline)return NULL;
+                _originalRadio=live;
+            }
+#endif
             _networkConfig=info;_ready=YES;
             return retainEvents([b networkReadyGeneration:_generation connection:1 info:info nowMillis:now]);
         } @catch(__unused NSException *e) { return NULL; }

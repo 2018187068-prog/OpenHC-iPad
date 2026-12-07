@@ -87,6 +87,16 @@ jobs:
           done
           grep -qx NEARBY_LISTENER_DARWIN_INTERFACE_INHERITANCE_OK artifacts/p1/nearby-wifi-listener-test.log
           grep -qx NEARBY_RECEIVER_DARWIN_INTERFACE_SCOPE_OK artifacts/p1/nearby-receiver-sockets-test.log
+      - name: Validate hotspot radio evidence and compile the iPad reader
+        shell: bash
+        run: |
+          set -euo pipefail
+          source=theos/scan-owner/ScanHotspotRadio.c
+          xcrun --sdk macosx clang -std=c11 -Wall -Wextra -Werror -DOHC_HOTSPOT_RADIO_TEST \
+            "$source" scripts/scan-hotspot-radio-tests.c -o "$RUNNER_TEMP/scan-hotspot-radio-tests"
+          "$RUNNER_TEMP/scan-hotspot-radio-tests" | tee artifacts/p1/hotspot-radio.log
+          xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=15.0 -std=c11 \
+            -Wall -Wextra -Werror -c "$source" -o "$RUNNER_TEMP/hotspot-radio-ipad.o"
       - name: Rebuild current framework with pinned crypto only
         env:
           GH_TOKEN: ${{ github.token }}

@@ -37,6 +37,8 @@ int main(void) { return ohc_issuer_child_main(OHC_ISSUER_GUARD_ENTRY); }
 #error Exec custody is for the private on-demand Guard with foreground handoff only.
 #endif
 #include "ScanGuardExecCustody.h"
+#include "ScanStartReceiverKeychain.h"
+#include <syslog.h>
 #endif
 #if defined(OHC_GUARD_ON_DEMAND_CANDIDATE) && defined(OHC_GUARD_FOREGROUND_FIXTURE)
 #error the on-demand Guard may not use the existing foreground fixture
@@ -497,6 +499,10 @@ int main(int argc,char **argv) {
     pins=custody.pins;
     if(!ohc_private_stack_peer_identity_matches(OHC_GUARD_OBSERVER_FD,&custody.observer) ||
        !prepare_lease())goto end;
+    if (!ohc_start_receiver_keychain_matches(&policy)) {
+        syslog(LOG_ERR,"OPENHC_START_GUARD_RECEIVER_KEYCHAIN_DENIED");
+        goto end;
+    }
     ohc_native_authority *a=ohc_native_authority_provision_guard_custody(&custody);
     struct stat received,recovery;
     int directory=-1;

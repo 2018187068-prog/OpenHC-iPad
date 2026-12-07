@@ -1,5 +1,6 @@
 #define _DARWIN_C_SOURCE 1
 #include "ScanStartDevicePlatform.h"
+#include "ScanStartReceiverKeychain.h"
 #include "../mach-receipt-candidate/StartIngressMach.h"
 #include "../mach-receipt-candidate/Rendezvous.h"
 #include "ScanLeaseChannel.h"
@@ -103,6 +104,10 @@ ohc_device_start_ingress *ohc_device_start_ingress_take(const ohc_start_trust_po
     s->recovery_lock=ohc_recovery_start_lock(s->recovery_root);
     if(s->recovery_lock<0) {
         syslog(LOG_ERR,"OPENHC_START_RECOVERY_LOCK_DENIED");
+        goto fail;
+    }
+    if (!ohc_start_receiver_keychain_matches(policy)) {
+        syslog(LOG_ERR,"OPENHC_START_RECEIVER_KEYCHAIN_DENIED");
         goto fail;
     }
     ohc_start_device_profile profile={0};

@@ -1,4 +1,5 @@
 #import "ScanOwnerKeychainIdentity.h"
+#include "ScanStartReceiverKeychain.h"
 #import <LocalAuthentication/LocalAuthentication.h>
 #import <Security/Security.h>
 #include <CommonCrypto/CommonDigest.h>
@@ -39,3 +40,18 @@ BOOL ohc_owner_with_keychain_identity(NSString *accessGroup,const uint8_t *expec
     for(NSUInteger i=0;i<sizeof(digest);i++)difference|=digest[i]^expectedDigest[i];
     return !difference && consume(bytes,size);
 }
+
+#if defined(OHC_START_RECEIVER_KEYCHAIN_CHECK)
+#ifndef OHC_START_KEYCHAIN_ACCESS_GROUP
+#define OHC_START_KEYCHAIN_ACCESS_GROUP ""
+#endif
+bool ohc_start_receiver_keychain_matches(const ohc_start_trust_policy *policy) {
+    if (!ohc_start_trust_policy_has_receiver_config(policy)) return false;
+    @autoreleasepool {
+        return ohc_owner_with_keychain_identity(@OHC_START_KEYCHAIN_ACCESS_GROUP,
+            policy->receiver_config_digest, ^BOOL(const uint8_t *bytes, NSUInteger length) {
+                return bytes != NULL && length > 0;
+            });
+    }
+}
+#endif

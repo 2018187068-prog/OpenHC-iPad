@@ -28,8 +28,9 @@ typedef struct {
     uint64_t deadline_ns;
     ohc_guard_provision_pins pins;
     ohc_private_stack_peer_identity observer;
+    uint32_t bluetooth_baseline;
 } offer_frame;
-static const char offer_tag[8]={'O','H','C','E','X','E','0','3'};
+static const char offer_tag[8]={'O','H','C','E','X','E','0','4'};
 
 void ohc_guard_exec_roles_close(ohc_guard_exec_roles *roles) {
     if(!roles)return;
@@ -97,7 +98,7 @@ static bool same_socket(const ohc_guard_exec_bootstrap *b) {
 }
 static ssize_t receive(int,void *,size_t,ohc_guard_exec_roles *,size_t,int64_t,int64_t);
 bool ohc_guard_exec_offer(ohc_guard_exec_bootstrap *b,ohc_guard_exec_roles *roles,
-    ohc_private_stack_peer_identity observer) {
+    ohc_private_stack_peer_identity observer,ohc_native_presence bluetooth_baseline) {
     if(!roles)return false;
     bool ok=false;
     if(b && b->final.attempt && !b->offered) {
@@ -107,11 +108,13 @@ bool ohc_guard_exec_offer(ohc_guard_exec_bootstrap *b,ohc_guard_exec_roles *role
         ohc_private_stack_peer_identity caller={0};
         const int fd=b->rendezvous;
         if(start>=0 && start<end && same_socket(b) && check_roles(roles,fd) &&
+           (bluetooth_baseline==OHC_N_PRESENT || bluetooth_baseline==OHC_N_ABSENT) &&
            !memcmp(observer.code_hash,b->observer_hash,sizeof(observer.code_hash)) &&
            ohc_private_stack_peer_identity_matches(roles->fd[OHC_EXEC_OBSERVER],&observer) &&
            ohc_private_stack_identity_from_token(b->caller.token,&caller) &&
            ohc_private_stack_peer_identity_equal(&caller,&b->caller)) {
-            offer_frame frame={.deadline_ns=b->deadline_ns,.pins=b->final,.observer=observer};
+            offer_frame frame={.deadline_ns=b->deadline_ns,.pins=b->final,.observer=observer,
+                .bluetooth_baseline=(uint32_t)bluetooth_baseline};
             memcpy(frame.tag,offer_tag,sizeof(frame.tag));
             const int flags=transmit_flags(fd);
             char accepted=0;
@@ -182,6 +185,7 @@ bool ohc_guard_exec_accept(int fd,const ohc_start_trust_policy *policy,ohc_guard
     const bool announced=out && start>=0 && end>start && ohc_guard_exec_announce(fd,policy,&offer.launcher);
     const bool framed=announced && read_frame(fd,&frame,&offer.roles,start,end);
     bool ok=framed && !memcmp(frame.tag,offer_tag,sizeof(offer_tag)) &&
+        (frame.bluetooth_baseline==OHC_N_PRESENT || frame.bluetooth_baseline==OHC_N_ABSENT) &&
         ohc_guard_provision_pins_valid(&frame.pins,ohc_lease_now()) &&
         frame.pins.binding.launch.policy_epoch==policy->epoch &&
         frame.deadline_ns/OHC_NS_PER_MS==(uint64_t)frame.pins.binding.launch.deadline &&
@@ -202,7 +206,12 @@ bool ohc_guard_exec_accept(int fd,const ohc_start_trust_policy *policy,ohc_guard
         TRACE("EXEC_CUSTODY_RX roles=%d eof=%d peer=%d ack=%d\n",roles,eof,peer,ok);
     }
     if(fd>=0)(void)close(fd);
-    if(ok) {offer.pins=frame.pins;offer.deadline_ns=frame.deadline_ns;offer.observer=frame.observer;}
+    if(ok) {
+        offer.pins=frame.pins;
+        offer.deadline_ns=frame.deadline_ns;
+        offer.observer=frame.observer;
+        offer.bluetooth_baseline=(ohc_native_presence)frame.bluetooth_baseline;
+    }
     else ohc_guard_exec_roles_close(&offer.roles);
     if(out)*out=offer;
     return ok;

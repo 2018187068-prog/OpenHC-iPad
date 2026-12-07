@@ -52,6 +52,7 @@ int main(void) {
             for(int i=0;i<OHC_EXEC_ROLE_COUNT;i++)assert(offer.roles.fd[i]==-1);
             return 0;
         }
+        assert(offer.bluetooth_baseline==OHC_N_PRESENT);
         assert(offer.pins.attempt==42 && offer.pins.binding.launch.guard_token[5]==(uint32_t)getpid());
         const int directory=offer.roles.fd[OHC_EXEC_RECOVERY_DIRECTORY];
         int marker=openat(directory,"marker",O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
@@ -198,9 +199,9 @@ static void run(int mode,const char *ui,const char *guard,const char *observer_b
             observer=expected;
         }
         const ohc_guard_exec_roles original=roles;
-        assert(ohc_guard_exec_offer(&b,&roles,observer)==(transfer==1));
+        assert(ohc_guard_exec_offer(&b,&roles,observer,OHC_N_PRESENT)==(transfer==1));
         for(int i=0;i<OHC_EXEC_ROLE_COUNT;i++)assert(roles.fd[i]<0 && fcntl(original.fd[i],F_GETFD)<0 && errno==EBADF);
-        assert(!ohc_guard_exec_offer(&b,&roles,observer));
+        assert(!ohc_guard_exec_offer(&b,&roles,observer,OHC_N_PRESENT));
         close(exec_pair[0]);
         for(int i=0;i<OHC_EXEC_RECOVERY_DIRECTORY;i++) {
             if(peers[i]<0)continue;

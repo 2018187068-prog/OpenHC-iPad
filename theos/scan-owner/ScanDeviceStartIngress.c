@@ -65,8 +65,10 @@ void ohc_device_start_ingress_close(ohc_device_start_ingress *s) {
     free(s);
 }
 ohc_device_start_ingress *ohc_device_start_ingress_take(const ohc_start_trust_policy *policy,
-    ohc_guard_provision_pins *draft,uint32_t caller_trailer[8],uint64_t *original_ns) {
-    if(!policy || !draft || !caller_trailer || !original_ns)return NULL;
+    ohc_guard_provision_pins *draft,uint32_t caller_trailer[8],uint64_t *original_ns,
+    ohc_native_presence *bluetooth_baseline) {
+    if(bluetooth_baseline)*bluetooth_baseline=OHC_N_UNKNOWN;
+    if(!policy || !draft || !caller_trailer || !original_ns || !bluetooth_baseline)return NULL;
     *draft=(ohc_guard_provision_pins){0};memset(caller_trailer,0,8*sizeof(*caller_trailer));*original_ns=0;
     ohc_private_stack_peer_identity self={0};
     if(!policy->epoch || !ohc_private_stack_identity_self(&self) ||
@@ -131,6 +133,7 @@ ohc_device_start_ingress *ohc_device_start_ingress_take(const ohc_start_trust_po
     const uint64_t reserved_at=read_ns();
     if(s->recovery_directory<0 || reserved_at<checked || reserved_at>=s->deadline_ns)goto fail;
     *draft=s->draft;memcpy(caller_trailer,s->caller.val,sizeof(s->caller.val));*original_ns=s->deadline_ns;
+    *bluetooth_baseline=baseline;
     return s;
 fail:
     ohc_device_start_ingress_close(s);return NULL;

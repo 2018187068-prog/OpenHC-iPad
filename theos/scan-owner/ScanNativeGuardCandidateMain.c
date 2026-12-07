@@ -371,7 +371,7 @@ static bool direct_owner_effect(ohc_native_authority *a,const ohc_recovery_journ
 }
 #endif
 static int run_on_demand_guard(ohc_native_authority *a,const ohc_guard_provision_pins *pins,
-    ohc_observer_channel *observer,bool *lease_open) {
+    ohc_observer_channel *observer,bool *lease_open,ohc_native_presence expected_baseline) {
     struct sigaction disposition={0};disposition.sa_handler=SIG_DFL;sigemptyset(&disposition.sa_mask);
     ohc_native_binding binding;int directory=-1;uint8_t incarnation[16]={0};
     int64_t now=ohc_lease_now();
@@ -417,8 +417,10 @@ static int run_on_demand_guard(ohc_native_authority *a,const ohc_guard_provision
 #ifdef OHC_GUARD_DIRECT_OWNER
     const bool pinned=attached && ohc_native_fixed_pin_guard_with_owner(a,pins,local);
     ohc_start_role_issuer_release(local);
-    bool ok=pinned && ohc_on_demand_guard_begin_direct(&guard,&journal,observer,a,lease_quiet,&start,direct_owner_effect);
+    bool ok=pinned && ohc_on_demand_guard_begin_direct(&guard,&journal,observer,a,lease_quiet,&start,
+        direct_owner_effect,expected_baseline);
 #else
+    (void)expected_baseline;
     /* Standalone synthetic provider and the unavailable deny link. */
     bool ok=attached && ohc_on_demand_guard_begin(&guard,&journal,observer,a,lease_quiet,&start);
 #endif
@@ -512,7 +514,12 @@ int main(int argc,char **argv) {
         &pins.binding,pins.guard_incarnation))goto end;
 #endif
     diagnostic=NULL;
-    result=run_on_demand_guard(a,&pins,&channel,&lease_open);
+#ifdef OHC_GUARD_EXEC_CUSTODY
+    const ohc_native_presence expected_baseline=custody.bluetooth_baseline;
+#else
+    const ohc_native_presence expected_baseline=OHC_N_UNKNOWN;
+#endif
+    result=run_on_demand_guard(a,&pins,&channel,&lease_open,expected_baseline);
 #else
     if(!a && deny_pending_lease(&pins)<0)goto end;
     observer_consumed=true;

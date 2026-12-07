@@ -15,12 +15,13 @@ void ohc_guard_exec_roles_close(ohc_guard_exec_roles *);
  * never retried. False is not a claim that no bits/rights reached the Guard. */
 /* Expected Observer identity comes from the original platform transaction. */
 bool ohc_guard_exec_offer(ohc_guard_exec_bootstrap *,ohc_guard_exec_roles *,
-    ohc_private_stack_peer_identity observer);
+    ohc_private_stack_peer_identity observer,ohc_native_presence bluetooth_baseline);
 
 typedef struct {
     ohc_guard_provision_pins pins;
     ohc_guard_exec_roles roles;
     uint64_t deadline_ns;
+    ohc_native_presence bluetooth_baseline;
     ohc_private_stack_peer_identity launcher, observer;
 } ohc_guard_exec_custody;
 #define OHC_GUARD_EXEC_CUSTODY_EMPTY { .roles=OHC_GUARD_EXEC_ROLES_EMPTY }

@@ -9,7 +9,8 @@
  * It leaves the two draft token fields zero. No native effects allowed yet. */
 typedef struct ohc_device_start_ingress ohc_device_start_ingress;
 ohc_device_start_ingress *ohc_device_start_ingress_take(const ohc_start_trust_policy *,
-    ohc_guard_provision_pins *draft,uint32_t caller_trailer[8],uint64_t *original_ns);
+    ohc_guard_provision_pins *draft,uint32_t caller_trailer[8],uint64_t *original_ns,
+    ohc_native_presence *bluetooth_baseline);
 /* After direct Guard exec, complete only this ingress and form the original
  * lease and role issuer. No new lookup, caller, generation, or extension.
  * The ingress owns authority and all issuer sources until close. */

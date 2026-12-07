@@ -106,7 +106,7 @@ static bool advance(ohc_on_demand_guard *g,ohc_native_state state) {
 }
 static bool begin(ohc_on_demand_guard *g,ohc_recovery_journal *j,
     ohc_observer_channel *channel,ohc_native_authority *a,bool (*start_live)(void *),void *context,
-    ohc_on_demand_owner_effect direct_owner) {
+    ohc_on_demand_owner_effect direct_owner,ohc_native_presence expected_baseline) {
     if(!g || g->journal || !j || !channel || !channel->active || !channel->on_demand || !a || !start_live ||
        !j->writable || j->failed || j->last.sequence!=1)return false;
     g->journal=j;g->authority=a;g->start_live=start_live;g->start_context=context;g->direct_owner=direct_owner;
@@ -114,6 +114,8 @@ static bool begin(ohc_on_demand_guard *g,ohc_recovery_journal *j,
     ohc_on_demand_facts f;
     if(!ohc_observer_channel_source(channel,&g->observer) ||
        !observe(g,OHC_OBSERVE_PREARM,true,&f,NULL) ||
+       (expected_baseline!=OHC_N_UNKNOWN &&
+           ohc_on_demand_apple_services(&f.sample)!=expected_baseline) ||
        ohc_native_fixed_original_state(a)!=OHC_N_NOT_STARTED ||
        !ohc_on_demand_pin_baseline(j,&f,g->query) || !effect(g,OHC_N_ARM) || !advance(g,OHC_N_RELEASE_APPLE))
         return fail(g);
@@ -121,12 +123,12 @@ static bool begin(ohc_on_demand_guard *g,ohc_recovery_journal *j,
 }
 bool ohc_on_demand_guard_begin(ohc_on_demand_guard *g,ohc_recovery_journal *j,
     ohc_observer_channel *channel,ohc_native_authority *a,bool (*start_live)(void *),void *context) {
-    return begin(g,j,channel,a,start_live,context,NULL);
+    return begin(g,j,channel,a,start_live,context,NULL,OHC_N_UNKNOWN);
 }
 bool ohc_on_demand_guard_begin_direct(ohc_on_demand_guard *g,ohc_recovery_journal *j,
     ohc_observer_channel *channel,ohc_native_authority *a,bool (*start_live)(void *),void *context,
-    ohc_on_demand_owner_effect direct_owner) {
-    return direct_owner && begin(g,j,channel,a,start_live,context,direct_owner);
+    ohc_on_demand_owner_effect direct_owner,ohc_native_presence expected_baseline) {
+    return direct_owner && begin(g,j,channel,a,start_live,context,direct_owner,expected_baseline);
 }
 /* Cleanup observes presence separately from controller OFF. Only a positively
  * attributed session endpoint may be removed; never clean a foreign endpoint. */

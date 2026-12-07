@@ -113,6 +113,11 @@ static bool reap(ohc_native_authority *a) {
     a->facts.sample.original=ok?OHC_N_CHILD_EXITED:OHC_N_CHILD_UNKNOWN;
     return ok;
 }
+static bool test_direct_effect(ohc_native_authority *authority,const ohc_recovery_journal *journal,
+    ohc_native_effect effect) {
+    (void)journal;
+    return ohc_native_fixed_apply(authority,effect);
+}
 bool ohc_native_fixed_quiesce(ohc_native_authority *a) {return reap(a);}
 #endif
 static void apple(ohc_native_authority *a,ohc_native_presence value) {
@@ -432,6 +437,20 @@ static void run(unsigned mode) {
     ohc_recovery_journal j;assert(ohc_recovery_journal_open(&j,d,&a.binding,guard)==OHC_R_FRESH);
     if(mode==23)a.cancel_during_tool_intent=&j;
     ohc_on_demand_guard g={0};fixture_snapshot(in[1],&a);
+    if(mode==24) {
+        /* The observer sees Apple's services present after Launcher saw them absent. */
+        assert(!ohc_on_demand_guard_begin_direct(&g,&j,&c,&a,start_live,&a,
+            test_direct_effect,OHC_N_ABSENT));
+        assert(g.failed && g.query==1 && !j.last.absent_baseline_query && !j.last.intent);
+        for(unsigned i=0;i<sizeof(a.effects)/sizeof(a.effects[0]);i++)assert(!a.effects[i]);
+        ohc_observer_channel_close(&c);close(in[1]);
+        int status;assert(waitpid(pid,&status,0)==pid && WIFEXITED(status) && !WEXITSTATUS(status));
+        ohc_recovery_journal_close(&j);
+        assert(!unlinkat(d,"recovery.lock",0) && !unlinkat(d,"recovery.journal",0));
+        assert(ohc_private_stack_session_close_empty(&a.session));
+        assert(!close(d) && !rmdir(dir));
+        return;
+    }
     assert(ohc_on_demand_guard_begin(&g,&j,&c,&a,start_live,&a));
     assert(j.last.apple_baseline_absent==absent_at_start);
     if(absent_at_start) {
@@ -645,8 +664,8 @@ int main(int argc,char **argv) {
        !strcmp(argv[4],"3"))return inert_daemon(argv[2]);
     char executable[PATH_MAX];assert(realpath(argv[0],executable));fixture_executable=executable;
     readiness_cases();
-    for(unsigned mode=0;mode<24;mode++)run(mode);
+    for(unsigned mode=0;mode<25;mode++)run(mode);
     puts("SCAN_PRIVATE_STACK_ISSUER_FD_EXEC_OK;PRIVATE_STREAM;JOURNAL_CUSTODY;NO_RADIO");
-    puts("SCAN_ON_DEMAND_GUARD_OK=24;PARTIAL_APPLE_ROLLBACK;UNATTEMPTED_INTENT;APPLE_ABSENT_BASELINE;REAL_IPC_JOURNAL_REAP_PRIVATE_SOCKET;SYNTHETIC_SERVICES;NO_RADIO");
+    puts("SCAN_ON_DEMAND_GUARD_OK=25;LAUNCHER_BASELINE_MISMATCH_DENIED;PARTIAL_APPLE_ROLLBACK;UNATTEMPTED_INTENT;APPLE_ABSENT_BASELINE;REAL_IPC_JOURNAL_REAP_PRIVATE_SOCKET;SYNTHETIC_SERVICES;NO_RADIO");
     return 0;
 }

@@ -67,7 +67,8 @@ bool ohc_fixed_launcher_run_exec_custody(void) {
     if(!ohc_start_trust_policy_load(&policy))return false;
     ohc_guard_provision_pins draft={0},sealed={0};
     uint32_t caller[8]={0};uint64_t ns=0;
-    ohc_device_start_ingress *ingress=ohc_device_start_ingress_take(&policy,&draft,caller,&ns);
+    ohc_native_presence bluetooth_baseline=OHC_N_UNKNOWN;
+    ohc_device_start_ingress *ingress=ohc_device_start_ingress_take(&policy,&draft,caller,&ns,&bluetooth_baseline);
     if(!ingress)return false;
     ohc_guard_exec_bootstrap b={0};
     ohc_fixed_launcher_foreground foreground={0};
@@ -109,7 +110,7 @@ bool ohc_fixed_launcher_run_exec_custody(void) {
     custody.fd[OHC_EXEC_RECOVERY_DIRECTORY]=ohc_device_start_ingress_begin_guard_offer(ingress);
     if(custody.fd[OHC_EXEC_RECOVERY_DIRECTORY]<0)goto end;
     offered=true; /* A failed send/receipt can still be ambiguous. */
-    if(!ohc_guard_exec_offer(&b,&custody,observer))goto end;
+    if(!ohc_guard_exec_offer(&b,&custody,observer,bluetooth_baseline))goto end;
     close(pair[0]);pair[0]=-1;
     if(!ohc_device_start_ingress_offer(ingress,foreground.input.receive))goto end;
     const struct timespec turn={.tv_nsec=20000000};

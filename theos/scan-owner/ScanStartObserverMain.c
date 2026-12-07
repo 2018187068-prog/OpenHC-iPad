@@ -1,6 +1,7 @@
 #define _DARWIN_C_SOURCE 1
 #include "ScanTargetRecoveryFacts.h"
 #include "ScanTargetRecoveryFactsOS.h"
+#include "ScanRecoveryJournal.h"
 #include "ScanDevicePrivateStackRoot.h"
 #include "ScanStartObserver.h"
 #include "ScanPrivateStackPeerIdentity.h"

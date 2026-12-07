@@ -46,6 +46,7 @@ def main():
         # here so an iPad SDK failure appears before the framework rebuild.
         for role, flags, sources in (
             ('guard', ['-DOHC_START_GUARD_ROLES'], ['ScanOwnerExecRelease', 'ScanDeviceGuardCustody']),
+            ('observer', [], ['ScanStartObserverMain', 'ScanDevicePrivateStackRoot', 'ScanStartObserver']),
             ('owner', ['-DOHC_OWNER_EXEC_IMPORT'], ['ScanOwnerExecRelease', 'ScanDeviceOwnerCustody']),
         ):
             for source in sources:

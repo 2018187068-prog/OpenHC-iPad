@@ -1,6 +1,7 @@
-/* Read-only Darwin process ABI check. Never queries services or sockets. */
+/* Read-only Darwin process ABI and opt-in launchd baseline checks. */
 #define _DARWIN_C_SOURCE 1
 #include "../theos/scan-owner/ScanTargetRecoveryFactsOS.h"
+#include "../theos/scan-owner/ScanTargetRecoveryFacts.h"
 #include "../theos/scan-owner/ScanLeaseChannel.h"
 #include "../theos/scan-owner/ScanNativeRecoveryCandidate.h"
 #include <assert.h>
@@ -48,6 +49,14 @@ static int inventory_coverage(void) {
 }
 int main(int argc,char **argv) {
     if(argc==2 && !strcmp(argv[1],"--coverage"))return inventory_coverage();
+    if(argc==2 && !strcmp(argv[1],"--bluetooth-baseline")) {
+        const int64_t now=ohc_lease_now();
+        const ohc_native_presence baseline=geteuid()==0 && now>=0 && now<=INT64_MAX-2000?
+            ohc_target_bluetooth_baseline(now+2000):OHC_N_UNKNOWN;
+        printf("SCAN_TARGET_BLUETOOTH_BASELINE=%s;READ_ONLY;LAUNCHD_AND_INVENTORY\n",
+            baseline==OHC_N_PRESENT?"PRESENT":baseline==OHC_N_ABSENT?"ABSENT":"UNKNOWN");
+        return baseline==OHC_N_UNKNOWN?83:0;
+    }
     if(argc!=1)return 64;
 
     uint32_t pids[OHC_T_PID_LIMIT];size_t count=99;

@@ -290,7 +290,6 @@ int main(void) {
     memset(binding.launch.instance,1,16);memcpy(binding.video.instance,binding.launch.instance,16);
     memset(binding.launch.caller_token,2,32);memset(binding.launch.guard_token,3,32);
     memset(binding.video.peer,4,32);memset(binding.video.profile,5,32);
-    run_bluetooth_baseline();
     for(scenario s=GOOD;s<=BAD_METADATA;s++) {
         binding.launch.deadline=binding.video.deadline=ohc_lease_now()+2000;
         run(s);
@@ -302,5 +301,6 @@ int main(void) {
         run_private(which);
     }
     puts("SCAN_TARGET_PRIVATE_STACK_FACTS_OK=20;FINAL_UNSPAWNED;REAL_OHCO03_SOCKET;OS_FIXTURE_ONLY;NO_RADIO");
+    run_bluetooth_baseline();
     return 0;
 }

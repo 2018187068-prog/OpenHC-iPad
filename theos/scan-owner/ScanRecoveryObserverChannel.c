@@ -85,6 +85,18 @@ bool ohc_observer_channel_adopt_on_demand(ohc_observer_channel *c,int fd,
     const ohc_native_binding *b,const uint8_t guard[16]) {
     return adopt(c,fd,b,guard,true);
 }
+bool ohc_observer_channel_adopt_verified_on_demand(ohc_observer_channel *c,int fd,
+    const ohc_native_binding *b,const uint8_t guard[16],bool (*verify_peer)(int,void *),void *context) {
+    if(!ohc_observer_channel_adopt_on_demand(c,fd,b,guard))return false;
+    if(!verify_peer || !verify_peer(fd,context)) {
+        ohc_observer_channel_close(c);return false;
+    }
+    c->verify_peer=verify_peer;c->peer_context=context;
+    return true;
+}
+static bool peer_live(const ohc_observer_channel *c) {
+    return !c->verify_peer || c->verify_peer(c->fd,c->peer_context);
+}
 void ohc_observer_channel_close(ohc_observer_channel *c) {
     if(!c || !c->active)return;
     const int fd=c->fd;
@@ -93,7 +105,7 @@ void ohc_observer_channel_close(ohc_observer_channel *c) {
 static bool matches(void *context,const ohc_native_binding *b,const uint8_t guard[16]) {
     ohc_observer_channel *c=context;
     return c && c->active && b && guard && !memcmp(c->guard,guard,16) &&
-        ohc_native_bindings_equal(&c->binding,b);
+        ohc_native_bindings_equal(&c->binding,b) && peer_live(c);
 }
 static bool phase_valid(ohc_observer_phase phase) {
     return phase==OHC_OBSERVE_PREARM || phase==OHC_OBSERVE_RUNNING || phase==OHC_OBSERVE_FINAL;
@@ -115,10 +127,10 @@ static bool collect_remote(void *context,uint64_t q,ohc_observer_phase phase,int
     uint8_t request[SAMPLED]={0},response[FRAME_V4];
     memcpy(request,c->on_demand?"OHCO04Q":"OHCO01Q",7);request[7]=(uint8_t)phase;
     if(!out || q<=c->last_query || !phase_valid(phase) || now<0 || end<=now ||
-       end-now>OHC_OBSERVER_WINDOW_MS || !pin(c,request+PIN))goto fail;
+       end-now>OHC_OBSERVER_WINDOW_MS || !pin(c,request+PIN) || !peer_live(c))goto fail;
     put(request+QUERY,q);put(request+LIMIT,(uint64_t)end);
     if(!transfer(c->fd,request,sizeof(request),end,true) ||
-       !transfer(c->fd,response,c->on_demand?FRAME_V4:FRAME_V1,end,false))goto fail;
+       !transfer(c->fd,response,c->on_demand?FRAME_V4:FRAME_V1,end,false) || !peer_live(c))goto fail;
     request[6]='R';
     if(memcmp(request,response,sizeof(request)) || get(response+SAMPLED)>INT64_MAX ||
        get(response+CLEANUP)>INT64_MAX)goto fail;

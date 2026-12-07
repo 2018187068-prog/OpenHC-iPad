@@ -78,6 +78,45 @@ static void run(scenario mode) {
     ohc_observer_channel_close(&c);close(ready[0]);
     int status=-1;assert(waitpid(pid,&status,0)==pid && WIFEXITED(status) && !WEXITSTATUS(status));
 }
+typedef struct { int fd; unsigned checks_left; } peer_fixture;
+static bool fixture_peer(int fd,void *context) {
+    peer_fixture *peer=context;
+    assert(fd==peer->fd);
+    if(!peer->checks_left)return false;
+    --peer->checks_left;
+    return true;
+}
+static void verified_peer_cases(void) {
+    for(unsigned limit=0;limit<4;limit++) {
+        int pair[2];assert(!socketpair(AF_UNIX,SOCK_STREAM,0,pair));
+        const pid_t pid=fork();assert(pid>=0);
+        if(!pid) {
+            close(pair[0]);
+            ohc_observer_channel child={0};
+            assert(ohc_observer_channel_adopt_on_demand(&child,pair[1],&binding,guard));
+            assert(ohc_observer_channel_serve(&child,ohc_lease_now()+4000,collect,NULL)==(limit>=2));
+            ohc_observer_channel_close(&child);_exit(0);
+        }
+        close(pair[1]);
+        ohc_observer_channel channel={0};
+        peer_fixture peer={.fd=pair[0],.checks_left=limit};
+        const bool adopted=ohc_observer_channel_adopt_verified_on_demand(&channel,pair[0],
+            &binding,guard,fixture_peer,&peer);
+        assert(adopted==(limit>0));
+        if(adopted) {
+            ohc_recovery_source source;
+            ohc_observer_reply reply={.sample={.query=99}};
+            assert(ohc_observer_channel_source(&channel,&source));
+            assert(source.collect(source.context,1,OHC_OBSERVE_PREARM,ohc_lease_now()+1000,&reply)==(limit==3));
+            assert(reply.sample.query==(limit==3?1u:0u));
+            assert(channel.active==(limit==3));
+            if(limit==3)assert(!source.matches(source.context,&binding,guard));
+        }
+        ohc_observer_channel_close(&channel);
+        int status;assert(waitpid(pid,&status,0)==pid && WIFEXITED(status) && WEXITSTATUS(status)==0);
+    }
+    puts("SCAN_OBSERVER_PEER_PIN_GATE_OK=4;SYNTHETIC_IDENTITY_LOSS;NO_RADIO");
+}
 typedef struct {
     int64_t now, expected_limit;
     unsigned calls;
@@ -144,6 +183,8 @@ int main(void) {
         binding.launch.deadline=binding.video.deadline=ohc_lease_now()+5000;
         run(s);
     }
+    binding.launch.deadline=binding.video.deadline=ohc_lease_now()+5000;
+    verified_peer_cases();
     foreground_cases();
     puts("SCAN_OBSERVER_TWO_PROCESS_OK=7;SYNTHETIC_FACTS_ONLY;NO_RADIO");return 0;
 }

@@ -1,5 +1,7 @@
 #import "../theos/scan-owner/ScanOwnerConfiguration.h"
 #include "../theos/scan-owner/ScanOwnerConfigurationGate.h"
+#import "../theos/scan-owner/ScanOwnerKeychainIdentity.h"
+#include "../theos/scan-owner/ScanLeaseChannel.h"
 #include "../theos/scan-owner/ScanConfigRecordFD.h"
 #include "../theos/scan-owner/ScanConfigSnapshotInert.h"
 #include "../theos/scan-owner/ScanConfigRoleTransferInert.h"
@@ -42,6 +44,49 @@
 }
 - (BOOL)close { abort(); }
 @end
+
+static int64_t fakeKeychainTime, fakeKeychainReadTime;
+static unsigned keychainReads;
+int64_t ohc_lease_now(void) { return fakeKeychainTime; }
+
+BOOL ohc_owner_with_keychain_identity(NSString *accessGroup,const uint8_t *digest,
+        BOOL (^consume)(const uint8_t *,NSUInteger)) {
+    CHECK(accessGroup.length && digest);
+    keychainReads++;
+    const uint8_t asset[] = {0x51};
+    fakeKeychainTime = fakeKeychainReadTime;
+    return consume(asset,sizeof(asset));
+}
+
+OHCScanOwnerConfiguration *ohc_owner_configuration_from_local_controller(ohc_native_binding original,
+        const uint8_t *asset,size_t size,int64_t lifetime,id<OHCBTrustStore> trust,id<OHCNearbyNetwork> network,
+        OHCBHiSightConfig *profile,NSData *commitment) {
+    CHECK(size==1 && asset[0]==0x51 && original.launch.deadline==400 && lifetime==300);
+    CHECK(trust && network && profile && commitment);
+    return (id)network;
+}
+
+static void keychain_budget(ohc_native_binding binding) {
+    binding.launch.deadline = 400;
+    static const uint8_t digest[32] = {1};
+    ConfigFields *fields = [ConfigFields new];
+    OHCScanOwnerConfiguration *(^load)(int64_t) = ^(int64_t lifetime) {
+        return ohc_owner_configuration_from_keychain(binding,@"synthetic",digest,lifetime,
+            (id)fields,fields,(id)fields,[NSData data]);
+    };
+    fakeKeychainTime = 102;
+    fakeKeychainReadTime = 103;
+    CHECK(load(297)==nil && keychainReads==0);
+    CHECK(load(300)==(id)fields && keychainReads==1);
+    fakeKeychainTime = 399;
+    fakeKeychainReadTime = 400;
+    CHECK(load(300)==nil && keychainReads==2);
+    CHECK(load(300)==nil && keychainReads==2);
+    fakeKeychainTime = 110;
+    fakeKeychainReadTime = 109;
+    CHECK(load(300)==nil && keychainReads==3);
+    puts("OWNER_KEYCHAIN_CONFIGURATION_ORIGINAL_BUDGET_OK;SYNTHETIC_KEYCHAIN");
+}
 
 static struct ohc_native_authority issuer;
 static ohc_config_role_receiver recipient;
@@ -115,6 +160,7 @@ int main(int argc,char **argv) {
      * Spawn ancestry and an exclusive endpoint are not kernel exec identity. */
     issuer.binding=test_record().binding;
     reject_datagram(issuer.binding);
+    keychain_budget(issuer.binding);
     const uint8_t pinned[]={1,1,'x',5,1,2,3,4,5,5,6,7,8,9,10,5,11,12,13,14,15};
     CHECK(ohc_inert_config_pin(&custody,&issuer.binding,103,pinned,sizeof(pinned)));
     recipient=(ohc_config_role_receiver){.endpoint=4,.expected_custodian=(pid_t)keeper,.original=issuer.binding};

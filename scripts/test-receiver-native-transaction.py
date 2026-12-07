@@ -39,6 +39,7 @@ def checked_config_custody(header):
                              '-isystem', tmp, '-framework', 'Foundation',
                              'scripts/receiver-config-custody-darwin-tests.m',
                              OWNER + 'ScanOwnerConfiguration.m',
+                             OWNER + 'ScanOwnerKeychainConfiguration.m',
                              OWNER + 'ScanPrivateDescriptors.c'] + CORE + ['-o', str(recipient)],
                        cwd=ROOT, check=True, timeout=120)
         subprocess.run([str(custodian), 'checked-config-custody', str(recipient)],

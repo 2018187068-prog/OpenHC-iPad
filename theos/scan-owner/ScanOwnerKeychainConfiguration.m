@@ -7,9 +7,10 @@ OHCScanOwnerConfiguration *ohc_owner_configuration_from_keychain(
         int64_t lifetimeMillis,id<OHCBTrustStore> trust,id<OHCNearbyNetwork> network,
         OHCBHiSightConfig *profile,NSData *profileCommitment) {
     const int64_t before=ohc_lease_now();
-    if(before<0 || original.launch.deadline<=before ||
-       original.launch.deadline-before>OHC_LEASE_MAX_MS || lifetimeMillis<=0 ||
-       lifetimeMillis>original.launch.deadline-before)return nil;
+    /* Receiver configuration carries a maximum budget. Guard and Owner both
+     * load the same policy after some of the original deadline has passed. */
+    if(before<0 || original.launch.deadline<=before || lifetimeMillis<=0 ||
+       lifetimeMillis>OHC_LEASE_MAX_MS || original.launch.deadline-before>lifetimeMillis)return nil;
     __block OHCScanOwnerConfiguration *snapshot=nil;
     const BOOL loaded=ohc_owner_with_keychain_identity(accessGroup,expectedDigest,
         ^BOOL(const uint8_t *bytes,NSUInteger length) {

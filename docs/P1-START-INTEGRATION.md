@@ -143,3 +143,27 @@ Its focused FE36 Simulator run also passed same-session video decode and
 queueing, PCM, touch, and Stop cleanup with a simulated peer and recovery
 source. Device Start, radio pairing, hotspot association, and first frame
 from the physical phone still require device evidence.
+
+### Offline identity audit (2026-12-07)
+
+The existing Android asset passed a read-only, value-free check: strict
+JSON with no duplicate fields, the expected v1 root and nested field sets,
+non-empty host and auth-service strings, model/submodel hex shapes, and
+strict Base64 for the three Nearby fields with equal decoded lengths within
+the parser bounds. No explicit role grant, certificate, or certificate chain
+is present. The check did not derive an iPad identity, provision Keychain, or
+prove that the asset may be used as an iPad receiver. In particular,
+`authService` field presence is not proof of an authorized receiver role.
+An authorized asset's acceptance by the Honor phone and the same-session
+FE36 authentication result require a device scan; neither replaces evidence
+of receiver-role applicability.
+
+The device candidate must have a verified provision/release path before the
+first controlled Start. Today `ohc_private_stack_daemon_provision` revokes
+admission and returns false; Owner release source/Guard providers also return
+false. The Observer loop can check restoration, but these links do not yet
+establish custody of a real private daemon and its release into the original
+Owner. The pre-device gate is a reviewed stop/rollback path for partial
+startup, showing how the private daemon exits and the Apple baseline is
+restored; the actual restoration still needs an independent target-device
+observation. Do not treat the deferred post-FE36 network backend as this gate.

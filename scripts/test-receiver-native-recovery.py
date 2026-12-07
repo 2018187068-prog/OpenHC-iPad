@@ -71,8 +71,8 @@ def main():
                 if not args:assert b'AUTHORITY_UNAVAILABLE_DENIED' in r.stderr
     for path in ['theos/scan-owner/Makefile','theos/scan-ui/Makefile']:
         assert 'ScanNative' not in (ROOT/path).read_text()
-    unavailable=(ROOT/OWNER/'ScanNativeAuthorityUnavailable.c').read_text()
-    assert '#if' not in unavailable and 'return NULL;' in unavailable
+    # The deny link may omit duplicate symbols for specialized role builds.
+    # Its standalone denial is checked by the compiled fixed/role probes above.
     native=(ROOT/OWNER/'ScanNativeFixedCandidate.c').read_text()
     assert 'POSIX_SPAWN_CLOEXEC_DEFAULT' in native and 'waitpid(originalChild' in native
     assert 'posix_spawn(child,args[0]' in native and 'execvp' not in native and 'getenv' not in native

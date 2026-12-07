@@ -23,6 +23,7 @@ int main(void) {
     assert(privateBTstack==-1);
     assert(ohc_native_authority_lease_descriptor(NULL,false,0)==-1);
     for(int i=-1;i<=OHC_N_EFFECT_COUNT;i++) {
+        assert(!ohc_native_authority_effect(NULL,(ohc_native_effect)i));
         assert(!ohc_native_fixed_apply(NULL,(ohc_native_effect)i));
         const char *const *v=ohc_native_fixed_argv((ohc_native_effect)i);
         if((i>=OHC_N_UNLOAD_DAEMON && i<=OHC_N_START_ORIGINAL) || i==OHC_N_LOAD_TOOL || i==OHC_N_LOAD_DAEMON) {

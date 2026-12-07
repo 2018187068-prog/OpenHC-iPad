@@ -71,7 +71,12 @@ station in a fresh driver table before accepting bootstrap TCP. These are
 read-only compatibility queries; neither a failed query nor a station-table
 entry substitutes for AP ownership, the station-to-IPv4 check, or cleanup.
 The ioctl layout is tested with synthetic replies and compiled for iPad;
-operation on iPad5,1 / 15.8.8 remains unverified.
+operation on iPad5,1 / 15.8.8 remains unverified. The device Owner also checks
+actual TCP endpoints against the pinned hotspot addresses and requires a
+unique, unexpired `bridge100` kernel IPv4 neighbor entry for the station.
+The private Darwin routing-table read is bounded and never initiates ARP.
+An unavailable or redacted table denies. Target support for that read still
+needs device validation.
 
 The earlier Apple Simulator regression in run 47732052841 at 8bccedee
 failed at `same-peer-video-clean-control-eof:388`. Run 47753055405 at

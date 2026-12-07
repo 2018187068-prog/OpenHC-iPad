@@ -18,6 +18,7 @@
 #include <ifaddrs.h>
 #include <net/if.h>
 #include "scan-owner/ScanHotspotRadio.h"
+#include "scan-owner/ScanHotspotNeighbor.h"
 #include "scan-owner/ScanLeaseChannel.h"
 #endif
 
@@ -207,6 +208,8 @@ int fe35_scan_notify(void *context, int64_t generation, const char *kind,
     OHCBWifiNetworkConfig *_networkConfig;
 #ifdef OHC_OWNER_REQUIRE_PRIVATE_RELEASE
     ohc_hotspot_radio _originalRadio;
+    uint8_t _originalStation[6];
+    uint32_t _hotspotLocal, _hotspotPeer;
 #endif
     uint8_t _key[16];
     OHCBNearbyTcpControlBridge *_tcpControl;
@@ -330,12 +333,39 @@ static fe35_bridge_batch wifiTcpStep(void *p,int fd,const uint8_t *bytes,size_t 
         return YES;
     } @finally { [_stateLock unlock]; }
 }
+#ifdef OHC_OWNER_REQUIRE_PRIVATE_RELEASE
+/* Borrow the socket and correlate its actual endpoints with the admitted AP
+ * station. The transport lock pins the binding while the kernel is queried. */
+- (BOOL)matchesOriginalHotspotSocket:(int)fd {
+    if(!_requireOriginalAssociation)return YES;
+    const unsigned index=_receiverSockets.interface_index;
+    if(!index || !_hotspotLocal || !_hotspotPeer || if_nametoindex("bridge100")!=index)return NO;
+    if(fd>=0) {
+        struct sockaddr_in local={0},peer={0};socklen_t size=sizeof(local);
+        if(!ohc_nearby_socket_on_interface(fd,index) || getsockname(fd,(struct sockaddr *)&local,&size) ||
+           size!=sizeof(local) || local.sin_family!=AF_INET || local.sin_addr.s_addr!=_hotspotLocal)return NO;
+        size=sizeof(peer);
+        if(getpeername(fd,(struct sockaddr *)&peer,&size) || size!=sizeof(peer) ||
+           peer.sin_family!=AF_INET || peer.sin_addr.s_addr!=_hotspotPeer)return NO;
+    }
+    return ohc_hotspot_neighbor_matches(index,_hotspotPeer,_originalStation) &&
+        if_nametoindex("bridge100")==index;
+}
+#endif
 - (BOOL)permitsOriginalSocket:(int)fd now:(int64_t)now {
     [_stateLock lock];
     @try {
-        return !_requireOriginalAssociation || (!_cancelled && _generation>0 && fd>=0 &&
-            now>=0 && now<_deadline &&
-            ohc_nearby_socket_on_interface(fd,_receiverSockets.interface_index) && [_network permitsNearbySocket:fd generation:_generation deadline:_deadline]);
+        if(!_requireOriginalAssociation)return YES;
+        if(_cancelled || _generation<=0 || fd<0 || now<0 || now>=_deadline ||
+           !ohc_nearby_socket_on_interface(fd,_receiverSockets.interface_index) ||
+           ![_network permitsNearbySocket:fd generation:_generation deadline:_deadline])return NO;
+#ifdef OHC_OWNER_REQUIRE_PRIVATE_RELEASE
+        if(![self matchesOriginalHotspotSocket:fd])return NO;
+        const int64_t checked=ohc_lease_now();
+        return checked>=now && checked<_deadline;
+#else
+        return YES;
+#endif
     } @catch(__unused NSException *e) { return NO; }
     @finally { [_stateLock unlock]; }
 }
@@ -399,6 +429,9 @@ static fe35_bridge_batch wifiTcpStep(void *p,int fd,const uint8_t *bytes,size_t 
     } @finally { [_stateLock unlock]; }
 }
 - (BOOL)permitsSpeakerAdvertisementGeneration:(int64_t)g connection:(int64_t)c deadlineMillis:(int64_t)d {
+#ifdef OHC_OWNER_REQUIRE_PRIVATE_RELEASE
+    if(![self matchesOriginalHotspotSocket:-1])return NO;
+#endif
     return !_cancelled && _speakerPlayback && !_speakerSink.closed && g==_generation && c==1 && d==_deadline &&
         [_network permitsSpeakerSocket:-1 generation:g deadline:d ticket:0 dataSessionId:@"" listener:0 accepted:0];
 }
@@ -419,6 +452,9 @@ static fe35_bridge_batch wifiTcpStep(void *p,int fd,const uint8_t *bytes,size_t 
         fd=_speakerSockets->connection[0];
         if(accepted!=_speakerAccepted || accepted!=(int64_t)t*2+1 || fd<0 || !_speakerSockets->connected[0])return NO;
     }
+#ifdef OHC_OWNER_REQUIRE_PRIVATE_RELEASE
+    if(![self matchesOriginalHotspotSocket:fd])return NO;
+#endif
     return [_network permitsSpeakerSocket:fd generation:g deadline:d ticket:t dataSessionId:session
         listener:listener accepted:accepted];
 }
@@ -844,6 +880,13 @@ static fe35_bridge_batch wifiTcpStep(void *p,int fd,const uint8_t *bytes,size_t 
                     @try {
                         if(![_network bindReportedStationMAC:mac generation:_generation deadline:_deadline])return NULL;
                     } @finally { [_networkLock unlock]; }
+#ifdef OHC_OWNER_REQUIRE_PRIVATE_RELEASE
+                    [_stateLock lock];
+                    const BOOL pinned=!_cancelled && !memcmp(_originalStation,(const uint8_t[6]){0},6);
+                    if(pinned)memcpy(_originalStation,station,6);
+                    [_stateLock unlock];
+                    if(!pinned)return NULL;
+#endif
                 }
                 if(![self permitsOriginalSocket:fd now:now])return NULL;
                 NSArray<OHCBFe35ControlBridgeEvent *> *events=[b tcpAcceptedGeneration:_generation connection:1 nowMillis:now];
@@ -865,7 +908,11 @@ static fe35_bridge_batch wifiTcpStep(void *p,int fd,const uint8_t *bytes,size_t 
                     if(!interface || !ohc_nearby_socket_on_interface(socketFD,interface))return NULL;
                     [_stateLock lock];
                     const BOOL pinned=!_cancelled && !_receiverSockets.interface_index;
-                    if(pinned)_receiverSockets.interface_index=interface;
+                    if(pinned) {
+                        _receiverSockets.interface_index=interface;
+                        _hotspotLocal=car.s_addr;
+                        _hotspotPeer=expected.s_addr;
+                    }
                     [_stateLock unlock];
                     if(!pinned)return NULL;
                 }

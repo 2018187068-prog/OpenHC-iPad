@@ -97,6 +97,16 @@ jobs:
           "$RUNNER_TEMP/scan-hotspot-radio-tests" | tee artifacts/p1/hotspot-radio.log
           xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=15.0 -std=c11 \
             -Wall -Wextra -Werror -c "$source" -o "$RUNNER_TEMP/hotspot-radio-ipad.o"
+      - name: Validate hotspot IP-to-station evidence
+        shell: bash
+        run: |
+          set -euo pipefail
+          source=theos/scan-owner/ScanHotspotNeighbor.c
+          xcrun --sdk macosx clang -std=c11 -Wall -Wextra -Werror -DOHC_HOTSPOT_NEIGHBOR_TEST \
+            "$source" scripts/scan-hotspot-neighbor-tests.c -o "$RUNNER_TEMP/scan-hotspot-neighbor-tests"
+          "$RUNNER_TEMP/scan-hotspot-neighbor-tests" | tee artifacts/p1/hotspot-neighbor.log
+          xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=15.0 -std=c11 \
+            -Wall -Wextra -Werror -c "$source" -o "$RUNNER_TEMP/hotspot-neighbor-ipad.o"
       - name: Rebuild current framework with pinned crypto only
         env:
           GH_TOKEN: ${{ github.token }}

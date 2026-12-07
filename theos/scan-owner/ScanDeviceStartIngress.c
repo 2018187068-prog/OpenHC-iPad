@@ -2,7 +2,9 @@
 #include "ScanStartDevicePlatform.h"
 #include "../mach-receipt-candidate/StartIngressMach.h"
 #include "../mach-receipt-candidate/Rendezvous.h"
+#include "ScanLeaseChannel.h"
 #include "ScanRecoveryJournal.h"
+#include "ScanTargetRecoveryFacts.h"
 #include <fcntl.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -13,6 +15,7 @@
 
 #define DEVICE_RECOVERY_ROOT "/var/jb/var/db/openhc-owner-candidate"
 #define START_WAIT_NS UINT64_C(1200000000)
+#define START_BASELINE_MS INT64_C(1500)
 #define WORK_NS UINT64_C(180000000000)
 #define NS_PER_MS UINT64_C(1000000)
 #define NS_PER_S UINT64_C(1000000000)
@@ -99,9 +102,17 @@ ohc_device_start_ingress *ohc_device_start_ingress_take(const ohc_start_trust_po
     s->platform=ohc_start_device_platform_pin(policy,&s->caller,&profile);
     if(!s->platform || !profile.width || !profile.height || profile.width>4096 || profile.height>4096 ||
        !not_empty(profile.peer,sizeof(profile.peer)) || !not_empty(profile.profile,sizeof(profile.profile)))goto fail;
+    /* Observe the actual service baseline under Start custody. Guard must
+     * independently sample again before applying any service effect. */
+    const int64_t end=(int64_t)(s->deadline_ns/NS_PER_MS);
+    const int64_t baseline_start=ohc_lease_now();
+    if(baseline_start<0 || baseline_start>=end)goto fail;
+    const int64_t baseline_end=end-baseline_start>START_BASELINE_MS?
+        baseline_start+START_BASELINE_MS:end;
+    const ohc_native_presence baseline=ohc_target_bluetooth_baseline(baseline_end);
+    if(baseline!=OHC_N_PRESENT && baseline!=OHC_N_ABSENT)goto fail;
     s->width=profile.width;s->height=profile.height;
     const uint64_t attempt=random_positive(),generation=random_positive(),connection=random_positive();
-    const int64_t end=(int64_t)(s->deadline_ns/NS_PER_MS);
     s->draft=(ohc_guard_provision_pins){.version=OHC_GUARD_PROVISION_VERSION,.size=sizeof(s->draft),.attempt=attempt,
         .binding={.launch={.generation=generation,.policy_epoch=policy->epoch,.connection=connection,.deadline=end},
         .video={.generation=generation,.deadline=end}}};

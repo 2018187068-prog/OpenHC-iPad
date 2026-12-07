@@ -41,6 +41,10 @@ OHC_P1_EXEC = $(OHC_OWNER_SOURCE)/ScanGuardExecBootstrap.c $(OHC_OWNER_SOURCE)/S
 OHC_P1_RELEASE = $(OHC_OWNER_SOURCE)/ScanOwnerExecRelease.c $(OHC_OWNER_SOURCE)/ScanOwnerExecReleaseUnavailable.c $(OHC_OWNER_SOURCE)/ScanPrivateStackOwnerChannel.c
 OHC_P1_POLICY = $(OHC_MACH_SOURCE)/StartTrustPolicy.c
 openhc-native-launcher_FILES += $(OHC_P1_PEER) $(OHC_P1_EXEC) $(OHC_P1_POLICY) $(OHC_MACH_SOURCE)/StartIngressMach.c $(OHC_OWNER_SOURCE)/ScanFixedLauncherCustody.c $(OHC_OWNER_SOURCE)/ScanDeviceStartIngress.c $(OHC_OWNER_SOURCE)/ScanStartDevicePlatformUnavailable.c
+openhc-native-launcher_FILES += $(OHC_OWNER_SOURCE)/ScanTargetRecoveryFacts.c \
+    $(OHC_OWNER_SOURCE)/ScanRecoveryObserverChannel.c \
+    $(OHC_OWNER_SOURCE)/ScanPrivateStackObservation.c \
+    $(OHC_OWNER_SOURCE)/ScanPrivateStackEndpoint.c
 openhc-native-launcher_CFLAGS += -DOHC_FIXED_LAUNCHER_EXEC_CUSTODY -I$(OPENHC_START_POLICY_INCLUDE_DIR)
 openhc-native-launcher_FRAMEWORKS += CoreFoundation Security
 openhc-native-guard_FILES += $(OHC_P1_PEER) $(OHC_P1_EXEC) $(OHC_P1_RELEASE) $(OHC_P1_POLICY) $(OHC_OWNER_SOURCE)/ScanStartDevicePlatformUnavailable.c $(OHC_OWNER_SOURCE)/ScanOnDemandFacts.c $(OHC_OWNER_SOURCE)/ScanOnDemandGuard.c $(OHC_OWNER_SOURCE)/ScanOnDemandGuardUnavailable.c $(OHC_OWNER_SOURCE)/ScanOnDemandJournal.c $(OHC_OWNER_SOURCE)/ScanPrivateStackSessionCreate.c

@@ -116,12 +116,15 @@ bool ohc_start_mach_take(mach_port_t service,const ohc_start_trust_policy *polic
     mach_msg_destroy(&m.header);
     return true;
 }
+bool ohc_start_request_can_reply(const ohc_start_request *r) {
+    return r && right(r->reply,MACH_PORT_TYPE_SEND_ONCE);
+}
 bool ohc_start_mach_reply(ohc_start_request *r,const ohc_start_trust_policy *policy,const ohc_start_offer *o) {
     if(!r)return false;
     const ohc_start_request original=*r;
     *r=(ohc_start_request){0};
     if(!o || !binding(o) || o->grant==o->cancel || !right(o->grant,MACH_PORT_TYPE_SEND) ||
-       !right(o->cancel,MACH_PORT_TYPE_SEND) || !right(original.reply,MACH_PORT_TYPE_SEND_ONCE) ||
+       !right(o->cancel,MACH_PORT_TYPE_SEND) || !ohc_start_request_can_reply(&original) ||
        !authenticated(&original.ui,policy,OHC_START_UI) || !live(o->deadline_ns)) {
         deallocate(original.reply);return false;
     }

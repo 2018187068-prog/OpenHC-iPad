@@ -193,6 +193,10 @@ ohc_native_authority *ohc_device_start_ingress_finalize(ohc_device_start_ingress
 }
 int ohc_device_start_ingress_begin_guard_offer(ohc_device_start_ingress *s) {
     if(!s || !s->bound || s->guard_offer_attempted)return -1;
+    if(!ohc_start_request_can_reply(&s->request)) {
+        syslog(LOG_NOTICE,"OPENHC_START_APP_REPLY_ABANDONED");
+        return -1;
+    }
     const int directory=fcntl(s->recovery_directory,F_DUPFD_CLOEXEC,OHC_GUARD_PINS_FD+1);
     if(directory<0)return -1;
     s->guard_offer_attempted=true;

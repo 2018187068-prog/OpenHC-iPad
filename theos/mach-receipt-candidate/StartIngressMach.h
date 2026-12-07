@@ -30,6 +30,8 @@ void ohc_start_offer_close(ohc_start_offer *);
  * Nonblocking. Empty queue and denied input transfer no rights. */
 bool ohc_start_mach_take(mach_port_t receive,const ohc_start_trust_policy *,ohc_start_request *);
 void ohc_start_request_close(ohc_start_request *);
+/* The caller may abandon its receive right before Guard custody is sent. */
+bool ohc_start_request_can_reply(const ohc_start_request *);
 /* Borrows offer send rights. Consumes this original request on every outcome.
  * Call only after independently pinning the Guardian's accepted custody. */
 bool ohc_start_mach_reply(ohc_start_request *,const ohc_start_trust_policy *,const ohc_start_offer *);

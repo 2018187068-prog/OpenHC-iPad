@@ -93,7 +93,9 @@ static void run(char *ui,char *path,char *service,mach_port_t ingress,int mode) 
     ohc_start_offer offer={.attempt=42,.deadline_ns=deadline,.guard={8},.width=1280,.height=720,
         .video={.instance={1},.peer={2},.profile={3},.generation=7,.deadline=(int64_t)(deadline/UINT64_C(1000000))}};
     const mach_port_t grant=make_port(&offer,true),cancel=make_port(&offer,false);
+    assert(ohc_start_request_can_reply(&request)==(mode!=WRONG_UI));
     if(mode==ABANDON){output(ready[1],'P');input(finish[0],'X');}
+    if(mode==ABANDON)assert(!ohc_start_request_can_reply(&request));
     if(mode!=WRONG_UI) {
         assert(ui_token.val[5]==(uint32_t)pid && ui_token.val[7]);
         assert(ohc_start_mach_reply(&request,&policy,&offer)==(mode!=ABANDON));

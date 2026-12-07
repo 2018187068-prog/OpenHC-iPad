@@ -36,6 +36,9 @@ static bool exchange(int fd,void *receive,const void *send_bytes,size_t size,int
         const int turn=poll(&wait,1,end-now>20?20:(int)(end-now));
         if(!turn || (turn<0 && errno==EINTR))continue;
         if(turn<0)return false;
+        const int64_t ready=ohc_lease_now();
+        if(ready<previous || ready>=end || (live && !live(context)))return false;
+        previous=ready;
         ssize_t got=source?send(fd,source,size,flags):recv(fd,destination,size,MSG_DONTWAIT);
         if(got<0 && (errno==EINTR || errno==EAGAIN || errno==EWOULDBLOCK))continue;
         if(got<=0)return false;
@@ -153,6 +156,9 @@ bool ohc_owner_exec_receive_config(int fd,ohc_owner_exec_config_header *header,
        original_deadline!=(int64_t)(header->deadline_ns/UINT64_C(1000000)) ||
        policy.epoch!=pins->binding.launch.policy_epoch ||
        memcmp(policy.receiver_config_digest,header->receiver_config_digest,sizeof(header->receiver_config_digest)) ||
+       !policy.video_width || !policy.video_height ||
+       memcmp(policy.media_peer,pins->binding.video.peer,sizeof(policy.media_peer)) ||
+       memcmp(policy.media_profile,pins->binding.video.profile,sizeof(policy.media_profile)) ||
        memcmp(guard.token,pins->binding.launch.guard_token,sizeof(guard.token)) ||
        !ohc_private_stack_identity_from_token(pins->binding.launch.caller_token,&caller) ||
        memcmp(caller.code_hash,policy.hash[OHC_START_UI],sizeof(caller.code_hash)))goto done;

@@ -136,7 +136,8 @@ bool ohc_device_guard_owner_config_offer(ohc_native_authority *a,const ohc_recov
         ohc_owner_exec_config_header *header,const uint8_t owner_hash[OHC_START_CDHASH_SIZE],
         const ohc_config_record **record) {
     const int64_t now=ohc_lease_now();
-    if(a!=&original || a->directory<0 || a->owner_config_offered || !a->receiver.size ||
+    if(!journal || !header || !record || !owner_hash || a!=&original || a->directory<0 ||
+       a->owner_config_offered || !a->receiver.size ||
        now<a->received_at || !ohc_guard_provision_pins_valid(&a->pins,now) ||
        memcmp(owner_hash,a->owner_hash,sizeof(a->owner_hash)) ||
        !ohc_native_bindings_equal(&journal->last.binding,&a->pins.binding) ||

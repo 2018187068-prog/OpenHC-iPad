@@ -49,11 +49,15 @@ int main(void) {
         ohc_guard_exec_custody offer=OHC_GUARD_EXEC_CUSTODY_EMPTY;
         assert(ohc_guard_exec_accept(3,&config.policy,&offer)==(config.transfer==1));
         if(config.transfer!=1) {
+            const uint8_t empty_digest[OHC_START_CONFIG_DIGEST_SIZE]={0};
             assert(!offer.pins.attempt && !offer.deadline_ns);
+            assert(!memcmp(offer.receiver_config_digest,empty_digest,sizeof(empty_digest)));
             for(int i=0;i<OHC_EXEC_ROLE_COUNT;i++)assert(offer.roles.fd[i]==-1);
             return 0;
         }
         assert(offer.bluetooth_baseline==OHC_N_PRESENT);
+        assert(!memcmp(offer.receiver_config_digest,config.policy.receiver_config_digest,
+            sizeof(offer.receiver_config_digest)));
         assert(offer.pins.attempt==42 && offer.pins.binding.launch.guard_token[5]==(uint32_t)getpid());
         const int directory=offer.roles.fd[OHC_EXEC_RECOVERY_DIRECTORY];
         int marker=openat(directory,"marker",O_RDONLY|O_CLOEXEC|O_NOFOLLOW);

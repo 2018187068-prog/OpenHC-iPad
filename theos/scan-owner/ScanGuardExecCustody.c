@@ -212,6 +212,7 @@ bool ohc_guard_exec_accept(int fd,const ohc_start_trust_policy *policy,ohc_guard
     if(ok) {
         offer.pins=frame.pins;
         offer.deadline_ns=frame.deadline_ns;
+        memcpy(offer.receiver_config_digest,policy->receiver_config_digest,sizeof(offer.receiver_config_digest));
         offer.observer=frame.observer;
         offer.bluetooth_baseline=(ohc_native_presence)frame.bluetooth_baseline;
     }

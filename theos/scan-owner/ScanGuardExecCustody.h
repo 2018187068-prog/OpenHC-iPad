@@ -21,6 +21,7 @@ typedef struct {
     ohc_guard_provision_pins pins;
     ohc_guard_exec_roles roles;
     uint64_t deadline_ns;
+    uint8_t receiver_config_digest[OHC_START_CONFIG_DIGEST_SIZE];
     ohc_native_presence bluetooth_baseline;
     ohc_private_stack_peer_identity launcher, observer;
 } ohc_guard_exec_custody;

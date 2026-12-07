@@ -21,8 +21,9 @@ typedef struct {
     uint8_t receiver_config_digest[OHC_START_CONFIG_DIGEST_SIZE];
 } ohc_start_trust_policy;
 
-/* P-256/SHA-256 detached signature over OHCST001, big-endian deployment
- * epoch and the ordered, distinct nonzero CDHashes above. The verification
+/* P-256/SHA-256 detached signature covers the format tag, big-endian
+ * deployment epoch and the ordered, distinct nonzero CDHashes above. The
+ * OHCST002 body also includes the receiver configuration digest. The verification
  * key and exact epoch are compiled into the role executables, not provided
  * by the peer, IPC, or manifest. On denial out is zero, never stale. */
 bool ohc_start_trust_policy_verify(const uint8_t *,size_t,ohc_start_trust_policy *out);

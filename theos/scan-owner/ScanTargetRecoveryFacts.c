@@ -338,14 +338,15 @@ typedef struct {
     int64_t observed_cleanup_at;
 } journal_transaction_source;
 
-static bool read_journal_transaction(void *context,int64_t end,ohc_target_recovery_transaction *out) {
-    const journal_transaction_source *source=context;
+static bool read_record(const journal_transaction_source *source,int64_t end,ohc_recovery_record *record) {
     const ohc_observer_channel *channel=source->channel;
-    ohc_recovery_record record;
-    if(!within(end) || !ohc_recovery_journal_read_bound(source->directory,&channel->binding,
-        channel->guard,&record) || !within(end) || record.intent || record.legacy_stack_unknown ||
-        record.legacy_endpoint_unknown || record.state>OHC_N_VERIFY_FINAL)return false;
+    return within(end) && ohc_recovery_journal_read_bound(source->directory,&channel->binding,
+        channel->guard,record) && within(end) && !record->intent && !record->legacy_stack_unknown &&
+        !record->legacy_endpoint_unknown && record->state<=OHC_N_VERIFY_FINAL;
+}
 
+static bool transaction_from_record(ohc_recovery_record record,int64_t cleanup_at,
+    ohc_target_recovery_transaction *out) {
     ohc_native_child original;
     switch(record.child) {
         case OHC_R_NOT_STARTED:original=OHC_N_NOT_STARTED;break;
@@ -360,13 +361,82 @@ static bool read_journal_transaction(void *context,int64_t end,ohc_target_recove
     }
     if(!record.absent_baseline_query)return false;
     if(record.state==OHC_N_VERIFY_FINAL) {
-        if(!record.revoked || source->observed_cleanup_at<=0 || original==OHC_N_CHILD_RUNNING)return false;
+        if(!record.revoked || cleanup_at<=0 || original==OHC_N_CHILD_RUNNING)return false;
         *out=(ohc_target_recovery_transaction){OHC_OBSERVE_FINAL,original,OHC_N_FENCE_FINALIZED,
-            source->observed_cleanup_at};
+            cleanup_at};
     } else {
         *out=(ohc_target_recovery_transaction){OHC_OBSERVE_RUNNING,original,OHC_N_FENCE_ARMED,0};
     }
     return true;
+}
+
+static bool read_journal_transaction(void *context,int64_t end,ohc_target_recovery_transaction *out) {
+    const journal_transaction_source *source=context;
+    ohc_recovery_record record;
+    return read_record(source,end,&record) && transaction_from_record(record,source->observed_cleanup_at,out);
+}
+
+typedef struct {
+    journal_transaction_source journal;
+    ohc_target_journal_observer *state;
+    const ohc_target_private_stack *stack;
+} live_journal_context;
+
+static bool independently_clean(const ohc_recovery_record *record,const ohc_observer_reply *reply) {
+    const ohc_native_sample *s=&reply->sample;
+    const ohc_native_presence expected=record->apple_baseline_absent?OHC_N_ABSENT:OHC_N_PRESENT;
+    return record->revoked && (record->child==OHC_R_NOT_STARTED || record->child==OHC_R_EXITED) &&
+        (record->stack_child==OHC_R_NOT_STARTED || record->stack_child==OHC_R_EXITED) &&
+        reply->apple_daemon_job==expected && reply->apple_tool_job==expected &&
+        s->apple_jobs==expected && s->apple_processes==expected && s->apple_btserver_le_job==expected &&
+        s->stack_job==OHC_N_ABSENT && s->stack_process==OHC_N_ABSENT && s->recovery_helpers==OHC_N_ABSENT &&
+        s->off==OHC_N_OFF_UNKNOWN && reply->competing_session==OHC_N_ABSENT &&
+        reply->endpoint==OHC_OD_ENDPOINT_ABSENT && !reply->session_device && !reply->session_inode &&
+        !reply->endpoint_inode;
+}
+
+static bool collect_live_journal(void *context,uint64_t query,ohc_observer_phase phase,
+    int64_t end,ohc_observer_reply *reply) {
+    live_journal_context *live=context;
+    ohc_target_journal_observer *state=live->state;
+    const ohc_observer_channel *channel=live->journal.channel;
+    const ohc_target_private_stack *stack=live->stack;
+    ohc_recovery_record r,after;
+    if(!read_record(&live->journal,end,&r) || r.sequence<state->last_sequence ||
+       (r.stack_session_inode && (r.stack_session_inode!=stack->inode || r.stack_session_device!=stack->device)))return false;
+    const bool final=r.state==OHC_N_VERIFY_FINAL;
+    const int64_t now=ohc_lease_now();
+    /* VERIFY_OFF -> FINALIZE intent -> completion -> VERIFY_FINAL. An
+     * unprovisioned/restarted Observer cannot derive the timestamp from disk. */
+    if(final && (!state->independently_clean_at || state->last_sequence+3!=r.sequence ||
+       query!=state->last_query+1 || now<state->independently_clean_at ||
+       now-state->independently_clean_at>=OHC_OBSERVER_WINDOW_MS))return false;
+    target_context target={.binding=channel->binding,.private_stack=stack};
+    memcpy(target.guard,channel->guard,sizeof(target.guard));
+    uint8_t before_bytes[OHC_RECOVERY_RECORD_SIZE],after_bytes[OHC_RECOVERY_RECORD_SIZE];
+    if(!transaction_from_record(r,final?state->independently_clean_at:0,&target.transaction) ||
+       !ohc_recovery_record_encode(&r,before_bytes) || !collect(&target,query,phase,end,reply) ||
+       !read_record(&live->journal,end,&after) || !ohc_recovery_record_encode(&after,after_bytes) ||
+       memcmp(before_bytes,after_bytes,sizeof(before_bytes)))return false;
+    const bool verify=r.state==OHC_N_VERIFY_OFF || final;
+    if(verify && !independently_clean(&r,reply))return false;
+    state->last_sequence=r.sequence;
+    state->last_query=query;
+    state->independently_clean_at=r.state==OHC_N_VERIFY_OFF?reply->sampled_at:0;
+    state->final_sent=final;
+    return true;
+}
+
+bool ohc_target_recovery_serve_next(ohc_target_journal_observer *state,ohc_observer_channel *channel,
+    int64_t idle_limit,int directory,const ohc_target_private_stack *stack) {
+    if(!state || state->failed || state->final_sent || !channel || !channel->active ||
+       !channel->on_demand || !channel->verify_peer || directory<0 || !private_stack_valid(stack) ||
+       (state->original_channel && state->original_channel!=channel) || state->last_query!=channel->last_query)return false;
+    state->original_channel=channel;
+    live_journal_context live={.journal={channel,directory,0},.state=state,.stack=stack};
+    if(ohc_observer_channel_serve(channel,idle_limit,collect_live_journal,&live))return true;
+    state->failed=true;state->final_sent=false;state->independently_clean_at=0;
+    return false;
 }
 
 static bool read_prearm_transaction(void *context,int64_t end,ohc_target_recovery_transaction *out) {

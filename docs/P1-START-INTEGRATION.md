@@ -99,7 +99,16 @@ sealed Start and original Guard before live Apple jobs and process inventory
 are sampled. This unprovisioned path deliberately leaves private endpoint,
 competition and controller OFF unknown, never contacts the shared BTstack
 socket, and rejects RUNNING/FINAL. It cannot pass ARM. Full service looping
-still needs the actual private session pins and independent cleanup evidence.
+still needs the actual private session pins. Its provisioned journal collector
+now has a separate turn-by-turn implementation: it checks the same journal
+snapshot before and after sampling; records an Observer-local timestamp only
+when VERIFY_OFF independently matches the Apple baseline and the private
+listener/process are absent; and requires a fresh equivalent sample at FINAL.
+It rejects a new Observer without the prior checkpoint, a changed baseline,
+or a skipped finalize sequence. This timestamp is not inferred from the
+journal, and this collector does not replace the earlier authenticated HCI
+OFF witness while the original private daemon is still live. It is not yet
+connected to a provisioned device Observer.
 
 ### First device scan: gating and signature inputs
 

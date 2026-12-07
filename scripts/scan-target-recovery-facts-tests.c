@@ -303,6 +303,67 @@ static void run_private(int which) {
     }
     close(directory);assert(!rmdir(path));private_mode=-1;
 }
+static void write_recovery_step(ohc_recovery_journal *j,ohc_native_state state,unsigned intent) {
+    ohc_recovery_record r=j->last;
+    r.sequence++;r.state=state;r.intent=intent;r.revoked=true;
+    assert(ohc_recovery_journal_write(j,&r));
+}
+static void run_live_journal(unsigned fault) {
+#ifdef __APPLE__
+    char path[]="/private/tmp/ohc-live-recovery-XXXXXX";
+#else
+    char path[]="/tmp/ohc-live-recovery-XXXXXX";
+#endif
+    assert(mkdtemp(path));
+    int directory=open(path,O_RDONLY|O_DIRECTORY|O_CLOEXEC);assert(directory>=0);
+    struct stat st;assert(!fstat(directory,&st));
+    ohc_recovery_journal journal;
+    assert(ohc_recovery_journal_open(&journal,directory,&binding,guard)==OHC_R_FRESH);
+    ohc_recovery_record pinned=journal.last;
+    pinned.sequence++;pinned.absent_baseline_query=1;
+    assert(ohc_recovery_journal_write(&journal,&pinned));
+    for(int state=OHC_N_WAIT_EXIT;state<=OHC_N_VERIFY_OFF;state++)
+        write_recovery_step(&journal,(ohc_native_state)state,0);
+    int pair[2];assert(!socketpair(AF_UNIX,SOCK_STREAM,0,pair));
+    pid_t child=fork();assert(child>=0);
+    if(!child) {
+        close(pair[0]);ohc_recovery_journal_close(&journal);
+        private_mode=0; mode=GOOD;
+        ohc_observer_channel channel={0};
+        assert(ohc_observer_channel_adopt_verified_on_demand(&channel,pair[1],&binding,guard,verified_guard,&pair[1]));
+        const ohc_target_private_stack stack={.directory=directory,.canonical_directory=path,
+            .device=(uint64_t)st.st_dev,.inode=(uint64_t)st.st_ino,
+            .authenticated_program=OHC_T_STACK_PROGRAM,.verify_peer=verify_private,.context=&binding};
+        ohc_target_journal_observer state={0};
+        if(fault!=1) {
+            assert(ohc_target_recovery_serve_next(&state,&channel,ohc_lease_now()+2000,directory,&stack));
+            assert(state.independently_clean_at>0 && !state.final_sent);
+        }
+        if(fault==2)mode=MIXED_APPLE_JOBS;
+        assert(ohc_target_recovery_serve_next(&state,&channel,ohc_lease_now()+2000,directory,&stack)==(fault==0));
+        assert(state.final_sent==(fault==0) && !state.independently_clean_at && !connects && !sends);
+        ohc_observer_channel_close(&channel);_exit(0);
+    }
+    close(pair[1]);
+    ohc_observer_channel channel={0};
+    assert(ohc_observer_channel_adopt_on_demand(&channel,pair[0],&binding,guard));
+    ohc_recovery_source source;assert(ohc_observer_channel_source(&channel,&source));
+    ohc_observer_reply running={0},final={0};
+    if(fault!=1)assert(source.collect(source.context,1,OHC_OBSERVE_RUNNING,ohc_lease_now()+1000,&running) && !running.cleanup_at);
+    if(fault!=3) {
+        write_recovery_step(&journal,OHC_N_VERIFY_OFF,OHC_N_FINALIZE+1);
+        write_recovery_step(&journal,OHC_N_VERIFY_OFF,0);
+    }
+    write_recovery_step(&journal,OHC_N_VERIFY_FINAL,0);
+    assert(source.collect(source.context,fault==1?1:2,OHC_OBSERVE_FINAL,ohc_lease_now()+1000,&final)==(fault==0));
+    if(!fault)assert(final.cleanup_at==running.sampled_at && final.sampled_at>=final.cleanup_at &&
+        final.sample.fence==OHC_N_FENCE_FINALIZED && final.endpoint==OHC_OD_ENDPOINT_ABSENT);
+    ohc_observer_channel_close(&channel);
+    int status;assert(waitpid(child,&status,0)==child && WIFEXITED(status) && !WEXITSTATUS(status));
+    ohc_recovery_journal_close(&journal);
+    assert(!unlinkat(directory,"recovery.journal",0) && !unlinkat(directory,"recovery.lock",0));
+    close(directory);assert(!rmdir(path));
+}
 static void run_bluetooth_baseline(void) {
     static const struct {
         scenario mode;
@@ -342,6 +403,11 @@ int main(void) {
         run_private(which);
     }
     puts("SCAN_TARGET_PRIVATE_STACK_FACTS_OK=27;UNPROVISIONED_PREARM_CLOSED;JOURNAL_PREARM_AND_PHASE_DENIAL;SEPARATE_APPLE_JOBS;FINAL_UNSPAWNED;REAL_OHCO04_SOCKET;OS_FIXTURE_ONLY;NO_RADIO");
+    for(unsigned fault=0;fault<4;fault++) {
+        binding.launch.deadline=binding.video.deadline=ohc_lease_now()+4000;
+        run_live_journal(fault);
+    }
+    puts("SCAN_TARGET_LIVE_FINAL_OK=4;INDEPENDENT_CLEANUP_TIMESTAMP;RESTART_MIXED_BASELINE_SKIPPED_INTENT_DENIED;NO_RADIO");
     run_bluetooth_baseline();
     return 0;
 }

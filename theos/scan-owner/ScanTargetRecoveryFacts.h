@@ -58,6 +58,21 @@ bool ohc_target_recovery_serve_bound(ohc_observer_channel *,int64_t idle_limit,
 bool ohc_target_recovery_serve_journal(ohc_observer_channel *,int64_t idle_limit,
     int recovery_directory,int64_t observed_cleanup_at,const ohc_target_private_stack *);
 
+/* Serialized checkpoints for a provisioned Observer. Initialize to zero and
+ * never share between channels. No caller-supplied cleanup time: FINAL needs
+ * a prior, independently verified VERIFY_OFF checkpoint and a new sample.
+ * Keep the original channel, directory and private stack pins unchanged for
+ * this object's lifetime. After FINAL, keep the original peer alive through
+ * the Guard acknowledging/reaping the transaction; do not reply again. */
+typedef struct {
+    const ohc_observer_channel *original_channel;
+    uint64_t last_sequence, last_query;
+    int64_t independently_clean_at;
+    bool final_sent, failed;
+} ohc_target_journal_observer;
+bool ohc_target_recovery_serve_next(ohc_target_journal_observer *,ohc_observer_channel *,
+    int64_t idle_limit,int recovery_directory,const ohc_target_private_stack *);
+
 /* Current device cut: single independent PREARM response, with private
  * endpoint, competition and OFF explicitly unknown. Cannot authorize ARM. */
 bool ohc_target_recovery_serve_prearm_unprovisioned(ohc_observer_channel *,int64_t,int);

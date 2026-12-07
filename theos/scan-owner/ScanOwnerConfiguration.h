@@ -46,6 +46,12 @@ OHCScanOwnerConfiguration * _Nullable ohc_owner_configuration_from_local_control
     ohc_native_binding original,const uint8_t *asset,size_t assetSize,
     int64_t lifetimeMillis,id<OHCBTrustStore> trust,id<OHCNearbyNetwork> network,
     OHCBHiSightConfig *profile,NSData *profileCommitment);
+/* Sealed source for the receiver identity. The platform must retain the
+ * signed asset commitment and the entitled access group independently of IPC. */
+OHCScanOwnerConfiguration * _Nullable ohc_owner_configuration_from_keychain(
+    ohc_native_binding original,NSString *accessGroup,const uint8_t expectedDigest[32],
+    int64_t lifetimeMillis,id<OHCBTrustStore> trust,id<OHCNearbyNetwork> network,
+    OHCBHiSightConfig *profile,NSData *profileCommitment);
 /* Consumes an exclusive, issuer-selected AF_UNIX stream FD on every result.
  * The issuer authenticates the role, original binding, and other fields,
  * and queues the complete record and EOF before transfer. This is only the

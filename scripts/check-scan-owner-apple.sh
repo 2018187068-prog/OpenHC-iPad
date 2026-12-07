@@ -202,7 +202,7 @@ for sdk in iphoneos iphonesimulator; do
     xcrun --sdk "$sdk" clang -arch arm64 "$minimum" -std=c11 -Wall -Wextra -Werror \
       -c "theos/scan-owner/$source" -o "$RUNNER_TEMP/$sdk-$source.o"
   done
-  for source in ScanOwnerRuntime.m ScanOwnerForeground.m ScanProcessLeaseAdapter.m OHCForegroundVideoPipe.m ScanOwnerConfiguration.m ScanOwnerIdentityConfiguration.m ScanOwnerProtectedTrust.m ScanOwnerConfigurationUnavailable.m ScanOwnerAssembly.m ScanOwnerCandidateMain.m ../fe35-control-bridge.m ../OHCAppleSpeakerSink.m ../OHCAppleVideoSink.m; do
+  for source in ScanOwnerRuntime.m ScanOwnerForeground.m ScanProcessLeaseAdapter.m OHCForegroundVideoPipe.m ScanOwnerConfiguration.m ScanOwnerIdentityConfiguration.m ScanOwnerKeychainIdentity.m ScanOwnerKeychainConfiguration.m ScanOwnerProtectedTrust.m ScanOwnerConfigurationUnavailable.m ScanOwnerAssembly.m ScanOwnerCandidateMain.m ../fe35-control-bridge.m ../OHCAppleSpeakerSink.m ../OHCAppleVideoSink.m; do
     xcrun --sdk "$sdk" clang -arch arm64 "$minimum" -Wall -Wextra -Werror -fobjc-arc \
       -F"$PWD/bridge/build/bin/$target/releaseFramework" \
       -c "theos/scan-owner/$source" -o "$RUNNER_TEMP/$sdk-$(basename "$source").o"

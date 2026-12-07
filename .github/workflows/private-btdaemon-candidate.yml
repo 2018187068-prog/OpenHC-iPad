@@ -35,6 +35,12 @@ jobs:
           python3 scripts/test-scan-target-recovery-facts.py --inventory-root --export-dir "$RUNNER_TEMP/openhc-diagnostics"
           python3 scripts/test-scan-guard-exec-bootstrap.py
           python3 scripts/test-start-ingress-mach.py
+      - name: Compile the protected receiver identity reader for iPad
+        run: |
+          xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=15.0 -fobjc-arc \
+            -Wall -Wextra -Werror -c theos/scan-owner/ScanOwnerKeychainIdentity.m \
+            -o "$RUNNER_TEMP/ScanOwnerKeychainIdentity.o"
+          printf '%s\n' 'SCAN_OWNER_KEYCHAIN_IDENTITY_IPADOS_ARM64_OBJECT_OK;NOT_DEPLOYED'
       - name: Build unsigned arm64 candidate
         env:
           OUT: ${{ runner.temp }}/OpenHC-BTdaemon-candidate

@@ -37,6 +37,8 @@ typedef dispatch_block_t _Nullable (^OHCScanOwnerFixtureSource)(OHCScanOwnerConn
 + (void)queryProductionOwnerState:(void (^)(BOOL authoritativeStateUnavailable))result;
 - (instancetype)init NS_UNAVAILABLE;
 - (instancetype)initWithConnectedDescriptor:(int)fd NS_DESIGNATED_INITIALIZER;
+/* The trusted issuer transfers this endpoint after it has started the original owner. */
+- (instancetype)initWithOriginalOwnerDescriptor:(int)fd;
 @property(nonatomic, copy, nullable) void (^publication)(NSString *kind, uint64_t generation,
                                                        NSString * _Nullable qr, NSString * _Nullable pin);
 /* Close an unstarted delivery without sending START, STOP or BACKGROUND. */
@@ -44,8 +46,17 @@ typedef dispatch_block_t _Nullable (^OHCScanOwnerFixtureSource)(OHCScanOwnerConn
 - (void)start;
 - (void)stop;
 - (void)background;
+/* One gesture event at a time on the same private foreground connection. */
+- (BOOL)canSubmitTouchForGeneration:(uint64_t)generation deadline:(int64_t)deadline;
+- (void)submitTouchForGeneration:(uint64_t)generation deadline:(int64_t)deadline
+    action:(int32_t)action x:(double)x y:(double)y completion:(void (^)(BOOL drained))completion;
 @end
 @interface OHCScanOwnerForeground (TrustedVideoDelivery)
+/* Adopt both roles of one already admitted and started original owner.
+ * The issuer must independently pin the video binding and profile limits for
+ * this exact grant. Both descriptors transfer on success or failure. Main only. */
++ (nullable instancetype)adoptOriginalControlDescriptor:(int)control mediaDescriptor:(int)media
+    binding:(ohc_video_binding)binding maximumWidth:(int)width maximumHeight:(int)height;
 /* The existing trusted connection issuer may attach its original foreground
  * media endpoint before delivering this client. No source is installed by
  * this API. Distinct fd ownership transfers even on rejection. Main only. */

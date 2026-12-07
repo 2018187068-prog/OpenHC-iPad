@@ -43,10 +43,10 @@ def main():
             sp.run([*ipad, '-DOHC_OWNER_GRANT_GUARD_HANDOFF', '-DOHC_FIXED_OWNER_GRANT',
                     '-DOHC_FIXED_LAUNCHER_EXEC_CUSTODY', '-c', OWNER / (name + '.c'),
                     '-o', d / (name + '.o')], check=True, timeout=60)
-        for name in ('ScanOwnerForegroundStartMach', 'ScanOwnerForegroundMach'):
-            sp.run([*ipad, '-fobjc-arc', '-c', OWNER / (name + '.m'), '-o', d / (name + '.o')],
+        for name in ('ScanOwnerForegroundStartMach', 'ScanOwnerForegroundMach', 'ScanOwnerForeground'):
+            sp.run([*ipad, '-fobjc-arc', '-DOHC_FOREGROUND_ORIGINAL_START', '-c', OWNER / (name + '.m'), '-o', d / (name + '.o')],
                    check=True, timeout=60)
-        print('START_MACH_INGRESS_IPADOS_ARM64_OBJECTS_OK=8;LAUNCHER_AND_FOREGROUND;NOT_LINKED_OR_DEPLOYED')
+        print('START_MACH_INGRESS_IPADOS_ARM64_OBJECTS_OK=9;LAUNCHER_AND_FOREGROUND;NOT_LINKED_OR_DEPLOYED')
 
 
 if __name__ == '__main__':

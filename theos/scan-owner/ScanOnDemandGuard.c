@@ -60,7 +60,8 @@ static bool observe(ohc_on_demand_guard *g,ohc_observer_phase phase,bool startin
     if(details)*details=reply;
     return true;
 }
-static bool effect(ohc_on_demand_guard *g,ohc_native_effect e) {
+static bool effect_checked(ohc_on_demand_guard *g,ohc_native_effect e,bool *skipped) {
+    if(skipped)*skipped=false;
     const ohc_recovery_record r=g->journal->last;
     if(r.intent || !bound(g) || (r.state<OHC_N_WAIT_EXIT && e!=OHC_N_REVOKE &&
         !g->start_live(g->start_context)) || !append(g,r.state,e==OHC_N_START_ORIGINAL?OHC_R_SPAWN_INTENT:r.child,
@@ -69,10 +70,13 @@ static bool effect(ohc_on_demand_guard *g,ohc_native_effect e) {
     const bool starting=r.state<OHC_N_WAIT_EXIT && e!=OHC_N_REVOKE;
     if(now<0 || !bound(g))return false;
     if(starting && (now>=deadline || !g->start_live(g->start_context))) {
-        /* Both the intent and this check are in the same serial Guard. No
-         * Apple command was invoked, so settle only that unattempted intent. */
-        if(e==OHC_N_UNLOAD_DAEMON || e==OHC_N_UNLOAD_TOOL)
-            (void)append(g,r.state,r.child,0,r.revoked);
+        /* The serial Guard has not invoked the backend. Only settle this
+         * unattempted intent; never infer it from a backend's failure. */
+        if(e==OHC_N_UNLOAD_DAEMON || e==OHC_N_UNLOAD_TOOL ||
+           (e==OHC_N_LOAD_STACK && r.stack_child==OHC_R_NOT_STARTED && !r.stack_session_inode)) {
+            const bool cleared=append(g,r.state,r.child,0,r.revoked);
+            if(skipped)*skipped=cleared;
+        }
         return false;
     }
     if(e!=OHC_N_REVOKE && now>=deadline && now-deadline>=60000)return false;
@@ -95,6 +99,9 @@ static bool effect(ohc_on_demand_guard *g,ohc_native_effect e) {
        (g->journal->last.stack_child!=OHC_R_RUNNING || !g->journal->last.stack_session_inode))return false;
     if(e==OHC_N_UNLOAD_STACK && g->journal->last.stack_child!=OHC_R_EXITED)return false;
     return append(g,r.state,e==OHC_N_START_ORIGINAL?OHC_R_RUNNING:r.child,0,r.revoked || e==OHC_N_REVOKE);
+}
+static bool effect(ohc_on_demand_guard *g,ohc_native_effect e) {
+    return effect_checked(g,e,NULL);
 }
 static bool checkpoint(ohc_on_demand_guard *g,const ohc_on_demand_facts *f,ohc_on_demand_checkpoint c) {
     const ohc_recovery_record *r=&g->journal->last;
@@ -247,14 +254,18 @@ bool ohc_on_demand_guard_tick(ohc_on_demand_guard *g,bool stop) {
         case OHC_N_RELEASE_APPLE:
             ok=checkpoint(g,&f,OHC_OD_BEFORE_RELEASE_APPLE) && ohc_on_demand_apple_baseline_matches(r,&f.sample) &&
                 release_apple(g);break;
-        case OHC_N_RELEASE_STACK:
+        case OHC_N_RELEASE_STACK: {
             if(!checkpoint(g,&f,OHC_OD_BEFORE_LOAD)) {
                 /* Live original Guard, no private daemon or Owner was started.
                  * Recovery will require fresh independent per-job observations. */
                 ok=g->daemon_unloaded && f.sample.original==OHC_N_NOT_STARTED && stack_absent(g,&f) && cancel_start(g);
                 break;
             }
-            ok=effect(g,OHC_N_LOAD_STACK) && advance(g,OHC_N_START);break;
+            bool skipped=false;
+            if(effect_checked(g,OHC_N_LOAD_STACK,&skipped))ok=advance(g,OHC_N_START);
+            else if(skipped)ok=cancel_start(g); /* Fresh observations still govern all recovery. */
+            break;
+        }
         case OHC_N_START:
             ok=checkpoint(g,&f,OHC_OD_BEFORE_OWNER) && owned_stack(g,&f) &&
                 effect(g,OHC_N_START_ORIGINAL) &&

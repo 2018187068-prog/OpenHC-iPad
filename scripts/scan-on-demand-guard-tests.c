@@ -66,7 +66,7 @@ struct ohc_native_authority {
     bool reject_spawn;
     bool cancel_after_daemon_unload;
     bool hide_daemon_during_restore;
-    const ohc_recovery_journal *cancel_during_tool_intent;
+    const ohc_recovery_journal *cancel_during_tool_intent, *cancel_during_stack_intent;
     bool omit_stack_custody;
     bool missing_executable;
     bool fail_storage_after_spawn;
@@ -385,6 +385,8 @@ static void fixture_snapshot(int fd,const ohc_native_authority *a) {
 }
 static bool start_live(void *context) {
     ohc_native_authority *a=context;
+    if(a && a->cancel_during_stack_intent)
+        return a->cancel_during_stack_intent->last.intent!=OHC_N_LOAD_STACK+1;
     if(!a || !a->cancel_after_daemon_unload)return a!=NULL;
     if(a->cancel_during_tool_intent)
         return a->cancel_during_tool_intent->last.intent!=OHC_N_UNLOAD_TOOL+1;
@@ -404,7 +406,7 @@ static void run(unsigned mode) {
     assert(ohc_private_stack_session_create(&a.session,d,dir));
     a.directory=a.session.directory_fd; /* borrowed; session handle owns it */
     a.verify_issuer_fd=mode==0;
-    a.cancel_after_daemon_unload=mode>=21;
+    a.cancel_after_daemon_unload=mode>=21 && mode<=24;
     a.hide_daemon_during_restore=mode==22;
     a.path=a.session.path;
     uint8_t guard[16]={7};
@@ -436,6 +438,7 @@ static void run(unsigned mode) {
     assert(ohc_observer_channel_adopt_on_demand(&c,pair[0],&a.binding,guard));
     ohc_recovery_journal j;assert(ohc_recovery_journal_open(&j,d,&a.binding,guard)==OHC_R_FRESH);
     if(mode==23)a.cancel_during_tool_intent=&j;
+    if(mode==25)a.cancel_during_stack_intent=&j;
     ohc_on_demand_guard g={0};fixture_snapshot(in[1],&a);
     if(mode==24) {
         /* The observer sees Apple's services present after Launcher saw them absent. */
@@ -518,7 +521,7 @@ static void run(unsigned mode) {
         }
     }
     assert(done);
-    const bool restored=mode<2 || mode==9 || (mode>=15 && mode<20) || mode==21 || mode==23;
+    const bool restored=mode<2 || mode==9 || (mode>=15 && mode<20) || mode==21 || mode==23 || mode==25;
     if(a.cancel_after_daemon_unload) {
         assert(a.effects[OHC_N_UNLOAD_DAEMON]==1 && !a.effects[OHC_N_UNLOAD_TOOL] &&
             !a.effects[OHC_N_LOAD_TOOL] && !a.effects[OHC_N_LOAD_STACK] && !a.effects[OHC_N_START_ORIGINAL]);
@@ -534,6 +537,13 @@ static void run(unsigned mode) {
     if(mode==18)assert(off_waits==2 && g.off_pending_since>=0);
     if(a.cancel_after_daemon_unload) {
         assert(g.failed==(mode==22));
+    } else if(mode==25) {
+        assert(!g.failed && j.last.state==OHC_N_RESTORED && j.last.revoked && !j.last.intent);
+        assert(j.last.child==OHC_R_NOT_STARTED && j.last.stack_child==OHC_R_NOT_STARTED && !a.stack_child.attempted);
+        assert(!a.effects[OHC_N_LOAD_STACK] && !a.effects[OHC_N_START_ORIGINAL]);
+        assert(a.effects[OHC_N_UNLOAD_TOOL]==1 && a.effects[OHC_N_UNLOAD_DAEMON]==1 &&
+            a.effects[OHC_N_LOAD_TOOL]==1 && a.effects[OHC_N_LOAD_DAEMON]==1 && a.effects[OHC_N_FINALIZE]==1);
+        puts("CANCEL_AFTER_LOAD_STACK_INTENT_RESTORES_ORIGINAL_BASELINE;NO_DAEMON_SPAWN;NO_RADIO");
     } else if(restored) {
         assert(j.last.state==OHC_N_RESTORED && j.last.child==((mode==0 || mode>=15)?OHC_R_EXITED:OHC_R_NOT_STARTED));
         assert(j.last.stack_child==(mode!=1?OHC_R_EXITED:OHC_R_NOT_STARTED));
@@ -670,8 +680,8 @@ int main(int argc,char **argv) {
        !strcmp(argv[4],"3"))return inert_daemon(argv[2]);
     char executable[PATH_MAX];assert(realpath(argv[0],executable));fixture_executable=executable;
     readiness_cases();
-    for(unsigned mode=0;mode<25;mode++)run(mode);
+    for(unsigned mode=0;mode<26;mode++)run(mode);
     puts("SCAN_PRIVATE_STACK_ISSUER_FD_EXEC_OK;PRIVATE_STREAM;JOURNAL_CUSTODY;NO_RADIO");
-    puts("SCAN_ON_DEMAND_GUARD_OK=25;LAUNCHER_BASELINE_MISMATCH_DENIED;PARTIAL_APPLE_ROLLBACK;UNATTEMPTED_INTENT;APPLE_ABSENT_BASELINE;REAL_IPC_JOURNAL_REAP_PRIVATE_SOCKET;SYNTHETIC_SERVICES;NO_RADIO");
+    puts("SCAN_ON_DEMAND_GUARD_OK=26;LAUNCHER_BASELINE_MISMATCH_DENIED;PARTIAL_APPLE_ROLLBACK;UNATTEMPTED_INTENT;APPLE_ABSENT_BASELINE;REAL_IPC_JOURNAL_REAP_PRIVATE_SOCKET;SYNTHETIC_SERVICES;NO_RADIO");
     return 0;
 }

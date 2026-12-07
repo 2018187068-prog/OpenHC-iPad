@@ -390,6 +390,10 @@ static int run_on_demand_guard(ohc_native_authority *a,const ohc_guard_provision
         syslog(LOG_ERR,"OPENHC_START_GUARD_CONFIGURATION_PREFLIGHT_DENIED");
         return 78;
     }
+    if(!ohc_on_demand_guard_recovery_ready(a,&binding)) {
+        syslog(LOG_ERR,"OPENHC_START_GUARD_RECOVERY_BACKEND_UNAVAILABLE");
+        return 78;
+    }
 #else
     if(!ohc_owner_configuration_preflight(a,&binding,now))return 78;
 #endif

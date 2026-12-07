@@ -1,9 +1,15 @@
 #include "../theos/scan-owner/ScanNativeRecoveryCandidate.h"
+#ifndef _WIN32
+#include "../theos/scan-owner/ScanOnDemandGuard.h"
+#endif
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
 int main(void) {
     assert(ohc_native_authority_acquire()==NULL);
+#ifndef _WIN32
+    assert(!ohc_on_demand_guard_recovery_ready(NULL,NULL));
+#endif
     ohc_native_binding binding;memset(&binding,0xa5,sizeof(binding));
     assert(!ohc_native_authority_binding(NULL,&binding));
     for(size_t i=0;i<sizeof(binding);i++)assert(((const unsigned char *)&binding)[i]==0);

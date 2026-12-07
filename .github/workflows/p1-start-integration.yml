@@ -33,7 +33,7 @@ jobs:
           set -o pipefail
           mkdir -p artifacts/p1
           failed=0
-          for suite in test-scan-on-demand-facts scan-fixed-owner-spawn-tests scan-live-guard-tests test-scan-target-recovery-facts test-scan-recovery-observer-channel test-receiver-native-transaction; do
+          for suite in test-receiver-native-recovery test-scan-on-demand-facts scan-fixed-owner-spawn-tests scan-live-guard-tests test-scan-target-recovery-facts test-scan-recovery-observer-channel test-receiver-native-transaction; do
             args=()
             if [[ "$suite" == test-scan-on-demand-facts ]]; then args=(--independent-wiring-only); fi
             python3 scripts/$suite.py "${args[@]}" >artifacts/p1/$suite.log 2>&1 || failed=1

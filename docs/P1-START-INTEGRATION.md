@@ -136,6 +136,13 @@ CI. The asset digest requires a decision that the proposed asset is applicable
 to, and authorized for, this iPad role. Actual package files, not a previous
 build's hashes, supply the six CDHashes (five roles plus BTdaemon).
 
+For the Windows project signer, use `scripts/sign-start-policy-cng.ps1`
+under PowerShell 7.4+ after `prepare` and review of the body SHA-256. Pass
+the prepared `OHCST005` body, the build public PEM, the reviewed SHA-256, the
+matching epoch and a new detached signature path. The script neither issues
+a deployment policy nor copies a key; run `seal` against the exact build
+images and authorized inputs before treating the result as a policy.
+
 The earlier Apple Simulator regression in run 47732052841 at 8bccedee
 failed at `same-peer-video-clean-control-eof:388`. Run 47753055405 at
 `ffd31af` passed that case and `original-association-revoked-stops-media`.

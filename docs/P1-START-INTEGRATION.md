@@ -49,6 +49,11 @@ values. The signed canonical record carries single-finger touch capability.
 At runtime the policy decoder checks its shape, dimensions and commitment,
 and the Owner config constructor reconstructs the corresponding HiSight
 profile and recomputes the commitment before assembling the receiver.
+The original Guard also constructs and checks the signed HiSight profile
+and opens the protected trust store read-only under the same Start deadline.
+These checks precede acceptance of the protected receiver record. The Guard
+still requires complete configuration preflight before ARM, including a
+trusted network provider.
 
 The earlier Apple Simulator regression in run 47732052841 at 8bccedee
 failed at `same-peer-video-clean-control-eof:388`. Run 47753055405 at

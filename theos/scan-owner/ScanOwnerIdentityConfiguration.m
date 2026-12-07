@@ -10,9 +10,9 @@
 #endif
 #endif
 
-#ifdef OHC_OWNER_REQUIRE_PRIVATE_RELEASE
 #import "ScanOwnerSignedMedia.h"
 
+#if defined(OHC_OWNER_REQUIRE_PRIVATE_RELEASE) || defined(OHC_START_GUARD_RECEIVER_PREFLIGHT)
 OHCBHiSightConfig *ohc_owner_signed_media_profile(const ohc_start_media_parameters *media) {
     @try {
         return [[OHCBHiSightConfig alloc] initWithScreenWidth:media->screen_width
@@ -24,6 +24,17 @@ OHCBHiSightConfig *ohc_owner_signed_media_profile(const ohc_start_media_paramete
     } @catch(__unused NSException *exception) {return nil;}
 }
 #endif
+
+bool ohc_owner_media_profile_matches(OHCBHiSightConfig *profile,const uint8_t *expected) {
+    if(!profile || !expected)return false;
+    @try {
+        OHCBKotlinByteArray *computed=[OHCBOwnerMediaProfile.shared commitmentProfile:profile];
+        if(computed.size!=32)return false;
+        unsigned different=0;
+        for(int32_t i=0;i<computed.size;i++)different|=(uint8_t)[computed getIndex:i]^expected[i];
+        return different==0;
+    } @catch(__unused NSException *exception) {return false;}
+}
 
 /* Transfer the parser's exact v1 record to caller-owned storage. */
 static OHCBOwnerReceiverIdentity *parse_identity(const uint8_t *asset,size_t assetSize,
@@ -61,6 +72,15 @@ static NSString *local_controller_address(void) {
 }
 
 #if defined(OHC_START_GUARD_RECEIVER_PREFLIGHT)
+bool ohc_start_guard_media_matches(const ohc_start_trust_policy *policy) {
+    if(!policy || !policy->has_media_parameters)return false;
+    @autoreleasepool {
+        OHCBHiSightConfig *profile=ohc_owner_signed_media_profile(&policy->media);
+        return profile.videoWidth==policy->video_width && profile.videoHeight==policy->video_height &&
+            ohc_owner_media_profile_matches(profile,policy->media_profile);
+    }
+}
+
 bool ohc_start_guard_receiver_identity_preflight(const ohc_start_trust_policy *policy,int64_t deadline,
         ohc_config_record *record) {
     if(!record)return false;
@@ -106,11 +126,7 @@ OHCScanOwnerConfiguration *ohc_owner_configuration_from_identity_asset(
        memcmp(profileCommitment.bytes,original.video.profile,sizeof(original.video.profile)))return nil;
     ohc_config_record record={0};
     @try {
-        OHCBKotlinByteArray *computed=[OHCBOwnerMediaProfile.shared commitmentProfile:profile];
-        if((size_t)computed.size!=sizeof(original.video.profile))return nil;
-        unsigned different=0;
-        for(int32_t i=0;i<computed.size;i++)different|=(uint8_t)[computed getIndex:i]^original.video.profile[i];
-        if(different)return nil;
+        if(!ohc_owner_media_profile_matches(profile,original.video.profile))return nil;
         OHCBOwnerReceiverIdentity *identity=parse_identity(asset,assetSize,localAddress,lifetimeMillis,&record);
         if(!identity)return nil;
         return ohc_owner_configuration_from_bridge_record(original,identity.receiver,record.bytes,record.size,

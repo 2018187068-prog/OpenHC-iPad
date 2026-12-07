@@ -125,9 +125,12 @@ def main():
                 if role == 'Launcher' and not re.search(
                         r'\b[Tt]\s+_ohc_start_receiver_keychain_matches$', symbols, re.M):
                     raise RuntimeError('RECEIVER_KEYCHAIN_CHECK_NOT_LINKED:' + role)
-                if role == 'Guard' and not re.search(
-                        r'\b[Tt]\s+_ohc_start_guard_receiver_identity_preflight$', symbols, re.M):
-                    raise RuntimeError('GUARD_RECEIVER_IDENTITY_PREFLIGHT_NOT_LINKED')
+                if role == 'Guard':
+                    for config_symbol in ('_ohc_start_guard_receiver_identity_preflight',
+                                          '_ohc_start_guard_media_matches',
+                                          '_ohc_start_guard_protected_trust_available'):
+                        if not re.search(r'\b[Tt]\s+' + re.escape(config_symbol) + r'$', symbols, re.M):
+                            raise RuntimeError('GUARD_CONFIG_SYMBOL_NOT_LINKED:' + config_symbol)
                 entitlements = run(signer, '-e', str(binary))
                 (out / (role + '-entitlements.plist')).write_text(entitlements)
                 signed_entitlements = plistlib.loads(entitlements.encode()) if entitlements.strip() else {}

@@ -61,16 +61,33 @@ ohc_native_authority *ohc_native_authority_provision_guard_custody(const ohc_gua
         close(directory);
         return NULL;
     }
+    const int64_t received_at=ohc_lease_now();
+    if(!ohc_guard_provision_pins_valid(&c->pins,received_at) || !ohc_start_guard_media_matches(&policy)) {
+        syslog(LOG_ERR,"OPENHC_START_GUARD_SIGNED_MEDIA_DENIED");
+        close(directory);
+        return NULL;
+    }
+    const int64_t media_checked=ohc_lease_now();
+    if(media_checked<received_at || !ohc_guard_provision_pins_valid(&c->pins,media_checked) ||
+       !ohc_start_guard_protected_trust_available()) {
+        syslog(LOG_ERR,"OPENHC_START_GUARD_PROTECTED_TRUST_DENIED");
+        close(directory);
+        return NULL;
+    }
+    const int64_t trust_checked=ohc_lease_now();
+    if(trust_checked<media_checked || !ohc_guard_provision_pins_valid(&c->pins,trust_checked)) {
+        close(directory);
+        return NULL;
+    }
     /* Read the protected item once, after authenticating every participant.
      * Do not publish a binding if Keychain I/O outlasted the original lease. */
-    const int64_t received_at=ohc_lease_now();
     if(!ohc_start_guard_receiver_identity_preflight(&policy,c->pins.binding.launch.deadline,&next.receiver)) {
         syslog(LOG_ERR,"OPENHC_START_GUARD_RECEIVER_IDENTITY_DENIED");
         close(directory);
         return NULL;
     }
     const int64_t now=ohc_lease_now();
-    if(received_at<0 || now<received_at || !ohc_guard_provision_pins_valid(&c->pins,now)) {
+    if(now<trust_checked || !ohc_guard_provision_pins_valid(&c->pins,now)) {
         fe35_bridge_input_wipe(&next.receiver,sizeof(next.receiver));
         close(directory);
         return NULL;

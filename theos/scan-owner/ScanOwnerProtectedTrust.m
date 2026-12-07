@@ -1,4 +1,7 @@
 #import "ScanOwnerProtectedTrust.h"
+#ifdef OHC_START_GUARD_RECEIVER_PREFLIGHT
+#include "ScanStartReceiverKeychain.h"
+#endif
 #import <LocalAuthentication/LocalAuthentication.h>
 #import <Security/Security.h>
 #include <fcntl.h>
@@ -131,3 +134,20 @@ id<OHCBTrustStore> ohc_owner_open_protected_trust(int directory, NSString *acces
         for (int32_t i = 0; i < encoded.size; ++i) [encoded setIndex:i value:0];
     }
 }
+
+#ifdef OHC_START_GUARD_RECEIVER_PREFLIGHT
+#ifndef OHC_START_KEYCHAIN_ACCESS_GROUP
+#define OHC_START_KEYCHAIN_ACCESS_GROUP ""
+#endif
+bool ohc_start_guard_protected_trust_available(void) {
+    @autoreleasepool {
+        NSString *accessGroup=@OHC_START_KEYCHAIN_ACCESS_GROUP;
+        if(!accessGroup.length)return false;
+        int directory=open("/var/jb/var/db/openhc-owner-candidate",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+        if(directory<0)return false;
+        @try {return ohc_owner_open_protected_trust(directory,accessGroup)!=nil;}
+        @catch(__unused NSException *exception) {return false;}
+        @finally {close(directory);}
+    }
+}
+#endif

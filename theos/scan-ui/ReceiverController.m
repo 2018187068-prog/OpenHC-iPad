@@ -363,9 +363,10 @@ static bool verifyReceiptResponder(const audit_token_t *sender, void *context) {
     _foreground=YES;
 #endif
     ohc_owner_fence_init(&_ownerFence);
-    /* Restart is not evidence that the previous root owner/guard is absent.
-     * Keep closed while the authoritative lookup transport is unavailable. */
+#ifndef OHC_FOREGROUND_DEVICE_START_REQUEST
+    /* Without the device Start transport, keep the initial request closed. */
     ohc_owner_fence_close(&_ownerFence);
+#endif
 #endif
     self.view.backgroundColor=UIColor.systemBackgroundColor;
     UILabel *title=[UILabel new];
@@ -388,7 +389,11 @@ static bool verifyReceiptResponder(const audit_token_t *sender, void *context) {
 #else
     title.text=@"OpenHC Receiver · candidate R1";
     limits.text=@"生产接入：拒绝。目标启动 / 私有 FD / 调用者 / 独立恢复未验证。\nH.264 实验接线；DMSDP 服务为空，音频和触摸控制不可用。";
+#ifdef OHC_FOREGROUND_DEVICE_START_REQUEST
+    self.statusLabel.text=@"点击 Start Receiver 请求启动";
+#else
     self.statusLabel.text=[@"Start blocked: " stringByAppendingString:OHCScanOwnerForeground.productionBlockReason];
+#endif
     self.hotspotStatusLabel=[UILabel new];self.hotspotStatusLabel.numberOfLines=0;[self refreshHotspotReadiness];
     self.refreshHotspotButton=[UIButton buttonWithType:UIButtonTypeSystem];
     [self.refreshHotspotButton setTitle:@"Refresh hotspot status" forState:UIControlStateNormal];
@@ -437,10 +442,16 @@ static bool verifyReceiptResponder(const audit_token_t *sender, void *context) {
         return;
     }
 #endif
+#ifdef OHC_FOREGROUND_DEVICE_START_REQUEST
+    /* The Launcher checks exclusive custody and durable recovery before
+     * starting a Guard, even after an App restart. */
+    self.startButton.enabled=_foreground && ohc_owner_start_allowed(&_ownerFence);
+#else
     [OHCScanOwnerForeground queryProductionOwnerState:^(BOOL unavailable) {
         /* No client/UI value can assert restoration or an idle root owner. */
         (void)unavailable;self.startButton.enabled=NO;
     }];
+#endif
 #endif
 }
 #ifndef OPENHC_LOCAL_SESSION_DEVICE_CANDIDATE

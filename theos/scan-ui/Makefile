@@ -25,7 +25,7 @@ $(error OPENHC_START_POLICY_INCLUDE_DIR must contain independently supplied Star
 endif
 OpenHCScanProbe_FILES := $(filter-out ../scan-owner/ScanOwnerForegroundStartUnavailable.m,$(OpenHCScanProbe_FILES))
 OpenHCScanProbe_FILES += ../scan-owner/ScanOwnerForegroundStartMach.m ../mach-receipt-candidate/StartIngressMach.c ../mach-receipt-candidate/StartTrustPolicy.c ../scan-owner/ScanPrivateStackPeerIdentity.c ../scan-owner/ScanPrivateStackPeerIdentityDarwin.c
-OpenHCScanProbe_CFLAGS += -I$(OPENHC_START_POLICY_INCLUDE_DIR)
+OpenHCScanProbe_CFLAGS += -DOHC_FOREGROUND_DEVICE_START_REQUEST -I$(OPENHC_START_POLICY_INCLUDE_DIR)
 OpenHCScanProbe_FRAMEWORKS += Security
 endif
 

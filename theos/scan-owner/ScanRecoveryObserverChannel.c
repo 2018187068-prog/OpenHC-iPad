@@ -126,7 +126,8 @@ bool ohc_observer_recovery_wait(ohc_observer_channel *c,int64_t end,uint8_t *tur
         const ssize_t received=recv(c->fd,turn,1,MSG_PEEK|MSG_DONTWAIT);
         if(received<0 && (errno==EINTR || errno==EAGAIN || errno==EWOULDBLOCK))continue;
         if(!received){*turn=0;return true;}
-        return received==1 && *turn && verified_recovery(c);
+        if(received==1 && !*turn)*turn=UINT8_MAX;
+        return received==1 && verified_recovery(c);
     }
 }
 bool ohc_observer_recovery_accept(ohc_observer_channel *c,uint8_t turn,int64_t end) {

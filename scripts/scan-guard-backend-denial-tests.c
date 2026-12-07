@@ -2,6 +2,13 @@
 #include <assert.h>
 #include <stdio.h>
 
+/* The legacy executor is outside this test. An unexpected call must fail. */
+bool ohc_native_fixed_apply(ohc_native_authority *a,ohc_native_effect e) {
+    (void)a;(void)e;assert(0);return false;
+}
+ohc_native_child ohc_native_fixed_original_state(ohc_native_authority *a) {
+    (void)a;assert(0);return OHC_N_CHILD_UNKNOWN;
+}
 int main(void) {
     ohc_native_binding binding={0};
     ohc_recovery_journal journal={0};

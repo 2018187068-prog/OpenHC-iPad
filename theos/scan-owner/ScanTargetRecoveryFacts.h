@@ -72,7 +72,7 @@ typedef struct {
     uint64_t last_sequence, last_query;
     int64_t independently_clean_at;
     bool final_sent, failed, service_owned;
-    bool armed, finalized;
+    bool armed, finalized, private_off_witnessed;
 } ohc_target_journal_observer;
 bool ohc_target_recovery_serve_next(ohc_target_journal_observer *,ohc_observer_channel *,
     int64_t idle_limit,int recovery_directory,const ohc_target_private_stack *);

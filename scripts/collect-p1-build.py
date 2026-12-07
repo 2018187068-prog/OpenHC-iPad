@@ -45,7 +45,7 @@ def main():
                     policy_issued=False, receiver_configuration='absent',
                     receiver_keychain_access_group=keychain_group or None,
                     legal_start_verified=False, device_installed=False,
-                    auxiliary_roles='Observer scoped PREARM/RUNNING/FINAL linked; native BTdaemon launch and release unavailable',
+                    auxiliary_roles='Independent Observer ARM, FINALIZE and guarded Apple repair linked; private BTdaemon admission unavailable',
                     public_key_source=os.environ['OHC_START_KEY_SOURCE'],
                     start_policy_epoch=epoch,
                     public_key_sha256=sha(public_key),
@@ -134,12 +134,15 @@ def main():
                 if role == 'Guard':
                     for config_symbol in ('_ohc_start_guard_receiver_identity_preflight',
                                           '_ohc_start_guard_media_matches', '_ohc_device_guard_configuration_preflight',
+                                          '_ohc_on_demand_guard_bind_recovery',
                                           '_ohc_start_guard_protected_trust_available'):
                         if not re.search(r'\b[Tt]\s+' + re.escape(config_symbol) + r'$', symbols, re.M):
                             raise RuntimeError('GUARD_CONFIG_SYMBOL_NOT_LINKED:' + config_symbol)
-                if role == 'Observer' and not re.search(
-                        r'\b[Tt]\s+_ohc_target_recovery_serve_next$', symbols, re.M):
-                    raise RuntimeError('OBSERVER_RECOVERY_LOOP_NOT_LINKED')
+                if role == 'Observer':
+                    for recovery_symbol in ('_ohc_target_recovery_serve_next', '_ohc_target_recovery_service',
+                                            '_ohc_native_fixed_recovery_command'):
+                        if not re.search(r'\b[Tt]\s+' + recovery_symbol + r'$', symbols, re.M):
+                            raise RuntimeError('OBSERVER_RECOVERY_SYMBOL_NOT_LINKED:' + recovery_symbol)
                 entitlements = run(signer, '-e', str(binary))
                 (out / (role + '-entitlements.plist')).write_text(entitlements)
                 signed_entitlements = plistlib.loads(entitlements.encode()) if entitlements.strip() else {}

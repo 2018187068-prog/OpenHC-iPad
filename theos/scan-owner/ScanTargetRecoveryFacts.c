@@ -499,6 +499,9 @@ static bool collect_live_journal(void *context,uint64_t query,ohc_observer_phase
        (stack->namespace_clean && !stack->namespace_clean(stack->context)))return false;
     const bool verify=r.state==OHC_N_VERIFY_OFF || final;
     if(verify && !independently_clean(&r,reply))return false;
+    if(r.state==OHC_N_WAIT_EXIT && r.revoked && r.stack_child==OHC_R_RUNNING &&
+       reply->endpoint==OHC_OD_ENDPOINT_OWNED && reply->sample.off==OHC_N_OFF_OBSERVED)
+        state->private_off_witnessed=true;
     state->last_sequence=r.sequence;
     state->last_query=query;
     state->independently_clean_at=r.state==OHC_N_VERIFY_OFF?reply->sampled_at:0;
@@ -544,6 +547,10 @@ static bool original_baseline(const recovery_service *s,const ohc_recovery_recor
         r->apple_baseline_absent==(s->baseline==OHC_N_ABSENT) &&
         (!r->stack_session_inode || (r->stack_session_inode==s->stack->inode &&
             r->stack_session_device==s->stack->device));
+}
+static bool safe_after_private_stack(const recovery_service *s,const ohc_recovery_record *r) {
+    return r->stack_child==OHC_R_NOT_STARTED ||
+        (r->stack_child==OHC_R_EXITED && s->observations.private_off_witnessed);
 }
 static bool clean_baseline(const recovery_service *s,int64_t end) {
     return recovery_namespace(s) && ohc_target_bluetooth_baseline(end)==s->baseline && recovery_namespace(s);
@@ -599,7 +606,7 @@ static bool service_turn(recovery_service *s,uint8_t turn,int64_t end) {
         }
     } else if(r.state!=OHC_N_RESTORE_STACK_ABSENT || !r.revoked ||
               (r.child!=OHC_R_NOT_STARTED && r.child!=OHC_R_EXITED) ||
-              (r.stack_child!=OHC_R_NOT_STARTED && r.stack_child!=OHC_R_EXITED) ||
+              !safe_after_private_stack(s,&r) ||
               (effect==OHC_N_LOAD_TOOL ? !s->tool_attempted : !s->daemon_attempted))return false;
     const inventory inv=read_inventory(s->stack->authenticated_program,end);
     if(inv.stack!=OHC_N_ABSENT || inv.helpers!=OHC_N_ABSENT || inv.mutator ||
@@ -625,6 +632,7 @@ static bool takeover(recovery_service *s,int64_t end) {
            ohc_recovery_journal_inspect(s->directory,&r)==OHC_R_OUTSTANDING &&
            ohc_native_bindings_equal(&r.binding,&s->channel->binding) &&
            !memcmp(r.guard_incarnation,s->channel->guard,sizeof(r.guard_incarnation)) && original_baseline(s,&r)) {
+            if(!safe_after_private_stack(s,&r))return false;
             /* Retain the original journal. A crash repair cannot manufacture
              * a clean direct-child reap or a normal Guard FINAL receipt. */
             const int64_t sample_end=slice(end,OHC_OBSERVER_WINDOW_MS);

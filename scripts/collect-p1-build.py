@@ -119,7 +119,7 @@ def main():
                 entitlements = run(signer, '-e', str(binary))
                 (out / (role + '-entitlements.plist')).write_text(entitlements)
                 signed_entitlements = plistlib.loads(entitlements.encode()) if entitlements.strip() else {}
-                expected_groups = [keychain_group] if keychain_group and role != 'App' else []
+                expected_groups = [keychain_group] if keychain_group and role in ('Launcher', 'Guard', 'Owner') else []
                 if signed_entitlements.get('keychain-access-groups', []) != expected_groups:
                     raise RuntimeError('KEYCHAIN_GROUP_ENTITLEMENT_MISMATCH:' + role)
                 (out / (role + '-dependencies.txt')).write_text(run('otool', '-L', str(binary)))

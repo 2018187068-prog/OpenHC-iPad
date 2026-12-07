@@ -126,6 +126,7 @@ ohc_device_start_ingress *ohc_device_start_ingress_take(const ohc_start_trust_po
     }
     if (!ohc_start_receiver_keychain_matches(policy)) {
         syslog(LOG_ERR,"OPENHC_START_RECEIVER_KEYCHAIN_DENIED");
+        (void)ohc_start_mach_refuse(&s->request,policy,OHC_START_ERROR_CONFIGURATION_REJECTED);
         goto fail;
     }
     /* Bind the foreground dimensions and commitments to the signed receiver
@@ -247,6 +248,11 @@ bool ohc_device_start_ingress_offer(ohc_device_start_ingress *s,mach_port_t gran
         ohc_start_mach_reply(&s->request,&s->policy,&o);
     ohc_start_offer_close(&o);
     return s->offered;
+}
+bool ohc_device_start_ingress_refuse(ohc_device_start_ingress *s,ohc_start_error error) {
+    if(!s || !s->guard_offer_attempted || s->offer_attempted)return false;
+    s->offer_attempted=true;
+    return ohc_start_mach_refuse(&s->request,&s->policy,error);
 }
 bool ohc_device_start_ingress_cancelled(ohc_device_start_ingress *s) {
     if(!s || !s->offered)return true;

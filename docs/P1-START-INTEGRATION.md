@@ -153,6 +153,18 @@ cross-compiled for Linux and did not run. The iPhoneOS SDK and Darwin runtime
 were unavailable on the Windows host. Device cleanup and Start remain
 unverified on hardware.
 
+The production App distinguishes a missing local policy, a rejected receiver
+configuration, and an unavailable Guard recovery backend. A pre-PREARM Guard
+refusal travels on the same post-exec custody socket, with the Launcher
+rechecking the exact Guard identity. The Launcher sends only an allowlisted
+numeric refusal on the original Mach send-once reply; the App verifies the
+kernel audit trailer against the signed Launcher pin before presenting it.
+The transport disposal witness only bounds how long Launcher stays alive for
+the App's check. It carries no grant or recovery assertion. Unknown, expired,
+or unverified outcomes remain generic, and the first terminal response settles
+the attempt without reopening the Start fence. No policy/configuration contents
+are sent. This is denial reporting, not a recovery provider or a device result.
+
 The signer is the authorized project offline key custodian, not CI, the App
 or the receiver asset supplier by default. This checkout and the build
 manifest establish neither an assigned custodian nor an existing authorized

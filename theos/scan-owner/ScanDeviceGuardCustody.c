@@ -31,7 +31,9 @@ static bool same_file(const struct stat *a,const struct stat *b) {
     return a->st_dev==b->st_dev && a->st_ino==b->st_ino;
 }
 
-ohc_native_authority *ohc_native_authority_provision_guard_custody(const ohc_guard_exec_custody *c) {
+ohc_native_authority *ohc_native_authority_provision_guard_custody(const ohc_guard_exec_custody *c,
+    ohc_guard_exec_result *result) {
+    if(result)*result=OHC_GUARD_EXEC_UNKNOWN;
     if(!c || original.directory>=0 || !ohc_guard_provision_pins_valid(&c->pins,ohc_lease_now()))return NULL;
     ohc_start_trust_policy policy;
     ohc_private_stack_peer_identity self,caller;
@@ -65,15 +67,18 @@ ohc_native_authority *ohc_native_authority_provision_guard_custody(const ohc_gua
         return NULL;
     }
     const int64_t received_at=ohc_lease_now();
-    if(!ohc_guard_provision_pins_valid(&c->pins,received_at) || !ohc_start_guard_media_matches(&policy)) {
+    const bool media_gate_live=ohc_guard_provision_pins_valid(&c->pins,received_at);
+    if(!media_gate_live || !ohc_start_guard_media_matches(&policy)) {
         syslog(LOG_ERR,"OPENHC_START_GUARD_SIGNED_MEDIA_DENIED");
+        if(result && media_gate_live)*result=OHC_GUARD_EXEC_CONFIGURATION_REJECTED;
         close(directory);
         return NULL;
     }
     const int64_t media_checked=ohc_lease_now();
-    if(media_checked<received_at || !ohc_guard_provision_pins_valid(&c->pins,media_checked) ||
-       !ohc_start_guard_protected_trust_available()) {
+    const bool trust_gate_live=media_checked>=received_at && ohc_guard_provision_pins_valid(&c->pins,media_checked);
+    if(!trust_gate_live || !ohc_start_guard_protected_trust_available()) {
         syslog(LOG_ERR,"OPENHC_START_GUARD_PROTECTED_TRUST_DENIED");
+        if(result && trust_gate_live)*result=OHC_GUARD_EXEC_CONFIGURATION_REJECTED;
         close(directory);
         return NULL;
     }
@@ -86,6 +91,7 @@ ohc_native_authority *ohc_native_authority_provision_guard_custody(const ohc_gua
      * Do not publish a binding if Keychain I/O outlasted the original lease. */
     if(!ohc_start_guard_receiver_identity_preflight(&policy,c->pins.binding.launch.deadline,&next.receiver)) {
         syslog(LOG_ERR,"OPENHC_START_GUARD_RECEIVER_IDENTITY_DENIED");
+        if(result)*result=OHC_GUARD_EXEC_CONFIGURATION_REJECTED;
         close(directory);
         return NULL;
     }

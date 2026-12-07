@@ -108,11 +108,11 @@ static bool same_socket(const ohc_guard_exec_bootstrap *b) {
         ohc_private_stack_peer_identity_matches(b->rendezvous,(void *)&b->guard);
 }
 static ssize_t receive(int,void *,size_t,ohc_guard_exec_roles *,size_t,int64_t,int64_t);
-bool ohc_guard_exec_offer(ohc_guard_exec_bootstrap *b,ohc_guard_exec_roles *roles,
+ohc_guard_exec_result ohc_guard_exec_offer(ohc_guard_exec_bootstrap *b,ohc_guard_exec_roles *roles,
     ohc_private_stack_peer_identity observer,ohc_native_presence bluetooth_baseline,
     const ohc_private_stack_session_pin *private_session) {
-    if(!roles)return false;
-    bool ok=false;
+    if(!roles)return OHC_GUARD_EXEC_UNKNOWN;
+    ohc_guard_exec_result result=OHC_GUARD_EXEC_UNKNOWN;
     if(b && b->final.attempt && !b->offered) {
         b->offered=true;
         const int64_t start=ohc_lease_now(),deadline=b->final.binding.launch.deadline;
@@ -135,14 +135,20 @@ bool ohc_guard_exec_offer(ohc_guard_exec_bootstrap *b,ohc_guard_exec_roles *role
             const bool sent=flags>=0 && until(start,end) && write_offer(fd,&frame,roles,flags);
             const bool eof=sent && shutdown(fd,SHUT_WR)==0;
             const ssize_t reply=eof?receive(fd,&accepted,1,NULL,0,start,end):-1;
-            ok=reply==1 && accepted=='A' &&
+            const bool peer=reply==1 && (accepted=='A' || same_socket(b)) &&
                 ohc_private_stack_peer_identity_matches(roles->fd[OHC_EXEC_OBSERVER],&observer);
-            TRACE("EXEC_CUSTODY_TX send=%d eof=%d reply=%ld ack=%d\n",sent,eof,(long)reply,ok);
+            if(peer) {
+                if(accepted=='A')result=OHC_GUARD_EXEC_READY;
+                else if(accepted=='C')result=OHC_GUARD_EXEC_CONFIGURATION_REJECTED;
+                else if(accepted=='R')result=OHC_GUARD_EXEC_RECOVERY_BACKEND_UNAVAILABLE;
+            }
+            TRACE("EXEC_CUSTODY_TX send=%d eof=%d reply=%ld peer=%d result=%d\n",
+                sent,eof,(long)reply,peer,(int)result);
         }
     }
-    TRACE("EXEC_CUSTODY_TX_DONE=%d\n",ok);
+    TRACE("EXEC_CUSTODY_TX_DONE=%d\n",result==OHC_GUARD_EXEC_READY);
     ohc_guard_exec_roles_close(roles);
-    return ok;
+    return result;
 }
 
 /* recvmsg also on the plain framing and EOF turns. Account for and close any
@@ -238,15 +244,25 @@ bool ohc_guard_exec_accept(int fd,const ohc_start_trust_policy *policy,ohc_guard
     if(out)*out=offer;
     return ok;
 }
-bool ohc_guard_exec_complete(ohc_guard_exec_custody *custody,bool ready) {
+bool ohc_guard_exec_complete(ohc_guard_exec_custody *custody,ohc_guard_exec_result result) {
     if(!custody || custody->reply_fd<0)return false;
     const int fd=custody->reply_fd;
     custody->reply_fd=-1;
     bool acknowledged=false;
-    if(ready && until(custody->reply_start,custody->reply_end) &&
+    char marker=0;
+    if(result==OHC_GUARD_EXEC_READY)marker='A';
+    else if(result==OHC_GUARD_EXEC_CONFIGURATION_REJECTED)marker='C';
+    else if(result==OHC_GUARD_EXEC_RECOVERY_BACKEND_UNAVAILABLE)marker='R';
+    if(marker && until(custody->reply_start,custody->reply_end) &&
        ohc_private_stack_peer_identity_matches(fd,&custody->launcher)) {
         const int flags=transmit_flags(fd);
-        acknowledged=flags>=0 && until(custody->reply_start,custody->reply_end) && send(fd,"A",1,flags)==1;
+        acknowledged=flags>=0 && until(custody->reply_start,custody->reply_end) && send(fd,&marker,1,flags)==1;
+    }
+    if(acknowledged && result!=OHC_GUARD_EXEC_READY) {
+        /* Keep this exact stream and Guard process live for the Launcher's
+         * post-read identity check. Launcher closes the existing publisher
+         * peer on refusal. This bounded wait reads no data or authority. */
+        (void)wait_for(custody->roles.fd[OHC_EXEC_PUBLISHER],POLLIN,custody->reply_start,custody->reply_end);
     }
     (void)close(fd);
     return acknowledged;

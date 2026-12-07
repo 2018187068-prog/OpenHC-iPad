@@ -11,7 +11,25 @@ OWNER = ROOT / 'theos/scan-owner'
 TEST = ROOT / 'scripts/start-ingress-mach-tests.c'
 
 
+def app_failure_wiring():
+    # Portable wiring check, not a substitute for the signed Mach fixture.
+    source = (OWNER / 'ScanOwnerForegroundStartMach.m').read_text(encoding='utf-8')
+    local = source.index('OHC_START_ERROR_POLICY_MISSING : OHC_START_ERROR_GENERIC')
+    assert local < source.index('bootstrap_look_up(')
+    assert 'state!=OHC_START_WAIT)[self finish:state==OHC_START_ACCEPTED failure:failure]' in source
+    finish = source[source.index('- (void)finish:'):source.index('- (void)begin {')]
+    assert finish.index('_delivery=nil;') < finish.index('delivery(MACH_PORT_NULL')
+    ui = (ROOT / 'theos/scan-ui/ReceiverController.m').read_text(encoding='utf-8')
+    start = ui[ui.index('- (void)startReceiver {'):ui.index('- (void)removeProjection {')]
+    for error in ('POLICY_MISSING', 'CONFIGURATION_REJECTED', 'RECOVERY_BACKEND_UNAVAILABLE'):
+        assert f'case OHC_START_ERROR_{error}:' in start
+    assert start.index('strong->_attempt!=attempt') < start.index('switch(failure)')
+    assert start.index('ohc_owner_fence_local_end(') < start.index('switch(failure)')
+    print('START_APP_REFUSAL_WIRING_OK;SOURCE_ONLY;NO_DEVICE')
+
+
 def main():
+    app_failure_wiring()
     if sys.platform != 'darwin':
         print('SKIP: authenticated Mach Start fixture requires Darwin')
         return

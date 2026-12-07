@@ -10,7 +10,7 @@ NS_ASSUME_NONNULL_BEGIN
  * It must not act on a different attempt. No UIKit-supplied pin or deadline. */
 typedef void (^OHCOriginalStartOffer)(mach_port_t service,uint64_t attempt,uint64_t deadlineNS,
     int width,int height,ohc_receipt_peer_policy _Nullable issuer,
-    ohc_owner_admission _Nullable admission,id _Nullable context);
+    ohc_owner_admission _Nullable admission,id _Nullable context,ohc_start_error failure);
 dispatch_block_t ohc_foreground_request_original_start(OHCOriginalStartOffer offer);
 
 /* Internal bridge for an already provisioned original Start. No service lookup,

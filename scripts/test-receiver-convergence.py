@@ -42,7 +42,7 @@ def main():
     assert 'bootstrap_look_up' not in deny and 'ScanHelperClient' not in deny
     text=(ROOT/'theos/scan-owner/ScanOwnerForeground.m').read_text()
     production = text.split('+ (dispatch_block_t)connectProductionWithCompletion:',1)[1].split('#ifdef OPENHC_RECEIVER_OWNER_SIM_FIXTURE',1)[0]
-    assert '[pending deliver:nil]' in production and 'socket(' not in production
+    assert '[pending deliver:nil failure:OHC_START_ERROR_GENERIC]' in production and 'socket(' not in production
     assert 'ohc_foreground_request_original_start' in production and 'ohc_foreground_connect_original_mach' in production
     print('RECEIVER_CONVERGENCE_FOCUSED_OK;PLATFORM_BACKEND_AND_PRIVATE_FD_GRANT_UNPROVEN')
 if __name__=='__main__':main()

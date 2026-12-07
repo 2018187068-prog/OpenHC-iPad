@@ -25,7 +25,7 @@ static BOOL frameInteger(id value) {
 /* Main owns settlement; the producer can deliver on any queue, including
  * after cancellation. The queued result owns its client until settlement. */
 @interface OHCScanOwnerPendingConnection : NSObject
-@property(nonatomic, copy, nullable) OHCScanOwnerConnectionCompletion completion;
+@property(nonatomic, copy, nullable) OHCScanOwnerStartCompletion completion;
 #if defined(OPENHC_RECEIVER_OWNER_SIM_FIXTURE) || defined(OHC_FOREGROUND_ORIGINAL_START)
 @property(nonatomic, copy, nullable) dispatch_block_t cancelSource;
 #endif
@@ -33,13 +33,13 @@ static BOOL frameInteger(id value) {
 @property(nonatomic, copy, nullable) dispatch_block_t cancelMach;
 @property(nonatomic) BOOL offeredOriginal;
 #endif
-- (void)deliver:(OHCScanOwnerForeground * _Nullable)client;
+- (void)deliver:(OHCScanOwnerForeground * _Nullable)client failure:(ohc_start_error)failure;
 - (void)cancel;
 @end
 @implementation OHCScanOwnerPendingConnection
-- (void)deliver:(OHCScanOwnerForeground *)client {
+- (void)deliver:(OHCScanOwnerForeground *)client failure:(ohc_start_error)failure {
     dispatch_async(dispatch_get_main_queue(),^{
-        OHCScanOwnerConnectionCompletion completion=self.completion;
+        OHCScanOwnerStartCompletion completion=self.completion;
         self.completion=nil;
 #if defined(OPENHC_RECEIVER_OWNER_SIM_FIXTURE) || defined(OHC_FOREGROUND_ORIGINAL_START)
         dispatch_block_t cancelSource=self.cancelSource;
@@ -51,7 +51,7 @@ static BOOL frameInteger(id value) {
 #elif defined(OPENHC_RECEIVER_OWNER_SIM_FIXTURE)
         (void)cancelSource;
 #endif
-        if(completion)completion(client);
+        if(completion)completion(client,failure);
         else [client discardUnstartedConnection];
     });
 }
@@ -89,6 +89,11 @@ static BOOL frameInteger(id value) {
     BOOL _videoAssigned, _videoTaken, _videoAuthorized;
 }
 + (dispatch_block_t)connectProductionWithCompletion:(OHCScanOwnerConnectionCompletion)completion {
+    return [self connectProductionWithStartCompletion:^(OHCScanOwnerForeground *client,ohc_start_error failure){
+        (void)failure;completion(client);
+    }];
+}
++ (dispatch_block_t)connectProductionWithStartCompletion:(OHCScanOwnerStartCompletion)completion {
     NSAssert(NSThread.isMainThread,@"connection request on main");
     OHCScanOwnerPendingConnection *pending=[OHCScanOwnerPendingConnection new];
     pending.completion=completion;
@@ -98,23 +103,26 @@ static BOOL frameInteger(id value) {
 #ifdef OHC_FOREGROUND_ORIGINAL_START
     pending.cancelSource=ohc_foreground_request_original_start(^(mach_port_t service,uint64_t attempt,
         uint64_t deadlineNS,int width,int height,ohc_receipt_peer_policy issuer,
-        ohc_owner_admission admission,id context) {
+        ohc_owner_admission admission,id context,ohc_start_error failure) {
         dispatch_async(dispatch_get_main_queue(),^{
             if(!pending.completion || pending.offeredOriginal) {
                 if(MACH_PORT_VALID(service))mach_port_deallocate(mach_task_self(),service);
                 return;
             }
             pending.offeredOriginal=YES;
-            if(!MACH_PORT_VALID(service) || !pending.cancelSource || !issuer || !admission || !context) {
-                if(MACH_PORT_VALID(service))mach_port_deallocate(mach_task_self(),service);
-                [pending deliver:nil];return;
+            const bool serviceValid=MACH_PORT_VALID(service);
+            if(!serviceValid || !pending.cancelSource || !issuer || !admission || !context) {
+                if(serviceValid)mach_port_deallocate(mach_task_self(),service);
+                [pending deliver:nil failure:serviceValid?OHC_START_ERROR_GENERIC:failure];return;
             }
             pending.cancelMach=ohc_foreground_connect_original_mach(service,attempt,deadlineNS,width,height,
-                issuer,admission,context,^(OHCScanOwnerForeground *client){[pending deliver:client];});
+                issuer,admission,context,^(OHCScanOwnerForeground *client){
+                    [pending deliver:client failure:client?OHC_START_ERROR_NONE:OHC_START_ERROR_GENERIC];
+                });
         });
     });
 #else
-    [pending deliver:nil];
+    [pending deliver:nil failure:OHC_START_ERROR_GENERIC];
 #endif
     return ^{[pending cancel];};
 }
@@ -123,8 +131,10 @@ static BOOL frameInteger(id value) {
                               completion:(OHCScanOwnerConnectionCompletion)completion {
     NSAssert(NSThread.isMainThread,@"connection request on main");
     OHCScanOwnerPendingConnection *pending=[OHCScanOwnerPendingConnection new];
-    pending.completion=completion;
-    pending.cancelSource=source(^(OHCScanOwnerForeground *client){[pending deliver:client];});
+    pending.completion=^(OHCScanOwnerForeground *client,ohc_start_error failure){(void)failure;completion(client);};
+    pending.cancelSource=source(^(OHCScanOwnerForeground *client){
+        [pending deliver:client failure:client?OHC_START_ERROR_NONE:OHC_START_ERROR_GENERIC];
+    });
     return ^{[pending cancel];};
 }
 #endif

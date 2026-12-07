@@ -551,7 +551,7 @@ static bool verifyReceiptResponder(const audit_token_t *sender, void *context) {
     _accepting=YES;self.startButton.enabled=NO;self.stopButton.enabled=YES;
     self.statusLabel.text=@"等待原 owner 的授权连接…";
     __weak OHCReceiverController *weak=self;
-    OHCScanOwnerConnectionCompletion completion=^(OHCScanOwnerForeground *client) {
+    OHCScanOwnerStartCompletion completion=^(OHCScanOwnerForeground *client,ohc_start_error failure) {
         OHCReceiverController *strong=weak;
         if(!strong || strong->_attempt!=attempt || !strong->_foreground ||
            !strong->_accepting || !strong->_ownerFence.closed) {
@@ -563,7 +563,14 @@ static bool verifyReceiptResponder(const audit_token_t *sender, void *context) {
             ++strong->_attempt;strong->_accepting=NO;
             ohc_owner_fence_local_end(&strong->_ownerFence,OHC_LOCAL_WITHDRAWN);
             strong.stopButton.enabled=NO;
-            strong.statusLabel.text=[@"Start blocked: " stringByAppendingString:OHCScanOwnerForeground.productionBlockReason];
+            NSString *reason=OHCScanOwnerForeground.productionBlockReason;
+            switch(failure) {
+                case OHC_START_ERROR_POLICY_MISSING:reason=@"启动政策缺失";break;
+                case OHC_START_ERROR_CONFIGURATION_REJECTED:reason=@"接收端配置被拒绝";break;
+                case OHC_START_ERROR_RECOVERY_BACKEND_UNAVAILABLE:reason=@"Guard 恢复后端不可用";break;
+                default:break;
+            }
+            strong.statusLabel.text=[@"Start blocked: " stringByAppendingString:reason];
             return;
         }
         [strong adoptClient:client forAttempt:attempt];
@@ -571,11 +578,13 @@ static bool verifyReceiptResponder(const audit_token_t *sender, void *context) {
 #ifdef OPENHC_RECEIVER_OWNER_SIM_FIXTURE
     if(_fixtureSource) {
         OHCScanOwnerFixtureSource source=_fixtureSource;_fixtureSource=nil;
-        _cancelConnection=[OHCScanOwnerForeground connectFixtureSource:source completion:completion];
+        _cancelConnection=[OHCScanOwnerForeground connectFixtureSource:source completion:^(OHCScanOwnerForeground *client){
+            completion(client,client?OHC_START_ERROR_NONE:OHC_START_ERROR_GENERIC);
+        }];
         return;
     }
 #endif
-    _cancelConnection=[OHCScanOwnerForeground connectProductionWithCompletion:completion];
+    _cancelConnection=[OHCScanOwnerForeground connectProductionWithStartCompletion:completion];
 #endif
 }
 #ifndef OPENHC_LOCAL_SESSION_DEVICE_CANDIDATE

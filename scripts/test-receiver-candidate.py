@@ -22,7 +22,7 @@ def main():
         subprocess.run([str(exe)],cwd=ROOT,check=True,timeout=10)
     foreground=source('theos/scan-owner/ScanOwnerForeground.m')
     production = foreground.split('+ (dispatch_block_t)connectProductionWithCompletion:',1)[1].split('#ifdef OPENHC_RECEIVER_OWNER_SIM_FIXTURE',1)[0]
-    assert '[pending deliver:nil]' in production
+    assert '[pending deliver:nil failure:OHC_START_ERROR_GENERIC]' in production
     assert 'socket(' not in production and 'ScanOwnerAssembly' in production
     assert 'else [client discardUnstartedConnection]' in foreground
     assert '+ (NSString *)productionBlockReason' in foreground
@@ -49,7 +49,7 @@ def main():
     launch_c=source('theos/scan-owner/ScanLaunchCandidate.c')
     assert 'same(&s->binding,&o.binding)' in launch_c and 'OHC_LAUNCH_RESTORED' in launch_c
     controller=source('theos/scan-ui/ReceiverController.m')
-    assert '_cancelConnection=[OHCScanOwnerForeground connectProductionWithCompletion:completion]' in controller
+    assert '_cancelConnection=[OHCScanOwnerForeground connectProductionWithStartCompletion:completion]' in controller
     assert 'strong->_attempt!=attempt || !strong->_foreground' in controller
     assert '[client discardUnstartedConnection]' in controller
     assert 'BOOL pending=[self cancelPendingConnection]' in controller

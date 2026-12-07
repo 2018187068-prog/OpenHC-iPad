@@ -1,6 +1,7 @@
 #import <Foundation/Foundation.h>
 #import <dispatch/dispatch.h>
 #include "ScanVideoChannel.h"
+#include "ScanStartError.h"
 #ifdef OPENHC_RECEIVER_OWNER_SIM_FIXTURE
 #import <TargetConditionals.h>
 #if !TARGET_OS_SIMULATOR
@@ -12,6 +13,7 @@ NS_ASSUME_NONNULL_BEGIN
 /* Success transfers one unstarted client to the completion, on main. The
  * receiver must adopt it exactly once or discard it without sending commands. */
 typedef void (^OHCScanOwnerConnectionCompletion)(OHCScanOwnerForeground * _Nullable client);
+typedef void (^OHCScanOwnerStartCompletion)(OHCScanOwnerForeground * _Nullable client,ohc_start_error failure);
 #ifdef OPENHC_RECEIVER_OWNER_SIM_FIXTURE
 /* One new, exclusively transferred test client per delivery. A source can
  * report absence with nil, or complete late even after being asked to cancel. */
@@ -24,8 +26,9 @@ typedef dispatch_block_t _Nullable (^OHCScanOwnerFixtureSource)(OHCScanOwnerConn
 /* Main only. Completion is deferred to main, at most once. The returned
  * main-only cancellation block revokes delivery; an undelivered client is
  * closed without commands. Keep the block until settlement or cancel it when
- * ending the attempt. Production has no trusted handoff source today. */
+ * ending the attempt. A failure never attests to restoration. */
 + (dispatch_block_t)connectProductionWithCompletion:(OHCScanOwnerConnectionCompletion)completion;
++ (dispatch_block_t)connectProductionWithStartCompletion:(OHCScanOwnerStartCompletion)completion;
 #ifdef OPENHC_RECEIVER_OWNER_SIM_FIXTURE
 + (dispatch_block_t)connectFixtureSource:(OHCScanOwnerFixtureSource)source
                               completion:(OHCScanOwnerConnectionCompletion)completion;

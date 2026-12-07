@@ -1,6 +1,7 @@
 #pragma once
 #include <mach/mach.h>
 #include "StartTrustPolicy.h"
+#include "../scan-owner/ScanStartError.h"
 #include "../scan-owner/ScanVideoChannel.h"
 
 /* Start-only Mach transaction. UI contributes no attempt, deadline, config,
@@ -19,11 +20,13 @@ typedef struct {
     uint32_t width,height;
 } ohc_start_offer;
 
-typedef enum {OHC_START_WAIT,OHC_START_REJECTED,OHC_START_ACCEPTED} ohc_start_result;
+typedef enum {OHC_START_WAIT,OHC_START_REJECTED,OHC_START_ACCEPTED,OHC_START_REFUSED} ohc_start_result;
 bool ohc_start_mach_begin(mach_port_t,ohc_start_pending *);
 void ohc_start_mach_abandon(ohc_start_pending *);
-/* Arrival of a message (valid or not) spends the pending receive right. */
-ohc_start_result ohc_start_mach_poll(ohc_start_pending *,const ohc_start_trust_policy *,ohc_start_offer *);
+/* Arrival of a message (valid or not) spends the pending receive right.
+ * Only REFUSED delivers a specific remote error. Polling a spent request
+ * leaves its last error untouched; start a fresh result for a fresh request. */
+ohc_start_result ohc_start_mach_poll(ohc_start_pending *,const ohc_start_trust_policy *,ohc_start_offer *,ohc_start_error *);
 void ohc_start_offer_close(ohc_start_offer *);
 
 /* `receive` and the policy are independently held by the sealed launcher.
@@ -37,6 +40,10 @@ bool ohc_start_app_live(const audit_token_t *,const ohc_start_trust_policy *);
 /* Borrows offer send rights. Consumes this original request on every outcome.
  * Call only after independently pinning the Guardian's accepted custody. */
 bool ohc_start_mach_reply(ohc_start_request *,const ohc_start_trust_policy *,const ohc_start_offer *);
+/* Terminal pre-offer denial to the exact audited App request. Only the two
+ * bounded refusal codes are valid; this grants no native authority and may
+ * wait up to one second for App to dispose of the transport witness. */
+bool ohc_start_mach_refuse(ohc_start_request *,const ohc_start_trust_policy *,ohc_start_error);
 /* Cancellation never issues an offer. It is an authenticated hint for this
  * exact live request and never an acknowledgement of resource restoration. */
 bool ohc_start_mach_cancel(const ohc_start_offer *);

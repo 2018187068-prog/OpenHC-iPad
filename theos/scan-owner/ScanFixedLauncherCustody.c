@@ -146,7 +146,14 @@ bool ohc_fixed_launcher_run_exec_custody(void) {
     if(custody.fd[OHC_EXEC_RECOVERY_DIRECTORY]<0)goto end;
     phase="GUARD_CUSTODY_ACK";
     offered=true; /* A failed send/receipt can still be ambiguous. */
-    if(!ohc_guard_exec_offer(&b,&custody,observer,bluetooth_baseline,&private_session))goto end;
+    const ohc_guard_exec_result decision=ohc_guard_exec_offer(&b,&custody,observer,bluetooth_baseline,&private_session);
+    if(decision!=OHC_GUARD_EXEC_READY) {
+        if(decision==OHC_GUARD_EXEC_CONFIGURATION_REJECTED)
+            (void)ohc_device_start_ingress_refuse(ingress,OHC_START_ERROR_CONFIGURATION_REJECTED);
+        else if(decision==OHC_GUARD_EXEC_RECOVERY_BACKEND_UNAVAILABLE)
+            (void)ohc_device_start_ingress_refuse(ingress,OHC_START_ERROR_RECOVERY_BACKEND_UNAVAILABLE);
+        goto end;
+    }
     close(pair[0]);pair[0]=-1;
     phase="APP_OFFER";
     if(!ohc_device_start_ingress_offer(ingress,foreground.input.receive))goto end;

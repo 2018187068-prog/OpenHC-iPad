@@ -9,7 +9,7 @@
 #define OHC_START_UI_WAIT_MS 5000
 #define NS_PER_MS UINT64_C(1000000)
 #define NS_PER_S UINT64_C(1000000000)
-enum {request_id=0x4f484321,offer_id=0x4f484322,cancel_id=0x4f484323};
+enum {request_id=0x4f484321,offer_id=0x4f484322,cancel_id=0x4f484323,refusal_id=0x4f484324};
 
 typedef struct {
     mach_msg_header_t header;
@@ -22,17 +22,20 @@ typedef struct {
     uint32_t width,height;
 } wire_offer;
 typedef struct {mach_msg_header_t header;uint64_t attempt,deadline_ns;} wire_cancel;
+typedef struct {mach_msg_header_t header;uint32_t error,reserved;} wire_refusal;
 typedef union {
     mach_msg_header_t header;
     struct {mach_msg_header_t frame;mach_msg_audit_trailer_t audit;} r;
     struct {wire_offer frame;mach_msg_audit_trailer_t audit;} o;
     struct {wire_cancel frame;mach_msg_audit_trailer_t audit;} c;
+    struct {wire_refusal frame;mach_msg_audit_trailer_t audit;} e;
 } message;
 _Static_assert(sizeof(mach_msg_header_t)==24 && sizeof(wire_cancel)==40,"Mach inline Start ABI");
 _Static_assert(offsetof(wire_offer,grant)==28 && offsetof(wire_offer,attempt)==56 &&
     offsetof(wire_offer,video)==88 && sizeof(wire_offer)==192,"Mach offer ABI");
 _Static_assert(offsetof(message,r.audit)==24 && offsetof(message,c.audit)==40 &&
     offsetof(message,o.audit)==192,"Mach trailer alignment");
+_Static_assert(sizeof(wire_refusal)==32 && offsetof(message,e.audit)==32,"Mach refusal ABI");
 
 static uint64_t now_ns(void) {
     struct timespec t;
@@ -158,13 +161,53 @@ bool ohc_start_mach_reply(ohc_start_request *r,const ohc_start_trust_policy *pol
     }
     return kr==MACH_MSG_SUCCESS;
 }
+bool ohc_start_mach_refuse(ohc_start_request *r,const ohc_start_trust_policy *policy,ohc_start_error error) {
+    if(!r)return false;
+    const ohc_start_request original=*r;
+    *r=(ohc_start_request){0};
+    const bool allowed=error==OHC_START_ERROR_CONFIGURATION_REJECTED ||
+        error==OHC_START_ERROR_RECOVERY_BACKEND_UNAVAILABLE;
+    if(!allowed || !ohc_start_request_can_reply(&original) ||
+       !authenticated(&original.ui,policy,OHC_START_UI)) {
+        deallocate(original.reply);return false;
+    }
+    /* Keep the signed Launcher alive while App checks the kernel audit token.
+     * This one-shot disposal witness is not a grant or restoration evidence. */
+    mach_port_t witness=MACH_PORT_NULL;
+    if(mach_port_allocate(mach_task_self(),MACH_PORT_RIGHT_RECEIVE,&witness)) {
+        deallocate(original.reply);return false;
+    }
+    wire_refusal f={.header={.msgh_bits=MACH_MSGH_BITS(MACH_MSG_TYPE_MOVE_SEND_ONCE,MACH_MSG_TYPE_MAKE_SEND_ONCE),
+        .msgh_size=sizeof(f),.msgh_remote_port=original.reply,.msgh_local_port=witness,
+        .msgh_id=refusal_id},.error=(uint32_t)error};
+    const mach_msg_return_t kr=mach_msg(&f.header,MACH_SEND_MSG|MACH_SEND_TIMEOUT,sizeof(f),0,
+        MACH_PORT_NULL,0,MACH_PORT_NULL);
+    switch(kr&~MACH_MSG_MASK) {
+        case MACH_MSG_SUCCESS: {
+            /* Disposing the received send-once right produces a kernel
+             * notice. Any reply only ends this bounded, effect-free wait. */
+            message m={0};
+            const mach_msg_return_t rr=mach_msg(&m.header,MACH_RCV_MSG|MACH_RCV_TIMEOUT,0,
+                sizeof(m),witness,1000,MACH_PORT_NULL);
+            if(rr==MACH_MSG_SUCCESS || (rr&~MACH_MSG_MASK)==MACH_RCV_BODY_ERROR)mach_msg_destroy(&m.header);
+            break;
+        }
+        case MACH_SEND_INVALID_DEST:case MACH_SEND_TIMED_OUT:case MACH_SEND_INTERRUPTED:
+            mach_msg_destroy(&f.header);break;
+        default:break;
+    }
+    (void)mach_port_mod_refs(mach_task_self(),witness,MACH_PORT_RIGHT_RECEIVE,-1);
+    return kr==MACH_MSG_SUCCESS;
+}
 void ohc_start_offer_close(ohc_start_offer *o) {
     if(!o)return;
     /* Every descriptor transfers its own send uref, even if names coalesced. */
     deallocate(o->grant);deallocate(o->cancel);*o=(ohc_start_offer){0};
 }
-ohc_start_result ohc_start_mach_poll(ohc_start_pending *p,const ohc_start_trust_policy *policy,ohc_start_offer *out) {
+ohc_start_result ohc_start_mach_poll(ohc_start_pending *p,const ohc_start_trust_policy *policy,
+    ohc_start_offer *out,ohc_start_error *failure) {
     if(!p || !p->reply)return OHC_START_REJECTED;
+    if(failure)*failure=OHC_START_ERROR_GENERIC;
     uint64_t now=now_ns();
     if(!out || out->grant || out->cancel || !policy || !now || now/NS_PER_MS>=(uint64_t)p->not_after) {
         ohc_start_mach_abandon(p);return OHC_START_REJECTED;
@@ -174,6 +217,7 @@ ohc_start_result ohc_start_mach_poll(ohc_start_pending *p,const ohc_start_trust_
     now=now_ns();
     if(kr==MACH_RCV_TIMED_OUT && now && now/NS_PER_MS<(uint64_t)p->not_after)return OHC_START_WAIT;
     bool ok=false;
+    ohc_start_result result=OHC_START_REJECTED;
     if(kr==MACH_MSG_SUCCESS) {
         wire_offer *f=&m.o.frame;
         if(framed(&m.header,p->reply,offer_id,sizeof(*f),MACH_MSGH_BITS(0,MACH_MSG_TYPE_PORT_SEND_ONCE)|MACH_MSGH_BITS_COMPLEX) &&
@@ -192,10 +236,24 @@ ohc_start_result ohc_start_mach_poll(ohc_start_pending *p,const ohc_start_trust_
                 *out=offer;f->grant.name=f->cancel.name=MACH_PORT_NULL;ok=true;
             }
         }
+        if(ok)result=OHC_START_ACCEPTED;
+        else {
+            const wire_refusal *e=&m.e.frame;
+            const bool valid_error=e->error==OHC_START_ERROR_CONFIGURATION_REJECTED ||
+                e->error==OHC_START_ERROR_RECOVERY_BACKEND_UNAVAILABLE;
+            if(framed(&m.header,p->reply,refusal_id,sizeof(*e),
+                      MACH_MSGH_BITS(MACH_MSG_TYPE_PORT_SEND_ONCE,MACH_MSG_TYPE_PORT_SEND_ONCE)) &&
+               right(m.header.msgh_remote_port,MACH_PORT_TYPE_SEND_ONCE) && e->reserved==0 && valid_error &&
+               audit(&m.e.audit) && authenticated(&m.e.audit.msgh_audit,policy,OHC_START_LAUNCHER) &&
+               (now=now_ns()) && now/NS_PER_MS<(uint64_t)p->not_after) {
+                if(failure)*failure=(ohc_start_error)e->error;
+                result=OHC_START_REFUSED;
+            }
+        }
         mach_msg_destroy(&m.header);
     }
     ohc_start_mach_abandon(p);
-    return ok?OHC_START_ACCEPTED:OHC_START_REJECTED;
+    return result;
 }
 bool ohc_start_mach_cancel(const ohc_start_offer *offer) {
     if(!offer || !offer->attempt || !live(offer->deadline_ns) || !right(offer->cancel,MACH_PORT_TYPE_SEND))return false;

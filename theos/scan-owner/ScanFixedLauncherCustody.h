@@ -2,6 +2,7 @@
 #define OHC_SCAN_FIXED_LAUNCHER_CUSTODY_H
 #include "ScanPrivateStackSessionCreate.h"
 #include "ScanGuardExecBootstrap.h"
+#include "../mach-receipt-candidate/StartIngressMach.h"
 #include <mach/mach.h>
 
 /* Single original Start from the sealed Mach ingress. No fallback provider.
@@ -24,6 +25,7 @@ int ohc_device_start_ingress_begin_guard_offer(ohc_device_start_ingress *,ohc_pr
 /* Send the single trusted offer only after the actual Guard imported the
  * original role bundle. The Owner grant is still gated on ACTIVE + ARM. */
 bool ohc_device_start_ingress_offer(ohc_device_start_ingress *,mach_port_t grant_receive);
+bool ohc_device_start_ingress_refuse(ohc_device_start_ingress *,ohc_start_error);
 bool ohc_device_start_ingress_cancelled(ohc_device_start_ingress *);
 void ohc_device_start_ingress_close(ohc_device_start_ingress *,bool guard_reaped);
 /* Optional actual launcher entry. Requires explicit deployment linkage of the

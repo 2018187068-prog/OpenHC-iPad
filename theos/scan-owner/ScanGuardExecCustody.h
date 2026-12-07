@@ -8,6 +8,12 @@
  * role is the reserved recovery directory transferred from the launcher. */
 enum { OHC_EXEC_OWNER_CTL,OHC_EXEC_OWNER_MEDIA,OHC_EXEC_OWNER_LEASE,
     OHC_EXEC_OBSERVER,OHC_EXEC_GUARD_LEASE,OHC_EXEC_PUBLISHER,OHC_EXEC_RECOVERY_DIRECTORY,OHC_EXEC_ROLE_COUNT };
+typedef enum {
+    OHC_GUARD_EXEC_UNKNOWN=0,
+    OHC_GUARD_EXEC_READY=1,
+    OHC_GUARD_EXEC_CONFIGURATION_REJECTED=2,
+    OHC_GUARD_EXEC_RECOVERY_BACKEND_UNAVAILABLE=3,
+} ohc_guard_exec_result;
 typedef struct {int fd[OHC_EXEC_ROLE_COUNT];} ohc_guard_exec_roles;
 #define OHC_GUARD_EXEC_ROLES_EMPTY { .fd={-1,-1,-1,-1,-1,-1,-1} }
 void ohc_guard_exec_roles_close(ohc_guard_exec_roles *);
@@ -15,7 +21,7 @@ void ohc_guard_exec_roles_close(ohc_guard_exec_roles *);
  * Consumes and closes the local roles on every result. An attempted send is
  * never retried. False is not a claim that no bits/rights reached the Guard. */
 /* Expected Observer identity comes from the original platform transaction. */
-bool ohc_guard_exec_offer(ohc_guard_exec_bootstrap *,ohc_guard_exec_roles *,
+ohc_guard_exec_result ohc_guard_exec_offer(ohc_guard_exec_bootstrap *,ohc_guard_exec_roles *,
     ohc_private_stack_peer_identity observer,ohc_native_presence bluetooth_baseline,
     const ohc_private_stack_session_pin *);
 
@@ -37,14 +43,14 @@ typedef struct {
  * platform effects, config, and recovery directory must still come from the
  * sealed provider before this bundle authorizes any native work. */
 bool ohc_guard_exec_accept(int rendezvous,const ohc_start_trust_policy *,ohc_guard_exec_custody *);
-/* After local device authority and Observer are ready, acknowledge once on
- * the original stream. False readiness closes it without acknowledgment. */
-bool ohc_guard_exec_complete(ohc_guard_exec_custody *,bool ready);
+/* One terminal byte on the original stream: READY only after the existing
+ * readiness gates, or an explicit refusal. UNKNOWN just closes. */
+bool ohc_guard_exec_complete(ohc_guard_exec_custody *,ohc_guard_exec_result);
 /* Selected only in the custody-enabled Guard build. A separate sealed device
  * provider must verify the OHC configuration/Keychain and obtain the exact
  * recovery and observer sources. The borrowed custody packet alone cannot
  * constitute ohc_native_authority. No default provider is supplied. */
-ohc_native_authority *ohc_native_authority_provision_guard_custody(const ohc_guard_exec_custody *);
+ohc_native_authority *ohc_native_authority_provision_guard_custody(const ohc_guard_exec_custody *,ohc_guard_exec_result *);
 /* Guard-only cleanup after the original transaction ends. */
 void ohc_device_guard_custody_close(void);
 /* Original, independently reopened session for the Guard's direct executor.

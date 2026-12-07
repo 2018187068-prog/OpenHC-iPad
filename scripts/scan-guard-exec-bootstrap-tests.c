@@ -50,7 +50,7 @@ int main(void) {
     assert(read(4,&config,sizeof(config))==(ssize_t)sizeof(config) && !close(4));
     if(config.transfer) {
         ohc_guard_exec_custody offer=OHC_GUARD_EXEC_CUSTODY_EMPTY;
-        const bool accepted=config.transfer==1 || config.transfer==5;
+        const bool accepted=config.transfer==1 || config.transfer==5 || config.transfer==7 || config.transfer==8;
         assert(ohc_guard_exec_accept(3,&config.policy,&offer)==accepted);
         if(!accepted) {
             const uint8_t empty_digest[OHC_START_CONFIG_DIGEST_SIZE]={0};
@@ -71,13 +71,21 @@ int main(void) {
         char value=0;
         assert(marker>=0 && read(marker,&value,1)==1 && value=='D' && !close(marker));
         if(config.transfer==5) {
-            assert(!ohc_guard_exec_complete(&offer,false));
+            assert(!ohc_guard_exec_complete(&offer,OHC_GUARD_EXEC_UNKNOWN));
             assert(offer.reply_fd<0);
             ohc_guard_exec_roles_close(&offer.roles);
             return 0;
         }
-        assert(ohc_guard_exec_complete(&offer,true));
-        assert(!ohc_guard_exec_complete(&offer,true));
+        if(config.transfer==7 || config.transfer==8) {
+            const ohc_guard_exec_result result=config.transfer==7?OHC_GUARD_EXEC_CONFIGURATION_REJECTED:
+                OHC_GUARD_EXEC_RECOVERY_BACKEND_UNAVAILABLE;
+            assert(ohc_guard_exec_complete(&offer,result));
+            assert(!ohc_guard_exec_complete(&offer,OHC_GUARD_EXEC_READY));
+            ohc_guard_exec_roles_close(&offer.roles);
+            return 0;
+        }
+        assert(ohc_guard_exec_complete(&offer,OHC_GUARD_EXEC_READY));
+        assert(!ohc_guard_exec_complete(&offer,OHC_GUARD_EXEC_READY));
         for(int i=0;i<OHC_EXEC_RECOVERY_DIRECTORY;i++) {
             char byte=0;
             assert(fcntl(offer.roles.fd[i],F_GETFD)&FD_CLOEXEC);
@@ -132,7 +140,9 @@ static ohc_private_stack_peer_identity probe_ready(int fd,char marker) {
     assert(ohc_private_stack_peer_identity_read(fd,&peer));
     return peer;
 }
-enum { GOOD, PREFILLED, WRONG_IMAGE, WRONG_CHILD, CALLER_EXITED, WRONG_DEADLINE, WRONG_EPOCH, TRANSFER, TRANSFER_DUP, TRANSFER_OTHER_OBSERVER, TRANSFER_OTHER_CONFIG, TRANSFER_NOT_READY, TRANSFER_BAD_SESSION, MODES };
+enum { GOOD, PREFILLED, WRONG_IMAGE, WRONG_CHILD, CALLER_EXITED, WRONG_DEADLINE, WRONG_EPOCH, TRANSFER, TRANSFER_DUP,
+    TRANSFER_OTHER_OBSERVER, TRANSFER_OTHER_CONFIG, TRANSFER_NOT_READY, TRANSFER_BAD_SESSION,
+    TRANSFER_CONFIGURATION_REFUSED, TRANSFER_RECOVERY_REFUSED, MODES };
 static void run(int mode,const char *ui,const char *guard,const char *observer_binary,const ohc_start_trust_policy *verified) {
     int stream[2],exec_pair[2],pipefd[2];
     assert(!socketpair(AF_UNIX,SOCK_STREAM,0,stream));
@@ -157,7 +167,7 @@ static void run(int mode,const char *ui,const char *guard,const char *observer_b
     if(!can_seed){stop(ui_pid,stream[0]);return;}
     if(mode==CALLER_EXITED)stop(ui_pid,stream[0]);
     assert(!socketpair(AF_UNIX,SOCK_STREAM,0,exec_pair) && !pipe(pipefd));
-    const int transfer=mode==TRANSFER?1:mode==TRANSFER_DUP?2:mode==TRANSFER_OTHER_OBSERVER?3:mode==TRANSFER_OTHER_CONFIG?4:mode==TRANSFER_NOT_READY?5:mode==TRANSFER_BAD_SESSION?6:0;
+    const int transfer=mode>=TRANSFER?mode-TRANSFER+1:0;
     test_config config={.policy=*verified,.transfer=transfer};
     if(mode==TRANSFER_OTHER_CONFIG)config.policy.receiver_config_digest[0]^=1;
     assert(write(pipefd[1],&config,sizeof(config))==(ssize_t)sizeof(config));close(pipefd[1]);
@@ -203,14 +213,16 @@ static void run(int mode,const char *ui,const char *guard,const char *observer_b
                     /* Keep the observed process live until Launcher finishes its post-ACK check. */
                     observer_control=fcntl(roles.fd[i],F_DUPFD_CLOEXEC,16);
                     assert(observer_control>=16 && write(roles.fd[i],"T",1)==1);
-                } else if(transfer==4 || transfer==5) {
+                } else if(transfer==4 || transfer==5 || transfer==7 || transfer==8) {
                     observer_control=fcntl(roles.fd[i],F_DUPFD_CLOEXEC,16);
                     assert(observer_control>=16);
                 } else if(transfer!=3)assert(write(roles.fd[i],"S",1)==1);
                 continue;
             }
-            char byte='a'+i;
-            assert(write(peers[i],&byte,1)==1);
+            if(i!=OHC_EXEC_PUBLISHER || (transfer!=7 && transfer!=8)) {
+                char byte='a'+i;
+                assert(write(peers[i],&byte,1)==1);
+            }
         }
         if(transfer==2) {close(roles.fd[1]);roles.fd[1]=roles.fd[0];}
         if(transfer==3) {
@@ -229,9 +241,11 @@ static void run(int mode,const char *ui,const char *guard,const char *observer_b
         const ohc_guard_exec_roles original=roles;
         ohc_private_stack_session_pin offered_pin=private_session;
         if(transfer==6)offered_pin.name[7]='/';
-        assert(ohc_guard_exec_offer(&b,&roles,observer,OHC_N_PRESENT,&offered_pin)==(transfer==1));
+        assert(ohc_guard_exec_offer(&b,&roles,observer,OHC_N_PRESENT,&offered_pin)==
+            (transfer==1?OHC_GUARD_EXEC_READY:transfer==7?OHC_GUARD_EXEC_CONFIGURATION_REJECTED:
+                transfer==8?OHC_GUARD_EXEC_RECOVERY_BACKEND_UNAVAILABLE:OHC_GUARD_EXEC_UNKNOWN));
         for(int i=0;i<OHC_EXEC_ROLE_COUNT;i++)assert(roles.fd[i]<0 && fcntl(original.fd[i],F_GETFD)<0 && errno==EBADF);
-        assert(!ohc_guard_exec_offer(&b,&roles,observer,OHC_N_PRESENT,&private_session));
+        assert(ohc_guard_exec_offer(&b,&roles,observer,OHC_N_PRESENT,&private_session)==OHC_GUARD_EXEC_UNKNOWN);
         close(exec_pair[0]);
         for(int i=0;i<OHC_EXEC_RECOVERY_DIRECTORY;i++) {
             if(peers[i]<0)continue;
@@ -258,7 +272,7 @@ int main(int argc,char **argv) {
         assert(fread(policy.hash[role],1,OHC_START_CDHASH_SIZE,p)==OHC_START_CDHASH_SIZE);
     assert(fgetc(p)==EOF && !fclose(p));
     for(int mode=0;mode<MODES;mode++)run(mode,argv[1],argv[2],argv[3],&policy);
-    puts("GUARD_EXEC_AUTHENTICATED_FINAL_BINDING_OK=13;INVALID_PRIVATE_SESSION_PIN_DENIED;GUARD_NOT_READY_NO_ACK;OTHER_CONFIG_DIGEST_REJECTED;SAME_CDHASH_OTHER_OBSERVER_REJECTED;SIX_STREAMS_AND_RESERVED_DIRECTORY_ONE_SHOT;REAL_DARWIN_PEERTOKEN_DIRECT_CHILD;NO_AUTHORITY_OR_RADIO");
+    puts("GUARD_EXEC_AUTHENTICATED_FINAL_BINDING_OK=15;TYPED_REFUSAL_ONCE;INVALID_PRIVATE_SESSION_PIN_DENIED;GUARD_NOT_READY_NO_ACK;OTHER_CONFIG_DIGEST_REJECTED;SAME_CDHASH_OTHER_OBSERVER_REJECTED;SIX_STREAMS_AND_RESERVED_DIRECTORY_ONE_SHOT;REAL_DARWIN_PEERTOKEN_DIRECT_CHILD;NO_AUTHORITY_OR_RADIO");
     return 0;
 }
 #endif

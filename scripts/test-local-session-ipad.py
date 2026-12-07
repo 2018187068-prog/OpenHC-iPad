@@ -160,7 +160,7 @@ def check_source():
                          b'rpc=%lld..%lld'):
             assert required in lookup, required
         for forbidden in (b'ohc_receipt_begin(&_receipt', b'ohc_receipt_poll(&controller->_receipt',
-                          b'Mach request observed', b'connectProductionWithCompletion'):
+                          b'Mach request observed', b'connectProductionWithCompletion', b'connectProductionWithStartCompletion'):
             assert forbidden not in lookup, forbidden
         header = source/'LocalSessionBuild.h'
         pp(header, ['-DOPENHC_LOCAL_SESSION_CANDIDATE', *sim])

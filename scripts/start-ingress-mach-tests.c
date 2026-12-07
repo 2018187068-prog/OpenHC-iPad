@@ -14,7 +14,13 @@
 #ifndef OHC_START_TEST_UI
 #define OHC_START_TEST_UI 0
 #endif
-enum {GOOD, WRONG_UI, WRONG_LAUNCHER, ABANDON, WRONG_PROFILE, WRONG_PEER, WRONG_SIZE, MODES};
+enum {GOOD, WRONG_UI, WRONG_LAUNCHER, ABANDON, WRONG_PROFILE, WRONG_PEER, WRONG_SIZE,
+      CONFIGURATION, RECOVERY, WRONG_REFUSAL_LAUNCHER, UNKNOWN_REFUSAL, MODES};
+static ohc_start_error refusal(int mode) {
+    if(mode==CONFIGURATION)return OHC_START_ERROR_CONFIGURATION_REJECTED;
+    if(mode==UNKNOWN_REFUSAL)return OHC_START_ERROR_POLICY_MISSING;
+    return OHC_START_ERROR_RECOVERY_BACKEND_UNAVAILABLE;
+}
 static void input(int fd,char expected) {
     struct pollfd event={.fd=fd,.events=POLLIN};char byte=0;
     assert(poll(&event,1,6500)==1 && read(fd,&byte,1)==1 && byte==expected);
@@ -36,7 +42,7 @@ int main(int argc,char **argv) {
     const int mode=atoi(argv[3]), ready=atoi(argv[4]), finish=atoi(argv[5]);
     mach_port_t ingress=MACH_PORT_NULL;
     assert(bootstrap_look_up(bootstrap_port,argv[1],&ingress)==KERN_SUCCESS);
-    if(mode==WRONG_LAUNCHER)p.hash[OHC_START_LAUNCHER][0]^=1;
+    if(mode==WRONG_LAUNCHER || mode==WRONG_REFUSAL_LAUNCHER)p.hash[OHC_START_LAUNCHER][0]^=1;
     if(mode==WRONG_PROFILE)p.media_profile[0]^=1;
     if(mode==WRONG_PEER)p.media_peer[0]^=1;
     if(mode==WRONG_SIZE)p.video_width++;
@@ -48,11 +54,14 @@ int main(int argc,char **argv) {
         ohc_start_mach_abandon(&pending);output(finish,'X');input(ready,'X');return 0;
     }
     ohc_start_result result=OHC_START_WAIT;
+    ohc_start_error failure=OHC_START_ERROR_GENERIC;
     for(int i=0;i<600 && result==OHC_START_WAIT;i++) {
-        result=ohc_start_mach_poll(&pending,&p,&offer);
+        result=ohc_start_mach_poll(&pending,&p,&offer,&failure);
         if(result==OHC_START_WAIT)(void)nanosleep(&turn,NULL);
     }
-    assert(!pending.reply && result==(mode==GOOD?OHC_START_ACCEPTED:OHC_START_REJECTED));
+    const bool refused=mode==CONFIGURATION || mode==RECOVERY;
+    assert(!pending.reply && result==(mode==GOOD?OHC_START_ACCEPTED:refused?OHC_START_REFUSED:OHC_START_REJECTED));
+    assert(failure==(refused?refusal(mode):OHC_START_ERROR_GENERIC));
     if(mode==GOOD) {
         assert(offer.attempt==42 && offer.video.generation==7 && offer.launcher.val[7] &&
             offer.width==1280 && offer.height==720 && offer.guard[0]==8);
@@ -61,12 +70,17 @@ int main(int argc,char **argv) {
         assert(ohc_start_mach_cancel(&offer));
         offer.attempt=original;
         assert(ohc_start_mach_cancel(&offer));
-        assert(ohc_start_mach_poll(&pending,&p,&offer)==OHC_START_REJECTED);
+        assert(ohc_start_mach_poll(&pending,&p,&offer,&failure)==OHC_START_REJECTED);
     } else assert(!offer.grant && !offer.cancel);
+    if(refused) {
+        assert(ohc_start_mach_poll(&pending,&p,&offer,&failure)==OHC_START_REJECTED);
+        assert(failure==refusal(mode)); /* a consumed request cannot overwrite its first result */
+    }
     ohc_start_offer_close(&offer);
     output(finish,'X');input(ready,'X');return 0;
 }
 #else
+static bool refusal_mode(int mode) {return mode>=CONFIGURATION && mode<MODES;}
 static uint64_t clock_ns(void) {
     struct timespec t;assert(!clock_gettime(CLOCK_MONOTONIC,&t));
     return (uint64_t)t.tv_sec*UINT64_C(1000000000)+(uint64_t)t.tv_nsec;
@@ -100,12 +114,18 @@ static void run(char *ui,char *path,char *service,mach_port_t ingress,int mode) 
     assert(ohc_start_request_can_reply(&request)==(mode!=WRONG_UI));
     if(mode==ABANDON){output(ready[1],'P');input(finish[0],'X');}
     if(mode==ABANDON)assert(!ohc_start_request_can_reply(&request));
-    if(mode!=WRONG_UI) {
+    if(refusal_mode(mode)) {
+        output(ready[1],'P');
+        assert(ohc_start_mach_refuse(&request,&policy,refusal(mode))==(mode!=UNKNOWN_REFUSAL));
+        assert(!request.reply && !ohc_start_mach_refuse(&request,&policy,OHC_START_ERROR_CONFIGURATION_REJECTED));
+        assert(!ohc_start_mach_reply(&request,&policy,&offer));
+        input(finish[0],'X');
+    } else if(mode!=WRONG_UI) {
         assert(ui_token.val[5]==(uint32_t)pid && ui_token.val[7]);
         assert(ohc_start_mach_reply(&request,&policy,&offer)==(mode!=ABANDON));
         assert(!request.reply && !ohc_start_mach_reply(&request,&policy,&offer));
     } else assert(!request.reply);
-    if(mode!=ABANDON){output(ready[1],'P');input(finish[0],'X');}
+    if(mode!=ABANDON && !refusal_mode(mode)){output(ready[1],'P');input(finish[0],'X');}
     if(mode==GOOD) {
         assert(ohc_start_app_live(&ui_token,&policy));
         assert(!ohc_start_mach_cancelled(cancel,&policy,&ui_token,42,deadline));
@@ -126,7 +146,7 @@ int main(int argc,char **argv) {
     assert(bootstrap_check_in(bootstrap_port,name,&ingress)==KERN_SUCCESS);
     for(int mode=0;mode<MODES;mode++)run(argv[1],argv[2],name,ingress,mode);
     assert(!mach_port_mod_refs(mach_task_self(),ingress,MACH_PORT_RIGHT_RECEIVE,-1));
-    puts("START_MACH_INGRESS_OK=7;SIGNED_PRESENTATION;KERNEL_AUDIT;TWO_RIGHTS;EXACT_CANCEL;ABANDON;NO_NATIVE_EFFECTS");
+    puts("START_MACH_INGRESS_OK=11;SIGNED_PRESENTATION;KERNEL_AUDIT;SINGLE_TERMINAL_REFUSAL;NO_NATIVE_EFFECTS");
     return 0;
 }
 #endif

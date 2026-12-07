@@ -2,6 +2,8 @@
 #include "ScanLeaseChannel.h"
 #include "ScanOwnerOriginal.h"
 #include "ScanPrivateDescriptors.h"
+#include "ScanDevicePrivateStackRoot.h"
+#include "ScanPrivateStackEndpoint.h"
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -9,7 +11,7 @@ struct ohc_native_authority {
     ohc_owner_exec_config_header header;
     ohc_config_record record;
     ohc_private_stack_peer_identity guard, caller;
-    bool released;
+    bool released, stack_attempted;
 };
 static struct ohc_native_authority original;
 static bool attempted;
@@ -43,6 +45,41 @@ static bool identity_live(const ohc_private_stack_peer_identity *expected) {
     ohc_private_stack_peer_identity current;
     return ohc_private_stack_identity_from_token(expected->token,&current) &&
         ohc_private_stack_peer_identity_equal(expected,&current);
+}
+
+static bool owner_stack_live(ohc_native_authority *authority,const ohc_native_binding *binding,int64_t now) {
+    ohc_native_binding retained;
+    return binding && ohc_native_authority_binding(authority,&retained) && ohc_native_bindings_equal(binding,&retained) &&
+        ohc_guard_provision_pins_valid(&authority->header.pins,now) &&
+        authority->guard.token[5]==(uint32_t)getppid() && identity_live(&authority->guard) && identity_live(&authority->caller);
+}
+
+bool ohc_native_authority_owner_btstack_descriptor(ohc_native_authority *authority,
+        const ohc_native_binding *binding,int64_t now,int *out) {
+    if(!out)return false;
+    *out=-1;
+    if(!owner_stack_live(authority,binding,now) || authority->stack_attempted)return false;
+    authority->stack_attempted=true;
+    const ohc_private_stack_session_pin *pin=&authority->header.stack_session;
+    ohc_private_stack_session session={0};
+    const int root=ohc_device_stack_open_root(false);
+    if(root<0)return false;
+    const bool opened=ohc_private_stack_session_reopen(&session,root,OHC_DEVICE_STACK_ROOT,pin) &&
+        ohc_private_stack_parent_exclusive(root,pin->name);
+    close(root);
+    int fd=-1;
+    if(opened)fd=ohc_private_stack_endpoint_connect_pinned(session.directory_fd,session.path,
+        authority->header.stack_endpoint_inode,ohc_private_stack_peer_identity_matches,&authority->header.stack_daemon);
+    ohc_private_stack_session_release(&session);
+    const int64_t finished=ohc_lease_now();
+    if(fd<0)return false;
+    if(finished<now || !owner_stack_live(authority,binding,finished) ||
+       !ohc_private_stack_peer_identity_matches(fd,&authority->header.stack_daemon)) {
+        close(fd);
+        return false;
+    }
+    *out=fd;
+    return true;
 }
 
 bool ohc_native_authority_owner_validate(ohc_native_authority *a,const ohc_native_binding *binding,

@@ -1,11 +1,12 @@
-#if defined(__linux__) && !defined(_POSIX_C_SOURCE)
-#define _POSIX_C_SOURCE 200809L
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE 1
 #endif
 #include "../theos/scan-owner/ScanPrivateStackEndpoint.h"
 #include "../theos/scan-owner/ScanPrivateStackObservation.h"
 #include <assert.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -16,6 +17,16 @@
 #include <unistd.h>
 
 static bool refuse_peer(int fd,void *context) {(void)fd;(void)context;return false;}
+static bool matches_pid(int fd,void *context) {
+    const pid_t expected=*(const pid_t *)context;
+#ifdef __APPLE__
+    pid_t pid=0;socklen_t size=sizeof(pid);
+    return !getsockopt(fd,SOL_LOCAL,LOCAL_PEERPID,&pid,&size) && size==sizeof(pid) && pid==expected;
+#else
+    struct ucred peer={0};socklen_t size=sizeof(peer);
+    return !getsockopt(fd,SOL_SOCKET,SO_PEERCRED,&peer,&size) && size==sizeof(peer) && peer.pid==expected;
+#endif
+}
 int main(void) {
 #ifdef __APPLE__
     char dir[]="/private/tmp/ohc-private-endpoint-XXXXXX";
@@ -49,6 +60,8 @@ int main(void) {
         assert(ohc_private_stack_endpoint_open(&e,d,dir));
         assert(fcntl(e.listener,F_GETFD)&FD_CLOEXEC);
         assert(write(ready[1],"R",1)==1);
+        int rejected=accept(e.listener,NULL,NULL);assert(rejected>=0);
+        char unused;assert(read(rejected,&unused,1)==0 && !close(rejected));
         int client=accept(e.listener,NULL,NULL);assert(client>=0);
         assert(write(client,"D",1)==1);
         char token;assert(read(finish[0],&token,1)==1 && token=='X');
@@ -57,25 +70,18 @@ int main(void) {
     }
     close(ready[1]);close(finish[0]);
     char token;assert(read(ready[0],&token,1)==1 && token=='R');
-    struct sockaddr_un addr={.sun_family=AF_UNIX};
-    int n=snprintf(addr.sun_path,sizeof(addr.sun_path),"%s/stack.sock",dir);
-    assert(n>0 && (size_t)n<sizeof(addr.sun_path));
     assert(!fstatat(d,"stack.sock",&node,AT_SYMLINK_NOFOLLOW) && S_ISSOCK(node.st_mode) &&
         (node.st_mode&07777)==0600);
     assert(!ohc_private_stack_endpoint_open(&e,d,dir));
-    const int client=socket(AF_UNIX,SOCK_STREAM,0);assert(client>=0);
-#ifdef __APPLE__
-    addr.sun_len=sizeof(addr);
-#endif
-    assert(!connect(client,(struct sockaddr *)&addr,sizeof(addr)));
-    /* The child has accepted this connection and holds it until X. Do not
-     * race either the child entering accept() or its closing the peer. */
-    assert(read(client,&token,1)==1 && token=='D');
-#ifdef __APPLE__
-    /* Also verify the live peer PID; production pins the audit incarnation. */
-    pid_t peer=0;socklen_t peer_size=sizeof(peer);
-    assert(!getsockopt(client,SOL_LOCAL,LOCAL_PEERPID,&peer,&peer_size) && peer==daemon);
-#endif
+    const uint64_t inode=(uint64_t)node.st_ino;
+    assert(ohc_private_stack_endpoint_connect_pinned(d,dir,0,matches_pid,&daemon)==-1);
+    assert(ohc_private_stack_endpoint_connect_pinned(d,dir,inode+1,matches_pid,&daemon)==-1);
+    pid_t wrong=getpid();
+    assert(ohc_private_stack_endpoint_connect_pinned(d,dir,inode,matches_pid,&wrong)==-1);
+    const int client=ohc_private_stack_endpoint_connect_pinned(d,dir,inode,matches_pid,&daemon);
+    assert(client>=0 && (fcntl(client,F_GETFD)&FD_CLOEXEC) && (fcntl(client,F_GETFL)&O_NONBLOCK));
+    struct pollfd message={.fd=client,.events=POLLIN};
+    assert(poll(&message,1,1000)==1 && read(client,&token,1)==1 && token=='D');
     assert(write(finish[1],"X",1)==1);
     assert(!close(client));
     int status;assert(waitpid(daemon,&status,0)==daemon && WIFEXITED(status) && !WEXITSTATUS(status));

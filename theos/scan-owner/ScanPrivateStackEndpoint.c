@@ -77,12 +77,13 @@ bool ohc_private_stack_endpoint_close(ohc_private_stack_endpoint *e) {
     return closed && removed && released;
 }
 
-int ohc_private_stack_endpoint_probe(int directory,const char *path,
+static int connect_endpoint(int directory,const char *path,uint64_t listener_inode,
     bool (*verify_peer)(int,void *),void *context) {
     struct sockaddr_un addr;
     const socklen_t length=address(&addr,directory,path);
     struct stat before,after;
-    if(!length || !verify_peer || !socket_node(directory,&before) || (before.st_mode&07777)!=0600)
+    if(!length || !verify_peer || !socket_node(directory,&before) || (before.st_mode&07777)!=0600 ||
+       (listener_inode && listener_inode!=(uint64_t)before.st_ino))
         return -1;
     const int fd=socket(AF_UNIX,SOCK_STREAM,0);
     if(fd<0)return -1;
@@ -103,4 +104,14 @@ int ohc_private_stack_endpoint_probe(int directory,const char *path,
         (void)close(fd);return -1;
     }
     return fd;
+}
+
+int ohc_private_stack_endpoint_probe(int directory,const char *path,
+    bool (*verify_peer)(int,void *),void *context) {
+    return connect_endpoint(directory,path,0,verify_peer,context);
+}
+
+int ohc_private_stack_endpoint_connect_pinned(int directory,const char *path,
+    uint64_t listener_inode,bool (*verify_peer)(int,void *),void *context) {
+    return listener_inode?connect_endpoint(directory,path,listener_inode,verify_peer,context):-1;
 }

@@ -15,7 +15,7 @@ on:
         type: string
         required: false
   push:
-    branches: [openhc-p1-real-device]
+    branches: [openhc-p1-real-device, openhc-p1-real-device-d]
 permissions:
   contents: read
   actions: read
@@ -47,6 +47,14 @@ jobs:
           cc -std=c11 -Wall -Wextra -Werror scripts/scan-private-stack-session-pin-tests.c \
             theos/scan-owner/ScanPrivateStackSessionCreate.c -o "$RUNNER_TEMP/scan-private-stack-session-pin-tests"
           "$RUNNER_TEMP/scan-private-stack-session-pin-tests" | tee artifacts/p1/stack-session-pin.log
+      - name: Exercise the original Owner's pinned private daemon connection
+        shell: bash
+        run: |
+          set -euo pipefail
+          cc -std=c11 -Wall -Wextra -Werror -pedantic scripts/scan-private-stack-endpoint-tests.c \
+            theos/scan-owner/ScanPrivateStackEndpoint.c theos/scan-owner/ScanPrivateStackObservation.c \
+            -o "$RUNNER_TEMP/scan-private-stack-endpoint-tests"
+          timeout 20 "$RUNNER_TEMP/scan-private-stack-endpoint-tests" | tee artifacts/p1/stack-owner-endpoint.log
       - name: Exercise private Bluetooth failed-start quiescence without radio effects
         shell: bash
         run: |

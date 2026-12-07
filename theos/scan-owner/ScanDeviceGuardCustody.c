@@ -23,6 +23,7 @@ struct ohc_native_authority {
     uint64_t deadline_ns;
     uint8_t receiver_config_digest[OHC_START_CONFIG_DIGEST_SIZE];
     uint8_t owner_hash[OHC_START_CDHASH_SIZE];
+    uint8_t daemon_hash[OHC_START_CDHASH_SIZE];
     bool configuration_preflight, owner_config_offered;
 };
 static struct ohc_native_authority original = {.directory=-1};
@@ -117,6 +118,7 @@ ohc_native_authority *ohc_native_authority_provision_guard_custody(const ohc_gua
     next.deadline_ns=c->deadline_ns;
     memcpy(next.receiver_config_digest,policy.receiver_config_digest,sizeof(next.receiver_config_digest));
     memcpy(next.owner_hash,policy.hash[OHC_START_OWNER],sizeof(next.owner_hash));
+    memcpy(next.daemon_hash,policy.hash[OHC_START_BTDAEMON],sizeof(next.daemon_hash));
     original=next;
     fe35_bridge_input_wipe(&next.receiver,sizeof(next.receiver));
     return &original;
@@ -187,7 +189,7 @@ bool ohc_owner_configuration_custody(ohc_native_authority *a,const ohc_native_bi
 
 bool ohc_device_guard_owner_config_offer(ohc_native_authority *a,const ohc_recovery_journal *journal,
         ohc_owner_exec_config_header *header,const uint8_t owner_hash[OHC_START_CDHASH_SIZE],
-        const ohc_config_record **record) {
+        const ohc_private_stack_peer_identity *stack_daemon,const ohc_config_record **record) {
     const int64_t now=ohc_lease_now();
     if(!journal || !header || !record || !owner_hash || a!=&original || a->directory<0 ||
        a->owner_config_offered || !a->configuration_preflight || !a->receiver.size ||
@@ -195,9 +197,17 @@ bool ohc_device_guard_owner_config_offer(ohc_native_authority *a,const ohc_recov
        memcmp(owner_hash,a->owner_hash,sizeof(a->owner_hash)) ||
        !ohc_native_bindings_equal(&journal->last.binding,&a->pins.binding) ||
        memcmp(journal->last.guard_incarnation,a->pins.guard_incarnation,sizeof(a->pins.guard_incarnation)))return false;
+    const ohc_recovery_record *state=&journal->last;
+    ohc_private_stack_session_pin session={0};
+    if(!ohc_private_stack_peer_identity_valid(stack_daemon) ||
+       memcmp(stack_daemon->code_hash,a->daemon_hash,sizeof(a->daemon_hash)) ||
+       state->stack_child!=OHC_R_RUNNING || !state->stack_endpoint_inode ||
+       !ohc_private_stack_session_export(&a->private_session,&session) ||
+       session.device!=state->stack_session_device || session.inode!=state->stack_session_inode)return false;
     a->owner_config_offered=true;
     *header=(ohc_owner_exec_config_header){.version=OHC_OWNER_EXEC_CONFIG_VERSION,
-        .record_size=(uint32_t)a->receiver.size,.deadline_ns=a->deadline_ns,.pins=a->pins};
+        .record_size=(uint32_t)a->receiver.size,.deadline_ns=a->deadline_ns,.pins=a->pins,
+        .stack_session=session,.stack_daemon=*stack_daemon,.stack_endpoint_inode=state->stack_endpoint_inode};
     memcpy(header->receiver_config_digest,a->receiver_config_digest,sizeof(header->receiver_config_digest));
     for(unsigned i=0;i<3;i++) {
         header->roles[i].device=(uint64_t)a->owner[i].st_dev;

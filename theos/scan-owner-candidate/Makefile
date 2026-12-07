@@ -77,7 +77,7 @@ openhc-native-guard_FILES += $(OHC_OWNER_SOURCE)/ScanRecoveryPreparation.c \
     $(OHC_OWNER_SOURCE)/ScanPrivateStackGuardChannel.c
 openhc-native-guard_CFLAGS += -DOHC_GUARD_ON_DEMAND_CANDIDATE -DOHC_GUARD_EXEC_CUSTODY -DOHC_GUARD_PRIVATE_OWNER_RELEASE -DOHC_OWNER_EXEC_CONFIG_CUSTODY -DOHC_START_GUARD_ROLES -I$(OPENHC_START_POLICY_INCLUDE_DIR)
 openhc-native-guard_FRAMEWORKS += CoreFoundation Security LocalAuthentication
-openhc-scan-owner_FILES += $(OHC_OWNER_SOURCE)/ScanHotspotNeighbor.c $(OHC_OWNER_SOURCE)/ScanHotspotRadio.c $(OHC_P1_PEER) $(OHC_OWNER_SOURCE)/ScanOwnerExecRelease.c $(OHC_OWNER_SOURCE)/ScanDeviceOwnerCustody.c $(OHC_P1_POLICY) \
+openhc-scan-owner_FILES += $(OHC_OWNER_SOURCE)/ScanHotspotNeighbor.c $(OHC_OWNER_SOURCE)/ScanHotspotRadio.c $(OHC_P1_PEER) $(OHC_P1_SESSION) $(OHC_OWNER_SOURCE)/ScanPrivateStackEndpoint.c $(OHC_OWNER_SOURCE)/ScanOwnerExecRelease.c $(OHC_OWNER_SOURCE)/ScanDeviceOwnerCustody.c $(OHC_P1_POLICY) \
     $(OHC_OWNER_SOURCE)/ScanOwnerKeychainIdentity.m \
     $(OHC_OWNER_SOURCE)/ScanOwnerKeychainConfiguration.m \
     $(OHC_OWNER_SOURCE)/ScanOwnerProtectedTrust.m

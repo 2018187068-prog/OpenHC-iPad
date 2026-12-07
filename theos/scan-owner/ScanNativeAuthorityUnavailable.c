@@ -46,7 +46,9 @@ bool ohc_native_authority_verify_guard_foreground(ohc_native_authority *a,
     (void)a;(void)pins;(void)publisher;if(out)memset(out,0,sizeof(*out));return false;
 }
 
+#ifndef OHC_OWNER_EXEC_IMPORT
 bool ohc_native_authority_owner_btstack_descriptor(ohc_native_authority *a,
         const ohc_native_binding *b,int64_t now,int *fd) {
     (void)a;(void)b;(void)now;if(fd)*fd=-1;return false;
 }
+#endif

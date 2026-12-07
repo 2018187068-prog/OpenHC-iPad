@@ -86,7 +86,8 @@ static bool offer_config(ohc_native_authority *authority,const ohc_recovery_jour
        !transfer(fd,'R',false,end,source->live,source->context) || !ohc_private_stack_peer_identity_read(fd,&owner) ||
        owner.token[5]!=(uint32_t)child || !child_live(child) ||
        !ohc_private_stack_owner_channel_can_publish(source->channel,&source->pin,journal) ||
-       !ohc_device_guard_owner_config_offer(authority,journal,&header,owner.code_hash,&record))return false;
+       !ohc_device_guard_owner_config_offer(authority,journal,&header,owner.code_hash,
+           &source->channel->daemon,&record))return false;
     /* The second transfer borrows the Guard's original record without making another copy. */
     return exchange(fd,NULL,&header,sizeof(header),end,source->live,source->context) &&
         exchange(fd,NULL,record->bytes,record->size,end,source->live,source->context) &&
@@ -156,6 +157,10 @@ bool ohc_owner_exec_receive_config(int fd,ohc_owner_exec_config_header *header,
        original_deadline!=(int64_t)(header->deadline_ns/UINT64_C(1000000)) ||
        policy.epoch!=pins->binding.launch.policy_epoch ||
        memcmp(policy.receiver_config_digest,header->receiver_config_digest,sizeof(header->receiver_config_digest)) ||
+       !header->stack_session.inode || !header->stack_endpoint_inode ||
+       !ohc_private_stack_peer_identity_valid(&header->stack_daemon) ||
+       header->stack_daemon.token[5]==guard.token[5] || header->stack_daemon.token[5]==self.token[5] ||
+       memcmp(header->stack_daemon.code_hash,policy.hash[OHC_START_BTDAEMON],sizeof(header->stack_daemon.code_hash)) ||
        !policy.has_media_parameters ||
        memcmp(policy.media_peer,pins->binding.video.peer,sizeof(policy.media_peer)) ||
        memcmp(policy.media_profile,pins->binding.video.profile,sizeof(policy.media_profile)) ||

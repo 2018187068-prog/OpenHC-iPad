@@ -1,6 +1,7 @@
 #ifndef OHC_SCAN_PRIVATE_STACK_ENDPOINT_H
 #define OHC_SCAN_PRIVATE_STACK_ENDPOINT_H
 #include <stdbool.h>
+#include <stdint.h>
 #include <sys/types.h>
 
 /* Candidate for a daemon-owned, non-activating Unix listener. The sealed
@@ -25,4 +26,8 @@ bool ohc_private_stack_endpoint_close(ohc_private_stack_endpoint *);
  * A returned fd is owned, nonblocking and CLOEXEC; state/power is not inferred. */
 int ohc_private_stack_endpoint_probe(int directory,const char *canonical_directory,
     bool (*verify_peer)(int,void *),void *context);
+/* Original Owner: require the exact listener inode independently witnessed
+ * before BOUND, as well as the authenticated daemon incarnation. */
+int ohc_private_stack_endpoint_connect_pinned(int directory,const char *canonical_directory,
+    uint64_t listener_inode,bool (*verify_peer)(int,void *),void *context);
 #endif

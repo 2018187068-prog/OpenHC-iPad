@@ -1,5 +1,6 @@
 #define _DARWIN_C_SOURCE 1
 #include "../theos/scan-owner/ScanGuardExecCustody.h"
+#include "../theos/scan-owner/ScanGuardForegroundHandoff.h"
 #include "../theos/scan-owner/ScanLeaseChannel.h"
 #include <assert.h>
 #include <fcntl.h>
@@ -89,6 +90,21 @@ int main(void) {
         for(int i=0;i<OHC_EXEC_RECOVERY_DIRECTORY;i++) {
             char byte=0;
             assert(fcntl(offer.roles.fd[i],F_GETFD)&FD_CLOEXEC);
+            if(i==OHC_EXEC_PUBLISHER) {
+                const int fd=offer.roles.fd[i];
+                const ohc_guard_foreground_pin pin={.guard=offer.pins,.deadline_ns=offer.deadline_ns};
+                ohc_private_stack_peer_identity wrong=offer.launcher;
+                wrong.code_hash[0]^=1;
+                assert(!ohc_guard_foreground_take_issuer(fd,&pin,ohc_private_stack_peer_identity_matches,&wrong));
+                assert(ohc_guard_foreground_take_issuer(fd,&pin,ohc_private_stack_peer_identity_matches,&offer.launcher));
+                assert(ohc_guard_foreground_issuer_live(fd,ohc_private_stack_peer_identity_matches,&offer.launcher));
+                byte='A'+i;
+                assert(write(fd,&byte,1)==1);
+                struct pollfd closure={.fd=fd,.events=POLLIN};
+                assert(poll(&closure,1,1000)==1 && read(fd,&byte,1)==0);
+                assert(!ohc_guard_foreground_issuer_live(fd,ohc_private_stack_peer_identity_matches,&offer.launcher));
+                continue;
+            }
             assert(read(offer.roles.fd[i],&byte,1)==1 && byte=='a'+i);
             byte='A'+i;
             assert(write(offer.roles.fd[i],&byte,1)==1);
@@ -219,7 +235,11 @@ static void run(int mode,const char *ui,const char *guard,const char *observer_b
                 } else if(transfer!=3)assert(write(roles.fd[i],"S",1)==1);
                 continue;
             }
-            if(i!=OHC_EXEC_PUBLISHER || (transfer!=7 && transfer!=8)) {
+            if(i==OHC_EXEC_PUBLISHER && transfer==1) {
+                const ohc_guard_foreground_pin pin={.guard=final,.deadline_ns=ns};
+                assert(ohc_guard_foreground_prepare(peers[i]));
+                assert(ohc_guard_foreground_offer_issuer(peers[i],&pin));
+            } else if(i!=OHC_EXEC_PUBLISHER || (transfer!=7 && transfer!=8)) {
                 char byte='a'+i;
                 assert(write(peers[i],&byte,1)==1);
             }
@@ -272,7 +292,7 @@ int main(int argc,char **argv) {
         assert(fread(policy.hash[role],1,OHC_START_CDHASH_SIZE,p)==OHC_START_CDHASH_SIZE);
     assert(fgetc(p)==EOF && !fclose(p));
     for(int mode=0;mode<MODES;mode++)run(mode,argv[1],argv[2],argv[3],&policy);
-    puts("GUARD_EXEC_AUTHENTICATED_FINAL_BINDING_OK=15;TYPED_REFUSAL_ONCE;INVALID_PRIVATE_SESSION_PIN_DENIED;GUARD_NOT_READY_NO_ACK;OTHER_CONFIG_DIGEST_REJECTED;SAME_CDHASH_OTHER_OBSERVER_REJECTED;SIX_STREAMS_AND_RESERVED_DIRECTORY_ONE_SHOT;REAL_DARWIN_PEERTOKEN_DIRECT_CHILD;NO_AUTHORITY_OR_RADIO");
+    puts("GUARD_EXEC_AUTHENTICATED_FINAL_BINDING_OK=15;TYPED_REFUSAL_ONCE;INVALID_PRIVATE_SESSION_PIN_DENIED;GUARD_NOT_READY_NO_ACK;OTHER_CONFIG_DIGEST_REJECTED;SAME_CDHASH_OTHER_OBSERVER_REJECTED;SIX_STREAMS_AND_RESERVED_DIRECTORY_ONE_SHOT;ORIGINAL_ISSUER_EXACT_PEERTOKEN_AND_EOF;REAL_DARWIN_PEERTOKEN_DIRECT_CHILD;NO_AUTHORITY_OR_RADIO");
     return 0;
 }
 #endif

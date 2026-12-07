@@ -25,6 +25,10 @@ bool ohc_native_authority_verify_guard_foreground(ohc_native_authority *,
 bool ohc_guard_foreground_pin_matches(const ohc_guard_foreground_pin *,
     const ohc_guard_provision_pins *);
 bool ohc_guard_foreground_prepare(int fd);
+/* The reverse turn belongs to the authenticated original Launcher. */
+bool ohc_guard_foreground_offer_issuer(int,const ohc_guard_foreground_pin *);
+bool ohc_guard_foreground_take_issuer(int,const ohc_guard_foreground_pin *,bool (*)(int,void *),void *);
+bool ohc_guard_foreground_issuer_live(int,bool (*)(int,void *),void *);
 bool ohc_guard_foreground_publish(int fd,const ohc_guard_foreground_pin *,
     const ohc_native_candidate *,const ohc_recovery_journal *,const ohc_native_sample *);
 typedef enum {

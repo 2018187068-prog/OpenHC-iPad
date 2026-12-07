@@ -85,6 +85,10 @@ static bool prepare_foreground(const ohc_guard_exec_bootstrap *bootstrap,
     memcpy(input->sender.val,bootstrap->caller.token,sizeof(input->sender.val));
     memcpy(input->identity.hash,bootstrap->caller.code_hash,sizeof(input->identity.hash));
     input->identity.configured=true;
+    if(!ohc_guard_foreground_offer_issuer(input->proof.fd,&input->proof.pin)) {
+        ohc_fixed_launcher_input_close(input);
+        return false;
+    }
     return true;
 }
 bool ohc_fixed_launcher_run_exec_custody(void) {

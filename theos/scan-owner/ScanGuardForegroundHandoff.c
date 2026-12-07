@@ -51,6 +51,34 @@ bool ohc_guard_foreground_prepare(int fd) {
 #endif
     return true;
 }
+static bool quiet(int fd) {
+    uint8_t extra;
+    return recv(fd,&extra,1,MSG_DONTWAIT|MSG_PEEK)<0 && (errno==EAGAIN || errno==EWOULDBLOCK);
+}
+bool ohc_guard_foreground_issuer_live(int fd,bool (*verify)(int,void *),void *context) {
+    return verify && quiet(fd) && verify(fd,context) && quiet(fd);
+}
+bool ohc_guard_foreground_offer_issuer(int fd,const ohc_guard_foreground_pin *pin) {
+    uint8_t bytes[FRAME_SIZE];
+    if(!frame(pin,bytes) || !quiet(fd))return false;
+    memcpy(bytes,"OHCISS01",8);
+#ifdef __APPLE__
+    const int flags=MSG_DONTWAIT;
+#else
+    const int flags=MSG_DONTWAIT|MSG_NOSIGNAL;
+#endif
+    return send(fd,bytes,sizeof(bytes),flags)==(ssize_t)sizeof(bytes) && pin_live(pin);
+}
+bool ohc_guard_foreground_take_issuer(int fd,const ohc_guard_foreground_pin *pin,
+    bool (*verify)(int,void *),void *context) {
+    uint8_t actual[FRAME_SIZE],expected[FRAME_SIZE];
+    if(!verify || !frame(pin,expected) || !verify(fd,context))return false;
+    memcpy(expected,"OHCISS01",8);
+    return recv(fd,actual,sizeof(actual),MSG_DONTWAIT)==(ssize_t)sizeof(actual) &&
+        !memcmp(actual,expected,sizeof(actual)) &&
+        ohc_guard_foreground_issuer_live(fd,verify,context) && pin_live(pin);
+}
+
 bool ohc_guard_foreground_publish(int fd,const ohc_guard_foreground_pin *pin,
     const ohc_native_candidate *s,const ohc_recovery_journal *journal,const ohc_native_sample *sample) {
     uint8_t bytes[FRAME_SIZE];

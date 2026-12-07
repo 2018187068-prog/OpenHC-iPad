@@ -53,6 +53,8 @@ bool ohc_guard_exec_complete(ohc_guard_exec_custody *,ohc_guard_exec_result);
 ohc_native_authority *ohc_native_authority_provision_guard_custody(const ohc_guard_exec_custody *,ohc_guard_exec_result *);
 /* Guard-only cleanup after the original transaction ends. */
 void ohc_device_guard_custody_close(void);
+/* Recheck the Launcher that made the original signed custody offer. */
+bool ohc_device_guard_original_launcher_live(ohc_native_authority *);
 /* Original, independently reopened session for the Guard's direct executor.
  * The returned view does not authorize spawn or confer ownership of its FD. */
 const ohc_private_stack_session *ohc_device_guard_private_session(ohc_native_authority *);

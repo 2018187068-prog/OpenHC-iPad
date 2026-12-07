@@ -20,7 +20,7 @@ def main():
         cc = ('xcrun', '--sdk', 'macosx', 'clang', '-std=c11', '-Wall', '-Wextra', '-Werror', '-pedantic')
         common = [str(OWNER / (unit + '.c')) for unit in (
             'ScanGuardExecBootstrap', 'ScanGuardExecCustody', 'ScanPrivateStackPeerIdentityDarwin', 'ScanPrivateStackPeerIdentity',
-            'ScanStartRoleIssuer', 'ScanPrivateDescriptors', 'ScanNativeRecoveryCandidate',
+            'ScanStartRoleIssuer', 'ScanPrivateDescriptors', 'ScanNativeRecoveryCandidate', 'ScanGuardForegroundHandoff',
             'ScanNativeAuthorityUnavailable', 'ScanNativeFixedCandidate', 'ScanRecoveryJournal', 'ScanRecoveryRecord', 'ScanLeaseChannel', 'ScanLeaseProtocol')]
         for exe, extra in zip(roles, (['-DOHC_EXEC_BOOTSTRAP_UI_PROBE'], [], ['-DOHC_EXEC_BOOTSTRAP_GUARD_PROBE'], ['-DOHC_EXEC_BOOTSTRAP_OBSERVER_PROBE'])):
             sp.run([*cc, *extra, '-DOHC_EXEC_CUSTODY_TEST_TRACE', str(TEST), *common, '-o', str(exe)], check=True, timeout=60)
@@ -45,7 +45,7 @@ def main():
         # Compile both sides of the production-selected exec configuration ABI
         # here so an iPad SDK failure appears before the framework rebuild.
         for role, flags, sources in (
-            ('guard', ['-DOHC_START_GUARD_ROLES'], ['ScanOwnerExecRelease', 'ScanDeviceGuardCustody']),
+            ('guard', [*definitions, '-DOHC_START_GUARD_ROLES'], ['ScanOwnerExecRelease', 'ScanDeviceGuardCustody']),
             ('guard-backend', definitions, ['ScanOnDemandGuardUnavailable']),
             ('observer', [], ['ScanStartObserverMain', 'ScanDevicePrivateStackRoot', 'ScanStartObserver']),
             ('owner', ['-DOHC_OWNER_EXEC_IMPORT'], ['ScanOwnerExecRelease', 'ScanDeviceOwnerCustody']),

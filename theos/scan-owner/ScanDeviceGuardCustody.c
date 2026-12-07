@@ -1,6 +1,7 @@
 #define _DARWIN_C_SOURCE 1
 #include "ScanGuardExecCustody.h"
 #include "ScanDevicePrivateStackRoot.h"
+#include "ScanGuardForegroundHandoff.h"
 #include "ScanOwnerExecConfig.h"
 #include "ScanLeaseChannel.h"
 #include "ScanStartReceiverKeychain.h"
@@ -16,7 +17,8 @@
 struct ohc_native_authority {
     ohc_guard_provision_pins pins;
     int directory;
-    struct stat owner[3];
+    struct stat owner[3], issuer_socket;
+    ohc_private_stack_peer_identity issuer, caller;
     ohc_config_record receiver;
     ohc_private_stack_session private_session;
     int64_t received_at;
@@ -53,7 +55,13 @@ ohc_native_authority *ohc_native_authority_provision_guard_custody(const ohc_gua
        memcmp(c->launcher.code_hash,policy.hash[OHC_START_LAUNCHER],sizeof(c->launcher.code_hash)) ||
        !ohc_private_stack_peer_identity_matches(c->roles.fd[OHC_EXEC_OBSERVER],(void *)&c->observer) ||
        memcmp(c->observer.code_hash,policy.hash[OHC_START_OBSERVER],sizeof(c->observer.code_hash)))return NULL;
-    struct ohc_native_authority next={.pins=c->pins,.directory=-1};
+    struct ohc_native_authority next={.pins=c->pins,.directory=-1,
+        .issuer=c->launcher,.caller=caller};
+    const int issuer_fd=c->roles.fd[OHC_EXEC_PUBLISHER];
+    const ohc_guard_foreground_pin issuer_pin={.guard=c->pins,.deadline_ns=c->deadline_ns};
+    if(fstat(issuer_fd,&next.issuer_socket) || !S_ISSOCK(next.issuer_socket.st_mode) ||
+       !ohc_guard_foreground_take_issuer(issuer_fd,&issuer_pin,ohc_private_stack_peer_identity_matches,&next.issuer))
+        return NULL;
     const int roles[]={OHC_EXEC_OWNER_CTL,OHC_EXEC_OWNER_MEDIA,OHC_EXEC_OWNER_LEASE};
     for(unsigned i=0;i<3;i++) {
         if(fstat(c->roles.fd[roles[i]],&next.owner[i]) || !S_ISSOCK(next.owner[i].st_mode) || !next.owner[i].st_ino)return NULL;
@@ -130,6 +138,24 @@ bool ohc_native_authority_binding(ohc_native_authority *a,ohc_native_binding *ou
     if(a!=&original || original.directory<0)return false;
     *out=original.pins.binding;
     return true;
+}
+
+static bool identity_live(const ohc_private_stack_peer_identity *expected) {
+    ohc_private_stack_peer_identity peer={0};
+    return ohc_private_stack_identity_from_token(expected->token,&peer) &&
+        ohc_private_stack_peer_identity_equal(&peer,expected);
+}
+
+bool ohc_device_guard_original_launcher_live(ohc_native_authority *a) {
+    struct stat current;
+    const int fd=OHC_GUARD_FOREGROUND_FD;
+    const int64_t now=ohc_lease_now();
+    return a==&original && a->directory>=0 && now>=a->received_at &&
+        ohc_guard_provision_pins_valid(&a->pins,now) &&
+        a->issuer.token[5]==(uint32_t)getppid() && identity_live(&a->caller) &&
+        !fstat(fd,&current) && S_ISSOCK(current.st_mode) && same_file(&a->issuer_socket,&current) &&
+        ohc_guard_foreground_issuer_live(fd,ohc_private_stack_peer_identity_matches,&a->issuer) &&
+        ohc_guard_provision_pins_valid(&a->pins,ohc_lease_now());
 }
 
 bool ohc_native_authority_recovery(ohc_native_authority *a,int *directory,uint8_t incarnation[16]) {

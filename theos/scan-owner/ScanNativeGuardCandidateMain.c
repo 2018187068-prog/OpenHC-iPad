@@ -349,12 +349,18 @@ end:
 #else
 typedef struct {
     const ohc_guard_provision_pins *pins;
+#ifdef OHC_GUARD_EXEC_CUSTODY
+    ohc_native_authority *authority;
+#endif
 #ifdef OHC_GUARD_FOREGROUND_HANDOFF
     int *foreground;
 #endif
 } ohc_on_demand_start;
 static bool lease_quiet(void *context) {
     const ohc_on_demand_start *start=context;
+#ifdef OHC_GUARD_EXEC_CUSTODY
+    if(!ohc_device_guard_original_launcher_live(start->authority))return false;
+#endif
 #ifdef OHC_GUARD_FOREGROUND_HANDOFF
     if(!foreground_peer_live(*start->foreground))return false;
 #endif
@@ -416,7 +422,11 @@ static int run_on_demand_guard(ohc_native_authority *a,const ohc_guard_provision
 #endif
     if(!ohc_native_authority_recovery(a,&directory,incarnation) ||
        memcmp(incarnation,pins->guard_incarnation,16) || deny_pending_lease(pins)!=0)return 78;
-    ohc_on_demand_start start={.pins=pins};
+    ohc_on_demand_start start={.pins=pins
+#ifdef OHC_GUARD_EXEC_CUSTODY
+        ,.authority=a
+#endif
+    };
 #ifdef OHC_GUARD_FOREGROUND_HANDOFF
     ohc_guard_foreground_pin foreground_pin={0};
     int foreground=-1;
@@ -482,6 +492,9 @@ static int run_on_demand_guard(ohc_native_authority *a,const ohc_guard_provision
         bool cancelled=false;
 #ifdef OHC_GUARD_FOREGROUND_HANDOFF
         cancelled=foreground_failed || !foreground_peer_live(foreground);
+#ifdef OHC_GUARD_EXEC_CUSTODY
+        cancelled=cancelled || !ohc_device_guard_original_launcher_live(a);
+#endif
 #endif
         const bool stop=cancelled || state>=OHC_N_WAIT_EXIT || now<0 || now>=binding.launch.deadline ||
             lease_stop(pins,&lease,state,started,now);

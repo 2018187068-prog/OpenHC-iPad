@@ -205,18 +205,36 @@ bool ohc_guard_exec_accept(int fd,const ohc_start_trust_policy *policy,ohc_guard
         const bool peer=eof && ohc_private_stack_peer_identity_matches(fd,&offer.launcher) &&
             !memcmp(frame.observer.code_hash,policy->hash[OHC_START_OBSERVER],sizeof(frame.observer.code_hash)) &&
             ohc_private_stack_peer_identity_matches(offer.roles.fd[OHC_EXEC_OBSERVER],&frame.observer);
-        ok=peer && until(start,end) && send(fd,"A",1,flags)==1;
-        TRACE("EXEC_CUSTODY_RX roles=%d eof=%d peer=%d ack=%d\n",roles,eof,peer,ok);
+        ok=peer && until(start,end) && !fcntl(fd,F_SETFD,FD_CLOEXEC);
+        TRACE("EXEC_CUSTODY_RX roles=%d eof=%d peer=%d prepared=%d\n",roles,eof,peer,ok);
     }
-    if(fd>=0)(void)close(fd);
     if(ok) {
+        offer.reply_fd=fd;
+        offer.reply_start=start;
+        offer.reply_end=end;
         offer.pins=frame.pins;
         offer.deadline_ns=frame.deadline_ns;
         memcpy(offer.receiver_config_digest,policy->receiver_config_digest,sizeof(offer.receiver_config_digest));
         offer.observer=frame.observer;
         offer.bluetooth_baseline=(ohc_native_presence)frame.bluetooth_baseline;
     }
-    else ohc_guard_exec_roles_close(&offer.roles);
+    else {
+        if(fd>=0)(void)close(fd);
+        ohc_guard_exec_roles_close(&offer.roles);
+    }
     if(out)*out=offer;
     return ok;
+}
+bool ohc_guard_exec_complete(ohc_guard_exec_custody *custody,bool ready) {
+    if(!custody || custody->reply_fd<0)return false;
+    const int fd=custody->reply_fd;
+    custody->reply_fd=-1;
+    bool acknowledged=false;
+    if(ready && until(custody->reply_start,custody->reply_end) &&
+       ohc_private_stack_peer_identity_matches(fd,&custody->launcher)) {
+        const int flags=transmit_flags(fd);
+        acknowledged=flags>=0 && until(custody->reply_start,custody->reply_end) && send(fd,"A",1,flags)==1;
+    }
+    (void)close(fd);
+    return acknowledged;
 }

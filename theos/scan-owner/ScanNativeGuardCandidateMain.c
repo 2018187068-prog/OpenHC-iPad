@@ -485,9 +485,11 @@ int main(int argc,char **argv) {
     ohc_observer_channel channel={0};
     bool observer_consumed=false,lease_open=true,pins_open=true;
     int result=78;
-    if(argc!=1)goto end;
 #ifdef OHC_GUARD_EXEC_CUSTODY
     ohc_guard_exec_custody custody=OHC_GUARD_EXEC_CUSTODY_EMPTY;
+#endif
+    if(argc!=1)goto end;
+#ifdef OHC_GUARD_EXEC_CUSTODY
     ohc_start_trust_policy policy;
     if(!ohc_start_trust_policy_load(&policy))goto end;
     pins_open=false; /* accept consumes the rendezvous, including on failure */
@@ -520,7 +522,8 @@ int main(int argc,char **argv) {
     observer_consumed=true;
 #ifdef OHC_GUARD_EXEC_CUSTODY
     if(!ohc_observer_channel_adopt_verified_on_demand(&channel,OHC_GUARD_OBSERVER_FD,
-        &pins.binding,pins.guard_incarnation,ohc_private_stack_peer_identity_matches,&custody.observer))goto end;
+        &pins.binding,pins.guard_incarnation,ohc_private_stack_peer_identity_matches,&custody.observer) ||
+       !ohc_guard_exec_complete(&custody,true))goto end;
 #else
     if(!ohc_observer_channel_adopt_on_demand(&channel,OHC_GUARD_OBSERVER_FD,
         &pins.binding,pins.guard_incarnation))goto end;
@@ -553,6 +556,9 @@ int main(int argc,char **argv) {
     }
 #endif
 end:
+#ifdef OHC_GUARD_EXEC_CUSTODY
+    (void)ohc_guard_exec_complete(&custody,false);
+#endif
     if(observer_consumed)ohc_observer_channel_close(&channel);
     else (void)close(OHC_GUARD_OBSERVER_FD);
     if(lease_open)(void)close(OHC_GUARD_LEASE_FD);

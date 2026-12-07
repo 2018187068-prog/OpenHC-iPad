@@ -24,14 +24,19 @@ typedef struct {
     uint8_t receiver_config_digest[OHC_START_CONFIG_DIGEST_SIZE];
     ohc_native_presence bluetooth_baseline;
     ohc_private_stack_peer_identity launcher, observer;
+    int reply_fd;
+    int64_t reply_start, reply_end;
 } ohc_guard_exec_custody;
-#define OHC_GUARD_EXEC_CUSTODY_EMPTY { .roles=OHC_GUARD_EXEC_ROLES_EMPTY }
-/* Consumes the rendezvous on every outcome. The separately loaded policy must
+#define OHC_GUARD_EXEC_CUSTODY_EMPTY { .roles=OHC_GUARD_EXEC_ROLES_EMPTY, .reply_fd=-1 }
+/* Takes ownership of the rendezvous. The separately loaded policy must
  * pin the launcher, this exec, and the original UIKit audit-token image. One
  * framed offer, six stream rights plus the reserved directory, EOF, no renewal. Certificates/Keychain,
  * platform effects, config, and recovery directory must still come from the
  * sealed provider before this bundle authorizes any native work. */
 bool ohc_guard_exec_accept(int rendezvous,const ohc_start_trust_policy *,ohc_guard_exec_custody *);
+/* After local device authority and Observer are ready, acknowledge once on
+ * the original stream. False readiness closes it without acknowledgment. */
+bool ohc_guard_exec_complete(ohc_guard_exec_custody *,bool ready);
 /* Selected only in the custody-enabled Guard build. A separate sealed device
  * provider must verify the OHC configuration/Keychain and obtain the exact
  * recovery and observer sources. The borrowed custody packet alone cannot

@@ -47,8 +47,9 @@ int main(void) {
     assert(read(4,&config,sizeof(config))==(ssize_t)sizeof(config) && !close(4));
     if(config.transfer) {
         ohc_guard_exec_custody offer=OHC_GUARD_EXEC_CUSTODY_EMPTY;
-        assert(ohc_guard_exec_accept(3,&config.policy,&offer)==(config.transfer==1));
-        if(config.transfer!=1) {
+        const bool accepted=config.transfer==1 || config.transfer==5;
+        assert(ohc_guard_exec_accept(3,&config.policy,&offer)==accepted);
+        if(!accepted) {
             const uint8_t empty_digest[OHC_START_CONFIG_DIGEST_SIZE]={0};
             assert(!offer.pins.attempt && !offer.deadline_ns);
             assert(!memcmp(offer.receiver_config_digest,empty_digest,sizeof(empty_digest)));
@@ -56,6 +57,7 @@ int main(void) {
             return 0;
         }
         assert(offer.bluetooth_baseline==OHC_N_PRESENT);
+        assert(offer.reply_fd>=0 && (fcntl(offer.reply_fd,F_GETFD)&FD_CLOEXEC));
         assert(!memcmp(offer.receiver_config_digest,config.policy.receiver_config_digest,
             sizeof(offer.receiver_config_digest)));
         assert(offer.pins.attempt==42 && offer.pins.binding.launch.guard_token[5]==(uint32_t)getpid());
@@ -63,6 +65,14 @@ int main(void) {
         int marker=openat(directory,"marker",O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
         char value=0;
         assert(marker>=0 && read(marker,&value,1)==1 && value=='D' && !close(marker));
+        if(config.transfer==5) {
+            assert(!ohc_guard_exec_complete(&offer,false));
+            assert(offer.reply_fd<0);
+            ohc_guard_exec_roles_close(&offer.roles);
+            return 0;
+        }
+        assert(ohc_guard_exec_complete(&offer,true));
+        assert(!ohc_guard_exec_complete(&offer,true));
         for(int i=0;i<OHC_EXEC_RECOVERY_DIRECTORY;i++) {
             char byte=0;
             assert(fcntl(offer.roles.fd[i],F_GETFD)&FD_CLOEXEC);
@@ -117,7 +127,7 @@ static ohc_private_stack_peer_identity probe_ready(int fd,char marker) {
     assert(ohc_private_stack_peer_identity_read(fd,&peer));
     return peer;
 }
-enum { GOOD, PREFILLED, WRONG_IMAGE, WRONG_CHILD, CALLER_EXITED, WRONG_DEADLINE, WRONG_EPOCH, TRANSFER, TRANSFER_DUP, TRANSFER_OTHER_OBSERVER, TRANSFER_OTHER_CONFIG, MODES };
+enum { GOOD, PREFILLED, WRONG_IMAGE, WRONG_CHILD, CALLER_EXITED, WRONG_DEADLINE, WRONG_EPOCH, TRANSFER, TRANSFER_DUP, TRANSFER_OTHER_OBSERVER, TRANSFER_OTHER_CONFIG, TRANSFER_NOT_READY, MODES };
 static void run(int mode,const char *ui,const char *guard,const char *observer_binary,const ohc_start_trust_policy *verified) {
     int stream[2],exec_pair[2],pipefd[2];
     assert(!socketpair(AF_UNIX,SOCK_STREAM,0,stream));
@@ -142,7 +152,7 @@ static void run(int mode,const char *ui,const char *guard,const char *observer_b
     if(!can_seed){stop(ui_pid,stream[0]);return;}
     if(mode==CALLER_EXITED)stop(ui_pid,stream[0]);
     assert(!socketpair(AF_UNIX,SOCK_STREAM,0,exec_pair) && !pipe(pipefd));
-    const int transfer=mode==TRANSFER?1:mode==TRANSFER_DUP?2:mode==TRANSFER_OTHER_OBSERVER?3:mode==TRANSFER_OTHER_CONFIG?4:0;
+    const int transfer=mode==TRANSFER?1:mode==TRANSFER_DUP?2:mode==TRANSFER_OTHER_OBSERVER?3:mode==TRANSFER_OTHER_CONFIG?4:mode==TRANSFER_NOT_READY?5:0;
     test_config config={.policy=*verified,.transfer=transfer};
     if(mode==TRANSFER_OTHER_CONFIG)config.policy.receiver_config_digest[0]^=1;
     assert(write(pipefd[1],&config,sizeof(config))==(ssize_t)sizeof(config));close(pipefd[1]);
@@ -188,7 +198,7 @@ static void run(int mode,const char *ui,const char *guard,const char *observer_b
                     /* Keep the observed process live until Launcher finishes its post-ACK check. */
                     observer_control=fcntl(roles.fd[i],F_DUPFD_CLOEXEC,16);
                     assert(observer_control>=16 && write(roles.fd[i],"T",1)==1);
-                } else if(transfer==4) {
+                } else if(transfer==4 || transfer==5) {
                     observer_control=fcntl(roles.fd[i],F_DUPFD_CLOEXEC,16);
                     assert(observer_control>=16);
                 } else if(transfer!=3)assert(write(roles.fd[i],"S",1)==1);
@@ -241,7 +251,7 @@ int main(int argc,char **argv) {
         assert(fread(policy.hash[role],1,OHC_START_CDHASH_SIZE,p)==OHC_START_CDHASH_SIZE);
     assert(fgetc(p)==EOF && !fclose(p));
     for(int mode=0;mode<MODES;mode++)run(mode,argv[1],argv[2],argv[3],&policy);
-    puts("GUARD_EXEC_AUTHENTICATED_FINAL_BINDING_OK=11;OTHER_CONFIG_DIGEST_REJECTED;SAME_CDHASH_OTHER_OBSERVER_REJECTED;SIX_STREAMS_AND_RESERVED_DIRECTORY_ONE_SHOT;REAL_DARWIN_PEERTOKEN_DIRECT_CHILD;NO_AUTHORITY_OR_RADIO");
+    puts("GUARD_EXEC_AUTHENTICATED_FINAL_BINDING_OK=12;GUARD_NOT_READY_NO_ACK;OTHER_CONFIG_DIGEST_REJECTED;SAME_CDHASH_OTHER_OBSERVER_REJECTED;SIX_STREAMS_AND_RESERVED_DIRECTORY_ONE_SHOT;REAL_DARWIN_PEERTOKEN_DIRECT_CHILD;NO_AUTHORITY_OR_RADIO");
     return 0;
 }
 #endif

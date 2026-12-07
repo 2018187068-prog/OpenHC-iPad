@@ -21,8 +21,9 @@ typedef struct {
  * Caller-supplied names are never accepted. */
 bool ohc_private_stack_session_create(ohc_private_stack_session *,int parent_fd,
     const char *canonical_parent);
-/* Closes pinned descriptors and removes only this exact, still-empty directory.
- * Returns false and leaves it in place on identity mismatch or any residue. */
+/* Removes only this exact, still-empty directory, syncs its parent and closes
+ * the pins. False means cleanup is unconfirmed, including a failed sync after
+ * removal. The pin is consumed in either case. */
 bool ohc_private_stack_session_close_empty(ohc_private_stack_session *);
 /* Identity-only transfer. The receiver supplies the expected canonical
  * parent, never a child-supplied path, and acquires its own descriptor. */

@@ -2,7 +2,7 @@
 #define _GNU_SOURCE 1
 #define _XOPEN_SOURCE 700
 #include "../theos/scan-owner/ScanPrivateStackSession.h"
-#include "../theos/scan-owner/ScanPrivateStackSessionCreate.h"
+#include "../theos/scan-owner/ScanStartObserverReap.h"
 #include <fcntl.h>
 #include <stdlib.h>
 #include <assert.h>
@@ -11,6 +11,49 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+
+/* Only the session implementation uses this symbol in the offline build. */
+static bool fail_sync;
+static unsigned sync_calls;
+int ohc_test_session_fsync(int fd) {
+    sync_calls++;
+    if(!fail_sync)return fsync(fd);
+    errno=EIO;
+    return -1;
+}
+
+static void disposal_faults(int parent,const char *root) {
+    struct {
+        bool permitted;
+        ohc_observer_exit exit_result;
+        bool sync_error;
+        bool removed;
+        bool confirmed;
+    } cases[]={
+        {true,OHC_OBSERVER_EXIT_CLEAN,false,true,true},
+        {false,OHC_OBSERVER_EXIT_CLEAN,false,false,false},
+        {true,OHC_OBSERVER_EXIT_ABNORMAL,false,false,false},
+        {true,OHC_OBSERVER_EXIT_UNCONFIRMED,false,false,false},
+        {true,OHC_OBSERVER_EXIT_CLEAN,true,true,false},
+    };
+    for(size_t i=0;i<sizeof(cases)/sizeof(cases[0]);i++) {
+        ohc_private_stack_session owned={0};
+        assert(ohc_private_stack_session_create(&owned,parent,root));
+        char name[sizeof(owned.name)];memcpy(name,owned.name,sizeof(name));
+        const unsigned before=sync_calls;
+        fail_sync=cases[i].sync_error;
+        assert(ohc_start_observer_dispose_session(&owned,cases[i].permitted,cases[i].exit_result)==cases[i].confirmed);
+        fail_sync=false;
+        assert(!owned.active && owned.parent_fd==-1 && owned.directory_fd==-1);
+        assert(sync_calls-before==(cases[i].removed?1u:0u));
+        struct stat info;
+        if(cases[i].removed)assert(fstatat(parent,name,&info,AT_SYMLINK_NOFOLLOW)<0 && errno==ENOENT);
+        else {
+            assert(!fstatat(parent,name,&info,AT_SYMLINK_NOFOLLOW) && S_ISDIR(info.st_mode));
+            assert(!unlinkat(parent,name,AT_REMOVEDIR));
+        }
+    }
+}
 
 int main(void){
     char root[PATH_MAX];
@@ -73,6 +116,7 @@ int main(void){
     assert(!ohc_private_stack_session_close_empty(&created));
     struct stat replaced;assert(!fstatat(parent,replaced_name,&replaced,AT_SYMLINK_NOFOLLOW) && S_ISDIR(replaced.st_mode));
     assert(!unlinkat(parent,replaced_name,AT_REMOVEDIR) && !unlinkat(parent,moved,AT_REMOVEDIR));
+    disposal_faults(parent,root);
     assert(!close(parent));
     assert(rmdir(root)==0);
     puts("SCAN_PRIVATE_STACK_SESSION_OK;OFFLINE;NO_RADIO;RANDOM_SESSION;INODE_SAFE_EMPTY_CLEANUP");

@@ -115,15 +115,14 @@ fail:
 }
 
 bool ohc_private_stack_session_close_empty(ohc_private_stack_session *session) {
-    if(!session || !session->active || session->parent_fd<0 || session->directory_fd<0)return false;
-    const bool pinned=same_directory(session->parent_fd,session->name,session->directory_fd,
-        session->device,session->inode);
-    bool removed=false;
-    if(pinned)removed=!unlinkat(session->parent_fd,session->name,AT_REMOVEDIR);
-    const bool child_closed=!close(session->directory_fd);
-    const bool parent_closed=!close(session->parent_fd);
+    if(!session || !session->active)return false;
+    const bool removed=session->parent_fd>=0 && session->directory_fd>=0 &&
+        same_directory(session->parent_fd,session->name,session->directory_fd,session->device,session->inode) &&
+        !unlinkat(session->parent_fd,session->name,AT_REMOVEDIR) && !fsync(session->parent_fd);
+    const bool child_closed=session->directory_fd>=0 && !close(session->directory_fd);
+    const bool parent_closed=session->parent_fd>=0 && !close(session->parent_fd);
     *session=(ohc_private_stack_session){.parent_fd=-1,.directory_fd=-1};
-    return pinned && removed && child_closed && parent_closed;
+    return removed && child_closed && parent_closed;
 }
 
 

@@ -28,8 +28,26 @@ def app_failure_wiring():
     print('START_APP_REFUSAL_WIRING_OK;SOURCE_ONLY;NO_DEVICE')
 
 
+def app_cleanup_wiring():
+    source = (OWNER / 'ScanDeviceStartIngress.c').read_text(encoding='utf-8')
+    cleanup = source[source.index('void ohc_device_start_ingress_close('):source.index('ohc_device_start_ingress *ohc_device_start_ingress_take(')]
+    ordered = [
+        'guard_reaped && s->recovery_directory>=0',
+        'ohc_recovery_journal_read_bound(s->recovery_directory,&s->sealed.binding,',
+        's->sealed.guard_incarnation,&record) && record.state==OHC_N_RESTORED',
+        'const bool stack_disposed=ohc_start_observer_close(&s->observer,clear_stack);',
+        'if(clear_stack && stack_disposed)',
+        'ohc_recovery_start_discard_empty(s->recovery_root,s->recovery_lock,s->recovery_directory)',
+        'close(s->recovery_lock)',
+    ]
+    offsets = [cleanup.index(marker) for marker in ordered]
+    assert offsets == sorted(offsets)
+    print('START_APP_DISPOSAL_ORDER_OK;SOURCE_ONLY;NO_DEVICE')
+
+
 def main():
     app_failure_wiring()
+    app_cleanup_wiring()
     if sys.platform != 'darwin':
         print('SKIP: authenticated Mach Start fixture requires Darwin')
         return

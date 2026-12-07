@@ -20,7 +20,8 @@ typedef struct {
     ohc_private_stack_session_pin private_session;
 } ohc_start_observer_binding;
 bool ohc_start_observer_bind_guard(ohc_start_observer *, const ohc_guard_provision_pins *, int recovery_directory);
-/* Close only state retained after a successful baseline. */
-void ohc_start_observer_close(ohc_start_observer *,bool clear_reserved_session);
+/* Close the original Observer. True means no private session was held, or
+ * its pinned empty directory was removed after a clean direct reap. */
+bool ohc_start_observer_close(ohc_start_observer *,bool clear_reserved_session);
 /* Read-only baseline before handing custody to the Guard. */
 ohc_native_presence ohc_start_observer_baseline(const ohc_start_trust_policy *, int64_t deadline, ohc_start_observer *);

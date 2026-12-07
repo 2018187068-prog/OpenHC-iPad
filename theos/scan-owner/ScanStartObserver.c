@@ -102,19 +102,20 @@ bool ohc_start_observer_bind_guard(ohc_start_observer *observer, const ohc_guard
         ohc_guard_provision_pins_valid(pins, ohc_lease_now());
 }
 
-void ohc_start_observer_close(ohc_start_observer *observer,bool clear_reserved_session) {
-    if(!observer || observer->child<=0)return;
-    if(observer->control>=0)close(observer->control);
-    const int64_t now=ohc_lease_now();
-    const int64_t deadline=now>=0 && now<=INT64_MAX-2000?now+2000:now;
-    const ohc_observer_exit exit_result=ohc_start_observer_reap_until(observer->child,ohc_lease_now,deadline);
-    if(exit_result==OHC_OBSERVER_EXIT_UNCONFIRMED)syslog(LOG_NOTICE,"OPENHC_START_OBSERVER_EXIT_UNCONFIRMED");
-    else if(exit_result==OHC_OBSERVER_EXIT_ABNORMAL)syslog(LOG_NOTICE,"OPENHC_START_OBSERVER_EXIT_ABNORMAL");
-    if(observer->private_session.active) {
-        if(clear_reserved_session && exit_result==OHC_OBSERVER_EXIT_CLEAN) {
-            if(!ohc_private_stack_session_close_empty(&observer->private_session))
-                syslog(LOG_NOTICE,"OPENHC_START_PRIVATE_STACK_RESERVATION_NOT_EMPTY");
-        } else ohc_private_stack_session_release(&observer->private_session);
+bool ohc_start_observer_close(ohc_start_observer *observer,bool clear_reserved_session) {
+    if(!observer)return false;
+    ohc_observer_exit exit_result=OHC_OBSERVER_EXIT_UNCONFIRMED;
+    if(observer->child>0) {
+        if(observer->control>=0)close(observer->control);
+        const int64_t now=ohc_lease_now();
+        const int64_t deadline=now>=0 && now<=INT64_MAX-2000?now+2000:now;
+        exit_result=ohc_start_observer_reap_until(observer->child,ohc_lease_now,deadline);
+        if(exit_result==OHC_OBSERVER_EXIT_UNCONFIRMED)syslog(LOG_NOTICE,"OPENHC_START_OBSERVER_EXIT_UNCONFIRMED");
+        else if(exit_result==OHC_OBSERVER_EXIT_ABNORMAL)syslog(LOG_NOTICE,"OPENHC_START_OBSERVER_EXIT_ABNORMAL");
     }
+    const bool disposed=ohc_start_observer_dispose_session(&observer->private_session,clear_reserved_session,exit_result);
+    if(!disposed && clear_reserved_session && exit_result==OHC_OBSERVER_EXIT_CLEAN)
+        syslog(LOG_NOTICE,"OPENHC_START_PRIVATE_STACK_DISPOSAL_UNCONFIRMED");
     *observer=(ohc_start_observer){.control=-1};
+    return disposed;
 }

@@ -1,5 +1,6 @@
 #ifndef OHC_SCAN_START_OBSERVER_REAP_H
 #define OHC_SCAN_START_OBSERVER_REAP_H
+#include "ScanPrivateStackSessionCreate.h"
 #include <errno.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -30,5 +31,15 @@ static inline ohc_observer_exit ohc_start_observer_reap_until(pid_t child,int64_
         const struct timespec turn={.tv_nsec=(long)(remaining<20?remaining:20)*1000000L};
         (void)nanosleep(&turn,NULL);
     }
+}
+/* Consume the original process-local pin once. An unconfirmed wait or
+ * disposal bars release of the Start slot. */
+static inline bool ohc_start_observer_dispose_session(ohc_private_stack_session *session,
+    bool permitted,ohc_observer_exit exit_result) {
+    if(!session->active)return true;
+    if(permitted && exit_result==OHC_OBSERVER_EXIT_CLEAN)
+        return ohc_private_stack_session_close_empty(session);
+    ohc_private_stack_session_release(session);
+    return false;
 }
 #endif

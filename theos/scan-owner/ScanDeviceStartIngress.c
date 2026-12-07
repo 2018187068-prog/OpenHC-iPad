@@ -67,9 +67,11 @@ void ohc_device_start_ingress_close(ohc_device_start_ingress *s,bool guard_reape
         clear_stack=no_journal || (ohc_recovery_journal_read_bound(s->recovery_directory,&s->sealed.binding,
             s->sealed.guard_incarnation,&record) && record.state==OHC_N_RESTORED);
     }
-    ohc_start_observer_close(&s->observer,clear_stack);
+    const bool stack_disposed=ohc_start_observer_close(&s->observer,clear_stack);
     if(s->recovery_directory>=0) {
-        if(!s->guard_offer_attempted || guard_reaped)
+        /* The Start slot is the last application-owned reservation to go.
+         * Keep it on uncertain Observer cleanup, even before any journal. */
+        if(clear_stack && stack_disposed)
             (void)ohc_recovery_start_discard_empty(s->recovery_root,s->recovery_lock,s->recovery_directory);
         close(s->recovery_directory);
     }

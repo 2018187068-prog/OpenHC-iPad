@@ -3,7 +3,7 @@
 #include "ScanLeaseChannel.h"
 
 OHCScanOwnerConfiguration *ohc_owner_configuration_from_keychain(
-        ohc_native_binding original,NSString *accessGroup,const uint8_t expectedDigest[32],
+        ohc_native_binding original,NSString *accessGroup,const uint8_t *expectedDigest,
         int64_t lifetimeMillis,id<OHCBTrustStore> trust,id<OHCNearbyNetwork> network,
         OHCBHiSightConfig *profile,NSData *profileCommitment) {
     const int64_t before=ohc_lease_now();

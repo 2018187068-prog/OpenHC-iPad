@@ -5,7 +5,7 @@
 
 static const NSUInteger assetLimit=65536;
 
-BOOL ohc_owner_with_keychain_identity(NSString *accessGroup,const uint8_t expectedDigest[32],
+BOOL ohc_owner_with_keychain_identity(NSString *accessGroup,const uint8_t *expectedDigest,
     BOOL (^consume)(const uint8_t *,NSUInteger)) {
     if(!accessGroup.length || !expectedDigest || !consume)return NO;
     LAContext *context=[LAContext new];

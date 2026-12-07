@@ -28,7 +28,10 @@ official iPad-applicable receiver configuration and separately approved device
 deployment/acceptance. Auxiliary roles must join the same source/signing
 manifest when implemented. Next gates require user confirmation.
 
-Existing media regression remains open: run 47732052841 at
-8bccedeea27cc9f297f5e70a269bae4c345b0762, Apple failure
-same-peer-video-clean-control-eof:388 (assertion 327, errno 9).
-This workflow does not resolve or relabel that result.
+The earlier Apple Simulator regression in run 47732052841 at 8bccedee
+failed at `same-peer-video-clean-control-eof:388`. Run 47753055405 at
+`ffd31af` passed that case and `original-association-revoked-stops-media`.
+Its focused FE36 Simulator run also passed same-session video decode and
+queueing, PCM, touch, and Stop cleanup with a simulated peer and recovery
+source. Device Start, radio pairing, hotspot association, and first frame
+from the physical phone still require device evidence.

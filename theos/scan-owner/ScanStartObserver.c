@@ -25,7 +25,11 @@ static pid_t spawn_observer(int socket_fd) {
     if(posix_spawn_file_actions_init(&actions)) {posix_spawnattr_destroy(&attr);return -1;}
     int source=fcntl(socket_fd,F_DUPFD_CLOEXEC,4);
     pid_t child=-1;
-    int error=posix_spawnattr_setflags(&attr,POSIX_SPAWN_CLOEXEC_DEFAULT);
+    /* launchd may clean up the Launcher's process group on exit. The signed
+     * Observer owns its own group so the original Guard's crash can hand off
+     * restoration even if Launcher itself also exits. */
+    int error=posix_spawnattr_setpgroup(&attr,0);
+    if(!error)error=posix_spawnattr_setflags(&attr,POSIX_SPAWN_CLOEXEC_DEFAULT|POSIX_SPAWN_SETPGROUP);
     for(int fd=0;!error && fd<3;fd++)error=posix_spawn_file_actions_addopen(&actions,fd,"/dev/null",fd?O_WRONLY:O_RDONLY,0);
     if(source>=0 && !error && !posix_spawn_file_actions_adddup2(&actions,source,3)) {
         pid_t spawned;

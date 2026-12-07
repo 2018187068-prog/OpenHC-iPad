@@ -47,6 +47,13 @@ jobs:
           cc -std=c11 -Wall -Wextra -Werror scripts/scan-private-stack-session-pin-tests.c \
             theos/scan-owner/ScanPrivateStackSessionCreate.c -o "$RUNNER_TEMP/scan-private-stack-session-pin-tests"
           "$RUNNER_TEMP/scan-private-stack-session-pin-tests" | tee artifacts/p1/stack-session-pin.log
+      - name: Exercise private Bluetooth failed-start quiescence without radio effects
+        shell: bash
+        run: |
+          set -euo pipefail
+          cc -std=c11 -Wall -Wextra -Werror -pedantic scripts/scan-private-stack-lifecycle-tests.c \
+            theos/scan-owner/ScanPrivateStackLifecycle.c -o "$RUNNER_TEMP/scan-private-stack-lifecycle-tests"
+          "$RUNNER_TEMP/scan-private-stack-lifecycle-tests" | tee artifacts/p1/stack-failed-start.log
       - name: Exercise owned hotspot start and stop against inert service facts
         shell: bash
         run: |

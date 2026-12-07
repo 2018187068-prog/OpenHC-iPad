@@ -1,8 +1,10 @@
 #include "ScanPrivateStackLifecycle.h"
 #include "ScanPrivateStackGuardChannel.h"
+#include <limits.h>
 #include <string.h>
 
 #define OHC_STACK_START_WINDOW_MS 2000
+#define OHC_STACK_FAILED_START_CLEANUP_MS 2000
 
 static bool bound(const ohc_recovery_journal *j,const ohc_private_stack_start_pins *pins,
     ohc_recovery_child expected) {
@@ -46,6 +48,17 @@ bool ohc_private_stack_start(ohc_private_stack_child *child,ohc_recovery_journal
        journal->last.stack_session_device!=session->device || journal->last.stack_session_inode!=session->inode ||
        !ohc_private_stack_child_identity(child,pins.expected_daemon_hash,cutoff,&confirmed) ||
        !ohc_private_stack_peer_identity_equal(&daemon,&confirmed) ||
-       !ohc_private_stack_guard_channel_live(child->control))return false;
+       !ohc_private_stack_guard_channel_live(child->control)) {
+        if(child->attempted) {
+            const int64_t now=ohc_lease_now();
+            const int64_t end=now>=0 && now<=INT64_MAX-OHC_STACK_FAILED_START_CLEANUP_MS?
+                now+OHC_STACK_FAILED_START_CLEANUP_MS:now;
+            /* Failed readiness/provision must not leave a borrowed control
+             * channel open. Only our original direct child may be reaped;
+             * the outstanding journal intent remains unresolved. */
+            (void)ohc_private_stack_child_quiesce(child,end);
+        }
+        return false;
+    }
     *out=daemon;return true;
 }

@@ -25,9 +25,10 @@ typedef struct {
 } ohc_private_stack_start_provider;
 
 /* LOAD_STACK only. Persist launch custody, consume R, verify the live Darwin
- * child, then provision it. On failure the Guard still owns any spawned child
- * and must run its existing fail/quiesce path. Never publish identity on
- * failure or treat success as endpoint, OFF, or restoration evidence. */
+ * child, then provision it. A failed attempt closes the original control and
+ * tries a bounded direct reap; the Guard still owns any unconfirmed child
+ * and must run its fail/quiesce path. Do not resolve the journal, publish an
+ * identity or infer endpoint, controller OFF, or system restoration. */
 bool ohc_private_stack_start(ohc_private_stack_child *,ohc_recovery_journal *,
     const ohc_private_stack_session *,const char *authenticated_executable,
     const ohc_private_stack_start_pins *,ohc_private_stack_start_provider,

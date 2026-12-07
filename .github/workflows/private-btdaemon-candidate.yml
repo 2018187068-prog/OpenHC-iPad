@@ -41,6 +41,12 @@ jobs:
             -Wall -Wextra -Werror -c theos/scan-owner/ScanOwnerKeychainIdentity.m \
             -o "$RUNNER_TEMP/ScanOwnerKeychainIdentity.o"
           printf '%s\n' 'SCAN_OWNER_KEYCHAIN_IDENTITY_IPADOS_ARM64_OBJECT_OK;NOT_DEPLOYED'
+      - name: Build read-only iPad hotspot setting probe
+        run: |
+          xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=15.0 -fobjc-arc \
+            -Wall -Wextra -Werror -DOHC_TARGET_HOTSPOT_DIAGNOSTIC -framework Foundation \
+            theos/scan-owner/ScanTargetHotspotBaseline.m -o "$RUNNER_TEMP/openhc-diagnostics/target-hotspot-baseline"
+          printf '%s\n' 'SCAN_TARGET_HOTSPOT_BASELINE_IPADOS_LINK_OK;NOT_DEPLOYED'
       - name: Build unsigned arm64 candidate
         env:
           OUT: ${{ runner.temp }}/OpenHC-BTdaemon-candidate
@@ -94,6 +100,7 @@ jobs:
           descriptions = {
               "target-inventory-abi": "Read-only root process inventory, self path ABI, and complete stable path coverage diagnostic",
               "peer-abi-arm64": "Local socketpair and direct-child exec identity, EOF reap, inert parser cancellation with synthetic issuer",
+              "target-hotspot-baseline": "Read-only Mobile Internet Sharing setting observation; no setters or hotspot/station assertion",
           }
           files = []
           for name, purpose in descriptions.items():

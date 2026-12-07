@@ -113,7 +113,7 @@ static ohc_private_stack_peer_identity probe_ready(int fd,char marker) {
     assert(ohc_private_stack_peer_identity_read(fd,&peer));
     return peer;
 }
-enum { GOOD, PREFILLED, WRONG_IMAGE, WRONG_CHILD, CALLER_EXITED, WRONG_DEADLINE, WRONG_EPOCH, TRANSFER, TRANSFER_DUP, TRANSFER_OTHER_OBSERVER, MODES };
+enum { GOOD, PREFILLED, WRONG_IMAGE, WRONG_CHILD, CALLER_EXITED, WRONG_DEADLINE, WRONG_EPOCH, TRANSFER, TRANSFER_DUP, TRANSFER_OTHER_OBSERVER, TRANSFER_OTHER_CONFIG, MODES };
 static void run(int mode,const char *ui,const char *guard,const char *observer_binary,const ohc_start_trust_policy *verified) {
     int stream[2],exec_pair[2],pipefd[2];
     assert(!socketpair(AF_UNIX,SOCK_STREAM,0,stream));
@@ -138,8 +138,9 @@ static void run(int mode,const char *ui,const char *guard,const char *observer_b
     if(!can_seed){stop(ui_pid,stream[0]);return;}
     if(mode==CALLER_EXITED)stop(ui_pid,stream[0]);
     assert(!socketpair(AF_UNIX,SOCK_STREAM,0,exec_pair) && !pipe(pipefd));
-    const int transfer=mode==TRANSFER?1:mode==TRANSFER_DUP?2:mode==TRANSFER_OTHER_OBSERVER?3:0;
-    const test_config config={.policy=*verified,.transfer=transfer};
+    const int transfer=mode==TRANSFER?1:mode==TRANSFER_DUP?2:mode==TRANSFER_OTHER_OBSERVER?3:mode==TRANSFER_OTHER_CONFIG?4:0;
+    test_config config={.policy=*verified,.transfer=transfer};
+    if(mode==TRANSFER_OTHER_CONFIG)config.policy.receiver_config_digest[0]^=1;
     assert(write(pipefd[1],&config,sizeof(config))==(ssize_t)sizeof(config));close(pipefd[1]);
     pid_t child=start(guard,exec_pair[1],pipefd[0]);close(pipefd[0]);close(exec_pair[1]);
     ohc_guard_provision_pins final={0};
@@ -228,12 +229,12 @@ static void run(int mode,const char *ui,const char *guard,const char *observer_b
 int main(int argc,char **argv) {
     assert(argc==5);
     FILE *p=fopen(argv[4],"rb");assert(p);
-    ohc_start_trust_policy policy={.epoch=42};
+    ohc_start_trust_policy policy={.epoch=42,.receiver_config_digest={0xA5}};
     for(int role=OHC_START_UI;role<=OHC_START_OBSERVER;role++)
         assert(fread(policy.hash[role],1,OHC_START_CDHASH_SIZE,p)==OHC_START_CDHASH_SIZE);
     assert(fgetc(p)==EOF && !fclose(p));
     for(int mode=0;mode<MODES;mode++)run(mode,argv[1],argv[2],argv[3],&policy);
-    puts("GUARD_EXEC_AUTHENTICATED_FINAL_BINDING_OK=10;SAME_CDHASH_OTHER_OBSERVER_REJECTED;SIX_STREAMS_AND_RESERVED_DIRECTORY_ONE_SHOT;REAL_DARWIN_PEERTOKEN_DIRECT_CHILD;NO_AUTHORITY_OR_RADIO");
+    puts("GUARD_EXEC_AUTHENTICATED_FINAL_BINDING_OK=11;OTHER_CONFIG_DIGEST_REJECTED;SAME_CDHASH_OTHER_OBSERVER_REJECTED;SIX_STREAMS_AND_RESERVED_DIRECTORY_ONE_SHOT;REAL_DARWIN_PEERTOKEN_DIRECT_CHILD;NO_AUTHORITY_OR_RADIO");
     return 0;
 }
 #endif

@@ -29,8 +29,9 @@ typedef struct {
     ohc_guard_provision_pins pins;
     ohc_private_stack_peer_identity observer;
     uint32_t bluetooth_baseline;
+    uint8_t receiver_config_digest[OHC_START_CONFIG_DIGEST_SIZE];
 } offer_frame;
-static const char offer_tag[8]={'O','H','C','E','X','E','0','4'};
+static const char offer_tag[8]={'O','H','C','E','X','E','0','5'};
 
 void ohc_guard_exec_roles_close(ohc_guard_exec_roles *roles) {
     if(!roles)return;
@@ -115,6 +116,7 @@ bool ohc_guard_exec_offer(ohc_guard_exec_bootstrap *b,ohc_guard_exec_roles *role
            ohc_private_stack_peer_identity_equal(&caller,&b->caller)) {
             offer_frame frame={.deadline_ns=b->deadline_ns,.pins=b->final,.observer=observer,
                 .bluetooth_baseline=(uint32_t)bluetooth_baseline};
+            memcpy(frame.receiver_config_digest,b->receiver_config_digest,sizeof(frame.receiver_config_digest));
             memcpy(frame.tag,offer_tag,sizeof(frame.tag));
             const int flags=transmit_flags(fd);
             char accepted=0;
@@ -188,6 +190,7 @@ bool ohc_guard_exec_accept(int fd,const ohc_start_trust_policy *policy,ohc_guard
         (frame.bluetooth_baseline==OHC_N_PRESENT || frame.bluetooth_baseline==OHC_N_ABSENT) &&
         ohc_guard_provision_pins_valid(&frame.pins,ohc_lease_now()) &&
         frame.pins.binding.launch.policy_epoch==policy->epoch &&
+        !memcmp(frame.receiver_config_digest,policy->receiver_config_digest,sizeof(frame.receiver_config_digest)) &&
         frame.deadline_ns/OHC_NS_PER_MS==(uint64_t)frame.pins.binding.launch.deadline &&
         ohc_private_stack_identity_self(&self) &&
         !memcmp(self.token,frame.pins.binding.launch.guard_token,sizeof(self.token)) &&

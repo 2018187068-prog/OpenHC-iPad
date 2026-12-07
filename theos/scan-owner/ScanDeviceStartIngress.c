@@ -114,6 +114,11 @@ ohc_device_start_ingress *ohc_device_start_ingress_take(const ohc_start_trust_po
     memcpy(s->draft.binding.video.profile,profile.profile,sizeof(profile.profile));
     const uint64_t checked=read_ns();
     if(checked<now || checked>=s->deadline_ns)goto fail;
+    /* Refuse outstanding recovery before spawning a Guard. The lock and
+     * fresh idle pin already exist. Until offer, close discards this slot. */
+    s->recovery_directory=ohc_recovery_start_reserve(s->recovery_root,s->recovery_lock);
+    const uint64_t reserved_at=read_ns();
+    if(s->recovery_directory<0 || reserved_at<checked || reserved_at>=s->deadline_ns)goto fail;
     *draft=s->draft;memcpy(caller_trailer,s->caller.val,sizeof(s->caller.val));*original_ns=s->deadline_ns;
     return s;
 fail:
@@ -137,9 +142,7 @@ ohc_native_authority *ohc_device_start_ingress_finalize(ohc_device_start_ingress
     memcpy(expected.launch.caller_token,s->caller.val,sizeof(s->caller.val));
     memcpy(expected.launch.guard_token,guard->token,sizeof(guard->token));
     if(!ohc_native_bindings_equal(&sealed->binding,&expected))return NULL;
-    s->recovery_directory=ohc_recovery_start_reserve(s->recovery_root,s->recovery_lock);
-    const uint64_t reserved_at=read_ns();
-    if(s->recovery_directory<0 || reserved_at<now || reserved_at>=s->deadline_ns)return NULL;
+    if(s->recovery_directory<0)return NULL;
     ohc_native_authority *a=ohc_start_device_platform_bind(s->platform,sealed,guard,s->deadline_ns,
         s->recovery_directory);
     struct stat reserved,issued;

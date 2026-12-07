@@ -24,7 +24,7 @@ typedef struct {
 #define OHC_GUARD_EXEC_CUSTODY_EMPTY { .roles=OHC_GUARD_EXEC_ROLES_EMPTY }
 /* Consumes the rendezvous on every outcome. The separately loaded policy must
  * pin the launcher, this exec, and the original UIKit audit-token image. One
- * framed offer, exactly six rights, EOF, no renewal. Certificates/Keychain,
+ * framed offer, six stream rights plus the reserved directory, EOF, no renewal. Certificates/Keychain,
  * platform effects, config, and recovery directory must still come from the
  * sealed provider before this bundle authorizes any native work. */
 bool ohc_guard_exec_accept(int rendezvous,const ohc_start_trust_policy *,ohc_guard_exec_custody *);

@@ -59,7 +59,12 @@ as eligible for transfer only before the original deadline. The device Owner lin
 which takes its expected asset digest from the original released custody,
 opens the same protected trust store, and binds the resulting snapshot to the
 exact v1 record retained by Guard. The device network factory still denies;
-no default hotspot, loopback, or pre-existing station can satisfy this gate.
+no default hotspot, loopback, or pre-existing station can satisfy this gate. Once
+it returns a listener, the device Owner requires the configured IPv4 on the
+live `bridge100` interface and verifies the listener's Darwin `IP_BOUND_IF`
+scope before publishing its port. The same index scopes the DMSDP, HiSight,
+and speaker sockets. The network provider must still independently attest
+that the authenticated phone is associated with this hotspot.
 
 The earlier Apple Simulator regression in run 47732052841 at 8bccedee
 failed at `same-peer-video-clean-control-eof:388`. Run 47753055405 at

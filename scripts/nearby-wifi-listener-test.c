@@ -1,5 +1,8 @@
+#define _DARWIN_C_SOURCE 1
 #define _POSIX_C_SOURCE 200809L
 #include "../theos/NearbyWifiListener.h"
+#include "../theos/NearbySocketInterface.h"
+#include <net/if.h>
 #include <errno.h>
 #include <poll.h>
 #include <stdio.h>
@@ -73,7 +76,13 @@ int main(void) {
     uint32_t loopback=parsed.s_addr;uint16_t port=0;
     const unsigned char expected[4]={127,0,0,1};
     CHECK(ntohl(loopback)==UINT32_C(0x7f000001) && !memcmp(&loopback,expected,4));
-    int fd=bound(SOCK_STREAM,true,loopback);CHECK(fd>=0);CHECK(listen(fd,1)==0);
+    int fd=bound(SOCK_STREAM,true,loopback);CHECK(fd>=0);
+#if defined(__APPLE__) && defined(IP_BOUND_IF)
+    const unsigned interface=if_nametoindex("lo0");CHECK(interface!=0);
+    CHECK(!ohc_nearby_socket_on_interface(fd,interface));
+    CHECK(ohc_nearby_scope_socket(fd,interface));
+#endif
+    CHECK(listen(fd,1)==0);
     CHECK(ohc_nearby_prepare_listener(fd,loopback,&port) && port>0);
     uint16_t original=port;CHECK(ohc_nearby_prepare_listener(fd,loopback,&port) && port==original);
     CHECK(accept(fd,NULL,NULL)<0 && (errno==EAGAIN || errno==EWOULDBLOCK));
@@ -83,6 +92,11 @@ int main(void) {
     struct sockaddr_in a={0};a.sin_family=AF_INET;a.sin_addr.s_addr=loopback;a.sin_port=htons(port);
     CHECK(connect_ready(client,&a,now_ms()+2000));
     int accepted=accept_ready(fd,now_ms()+2000);CHECK(accepted>=0);CHECK(fcntl(accepted,F_SETFL,O_NONBLOCK)==0);
+#if defined(__APPLE__) && defined(IP_BOUND_IF)
+    CHECK(ohc_nearby_socket_on_interface(accepted,interface));
+    CHECK(!ohc_nearby_socket_on_interface(accepted,interface+1));
+    puts("NEARBY_LISTENER_DARWIN_INTERFACE_INHERITANCE_OK");
+#endif
     CHECK(!wait_ready(accepted,POLLIN,now_ms()+10)); /* No data yet. */
     char data[2]={0};unsigned waits=0;
     CHECK(receive_fragmented(accepted,client,data,&waits) && waits==2 && !memcmp(data,"XY",2));

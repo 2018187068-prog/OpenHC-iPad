@@ -77,6 +77,16 @@ jobs:
             cat artifacts/p1/$suite.log
           done
           exit "$failed"
+      - name: Verify scoped Nearby TCP sockets on Darwin
+        shell: bash
+        run: |
+          set -euo pipefail
+          for suite in nearby-wifi-listener-test nearby-receiver-sockets-test; do
+            xcrun --sdk macosx clang -std=c11 -Wall -Wextra -Werror "scripts/$suite.c" -o "$RUNNER_TEMP/$suite"
+            "$RUNNER_TEMP/$suite" | tee "artifacts/p1/$suite.log"
+          done
+          grep -qx NEARBY_LISTENER_DARWIN_INTERFACE_INHERITANCE_OK artifacts/p1/nearby-wifi-listener-test.log
+          grep -qx NEARBY_RECEIVER_DARWIN_INTERFACE_SCOPE_OK artifacts/p1/nearby-receiver-sockets-test.log
       - name: Rebuild current framework with pinned crypto only
         env:
           GH_TOKEN: ${{ github.token }}

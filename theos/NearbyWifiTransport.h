@@ -6,6 +6,8 @@ NS_ASSUME_NONNULL_BEGIN
 /* Trusted injected network lifetime. No production implementation/loader is supplied.
  * poll is nonblocking and returns nil until ready. After phone confirmation only, openListener
  * supplies a bound/listening IPv4 TCP socket matching config.carIp; it keeps ownership.
+ * On the device this listener must already be scoped to the original hotspot
+ * interface. Interface scoping alone says nothing about station association.
  * close must be idempotent and report actual cleanup certainty, not merely that it was called. */
 @protocol OHCNearbyNetwork <NSObject>
 - (nullable OHCBWifiNetworkConfig *)poll;

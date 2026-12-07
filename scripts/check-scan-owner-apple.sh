@@ -92,7 +92,7 @@ for name in (
     'docs/HISIGHT-CONTROL-MEDIA-LIFECYCLE.md',
     'docs/HISIGHT-VIDEO-DATA-PATH.md',
     'scripts/test-nearby-wifi-harness.py', 'scripts/test-nearby-wifi-listener.py',
-    'scripts/nearby-wifi-listener-test.c', 'docs/FE36-NEARBY-LISTENER-CORRECTION.md',
+    'theos/NearbySocketInterface.h', 'scripts/nearby-wifi-listener-test.c', 'docs/FE36-NEARBY-LISTENER-CORRECTION.md',
     'scripts/nearby-tcp-test-phone.py', 'docs/FE36-LIVE-TCP-CONTROL.md',
     'scripts/nearby-tcp-pump-test.c',
     'scripts/fe35-inbound-sim-probe-stubs.c', 'scripts/test-fe35-cli-smoke-simulator.sh',

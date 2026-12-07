@@ -1,8 +1,12 @@
+#define _DARWIN_C_SOURCE 1
 /* Actual worker socket helpers, real POSIX loopback. No phone or device claim. */
 #include "../theos/NearbyReceiverSockets.h"
 #include <assert.h>
 #include <stdio.h>
 #include <poll.h>
+#ifdef __APPLE__
+#include <net/if.h>
+#endif
 
 static int connect_port(int port) {
     int fd=socket(AF_INET,SOCK_STREAM,0);assert(fd>=0);
@@ -71,5 +75,16 @@ int main(void) {
     setup(&s);port=ohc_receiver_listen(&s,1);assert(port>0);
     assert(!close(s.listener[0]));assert(!ohc_receiver_close(&s));assert(!ohc_receiver_close(&s));
     setup(&s);s.local=inet_addr("192.0.2.99");assert(ohc_receiver_listen(&s,1)==-1);assert(ohc_receiver_close(&s));
+#if defined(__APPLE__) && defined(IP_BOUND_IF)
+    setup(&s);s.interface_index=if_nametoindex("lo0");assert(s.interface_index);
+    port=ohc_receiver_listen(&s,1);assert(port>0);
+    assert(ohc_nearby_socket_on_interface(s.listener[0],s.interface_index));
+    assert(ohc_receiver_connect(&s,3,port));
+    assert(accept_ready(&s,1)==1);
+    assert(ohc_nearby_socket_on_interface(s.connection[0],s.interface_index));
+    assert(ohc_nearby_socket_on_interface(s.connection[2],s.interface_index));
+    assert(ohc_receiver_close(&s));
+    puts("NEARBY_RECEIVER_DARWIN_INTERFACE_SCOPE_OK");
+#endif
     puts("NEARBY_RECEIVER_REAL_SOCKET_CASES_OK=6;BOUNDARY=host-POSIX-no-device");return 0;
 }

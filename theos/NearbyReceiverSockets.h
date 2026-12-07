@@ -14,12 +14,15 @@
 #include <poll.h>
 #endif
 
+#include "NearbySocketInterface.h"
+
 /* Worker-owned DMSDP session/control sockets. Caller must authorize each I/O
  * under the original owner lease; these helpers create no authority or timer. */
 typedef struct {
     int listener[5], connection[5];
     bool opened[5], connected[5], connecting[5], cleanup_ok, closed;
     uint32_t local, peer;
+    unsigned interface_index;
     uint8_t pending[5][131076];
     size_t at[5], count[5];
 } ohc_receiver_sockets;
@@ -47,6 +50,7 @@ static inline int ohc_receiver_listen(ohc_receiver_sockets *s,int endpoint) {
     struct sockaddr_in address={0};address.sin_family=AF_INET;address.sin_addr.s_addr=s->local;
     socklen_t size=sizeof(address);
     if(s->listener[i]<0 || !ohc_receiver_prepare(s->listener[i]) ||
+       !ohc_nearby_scope_socket(s->listener[i],s->interface_index) ||
        bind(s->listener[i],(struct sockaddr *)&address,sizeof(address)) || listen(s->listener[i],1) ||
        getsockname(s->listener[i],(struct sockaddr *)&address,&size) || size!=sizeof(address)) {
         ohc_receiver_close_fd(s,&s->listener[i]);return -1;
@@ -62,7 +66,8 @@ static inline int ohc_receiver_accept(ohc_receiver_sockets *s,int endpoint) {
     int fd=accept(s->listener[i],(struct sockaddr *)&peer,&size);
     if(fd<0) return errno==EAGAIN || errno==EWOULDBLOCK || errno==EINTR ? 0 : -1;
     if(s->connected[i] || size!=sizeof(peer) || peer.sin_family!=AF_INET ||
-       peer.sin_addr.s_addr!=s->peer || !ohc_receiver_prepare(fd)) {
+       peer.sin_addr.s_addr!=s->peer || !ohc_receiver_prepare(fd) ||
+       !ohc_nearby_socket_on_interface(fd,s->interface_index)) {
         ohc_receiver_close_fd(s,&fd);return -1;
     }
     s->connected[i]=true;s->connection[i]=fd;return 1;
@@ -122,6 +127,7 @@ static inline bool ohc_receiver_connect(ohc_receiver_sockets *s,int endpoint,int
     struct sockaddr_in local={0},peer={0};local.sin_family=peer.sin_family=AF_INET;
     local.sin_addr.s_addr=s->local;peer.sin_addr.s_addr=s->peer;peer.sin_port=htons((uint16_t)port);
     if(s->connection[i]<0 || !ohc_receiver_prepare(s->connection[i]) ||
+       !ohc_nearby_scope_socket(s->connection[i],s->interface_index) ||
        bind(s->connection[i],(struct sockaddr *)&local,sizeof(local)))goto fail;
     if(connect(s->connection[i],(struct sockaddr *)&peer,sizeof(peer)) && errno!=EINPROGRESS)goto fail;
     s->connecting[i]=true;return true;

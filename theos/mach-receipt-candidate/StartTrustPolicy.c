@@ -13,15 +13,28 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-_Static_assert(sizeof(ohc_start_trust_public_key)==65,"uncompressed P-256 point required");
-_Static_assert(OHC_START_POLICY_EPOCH>0,"positive deployment epoch required");
+enum { verifier_epoch_offset = 8, verifier_public_key_offset = 16, verifier_public_key_size = 65 };
+_Static_assert(sizeof(ohc_start_trust_verifier_pin)==verifier_public_key_offset+verifier_public_key_size,
+    "Start verifier pin size mismatch");
+
+/* Read the same bytes audited by the offline issuer. The volatile-qualified
+ * view preserves the complete tag, epoch and public key in the signed image. */
+static const volatile unsigned char *const verifier_pin=ohc_start_trust_verifier_pin;
+
+static uint64_t verifier_epoch(void) {
+    static const unsigned char tag[]="OHCSTKEY";
+    for(size_t i=0;i<verifier_epoch_offset;i++)if(verifier_pin[i]!=tag[i])return 0;
+    uint64_t epoch=0;
+    for(size_t i=verifier_epoch_offset;i<verifier_public_key_offset;i++)epoch=epoch<<8 | verifier_pin[i];
+    return epoch;
+}
 
 static bool signature(const uint8_t *bytes,size_t body_size,size_t size) {
     const void *keys[]={kSecAttrKeyType,kSecAttrKeyClass};
     const void *values[]={kSecAttrKeyTypeECSECPrimeRandom,kSecAttrKeyClassPublic};
     CFDictionaryRef attrs=CFDictionaryCreate(kCFAllocatorDefault,keys,values,2,
         &kCFTypeDictionaryKeyCallBacks,&kCFTypeDictionaryValueCallBacks);
-    CFDataRef pub=CFDataCreate(kCFAllocatorDefault,ohc_start_trust_public_key,sizeof(ohc_start_trust_public_key));
+    CFDataRef pub=CFDataCreate(kCFAllocatorDefault,ohc_start_trust_verifier_pin+verifier_public_key_offset,verifier_public_key_size);
     SecKeyRef key=attrs && pub?SecKeyCreateWithData(pub,attrs,NULL):NULL;
     CFDataRef body=CFDataCreate(kCFAllocatorDefault,bytes,(CFIndex)body_size);
     CFDataRef sig=CFDataCreate(kCFAllocatorDefault,bytes+body_size,
@@ -49,7 +62,7 @@ bool ohc_start_trust_policy_verify(const uint8_t *bytes,size_t size,ohc_start_tr
        bytes[body_size+1]!=size-body_size-2)return false;
     ohc_start_trust_policy candidate={0};
     for(size_t i=8;i<16;i++)candidate.epoch=candidate.epoch<<8 | bytes[i];
-    if(candidate.epoch!=OHC_START_POLICY_EPOCH)return false;
+    if(!candidate.epoch || candidate.epoch!=verifier_epoch())return false;
     const uint8_t zero[OHC_START_CDHASH_SIZE]={0};
     for(size_t i=0;i<OHC_START_ROLE_COUNT;i++) {
         memcpy(candidate.hash[i],bytes+16+i*OHC_START_CDHASH_SIZE,OHC_START_CDHASH_SIZE);

@@ -9,6 +9,7 @@ from receipt_identity_policy import digest, new_file, public_point, require
 
 ROLES = ('ui', 'issuer', 'launcher', 'guard', 'owner', 'observer', 'btdaemon')
 TAG = b'OHCST001'
+KEY_TAG = b'OHCSTKEY'
 
 
 def policy_body(epoch, hashes, config_digest=None, presentation=None):
@@ -29,11 +30,21 @@ def policy_body(epoch, hashes, config_digest=None, presentation=None):
             width.to_bytes(2, 'big') + height.to_bytes(2, 'big'))
 
 
-def header(key, epoch):
+def verifier_pin(key, epoch):
     require(0 < epoch < 2**64, 'Expected positive uint64 deployment epoch')
-    point = ', '.join(f'0x{x:02x}' for x in public_point(key))
-    return (f'#define OHC_START_POLICY_EPOCH UINT64_C({epoch})\n'
-            f'static const unsigned char ohc_start_trust_public_key[65] = {{ {point} }};\n').encode()
+    return KEY_TAG + epoch.to_bytes(8, 'big') + public_point(key)
+
+
+def header(key, epoch):
+    pin = verifier_pin(key, epoch)
+    encoded = ', '.join(f'0x{x:02x}' for x in pin)
+    return ('static const unsigned char ohc_start_trust_verifier_pin[81] = { '
+            f'{encoded} }};\n').encode()
+
+
+def audit_verifier_pin(key, epoch, binary):
+    require(verifier_pin(key, epoch) in binary.read_bytes(),
+            f'Missing embedded Start verifier key and epoch in {binary.name}')
 
 
 def main():
@@ -64,7 +75,12 @@ def main():
         if a.presentation:
             peer, profile, width, height = a.presentation
             presentation = (bytes.fromhex(peer), bytes.fromhex(profile), int(width), int(height))
-        data = policy_body(a.epoch, [digest(a.public_key, getattr(a, role)) for role in ROLES], config_digest, presentation)
+        hashes = []
+        for role in ROLES:
+            binary = getattr(a, role)
+            audit_verifier_pin(a.public_key, a.epoch, binary)
+            hashes.append(digest(a.public_key, binary))
+        data = policy_body(a.epoch, hashes, config_digest, presentation)
         if a.mode == 'seal':
             # Take only a detached signature. Re-audit the exact ordered images
             # before publishing; the private release signing key never enters this tool.

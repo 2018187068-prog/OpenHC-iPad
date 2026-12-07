@@ -14,14 +14,15 @@
 #ifndef OHC_START_TEST_UI
 #define OHC_START_TEST_UI 0
 #endif
-enum {GOOD, WRONG_UI, WRONG_LAUNCHER, ABANDON, MODES};
+enum {GOOD, WRONG_UI, WRONG_LAUNCHER, ABANDON, WRONG_PROFILE, WRONG_PEER, WRONG_SIZE, MODES};
 static void input(int fd,char expected) {
     struct pollfd event={.fd=fd,.events=POLLIN};char byte=0;
     assert(poll(&event,1,6500)==1 && read(fd,&byte,1)==1 && byte==expected);
 }
 static void output(int fd,char byte) {assert(write(fd,&byte,1)==1);}
 static ohc_start_trust_policy pins(const char *file) {
-    ohc_start_trust_policy p={.epoch=42};
+    ohc_start_trust_policy p={.epoch=42,.media_peer={2},.media_profile={3},
+        .video_width=1280,.video_height=720};
     FILE *f=fopen(file,"rb");assert(f);
     assert(fread(p.hash[OHC_START_UI],1,OHC_START_CDHASH_SIZE,f)==OHC_START_CDHASH_SIZE);
     assert(fread(p.hash[OHC_START_LAUNCHER],1,OHC_START_CDHASH_SIZE,f)==OHC_START_CDHASH_SIZE);
@@ -36,6 +37,9 @@ int main(int argc,char **argv) {
     mach_port_t ingress=MACH_PORT_NULL;
     assert(bootstrap_look_up(bootstrap_port,argv[1],&ingress)==KERN_SUCCESS);
     if(mode==WRONG_LAUNCHER)p.hash[OHC_START_LAUNCHER][0]^=1;
+    if(mode==WRONG_PROFILE)p.media_profile[0]^=1;
+    if(mode==WRONG_PEER)p.media_peer[0]^=1;
+    if(mode==WRONG_SIZE)p.video_width++;
     ohc_start_pending pending={0};ohc_start_offer offer={0};
     assert(ohc_start_mach_begin(ingress,&pending));
     assert(!mach_port_deallocate(mach_task_self(),ingress));
@@ -122,7 +126,7 @@ int main(int argc,char **argv) {
     assert(bootstrap_check_in(bootstrap_port,name,&ingress)==KERN_SUCCESS);
     for(int mode=0;mode<MODES;mode++)run(argv[1],argv[2],name,ingress,mode);
     assert(!mach_port_mod_refs(mach_task_self(),ingress,MACH_PORT_RIGHT_RECEIVE,-1));
-    puts("START_MACH_INGRESS_OK=4;KERNEL_AUDIT;TWO_RIGHTS;EXACT_CANCEL;ABANDON;NO_NATIVE_EFFECTS");
+    puts("START_MACH_INGRESS_OK=7;SIGNED_PRESENTATION;KERNEL_AUDIT;TWO_RIGHTS;EXACT_CANCEL;ABANDON;NO_NATIVE_EFFECTS");
     return 0;
 }
 #endif

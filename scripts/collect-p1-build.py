@@ -34,9 +34,9 @@ def main():
     (out / 'source-blobs.txt').write_text(run('git', 'ls-tree', '-r', 'HEAD'))
     public_key = out / 'start-policy-public.pem'
     sys.path.insert(0, str(ROOT / "theos/mach-receipt-candidate"))
-    from receipt_identity_policy import public_point
+    from start_trust_policy import audit_verifier_pin
 
-    expected_public_point = public_point(public_key)
+    epoch = int(os.environ['OHC_START_BUILD_EPOCH'])
     keychain_group = os.environ.get('OPENHC_START_KEYCHAIN_ACCESS_GROUP', '')
     manifest = dict(source_sha=source, run_id=os.environ['GITHUB_RUN_ID'],
                     run_attempt=os.environ['GITHUB_RUN_ATTEMPT'],
@@ -47,7 +47,7 @@ def main():
                     legal_start_verified=False, device_installed=False,
                     auxiliary_roles='Observer pre-start baseline linked; recovery observer handoff, issuer and BTdaemon not provisioned',
                     public_key_source=os.environ['OHC_START_KEY_SOURCE'],
-                    start_policy_epoch=int(os.environ['OHC_START_BUILD_EPOCH']),
+                    start_policy_epoch=epoch,
                     public_key_sha256=sha(public_key),
                     packages=[], roles={})
     manifest['build_tools'] = dict(signer_path=signer, signer_sha256=sha(Path(signer).resolve()),
@@ -106,8 +106,7 @@ def main():
                 match = re.findall(r'^CDHash=([a-fA-F0-9]{40})$', hashes, re.M)
                 if len(match) != 1:
                     raise RuntimeError('MISSING_UNIQUE_CDHASH:' + role)
-                if expected_public_point not in binary.read_bytes():
-                    raise RuntimeError('START_POLICY_PUBLIC_KEY_NOT_LINKED:' + role)
+                audit_verifier_pin(public_key, epoch, binary)
                 symbols = run('nm', '-g', str(binary))
                 if not re.search(r'\b[Tt]\s+' + re.escape(symbol) + r'$', symbols, re.M):
                     raise RuntimeError('START_SYMBOL_NOT_LINKED:' + role + ':' + symbol)

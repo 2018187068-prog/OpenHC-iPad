@@ -8,7 +8,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 MODULES = ROOT / 'theos/mach-receipt-candidate'
 sys.path.insert(0, str(MODULES))
-from start_trust_policy import header, policy_body  # noqa: E402
+from start_trust_policy import audit_verifier_pin, header, policy_body  # noqa: E402
 
 PROBE = r'''
 #include "StartTrustPolicy.h"
@@ -106,6 +106,14 @@ def main():
             'CoreFoundation', '-framework', 'Security', '-o', str(d / 'probe'))
         run('xcrun', '--sdk', 'iphoneos', 'clang', '-arch', 'arm64', '-miphoneos-version-min=15.0',
             *flags, '-c', source, '-o', str(d / 'target.o'))
+        audit_verifier_pin(public, 42, d / 'probe')
+        audit_verifier_pin(public, 42, d / 'target.o')
+        try:
+            audit_verifier_pin(public, 41, d / 'probe')
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('Offline audit accepted an image built for another epoch')
 
         def signed(data, signer=primary):
             return data + run('openssl', 'dgst', '-sha256', '-sign', str(signer), input=data,

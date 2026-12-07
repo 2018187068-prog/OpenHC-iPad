@@ -82,6 +82,11 @@ static bool binding(const ohc_start_offer *o) {
         nonzero(o->video.instance,sizeof(o->video.instance)) && nonzero(o->video.peer,sizeof(o->video.peer)) &&
         nonzero(o->video.profile,sizeof(o->video.profile));
 }
+static bool signed_presentation_matches(const ohc_start_trust_policy *policy,const ohc_start_offer *offer) {
+    return policy && offer->width==policy->video_width && offer->height==policy->video_height &&
+        !memcmp(offer->video.peer,policy->media_peer,sizeof(offer->video.peer)) &&
+        !memcmp(offer->video.profile,policy->media_profile,sizeof(offer->video.profile));
+}
 void ohc_start_mach_abandon(ohc_start_pending *p) {
     if(!p)return;
     if(MACH_PORT_VALID(p->reply))(void)mach_port_mod_refs(mach_task_self(),p->reply,MACH_PORT_RIGHT_RECEIVE,-1);
@@ -126,7 +131,7 @@ bool ohc_start_mach_reply(ohc_start_request *r,const ohc_start_trust_policy *pol
     if(!r)return false;
     const ohc_start_request original=*r;
     *r=(ohc_start_request){0};
-    if(!o || !binding(o) || o->grant==o->cancel || !right(o->grant,MACH_PORT_TYPE_SEND) ||
+    if(!o || !binding(o) || !signed_presentation_matches(policy,o) || o->grant==o->cancel || !right(o->grant,MACH_PORT_TYPE_SEND) ||
        !right(o->cancel,MACH_PORT_TYPE_SEND) || !ohc_start_request_can_reply(&original) ||
        !authenticated(&original.ui,policy,OHC_START_UI) || !live(o->deadline_ns)) {
         deallocate(original.reply);return false;
@@ -182,7 +187,8 @@ ohc_start_result ohc_start_mach_poll(ohc_start_pending *p,const ohc_start_trust_
                 .attempt=f->attempt,.deadline_ns=f->deadline_ns,.video=f->video,.width=f->width,.height=f->height};
             memcpy(offer.guard,f->guard,sizeof(offer.guard));
             now=now_ns();
-            if(binding(&offer) && now && now/NS_PER_MS<(uint64_t)p->not_after) {
+            if(binding(&offer) && signed_presentation_matches(policy,&offer) &&
+               now && now/NS_PER_MS<(uint64_t)p->not_after) {
                 *out=offer;f->grant.name=f->cancel.name=MACH_PORT_NULL;ok=true;
             }
         }

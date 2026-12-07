@@ -91,6 +91,10 @@ static bool startMachBound(const audit_token_t *token,uint64_t attempt,uint64_t 
             os_log_error(OS_LOG_DEFAULT,"OPENHC_START_RECEIVER_CONFIG_NOT_AUTHORIZED");
             [self finish:NO];return;
         }
+        if(!self->_policy.video_width || !self->_policy.video_height) {
+            os_log_error(OS_LOG_DEFAULT,"OPENHC_START_SIGNED_PRESENTATION_MISSING");
+            [self finish:NO];return;
+        }
         if(!ohc_private_stack_identity_self(&app) ||
            memcmp(app.code_hash,self->_policy.hash[OHC_START_UI],sizeof(app.code_hash))) {
             os_log_error(OS_LOG_DEFAULT,"OPENHC_START_APP_IDENTITY_MISMATCH");

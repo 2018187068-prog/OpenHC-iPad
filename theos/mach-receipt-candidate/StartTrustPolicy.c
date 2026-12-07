@@ -4,6 +4,7 @@
  * and the exact deployment epoch. Missing inputs are a build error for this
  * opt-in link; the shipping unavailable links have no fallback key. */
 #include "StartTrustPolicyKey.h"
+#include <CommonCrypto/CommonDigest.h>
 #include <CoreFoundation/CoreFoundation.h>
 #include <Security/SecItem.h>
 #include <Security/SecKey.h>
@@ -49,15 +50,43 @@ static bool signature(const uint8_t *bytes,size_t body_size,size_t size) {
     return ok;
 }
 
+/* Same preimage as OwnerMediaProfile.commitment, including the input flags. */
+static bool decode_media(const uint8_t *record,ohc_start_trust_policy *policy) {
+    const char tag[]="OPENHC-HISIGHT-V1";
+    const size_t tag_size=sizeof(tag)-1;
+    uint8_t hash[CC_SHA256_DIGEST_LENGTH];
+    if(memcmp(record,tag,tag_size) || record[OHC_START_MEDIA_RECORD_SIZE-1]!=1 ||
+       !CC_SHA256(record,OHC_START_MEDIA_RECORD_SIZE,hash) ||
+       memcmp(hash,policy->media_profile,sizeof(hash)))return false;
+    int32_t values[9];
+    for(size_t i=0;i<9;i++) {
+        const uint8_t *field=record+tag_size+i*4;
+        const uint32_t number=(uint32_t)field[0]<<24 | (uint32_t)field[1]<<16 |
+            (uint32_t)field[2]<<8 | field[3];
+        if(number>INT32_MAX || (i<6 && !number))return false;
+        values[i]=(int32_t)number;
+    }
+    if(values[2]!=policy->video_width || values[3]!=policy->video_height ||
+       (values[8]!=4 && values[8]!=5))return false;
+    policy->media=(ohc_start_media_parameters){
+        .screen_width=values[0],.screen_height=values[1],.video_width=values[2],.video_height=values[3],
+        .fps=values[4],.dpi=values[5],.gop=values[6],.bitrate=values[7],.device_type=values[8]
+    };
+    policy->has_media_parameters=true;
+    return true;
+}
+
 bool ohc_start_trust_policy_verify(const uint8_t *bytes,size_t size,ohc_start_trust_policy *out) {
     if(!out)return false;
     *out=(ohc_start_trust_policy){0};
     if(!bytes || size<OHC_START_POLICY_BODY_SIZE+8 || size>OHC_START_POLICY_MAX_SIZE)return false;
-    const bool direct_start=!memcmp(bytes,"OHCST004",8);
+    const bool media_parameters=!memcmp(bytes,"OHCST005",8);
+    const bool direct_start=media_parameters || !memcmp(bytes,"OHCST004",8);
     const bool presentation=direct_start || !memcmp(bytes,"OHCST003",8);
     const bool with_config=presentation || !memcmp(bytes,"OHCST002",8);
     if(!with_config && memcmp(bytes,"OHCST001",8))return false;
-    const size_t body_size=presentation?OHC_START_POLICY_PRESENTATION_BODY_SIZE:
+    const size_t body_size=media_parameters?OHC_START_POLICY_MEDIA_BODY_SIZE:
+        presentation?OHC_START_POLICY_PRESENTATION_BODY_SIZE:
         with_config?OHC_START_POLICY_CONFIG_BODY_SIZE:OHC_START_POLICY_BODY_SIZE;
     if(size<body_size+8 || size>body_size+72 || bytes[body_size]!=0x30 ||
        bytes[body_size+1]!=size-body_size-2)return false;
@@ -87,6 +116,7 @@ bool ohc_start_trust_policy_verify(const uint8_t *bytes,size_t size,ohc_start_tr
            !candidate.video_width || candidate.video_width>4096 ||
            !candidate.video_height || candidate.video_height>4096)return false;
     }
+    if(media_parameters && !decode_media(bytes+OHC_START_POLICY_PRESENTATION_BODY_SIZE,&candidate))return false;
     if(!signature(bytes,body_size,size))return false;
     *out=candidate;
     return true;

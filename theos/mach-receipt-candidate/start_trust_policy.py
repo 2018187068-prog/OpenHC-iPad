@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Prepare independently signed, deployment-specific Start image pins."""
 import argparse
+import hashlib
+import struct
 import os
 import re
 from pathlib import Path
@@ -14,7 +16,14 @@ TAG = b'OHCST001'
 KEY_TAG = b'OHCSTKEY'
 
 
-def policy_body(epoch, hashes, config_digest=None, presentation=None, *, direct_start=False):
+def media_record(values):
+    require(len(values) == 9 and all(0 <= value <= 0x7fffffff for value in values), 'Invalid media fields')
+    require(all(values[:6]) and values[-1] in (4, 5), 'Invalid touch profile')
+    return b'OPENHC-HISIGHT-V1' + struct.pack('>9IB', *values, 1)
+
+
+def policy_body(epoch, hashes, config_digest=None, presentation=None, *, direct_start=False, media_values=None):
+    require(media_values is None or direct_start, 'Media parameters require Direct Start')
     require(0 < epoch < 2**64, 'Expected positive uint64 deployment epoch')
     if direct_start:
         require(len(hashes) == len(ROLES) and hashes[ROLES.index('issuer')] == bytes(20) and
@@ -32,8 +41,14 @@ def policy_body(epoch, hashes, config_digest=None, presentation=None, *, direct_
     peer, profile, width, height = presentation
     require(all(len(pin) == 32 and any(pin) for pin in (peer, profile)), 'Invalid media commitment')
     require(all(0 < size <= 4096 for size in (width, height)), 'Invalid video dimensions')
-    return ((b'OHCST004' if direct_start else b'OHCST003') + body + config_digest + peer + profile +
-            width.to_bytes(2, 'big') + height.to_bytes(2, 'big'))
+    tag = b'OHCST004' if direct_start else b'OHCST003'
+    record = b''
+    if media_values is not None:
+        record = media_record(media_values)
+        require(tuple(media_values[2:4]) == (width, height) and hashlib.sha256(record).digest() == profile,
+                'Presentation dimensions or commitment differ from the touch profile')
+        tag = b'OHCST005'
+    return tag + body + config_digest + peer + profile + width.to_bytes(2, 'big') + height.to_bytes(2, 'big') + record
 
 
 def verifier_pin(key, epoch):
@@ -77,6 +92,10 @@ def main():
                              help='Media binding selected for this deployment')
             sub.add_argument('--direct-start', action='store_true',
                              help='Pin the direct Mach Start images and external Bluetooth daemon')
+            sub.add_argument('--media-peer', help='Media peer commitment for the signed touch profile')
+            sub.add_argument('--media-values', nargs=9, type=int,
+                             metavar=('SW', 'SH', 'VW', 'VH', 'FPS', 'DPI', 'GOP', 'BITRATE', 'DEVICE_TYPE'),
+                             help='Signed touch profile. Use zero only for absent GOP or bitrate.')
             for role in ROLES:
                 sub.add_argument('--' + role, required=role != 'issuer', type=Path)
         if mode == 'seal':
@@ -93,6 +112,11 @@ def main():
         if a.presentation:
             peer, profile, width, height = a.presentation
             presentation = (bytes.fromhex(peer), bytes.fromhex(profile), int(width), int(height))
+        if a.media_peer is not None:
+            require(presentation is None and a.media_values is not None,
+                    'Use --media-peer with --media-values in place of --presentation')
+            presentation = (bytes.fromhex(a.media_peer), hashlib.sha256(media_record(a.media_values)).digest(),
+                            *a.media_values[2:4])
         require((a.issuer is None) == a.direct_start, 'Direct Start reserves the legacy issuer slot')
         hashes = []
         for role in ROLES:
@@ -105,7 +129,7 @@ def main():
                 continue
             audit_verifier_pin(a.public_key, a.epoch, binary)
             hashes.append(digest(a.public_key, binary))
-        data = policy_body(a.epoch, hashes, config_digest, presentation, direct_start=a.direct_start)
+        data = policy_body(a.epoch, hashes, config_digest, presentation, direct_start=a.direct_start, media_values=a.media_values)
         if a.mode == 'seal':
             # Take only a detached signature. Re-audit the exact ordered images
             # before publishing; the private release signing key never enters this tool.

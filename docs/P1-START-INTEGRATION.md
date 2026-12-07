@@ -12,14 +12,14 @@ denies every authority request; configuration readers and authenticated
 packets cannot substitute for an authorized receiver configuration,
 independent observer custody or device effects ownership.
 
-The P1 workflow builds four images from one commit. A temporary build-only
+The P1 workflow builds five cooperating images and the private BTdaemon from one commit. A temporary build-only
 key supplies only the public-key compile input; its private half is deleted
 before build, and no Start policy is issued. Artifacts cannot perform legal
 Start. The package has no service jobs, installer scripts or receiver identity.
 No install, launchctl operation or device access is part of this workflow.
 
 Acceptance here: Linux/Darwin custody, failure and recovery fixtures; iPad
-arm64 compilation and four actual linked images; package audits and a manifest
+arm64 compilation and five actual linked images, package audits and a manifest
 with source SHA, binary SHA256, CDHash, entitlements and dependencies.
 Host fixture acceptance does not establish real iPad startup.
 
@@ -39,6 +39,16 @@ operator can prepare and seal the policy with `start_trust_policy.py
 prepare --direct-start` and `seal --direct-start` against those images
 using the independently held signing key. The policy tool receives only
 the public key and the detached signature.
+
+The App, Launcher, Guard and Owner require the `OHCST005` policy shape for
+normal Start. For this shape, use `--direct-start --media-peer <commitment>
+--media-values <sw> <sh> <vw> <vh> <fps> <dpi> <gop> <bitrate> <device-type>`
+with both `prepare` and `seal`. The tool derives the profile commitment
+and advertised video dimensions. GOP and bitrate use zero for absent
+values. The signed canonical record carries single-finger touch capability.
+At runtime the policy decoder checks its shape, dimensions and commitment,
+and the Owner config constructor reconstructs the corresponding HiSight
+profile and recomputes the commitment before assembling the receiver.
 
 The earlier Apple Simulator regression in run 47732052841 at 8bccedee
 failed at `same-peer-video-clean-control-eof:388`. Run 47753055405 at

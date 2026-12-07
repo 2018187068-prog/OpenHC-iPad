@@ -35,6 +35,7 @@ ohc_native_authority *ohc_native_authority_provision_guard_custody(const ohc_gua
     if(!ohc_start_trust_policy_load(&policy) || policy.epoch!=c->pins.binding.launch.policy_epoch ||
        !ohc_start_trust_policy_has_receiver_config(&policy) ||
        memcmp(policy.receiver_config_digest,c->receiver_config_digest,sizeof(c->receiver_config_digest)) ||
+       !policy.has_media_parameters ||
        memcmp(policy.media_peer,c->pins.binding.video.peer,sizeof(policy.media_peer)) ||
        memcmp(policy.media_profile,c->pins.binding.video.profile,sizeof(policy.media_profile)) ||
        !ohc_private_stack_identity_self(&self) ||

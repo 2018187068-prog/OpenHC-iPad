@@ -1,4 +1,5 @@
 """Exercise the fixed Start identity envelope with macOS Security.framework."""
+import hashlib
 import os
 from pathlib import Path
 import subprocess as sp
@@ -8,7 +9,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 MODULES = ROOT / 'theos/mach-receipt-candidate'
 sys.path.insert(0, str(MODULES))
-from start_trust_policy import audit_verifier_pin, header, policy_body  # noqa: E402
+from start_trust_policy import audit_verifier_pin, header, media_record, policy_body  # noqa: E402
 
 PROBE = r'''
 #include "StartTrustPolicy.h"
@@ -24,21 +25,27 @@ int main(int argc,char **argv) {
         assert(!ferror(fp) && !fclose(fp));
         ohc_start_trust_policy out;
         memset(&out,255,sizeof(out));
-        assert(ohc_start_trust_policy_verify(bytes,used,&out)==(i<=4));
-        if(i<=4) {
+        assert(ohc_start_trust_policy_verify(bytes,used,&out)==(i<=5));
+        if(i<=5) {
             assert(ohc_start_trust_policy_has_receiver_config(&out)==(i>=2));
             for(size_t b=0;b<OHC_START_CONFIG_DIGEST_SIZE;b++)
                 assert(out.receiver_config_digest[b]==(i>=2?0xA5:0));
             assert(out.video_width==(i>=3?1280:0) && out.video_height==(i>=3?720:0));
             for(size_t b=0;b<32;b++) {
                 assert(out.media_peer[b]==(i>=3?0x33:0));
-                assert(out.media_profile[b]==(i>=3?0x44:0));
+                if(i<5)assert(out.media_profile[b]==(i>=3?0x44:0));
             }
-            assert(out.epoch==42);
+            assert(out.epoch==42 && out.has_media_parameters==(i==5));
+            if(i==5) {
+                assert(out.media.screen_width==1920 && out.media.screen_height==1080);
+                assert(out.media.video_width==1280 && out.media.video_height==720);
+                assert(out.media.fps==30 && out.media.dpi==160 && out.media.gop==60);
+                assert(!out.media.bitrate && out.media.device_type==4);
+            }
             for(size_t role=0;role<OHC_START_ROLE_COUNT;role++)
-                for(size_t b=0;b<OHC_START_CDHASH_SIZE;b++)assert(out.hash[role][b]==(uint8_t)((i==4 && role==OHC_START_ISSUER)?0:role+1));
+                for(size_t b=0;b<OHC_START_CDHASH_SIZE;b++)assert(out.hash[role][b]==(uint8_t)((i>=4 && role==OHC_START_ISSUER)?0:role+1));
         } else {
-            assert(!out.epoch && !ohc_start_trust_policy_has_receiver_config(&out));
+            assert(!out.epoch && !out.has_media_parameters && !ohc_start_trust_policy_has_receiver_config(&out));
             for(size_t role=0;role<OHC_START_ROLE_COUNT;role++)
                 for(size_t b=0;b<OHC_START_CDHASH_SIZE;b++)assert(!out.hash[role][b]);
         }
@@ -92,6 +99,22 @@ def main():
                 pass
             else:
                 raise AssertionError('Malformed direct Start pins encoded')
+        assert hashlib.sha256(media_record((32, 32, 32, 32, 30, 160, 0, 0, 4))).hexdigest() == (
+            '3c3ce318a068db5939ae16489f7963469bcc615fc01bb62b46dd0dfd04e4afa0')
+        media_values = (1920, 1080, 1280, 720, 30, 160, 60, 0, 4)
+        record = media_record(media_values)
+        signed_media = (media[0], hashlib.sha256(record).digest(), *media[2:])
+        runtime_media = policy_body(42, direct_pins, config_digest, signed_media, direct_start=True,
+                                    media_values=media_values)
+        assert runtime_media == b'OHCST005' + direct[8:-36] + signed_media[1] + direct[-4:] + record
+        for wrong in (media_values[:4] + (0,) + media_values[5:], media_values[:-1] + (7,),
+                      media_values[:2] + (1279,) + media_values[3:], media_values[:4] + (31,) + media_values[5:]):
+            try:
+                policy_body(42, direct_pins, config_digest, signed_media, direct_start=True, media_values=wrong)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError('Malformed runtime media parameters encoded')
         if sys.platform != 'darwin':
             print('START_TRUST_POLICY_SHAPE_OK;SECURITY_FRAMEWORK_NOT_RUN')
             return
@@ -142,8 +165,13 @@ def main():
                     signed(presentation, foreign), sealed[:len(presentation)-1] + b'X' + sealed[len(presentation):]]
         invalid += [signed(b'OHCST004' + presentation[8:]), signed(b'OHCST003' + direct[8:]),
                     signed(direct[:16] + bytes(20) + direct[36:]), signed(direct, foreign)]
+        invalid += [signed(runtime_media[:-1] + b'\x00'), signed(runtime_media[:-1] + b'\x03'),
+                    signed(runtime_media[:-54]), signed(runtime_media, foreign),
+                    signed(runtime_media[:-56] + bytes.fromhex('02cf') + record)]
+        altered = record[:-1] + b'\x03'
+        invalid += [signed(runtime_media[:-90] + hashlib.sha256(altered).digest() + runtime_media[-58:-54] + altered)]
         inputs = []
-        for pos, payload in enumerate([valid, configured_signed, sealed, signed(direct)] + invalid):
+        for pos, payload in enumerate([valid, configured_signed, sealed, signed(direct), signed(runtime_media)] + invalid):
             path = d / str(pos)
             path.write_bytes(payload)
             inputs.append(str(path))

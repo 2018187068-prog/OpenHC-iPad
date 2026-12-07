@@ -91,7 +91,7 @@ static bool startMachBound(const audit_token_t *token,uint64_t attempt,uint64_t 
             os_log_error(OS_LOG_DEFAULT,"OPENHC_START_RECEIVER_CONFIG_NOT_AUTHORIZED");
             [self finish:NO];return;
         }
-        if(!self->_policy.video_width || !self->_policy.video_height) {
+        if(!self->_policy.has_media_parameters) {
             os_log_error(OS_LOG_DEFAULT,"OPENHC_START_SIGNED_PRESENTATION_MISSING");
             [self finish:NO];return;
         }

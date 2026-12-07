@@ -25,7 +25,7 @@ ohc_start_device_platform *ohc_start_device_platform_pin(const ohc_start_trust_p
     const audit_token_t *ui,ohc_start_device_profile *out) {
     if(!out)return NULL;
     *out=(ohc_start_device_profile){0};
-    if(!policy || !ui || !policy->video_width || !policy->video_height)return NULL;
+    if(!policy || !ui || !policy->has_media_parameters)return NULL;
     ohc_private_stack_peer_identity caller={0};
     if(!ohc_private_stack_identity_from_token(ui->val,&caller) ||
        memcmp(caller.code_hash,policy->hash[OHC_START_UI],sizeof(caller.code_hash)))return NULL;

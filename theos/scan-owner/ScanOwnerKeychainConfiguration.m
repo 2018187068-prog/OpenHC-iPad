@@ -23,11 +23,23 @@ OHCScanOwnerConfiguration *ohc_owner_configuration_from_keychain(
     ohc_private_stack_peer_identity owner;
     if(!expectedDigest || !ohc_start_trust_policy_load(&policy) ||
        !ohc_start_trust_policy_has_receiver_config(&policy) ||
-       policy.epoch!=original.launch.policy_epoch ||
+       policy.epoch!=original.launch.policy_epoch || !policy.has_media_parameters ||
+       memcmp(policy.media_peer,original.video.peer,sizeof(policy.media_peer)) ||
+       memcmp(policy.media_profile,original.video.profile,sizeof(policy.media_profile)) ||
        memcmp(expectedDigest,policy.receiver_config_digest,sizeof(policy.receiver_config_digest)) ||
        !ohc_private_stack_identity_self(&owner) ||
        memcmp(owner.code_hash,policy.hash[OHC_START_OWNER],sizeof(owner.code_hash)))return nil;
     expectedDigest=policy.receiver_config_digest;
+    const ohc_start_media_parameters signedMedia=policy.media;
+    @try {
+        profile=[[OHCBHiSightConfig alloc] initWithScreenWidth:signedMedia.screen_width
+            screenHeight:signedMedia.screen_height videoWidth:signedMedia.video_width
+            videoHeight:signedMedia.video_height fps:signedMedia.fps dpi:signedMedia.dpi
+            gop:signedMedia.gop?[OHCBInt numberWithInt:signedMedia.gop]:nil
+            bitrate:signedMedia.bitrate?[OHCBInt numberWithInt:signedMedia.bitrate]:nil
+            touchInput:YES keyInput:NO mediaKeyInput:NO textInput:NO deviceType:signedMedia.device_type];
+        profileCommitment=[NSData dataWithBytes:policy.media_profile length:sizeof(policy.media_profile)];
+    } @catch(__unused NSException *exception) {return nil;}
 #ifdef OHC_START_KEYCHAIN_ACCESS_GROUP
     if (![accessGroup isEqualToString:@OHC_START_KEYCHAIN_ACCESS_GROUP]) return nil;
 #endif

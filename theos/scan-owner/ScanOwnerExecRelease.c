@@ -156,7 +156,7 @@ bool ohc_owner_exec_receive_config(int fd,ohc_owner_exec_config_header *header,
        original_deadline!=(int64_t)(header->deadline_ns/UINT64_C(1000000)) ||
        policy.epoch!=pins->binding.launch.policy_epoch ||
        memcmp(policy.receiver_config_digest,header->receiver_config_digest,sizeof(header->receiver_config_digest)) ||
-       !policy.video_width || !policy.video_height ||
+       !policy.has_media_parameters ||
        memcmp(policy.media_peer,pins->binding.video.peer,sizeof(policy.media_peer)) ||
        memcmp(policy.media_profile,pins->binding.video.profile,sizeof(policy.media_profile)) ||
        memcmp(guard.token,pins->binding.launch.guard_token,sizeof(guard.token)) ||

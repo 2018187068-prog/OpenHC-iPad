@@ -25,6 +25,10 @@ bool ohc_private_stack_owner_channel_adopt(ohc_private_stack_owner_channel *,int
     const ohc_private_stack_role_pins *,const uint8_t expected_owner_hash[20],bool writer);
 void ohc_private_stack_owner_channel_close(ohc_private_stack_owner_channel *);
 bool ohc_private_stack_owner_channel_matches(const ohc_private_stack_owner_channel *,const ohc_private_stack_role_pins *);
+/* Preliminary, non-publishing writer check before disclosing Owner config.
+ * Publish still rechecks all facts and separately authenticates the child. */
+bool ohc_private_stack_owner_channel_can_publish(ohc_private_stack_owner_channel *,
+    const ohc_start_role_pin *,const ohc_recovery_journal *);
 /* The serial issuer calls after direct exec readiness and before releasing
  * the owner to make its first stack connection. Borrow its original exec
  * control stream and direct-child PID, never a PID from IPC or the journal.

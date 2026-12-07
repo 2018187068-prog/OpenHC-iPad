@@ -88,20 +88,25 @@ static bool no_extra_input(int fd) {
     char byte;
     return recv(fd,&byte,1,MSG_DONTWAIT|MSG_PEEK)<0 && (errno==EAGAIN || errno==EWOULDBLOCK);
 }
+bool ohc_private_stack_owner_channel_can_publish(ohc_private_stack_owner_channel *c,
+    const ohc_start_role_pin *p,const ohc_recovery_journal *journal) {
+    uint8_t frame[OHC_STACK_OWNER_PREFIX],recorded[OHC_STACK_OWNER_PREFIX];
+    if(!c || !c->writer || c->bound || !current(c) || !prefix(frame,p) ||
+       memcmp(frame,c->bytes,sizeof(frame)) || !journal || !journal->writable || journal->failed)return false;
+    const ohc_recovery_record *r=&journal->last;
+    ohc_start_role_pin durable={.binding=r->binding,.attempt=p->attempt};
+    memcpy(durable.guard,r->guard_incarnation,sizeof(durable.guard));
+    return r->state==OHC_N_START && r->intent==OHC_N_START_ORIGINAL+1 && r->child==OHC_R_SPAWN_INTENT &&
+        !r->revoked && r->absent_baseline_query && r->stack_child==OHC_R_RUNNING && r->stack_session_inode &&
+        r->stack_endpoint_inode && prefix(recorded,&durable) && !memcmp(recorded,frame,sizeof(recorded)) &&
+        no_extra_input(c->fd) && identities_live(c) && current(c);
+}
 bool ohc_private_stack_owner_channel_publish(ohc_private_stack_owner_channel *c,
     const ohc_start_role_pin *p,const ohc_recovery_journal *journal,pid_t child,int exec_control) {
     uint8_t frame[OHC_STACK_OWNER_FRAME];ohc_private_stack_peer_identity actual={0};
     if(!c || !c->writer || !c->active)return false;
-    if(c->bound || !current(c) || !prefix(frame,p) || memcmp(frame,c->bytes,OHC_STACK_OWNER_PREFIX) ||
-       !journal || !journal->writable || journal->failed || exec_control<3 || exec_control==c->fd ||
-       child<=0 || !identities_live(c))goto deny;
-    const ohc_recovery_record *r=&journal->last;
-    ohc_start_role_pin durable={.binding=r->binding,.attempt=p->attempt};
-    memcpy(durable.guard,r->guard_incarnation,sizeof(durable.guard));
-    uint8_t recorded[OHC_STACK_OWNER_PREFIX];
-    if(r->state!=OHC_N_START || r->intent!=OHC_N_START_ORIGINAL+1 || r->child!=OHC_R_SPAWN_INTENT ||
-       r->revoked || !r->absent_baseline_query || r->stack_child!=OHC_R_RUNNING || !r->stack_session_inode ||
-       !r->stack_endpoint_inode || !prefix(recorded,&durable) || memcmp(recorded,frame,sizeof(recorded)) ||
+    if(!ohc_private_stack_owner_channel_can_publish(c,p,journal) || exec_control<3 || exec_control==c->fd ||
+       child<=0 || !prefix(frame,p) ||
        !ohc_private_stack_peer_identity_read(exec_control,&actual) || actual.token[5]!=(uint32_t)child ||
        !ohc_private_stack_peer_identity_valid(&actual) || memcmp(actual.code_hash,c->expected_hash,20) ||
        !current(c))goto deny;

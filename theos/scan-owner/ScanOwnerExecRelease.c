@@ -78,18 +78,19 @@ static bool child_live(pid_t child) {
 }
 
 static bool offer_config(ohc_native_authority *authority,const ohc_recovery_journal *journal,
-    pid_t child,int fd,int64_t end) {
+    pid_t child,int fd,int64_t end,const ohc_owner_release_source *source) {
     ohc_owner_exec_config_header header={0};
     const ohc_config_record *record=NULL;
     ohc_private_stack_peer_identity owner={0};
     if(!configure_socket(fd) || !child_live(child) ||
-       !transfer(fd,'R',false,end,NULL,NULL) || !ohc_private_stack_peer_identity_read(fd,&owner) ||
+       !transfer(fd,'R',false,end,source->live,source->context) || !ohc_private_stack_peer_identity_read(fd,&owner) ||
        owner.token[5]!=(uint32_t)child || !child_live(child) ||
+       !ohc_private_stack_owner_channel_can_publish(source->channel,&source->pin,journal) ||
        !ohc_device_guard_owner_config_offer(authority,journal,&header,owner.code_hash,&record))return false;
     /* The second transfer borrows the Guard's original record without making another copy. */
-    return exchange(fd,NULL,&header,sizeof(header),end,NULL,NULL) &&
-        exchange(fd,NULL,record->bytes,record->size,end,NULL,NULL) &&
-        transfer(fd,'C',false,end,NULL,NULL) && child_live(child) &&
+    return exchange(fd,NULL,&header,sizeof(header),end,source->live,source->context) &&
+        exchange(fd,NULL,record->bytes,record->size,end,source->live,source->context) &&
+        transfer(fd,'C',false,end,source->live,source->context) && child_live(child) &&
         ohc_private_stack_peer_identity_matches(fd,&owner);
 }
 #endif
@@ -104,14 +105,13 @@ bool ohc_owner_exec_release_guard(ohc_native_authority *a,const ohc_recovery_jou
     if(context || !a || !j || fd<0 || child<=0 || end<0 || !j->writable || j->failed ||
        j->last.binding.launch.deadline!=deadline || j->last.state!=OHC_N_START || j->last.revoked ||
        j->last.intent!=OHC_N_START_ORIGINAL+1 || j->last.child!=OHC_R_SPAWN_INTENT ||
-#ifdef OHC_START_GUARD_ROLES
-       !offer_config(a,j,child,fd,end) ||
-#endif
        !ohc_native_authority_owner_release_source(a,j,&s) || !s.channel || !s.live ||
        !ohc_native_bindings_equal(&s.pin.binding,&j->last.binding) ||
        memcmp(s.pin.guard,j->last.guard_incarnation,sizeof(s.pin.guard)))return false;
 #ifdef OHC_START_GUARD_ROLES
     if(s.live(s.context) && ohc_lease_now()<end &&
+       ohc_private_stack_owner_channel_can_publish(s.channel,&s.pin,j) &&
+       offer_config(a,j,child,fd,end,&s) &&
        ohc_private_stack_owner_channel_release(s.channel,&s.pin,j,child,fd,end,s.live,s.context,definitely_unsent)) {
         /* Keep the peer socket open until Owner reauthenticates after G. */
         if(transfer(fd,'A',false,end,s.live,s.context) && child_live(child))return true;

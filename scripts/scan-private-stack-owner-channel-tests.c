@@ -2,6 +2,7 @@
 #define _DARWIN_C_SOURCE 1
 #include "ScanPrivateStackOwnerChannel.h"
 #include <assert.h>
+#include <errno.h>
 #include <stdio.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -49,6 +50,12 @@ int main(void) {
         } else {
             writer=true;
             if(mode==9)daemon_live=false;
+            assert(ohc_private_stack_owner_channel_can_publish(&tx,&pin,&journal)==
+                (mode!=1 && mode!=9 && mode<11));
+            assert(!tx.bound && !tx.acknowledged);
+            char queued;
+            assert(recv(rx.fd,&queued,1,MSG_DONTWAIT|MSG_PEEK)<0 &&
+                (errno==EAGAIN || errno==EWOULDBLOCK));
             assert(ohc_private_stack_owner_channel_publish(&tx,&pin,&journal,3,42)==(mode==0 || (mode>=5 && mode<=10 && mode!=9)));
             if(mode==0)assert(ohc_private_stack_owner_channel_receipt(&tx)==OHC_STACK_OWNER_PENDING);
             writer=false;

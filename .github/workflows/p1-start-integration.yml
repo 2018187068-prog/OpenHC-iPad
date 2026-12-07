@@ -54,6 +54,14 @@ jobs:
           cc -std=c11 -Wall -Wextra -Werror -pedantic scripts/scan-private-stack-lifecycle-tests.c \
             theos/scan-owner/ScanPrivateStackLifecycle.c -o "$RUNNER_TEMP/scan-private-stack-lifecycle-tests"
           "$RUNNER_TEMP/scan-private-stack-lifecycle-tests" | tee artifacts/p1/stack-failed-start.log
+      - name: Exercise original Owner publication preflight against real local sockets
+        shell: bash
+        run: |
+          set -euo pipefail
+          cc -std=c11 -Wall -Wextra -Werror -pedantic -Itheos/scan-owner \
+            scripts/scan-private-stack-owner-channel-tests.c theos/scan-owner/ScanPrivateStackOwnerChannel.c \
+            theos/scan-owner/ScanPrivateStackPeerIdentity.c -o "$RUNNER_TEMP/scan-private-stack-owner-channel-tests"
+          "$RUNNER_TEMP/scan-private-stack-owner-channel-tests" | tee artifacts/p1/stack-owner-publication.log
       - name: Exercise owned hotspot start and stop against inert service facts
         shell: bash
         run: |

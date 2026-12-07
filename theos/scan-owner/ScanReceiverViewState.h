@@ -70,11 +70,11 @@ static inline bool ohc_view_observe(ohc_receiver_view *v,ohc_view_event e,
      * and does not advance handoff, network, frame or recovery state. */
     if(e==OHC_VIEW_CONTROL_CONNECTED) {
         if(v->pairing_allowed || !v->ready_seen || v->control_seen || v->handed)return false;
-        v->control_seen=true;return true;
+        v->deadline=deadline;v->control_seen=true;return true;
     }
     if(e==OHC_VIEW_AUTHENTICATED) {
         if(!v->control_seen || !v->handed || v->auth_seen || v->network)return false;
-        v->auth_seen=true;return true; /* observation only; no network admission */
+        v->deadline=deadline;v->auth_seen=true;return true; /* no network admission */
     }
     v->deadline=deadline; /* common deadline can shorten, never renew owner lease */
     switch(e) {

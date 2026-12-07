@@ -14,7 +14,28 @@ static ohc_receiver_view started(void) {
     T(ohc_view_observe(&v,OHC_VIEW_STARTED,7,1100,100));
     T(!v.pairing_visible && !v.frame);return v;
 }
+static void owner_notice_cutoffs(void) {
+    ohc_receiver_view v=started();
+    T(ohc_view_observe(&v,OHC_VIEW_PAIRING,7,1000,101));
+    T(ohc_view_observe(&v,OHC_VIEW_CLEAR,7,1000,102));
+    T(!ohc_view_observe(&v,OHC_VIEW_CONTROL_CONNECTED,6,500,103));
+    T(v.accepting && v.deadline==1000);
+    T(ohc_view_observe(&v,OHC_VIEW_CONTROL_CONNECTED,7,900,104));
+    T(v.control_seen && v.deadline==900 && !v.handed && !v.network);
+    T(!ohc_view_observe(&v,OHC_VIEW_CONTROL_CONNECTED,7,800,105));
+    T(v.deadline==900);
+    T(ohc_view_observe(&v,OHC_VIEW_HANDOFF,7,900,106));
+    T(ohc_view_observe(&v,OHC_VIEW_AUTHENTICATED,7,800,107));
+    T(v.auth_seen && v.deadline==800 && !v.network && !v.frame);
+    T(!ohc_view_observe(&v,OHC_VIEW_AUTHENTICATED,7,700,108));
+    T(v.deadline==800);
+    T(ohc_view_tick(&v,799));
+    T(!ohc_view_tick(&v,800));
+    T(!v.accepting && !v.pairing_visible && !v.auth_seen);
+    T(!ohc_view_observe(&v,OHC_VIEW_NETWORK,7,800,801));
+}
 int main(void) {
+    owner_notice_cutoffs();
     /* Even structurally complete kernel/endpoint facts cannot grant admission.
      * This compiles the actual production core WITHOUT a test-admit switch. */
     ohc_owner owner;ohc_owner_connection connection;

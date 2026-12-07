@@ -53,7 +53,13 @@ The original Guard also constructs and checks the signed HiSight profile
 and opens the protected trust store read-only under the same Start deadline.
 These checks precede acceptance of the protected receiver record. The Guard
 still requires complete configuration preflight before ARM, including a
-trusted network provider.
+trusted network provider. The device Guard now checks the network factory
+against its retained, already validated material and marks that same custody
+as eligible for transfer only before the original deadline. The device Owner links the sealed assembly source,
+which takes its expected asset digest from the original released custody,
+opens the same protected trust store, and binds the resulting snapshot to the
+exact v1 record retained by Guard. The device network factory still denies;
+no default hotspot, loopback, or pre-existing station can satisfy this gate.
 
 The earlier Apple Simulator regression in run 47732052841 at 8bccedee
 failed at `same-peer-video-clean-control-eof:388`. Run 47753055405 at

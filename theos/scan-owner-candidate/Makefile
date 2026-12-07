@@ -10,9 +10,11 @@ override _THEOS_PLATFORM_DPKG_DEB := $(THEOS_PROJECT_DIR)/../../scripts/scan-dem
 TOOL_NAME = openhc-scan-owner openhc-native-guard openhc-native-launcher
 OHC_OWNER_SOURCE = ../scan-owner
 OHC_OWNER_COMMON = $(OHC_OWNER_SOURCE)/ScanNativeRecoveryCandidate.c $(OHC_OWNER_SOURCE)/ScanNativeFixedCandidate.c $(OHC_OWNER_SOURCE)/ScanNativeAuthorityUnavailable.c $(OHC_OWNER_SOURCE)/ScanPrivateDescriptors.c $(OHC_OWNER_SOURCE)/ScanRecoveryRecord.c $(OHC_OWNER_SOURCE)/ScanRecoveryJournal.c $(OHC_OWNER_SOURCE)/ScanStartRoleIssuer.c $(OHC_OWNER_SOURCE)/ScanLeaseChannel.c $(OHC_OWNER_SOURCE)/ScanLeaseProtocol.c
-OHC_OWNER_CONFIG = $(OHC_OWNER_SOURCE)/ScanOwnerConfiguration.m $(OHC_OWNER_SOURCE)/ScanOwnerConfigurationUnavailable.m
-openhc-scan-owner_FILES = $(OHC_OWNER_COMMON) $(OHC_OWNER_CONFIG) $(OHC_OWNER_SOURCE)/ScanOwnerIdentityConfiguration.m $(OHC_OWNER_SOURCE)/ScanLocalControllerIdentity.c $(OHC_OWNER_SOURCE)/ScanOwnerCandidateMain.m $(OHC_OWNER_SOURCE)/ScanOwnerAssembly.m $(OHC_OWNER_SOURCE)/ScanOwnerOriginal.c $(OHC_OWNER_SOURCE)/ScanOwnerOriginalUnavailable.c $(OHC_OWNER_SOURCE)/ScanOwner.c $(OHC_OWNER_SOURCE)/ScanOwnerPeer.c $(OHC_OWNER_SOURCE)/ScanOwnerRuntime.m $(OHC_OWNER_SOURCE)/ScanProcessLeaseAdapter.m $(OHC_OWNER_SOURCE)/ScanLeaseOriginal.c $(OHC_OWNER_SOURCE)/ScanVideoChannel.c $(OHC_OWNER_SOURCE)/OHCForegroundVideoPipe.m ../fe35-control-bridge.m ../OHCAppleSpeakerSink.m ../OHCAppleVideoSink.m ../btstack-probe.c
-openhc-native-guard_FILES = $(OHC_OWNER_COMMON) $(OHC_OWNER_CONFIG) $(OHC_OWNER_SOURCE)/ScanNativeGuardCandidateMain.c $(OHC_OWNER_SOURCE)/ScanNativeLease.c $(OHC_OWNER_SOURCE)/ScanRecoveryObserverChannel.c $(OHC_OWNER_SOURCE)/ScanRecoveryObserverAdapter.c $(OHC_OWNER_SOURCE)/ScanGuardForegroundHandoff.c
+OHC_OWNER_CONFIG = $(OHC_OWNER_SOURCE)/ScanOwnerConfiguration.m
+OHC_OWNER_CONFIG_UNAVAILABLE = $(OHC_OWNER_SOURCE)/ScanOwnerConfigurationUnavailable.m
+OHC_OWNER_CONFIG_PROVIDER = $(OHC_OWNER_CONFIG_UNAVAILABLE)
+openhc-scan-owner_FILES = $(OHC_OWNER_COMMON) $(OHC_OWNER_CONFIG) $(OHC_OWNER_CONFIG_PROVIDER) $(OHC_OWNER_SOURCE)/ScanOwnerIdentityConfiguration.m $(OHC_OWNER_SOURCE)/ScanLocalControllerIdentity.c $(OHC_OWNER_SOURCE)/ScanOwnerCandidateMain.m $(OHC_OWNER_SOURCE)/ScanOwnerAssembly.m $(OHC_OWNER_SOURCE)/ScanOwnerOriginal.c $(OHC_OWNER_SOURCE)/ScanOwnerOriginalUnavailable.c $(OHC_OWNER_SOURCE)/ScanOwner.c $(OHC_OWNER_SOURCE)/ScanOwnerPeer.c $(OHC_OWNER_SOURCE)/ScanOwnerRuntime.m $(OHC_OWNER_SOURCE)/ScanProcessLeaseAdapter.m $(OHC_OWNER_SOURCE)/ScanLeaseOriginal.c $(OHC_OWNER_SOURCE)/ScanVideoChannel.c $(OHC_OWNER_SOURCE)/OHCForegroundVideoPipe.m ../fe35-control-bridge.m ../OHCAppleSpeakerSink.m ../OHCAppleVideoSink.m ../btstack-probe.c
+openhc-native-guard_FILES = $(OHC_OWNER_COMMON) $(OHC_OWNER_CONFIG) $(OHC_OWNER_CONFIG_UNAVAILABLE) $(OHC_OWNER_SOURCE)/ScanNativeGuardCandidateMain.c $(OHC_OWNER_SOURCE)/ScanNativeLease.c $(OHC_OWNER_SOURCE)/ScanRecoveryObserverChannel.c $(OHC_OWNER_SOURCE)/ScanRecoveryObserverAdapter.c $(OHC_OWNER_SOURCE)/ScanGuardForegroundHandoff.c
 OHC_MACH_SOURCE = ../mach-receipt-candidate
 openhc-native-launcher_FILES = $(OHC_OWNER_COMMON) $(OHC_OWNER_SOURCE)/ScanNativeLauncherCandidateMain.c $(OHC_OWNER_SOURCE)/ScanFixedLauncherForeground.c $(OHC_OWNER_SOURCE)/ScanFixedLauncherForegroundUnavailable.c $(OHC_OWNER_SOURCE)/ScanGuardForegroundHandoff.c $(OHC_OWNER_SOURCE)/ScanRecoveryObserverAdapter.c $(OHC_MACH_SOURCE)/OwnerSessionGrant.c $(OHC_MACH_SOURCE)/OwnerSessionReply.c $(OHC_MACH_SOURCE)/MachReceipt.c $(OHC_MACH_SOURCE)/ReceiptIdentity.c
 OPENHC_BRIDGE_FRAMEWORK_DIR ?= $(THEOS_PROJECT_DIR)/../../artifacts/iosArm64
@@ -36,6 +38,8 @@ ifeq ($(OPENHC_P1_START_LINK),1)
 ifeq ($(strip $(OPENHC_START_POLICY_INCLUDE_DIR)),)
 $(error OPENHC_START_POLICY_INCLUDE_DIR must contain independently supplied StartTrustPolicyKey.h)
 endif
+OHC_P1_NETWORK = $(OHC_OWNER_SOURCE)/ScanDeviceNearbyNetworkUnavailable.m
+OHC_OWNER_CONFIG_PROVIDER = $(OHC_OWNER_SOURCE)/ScanDeviceOwnerConfiguration.m $(OHC_P1_NETWORK)
 OHC_P1_PEER = $(OHC_OWNER_SOURCE)/ScanPrivateStackPeerIdentity.c $(OHC_OWNER_SOURCE)/ScanPrivateStackPeerIdentityDarwin.c
 OHC_P1_EXEC = $(OHC_OWNER_SOURCE)/ScanGuardExecBootstrap.c $(OHC_OWNER_SOURCE)/ScanGuardExecCustody.c
 OHC_P1_RELEASE = $(OHC_OWNER_SOURCE)/ScanOwnerExecRelease.c $(OHC_OWNER_SOURCE)/ScanOwnerExecReleaseUnavailable.c $(OHC_OWNER_SOURCE)/ScanPrivateStackOwnerChannel.c
@@ -47,7 +51,7 @@ OHC_P1_KEYCHAIN_FLAGS += -DOHC_START_KEYCHAIN_ACCESS_GROUP='"$(OPENHC_START_KEYC
 endif
 openhc-native-launcher_FILES += $(OHC_P1_KEYCHAIN)
 openhc-native-launcher_OBJCFLAGS += -fobjc-arc $(OHC_P1_KEYCHAIN_FLAGS)
-openhc-native-guard_FILES += $(OHC_P1_KEYCHAIN) $(OHC_OWNER_SOURCE)/ScanOwnerIdentityConfiguration.m $(OHC_OWNER_SOURCE)/ScanLocalControllerIdentity.c $(OHC_OWNER_SOURCE)/ScanOwnerProtectedTrust.m
+openhc-native-guard_FILES += $(OHC_P1_NETWORK) $(OHC_OWNER_SOURCE)/ScanDeviceNetworkPreflight.m $(OHC_P1_KEYCHAIN) $(OHC_OWNER_SOURCE)/ScanOwnerIdentityConfiguration.m $(OHC_OWNER_SOURCE)/ScanLocalControllerIdentity.c $(OHC_OWNER_SOURCE)/ScanOwnerProtectedTrust.m
 openhc-native-guard_OBJCFLAGS += $(OHC_P1_KEYCHAIN_FLAGS) -DOHC_START_GUARD_RECEIVER_PREFLIGHT -DOHC_GUARD_EXEC_CUSTODY
 openhc-scan-owner_OBJCFLAGS += $(OHC_P1_KEYCHAIN_FLAGS)
 openhc-native-launcher_FILES += $(OHC_P1_PEER) $(OHC_P1_EXEC) $(OHC_P1_POLICY) $(OHC_MACH_SOURCE)/StartIngressMach.c $(OHC_OWNER_SOURCE)/ScanFixedLauncherCustody.c $(OHC_OWNER_SOURCE)/ScanDeviceStartIngress.c $(OHC_OWNER_SOURCE)/ScanStartDeviceProfile.c $(OHC_OWNER_SOURCE)/ScanStartDevicePlatformUnavailable.c

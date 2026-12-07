@@ -135,19 +135,21 @@ id<OHCBTrustStore> ohc_owner_open_protected_trust(int directory, NSString *acces
     }
 }
 
-#ifdef OHC_START_GUARD_RECEIVER_PREFLIGHT
 #ifndef OHC_START_KEYCHAIN_ACCESS_GROUP
 #define OHC_START_KEYCHAIN_ACCESS_GROUP ""
 #endif
+id<OHCBTrustStore> ohc_owner_open_device_trust(void) {
+    NSString *accessGroup=@OHC_START_KEYCHAIN_ACCESS_GROUP;
+    if(!accessGroup.length)return nil;
+    int directory=open("/var/jb/var/db/openhc-owner-candidate",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+    if(directory<0)return nil;
+    @try {return ohc_owner_open_protected_trust(directory,accessGroup);}
+    @catch(__unused NSException *exception) {return nil;}
+    @finally {close(directory);}
+}
+
+#ifdef OHC_START_GUARD_RECEIVER_PREFLIGHT
 bool ohc_start_guard_protected_trust_available(void) {
-    @autoreleasepool {
-        NSString *accessGroup=@OHC_START_KEYCHAIN_ACCESS_GROUP;
-        if(!accessGroup.length)return false;
-        int directory=open("/var/jb/var/db/openhc-owner-candidate",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
-        if(directory<0)return false;
-        @try {return ohc_owner_open_protected_trust(directory,accessGroup)!=nil;}
-        @catch(__unused NSException *exception) {return false;}
-        @finally {close(directory);}
-    }
+    @autoreleasepool {return ohc_owner_open_device_trust()!=nil;}
 }
 #endif

@@ -3,6 +3,7 @@
 #include "ScanOwnerExecConfig.h"
 #include "ScanLeaseChannel.h"
 #include "ScanStartReceiverKeychain.h"
+#include "ScanOwnerConfigurationGate.h"
 #include <fcntl.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -20,7 +21,7 @@ struct ohc_native_authority {
     uint64_t deadline_ns;
     uint8_t receiver_config_digest[OHC_START_CONFIG_DIGEST_SIZE];
     uint8_t owner_hash[OHC_START_CDHASH_SIZE];
-    bool owner_config_offered;
+    bool configuration_preflight, owner_config_offered;
 };
 static struct ohc_native_authority original = {.directory=-1};
 
@@ -132,6 +133,23 @@ bool ohc_native_authority_verify_guard_owner(ohc_native_authority *a,const ohc_g
     return true;
 }
 
+bool ohc_device_guard_configuration_preflight(ohc_native_authority *a,const ohc_native_binding *binding,
+        int64_t now) {
+    /* Only the original, authentic custody constructor stores a validated
+     * receiver, media and trust preflight. No second asset lookup in Guard. */
+    if(a!=&original || a->directory<0 || a->configuration_preflight || !a->receiver.size ||
+       !binding || now<a->received_at || !ohc_guard_provision_pins_valid(&a->pins,now) ||
+       !ohc_native_bindings_equal(binding,&a->pins.binding))return false;
+    if(!ohc_device_guard_network_preflight(binding)) {
+        syslog(LOG_ERR,"OPENHC_START_GUARD_NEARBY_NETWORK_UNAVAILABLE");
+        return false;
+    }
+    const int64_t checked=ohc_lease_now();
+    if(checked<now || !ohc_guard_provision_pins_valid(&a->pins,checked))return false;
+    a->configuration_preflight=true;
+    return true;
+}
+
 /* The Guard keeps its preflight copy until transaction cleanup. */
 bool ohc_owner_configuration_custody(ohc_native_authority *a,const ohc_native_binding *binding,
         bool owner,const fe35_bridge_input *offered,fe35_bridge_input *checked) {
@@ -155,7 +173,7 @@ bool ohc_device_guard_owner_config_offer(ohc_native_authority *a,const ohc_recov
         const ohc_config_record **record) {
     const int64_t now=ohc_lease_now();
     if(!journal || !header || !record || !owner_hash || a!=&original || a->directory<0 ||
-       a->owner_config_offered || !a->receiver.size ||
+       a->owner_config_offered || !a->configuration_preflight || !a->receiver.size ||
        now<a->received_at || !ohc_guard_provision_pins_valid(&a->pins,now) ||
        memcmp(owner_hash,a->owner_hash,sizeof(a->owner_hash)) ||
        !ohc_native_bindings_equal(&journal->last.binding,&a->pins.binding) ||

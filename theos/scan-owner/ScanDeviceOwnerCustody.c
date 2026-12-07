@@ -69,6 +69,19 @@ bool ohc_native_authority_owner_validate(ohc_native_authority *a,const ohc_nativ
     return true;
 }
 
+bool ohc_device_owner_config_digest(ohc_native_authority *a,const ohc_native_binding *binding,
+        uint8_t *digest) {
+    if(!digest)return false;
+    memset(digest,0,OHC_START_CONFIG_DIGEST_SIZE);
+    ohc_native_binding current;
+    if(!binding || !ohc_native_authority_binding(a,&current) || !a->record.size ||
+       !ohc_native_bindings_equal(binding,&current) || a->guard.token[5]!=(uint32_t)getppid() ||
+       !identity_live(&a->guard) || !identity_live(&a->caller) ||
+       !ohc_native_authority_binding(a,&current))return false;
+    memcpy(digest,a->header.receiver_config_digest,OHC_START_CONFIG_DIGEST_SIZE);
+    return true;
+}
+
 bool ohc_owner_configuration_custody(ohc_native_authority *a,const ohc_native_binding *binding,
         bool owner,const fe35_bridge_input *offered,fe35_bridge_input *checked) {
     if(!checked)return false;

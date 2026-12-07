@@ -4,6 +4,9 @@
 #include "../theos/scan-owner/ScanLeaseChannel.h"
 #include "../theos/scan-owner/ScanPrivateStackPeerIdentity.h"
 #import "../theos/scan-owner/ScanOwnerSignedMedia.h"
+#import "../theos/scan-owner/ScanOwnerProtectedTrust.h"
+#import "../theos/scan-owner/ScanDeviceNearbyNetwork.h"
+#include "../theos/scan-owner/ScanOwnerExecConfig.h"
 #include "../theos/scan-owner/ScanConfigRecordFD.h"
 #include "../theos/scan-owner/ScanConfigSnapshotInert.h"
 #include "../theos/scan-owner/ScanConfigRoleTransferInert.h"
@@ -24,8 +27,8 @@
 @implementation ConfigFields
 - (int64_t)lifetimeMillis { return 10000; }
 - (NSString *)selfAuthId { return @"x"; }
-- (int32_t)videoWidth { return 1; }
-- (int32_t)videoHeight { return 1; }
+- (int32_t)videoWidth { return 32; }
+- (int32_t)videoHeight { return 32; }
 - (BOOL)touchInput { return YES; }
 - (BOOL)keyInput { return NO; }
 - (BOOL)mediaKeyInput { return NO; }
@@ -87,7 +90,7 @@ OHCBHiSightConfig *ohc_owner_signed_media_profile(const ohc_start_media_paramete
 OHCScanOwnerConfiguration *ohc_owner_configuration_from_local_controller(ohc_native_binding original,
         const uint8_t *asset,size_t size,int64_t lifetime,id<OHCBTrustStore> trust,id<OHCNearbyNetwork> network,
         OHCBHiSightConfig *profile,NSData *commitment) {
-    CHECK(size==1 && asset[0]==0x51 && original.launch.deadline==400 && lifetime==300);
+    CHECK(size==1 && asset[0]==0x51 && original.launch.deadline==400 && (lifetime==300 || lifetime==OHC_LEASE_MAX_MS));
     CHECK(trust && network && profile && (id)profile!=(id)network &&
           commitment.length==sizeof(original.video.profile) &&
           !memcmp(commitment.bytes,original.video.profile,sizeof(original.video.profile)));
@@ -110,6 +113,7 @@ static void keychain_budget(ohc_native_binding binding) {
     policyAvailable=true;
     CHECK(load(300)==nil && keychainReads==0); // missing profile
     installedPolicy.has_media_parameters=true;
+    installedPolicy.video_width=installedPolicy.video_height=32;
     installedPolicy.media=(ohc_start_media_parameters){32,32,32,32,30,160,60,0,4};
     memcpy(installedPolicy.media_peer,binding.video.peer,sizeof(binding.video.peer));
     memcpy(installedPolicy.media_profile,binding.video.profile,sizeof(binding.video.profile));
@@ -139,6 +143,52 @@ static void keychain_budget(ohc_native_binding binding) {
 }
 
 static struct ohc_native_authority issuer;
+static ohc_native_binding expectedDeviceBinding;
+static bool registeredCustody, deviceNetworkAvailable, protectedTrustAvailable;
+static int64_t networkEndsAt, trustEndsAt;
+static unsigned networkReads, trustReads;
+
+OHCScanOwnerConfiguration *ohc_test_device_owner_configuration_acquire(ohc_native_authority *,const ohc_native_binding *);
+
+bool ohc_device_owner_config_digest(ohc_native_authority *a,const ohc_native_binding *b,uint8_t *out) {
+    if(!registeredCustody || a!=&issuer || !b || !ohc_native_bindings_equal(b,&expectedDeviceBinding))return false;
+    memcpy(out,installedPolicy.receiver_config_digest,OHC_START_CONFIG_DIGEST_SIZE);
+    return true;
+}
+id<OHCNearbyNetwork> ohc_device_nearby_network(const ohc_native_binding *binding) {
+    CHECK(ohc_native_bindings_equal(binding,&expectedDeviceBinding));
+    networkReads++;
+    if(networkEndsAt)fakeKeychainTime=networkEndsAt;
+    return deviceNetworkAvailable?[ConfigFields new]:nil;
+}
+id<OHCBTrustStore> ohc_owner_open_device_trust(void) {
+    trustReads++;
+    if(trustEndsAt)fakeKeychainTime=trustEndsAt;
+    return protectedTrustAvailable?(id)[ConfigFields new]:nil;
+}
+
+static void device_configuration(ohc_native_binding binding) {
+    binding.launch.deadline=binding.video.deadline=400;
+    expectedDeviceBinding=binding;
+    const unsigned initialReads=keychainReads;
+    fakeKeychainTime=102;
+    fakeKeychainReadTime=103;
+    CHECK(!ohc_test_device_owner_configuration_acquire(&issuer,&binding) && !networkReads && !trustReads);
+    registeredCustody=true;
+    CHECK(!ohc_test_device_owner_configuration_acquire(&issuer,&binding) && networkReads==1 && !trustReads);
+    deviceNetworkAvailable=true;
+    networkEndsAt=400;
+    CHECK(!ohc_test_device_owner_configuration_acquire(&issuer,&binding) && networkReads==2 && !trustReads);
+    fakeKeychainTime=102;networkEndsAt=0;
+    CHECK(!ohc_test_device_owner_configuration_acquire(&issuer,&binding) && networkReads==3 && trustReads==1);
+    protectedTrustAvailable=true;
+    trustEndsAt=400;
+    CHECK(!ohc_test_device_owner_configuration_acquire(&issuer,&binding) && trustReads==2 && keychainReads==initialReads);
+    fakeKeychainTime=102;trustEndsAt=0;
+    CHECK(ohc_test_device_owner_configuration_acquire(&issuer,&binding)!=nil && keychainReads==initialReads+1);
+    puts("DEVICE_OWNER_PROVIDER_GATES_OK;SYNTHETIC_CUSTODY_NETWORK_AND_KEYCHAIN");
+}
+
 static ohc_config_role_receiver recipient;
 static ohc_inert_config_snapshot custody;
 static bool refuse;
@@ -211,6 +261,7 @@ int main(int argc,char **argv) {
     issuer.binding=test_record().binding;
     reject_datagram(issuer.binding);
     keychain_budget(issuer.binding);
+    device_configuration(issuer.binding);
     const uint8_t pinned[]={1,1,'x',5,1,2,3,4,5,5,6,7,8,9,10,5,11,12,13,14,15};
     CHECK(ohc_inert_config_pin(&custody,&issuer.binding,103,pinned,sizeof(pinned)));
     recipient=(ohc_config_role_receiver){.endpoint=4,.expected_custodian=(pid_t)keeper,.original=issuer.binding};

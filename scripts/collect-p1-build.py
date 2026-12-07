@@ -118,7 +118,9 @@ def main():
                 if role == 'Guard' and not re.search(r'\b[Tt]\s+_ohc_private_stack_start$', symbols, re.M):
                     raise RuntimeError('GUARD_STACK_LIFECYCLE_NOT_LINKED')
                 if role == 'Owner':
-                    for config_symbol in ('_ohc_owner_configuration_from_keychain',
+                    for config_symbol in ('_ohc_owner_configuration_acquire', '_ohc_device_owner_config_digest',
+                                          '_ohc_device_nearby_network', '_ohc_owner_open_device_trust',
+                                          '_ohc_owner_configuration_from_keychain',
                                           '_ohc_owner_open_protected_trust', '_ohc_start_trust_policy_load'):
                         if not re.search(r'\b[Tt]\s+' + re.escape(config_symbol) + r'$', symbols, re.M):
                             raise RuntimeError('OWNER_CONFIG_SYMBOL_NOT_LINKED:' + config_symbol)
@@ -127,7 +129,7 @@ def main():
                     raise RuntimeError('RECEIVER_KEYCHAIN_CHECK_NOT_LINKED:' + role)
                 if role == 'Guard':
                     for config_symbol in ('_ohc_start_guard_receiver_identity_preflight',
-                                          '_ohc_start_guard_media_matches',
+                                          '_ohc_start_guard_media_matches', '_ohc_device_guard_configuration_preflight',
                                           '_ohc_start_guard_protected_trust_available'):
                         if not re.search(r'\b[Tt]\s+' + re.escape(config_symbol) + r'$', symbols, re.M):
                             raise RuntimeError('GUARD_CONFIG_SYMBOL_NOT_LINKED:' + config_symbol)

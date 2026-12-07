@@ -382,12 +382,14 @@ static int run_on_demand_guard(ohc_native_authority *a,const ohc_guard_provision
     int64_t now=ohc_lease_now();
     if(sigaction(SIGCHLD,&disposition,NULL) || !ohc_guard_provision_pins_valid(pins,now) ||
        !ohc_native_authority_binding(a,&binding) || !ohc_native_bindings_equal(&binding,&pins->binding))return 78;
-    if(!ohc_owner_configuration_preflight(a,&binding,now)) {
 #ifdef OHC_GUARD_EXEC_CUSTODY
+    if(!ohc_device_guard_configuration_preflight(a,&binding,now)) {
         syslog(LOG_ERR,"OPENHC_START_GUARD_CONFIGURATION_PREFLIGHT_DENIED");
-#endif
         return 78;
     }
+#else
+    if(!ohc_owner_configuration_preflight(a,&binding,now))return 78;
+#endif
     if(!ohc_native_authority_recovery(a,&directory,incarnation) ||
        memcmp(incarnation,pins->guard_incarnation,16) || deny_pending_lease(pins)!=0)return 78;
     ohc_on_demand_start start={.pins=pins};

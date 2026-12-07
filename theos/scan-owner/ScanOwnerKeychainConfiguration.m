@@ -31,12 +31,13 @@ OHCScanOwnerConfiguration *ohc_owner_configuration_from_keychain(
        memcmp(owner.code_hash,policy.hash[OHC_START_OWNER],sizeof(owner.code_hash)))return nil;
     expectedDigest=policy.receiver_config_digest;
     profile=ohc_owner_signed_media_profile(&policy.media);
-    if(!profile)return nil;
+    if(!profile || profile.videoWidth!=policy.video_width || profile.videoHeight!=policy.video_height)return nil;
     profileCommitment=[NSData dataWithBytes:policy.media_profile length:sizeof(policy.media_profile)];
 #ifdef OHC_START_KEYCHAIN_ACCESS_GROUP
     if (![accessGroup isEqualToString:@OHC_START_KEYCHAIN_ACCESS_GROUP]) return nil;
 #endif
 #endif
+    if(!profile || !profileCommitment || !network || !trust)return nil;
     __block OHCScanOwnerConfiguration *snapshot=nil;
     const BOOL loaded=ohc_owner_with_keychain_identity(accessGroup,expectedDigest,
         ^BOOL(const uint8_t *bytes,NSUInteger length) {

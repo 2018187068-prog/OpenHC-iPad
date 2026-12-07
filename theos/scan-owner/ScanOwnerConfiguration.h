@@ -51,7 +51,7 @@ OHCScanOwnerConfiguration * _Nullable ohc_owner_configuration_from_local_control
 OHCScanOwnerConfiguration * _Nullable ohc_owner_configuration_from_keychain(
     ohc_native_binding original,NSString *accessGroup,const uint8_t *expectedDigest,
     int64_t lifetimeMillis,id<OHCBTrustStore> trust,id<OHCNearbyNetwork> network,
-    OHCBHiSightConfig *profile,NSData *profileCommitment);
+    OHCBHiSightConfig * _Nullable profile,NSData * _Nullable profileCommitment);
 /* Consumes an exclusive, issuer-selected AF_UNIX stream FD on every result.
  * The issuer authenticates the role, original binding, and other fields,
  * and queues the complete record and EOF before transfer. This is only the

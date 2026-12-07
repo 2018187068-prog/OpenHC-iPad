@@ -1,4 +1,5 @@
 #import "ScanOwnerConfiguration.h"
+#import "ScanDeviceNearbyNetwork.h"
 #include "ScanOwnerConfigurationGate.h"
 #include "ScanPrivateDescriptors.h"
 #include "ScanRecoveryJournal.h"
@@ -50,7 +51,7 @@ OHCScanOwnerConfiguration *ohc_owner_configuration_from_owned_bridge_fd(ohc_nati
     } @finally {fe35_bridge_input_wipe(&record,sizeof(record));}
 }
 /* Check the interface without polling, opening, or closing the provider. */
-static BOOL network_interface_available(id<OHCNearbyNetwork> network) {
+bool ohc_device_nearby_network_interface(id<OHCNearbyNetwork> network) {
     return [network respondsToSelector:@selector(poll)] &&
         [network respondsToSelector:@selector(openListener)] &&
         [network respondsToSelector:@selector(acceptedPeerIPv4)] &&
@@ -75,7 +76,7 @@ static OHCScanOwnerConfiguration *configuration_checked(ohc_native_authority *a,
             ohc_native_binding supplied=config.binding;input=config.input;
             NSData *commitment=config.profileCommitment;
             valid=ohc_native_bindings_equal(binding,&supplied) && config.receiver &&
-                config.authentication && config.trust && network_interface_available(config.network) && config.profile &&
+                config.authentication && config.trust && ohc_device_nearby_network_interface(config.network) && config.profile &&
                 commitment.length==sizeof(binding->video.profile) &&
                 !memcmp(commitment.bytes,binding->video.profile,sizeof(binding->video.profile)) &&
                 config.receiver.lifetimeMillis>0 &&

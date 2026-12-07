@@ -24,5 +24,8 @@ bool ohc_device_guard_owner_config_offer(ohc_native_authority *,const ohc_recove
 bool ohc_owner_exec_receive_config(int fd,ohc_owner_exec_config_header *,ohc_config_record *,ohc_private_stack_peer_identity *,ohc_private_stack_peer_identity *);
 /* Consumes fd even on failure. No binding is exposed until private BOUND. */
 ohc_native_authority *ohc_device_owner_import(int fd);
+/* Copies only the original signed asset digest, never the receiver record.
+ * Denies before BOUND/release, on binding change, or after record consumption. */
+bool ohc_device_owner_config_digest(ohc_native_authority *,const ohc_native_binding *,uint8_t *digest);
 void ohc_device_owner_custody_close(void);
 #endif

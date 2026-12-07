@@ -33,6 +33,12 @@ def checked_config_custody(header):
         recipient = scratch / 'recipient'
         subprocess.run(cc + COMMON + POSIX + ['-o', str(custodian)],
                        cwd=ROOT, check=True, timeout=120)
+        provider = scratch / 'device-owner-configuration.o'
+        subprocess.run(cc + ['-fobjc-arc', '-Wall', '-Wextra', '-Werror', '-isystem', tmp,
+                             '-DOHC_START_KEYCHAIN_ACCESS_GROUP="synthetic"',
+                             '-Dohc_owner_configuration_acquire=ohc_test_device_owner_configuration_acquire',
+                             '-c', OWNER + 'ScanDeviceOwnerConfiguration.m', '-o', str(provider)],
+                       cwd=ROOT, check=True, timeout=60)
         # The generated header types the gate's selectors. The test supplies
         # synthetic objects; there is no load/link of an iOS Bridge binary.
         subprocess.run(cc + ['-fobjc-arc', '-Wall', '-Wextra', '-Werror',
@@ -41,7 +47,7 @@ def checked_config_custody(header):
                              'scripts/receiver-config-custody-darwin-tests.m',
                              OWNER + 'ScanOwnerConfiguration.m',
                              OWNER + 'ScanOwnerKeychainConfiguration.m',
-                             OWNER + 'ScanPrivateDescriptors.c'] + CORE + ['-o', str(recipient)],
+                             OWNER + 'ScanPrivateDescriptors.c', str(provider)] + CORE + ['-o', str(recipient)],
                        cwd=ROOT, check=True, timeout=120)
         subprocess.run([str(custodian), 'checked-config-custody', str(recipient)],
                        cwd=ROOT, check=True, timeout=20)

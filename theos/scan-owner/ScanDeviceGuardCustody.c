@@ -5,6 +5,7 @@
 #include <fcntl.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <syslog.h>
 #include <unistd.h>
 
 /* Guard-local, one original request per process. The fixed authority for
@@ -27,7 +28,9 @@ ohc_native_authority *ohc_native_authority_provision_guard_custody(const ohc_gua
     if(!ohc_start_trust_policy_load(&policy) || policy.epoch!=c->pins.binding.launch.policy_epoch ||
        !ohc_start_trust_policy_has_receiver_config(&policy) ||
        memcmp(policy.receiver_config_digest,c->receiver_config_digest,sizeof(c->receiver_config_digest)) ||
-       !ohc_start_receiver_keychain_matches(&policy) || !ohc_private_stack_identity_self(&self) ||
+       memcmp(policy.media_peer,c->pins.binding.video.peer,sizeof(policy.media_peer)) ||
+       memcmp(policy.media_profile,c->pins.binding.video.profile,sizeof(policy.media_profile)) ||
+       !ohc_private_stack_identity_self(&self) ||
        memcmp(self.token,c->pins.binding.launch.guard_token,sizeof(self.token)) ||
        memcmp(self.code_hash,policy.hash[OHC_START_GUARD],sizeof(self.code_hash)) ||
        !ohc_private_stack_identity_from_token(c->pins.binding.launch.caller_token,&caller) ||
@@ -46,6 +49,17 @@ ohc_native_authority *ohc_native_authority_provision_guard_custody(const ohc_gua
     struct stat actual,received;
     if(fstat(directory,&actual) || actual.st_uid!=geteuid() || (actual.st_mode & 07777)!=0700 ||
        fstat(c->roles.fd[OHC_EXEC_RECOVERY_DIRECTORY],&received) || !same_file(&actual,&received)) {
+        close(directory);
+        return NULL;
+    }
+    /* Read the protected item once, after authenticating every participant.
+     * Do not publish a binding if Keychain I/O outlasted the original lease. */
+    if(!ohc_start_receiver_keychain_matches(&policy)) {
+        syslog(LOG_ERR,"OPENHC_START_GUARD_RECEIVER_KEYCHAIN_DENIED");
+        close(directory);
+        return NULL;
+    }
+    if(!ohc_guard_provision_pins_valid(&c->pins,ohc_lease_now())) {
         close(directory);
         return NULL;
     }

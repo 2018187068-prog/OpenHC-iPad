@@ -37,7 +37,6 @@ int main(void) { return ohc_issuer_child_main(OHC_ISSUER_GUARD_ENTRY); }
 #error Exec custody is for the private on-demand Guard with foreground handoff only.
 #endif
 #include "ScanGuardExecCustody.h"
-#include "ScanStartReceiverKeychain.h"
 #include <syslog.h>
 #endif
 #if defined(OHC_GUARD_ON_DEMAND_CANDIDATE) && defined(OHC_GUARD_FOREGROUND_FIXTURE)
@@ -382,9 +381,14 @@ static int run_on_demand_guard(ohc_native_authority *a,const ohc_guard_provision
     ohc_native_binding binding;int directory=-1;uint8_t incarnation[16]={0};
     int64_t now=ohc_lease_now();
     if(sigaction(SIGCHLD,&disposition,NULL) || !ohc_guard_provision_pins_valid(pins,now) ||
-       !ohc_native_authority_binding(a,&binding) || !ohc_native_bindings_equal(&binding,&pins->binding) ||
-       !ohc_owner_configuration_preflight(a,&binding,now) ||
-       !ohc_native_authority_recovery(a,&directory,incarnation) ||
+       !ohc_native_authority_binding(a,&binding) || !ohc_native_bindings_equal(&binding,&pins->binding))return 78;
+    if(!ohc_owner_configuration_preflight(a,&binding,now)) {
+#ifdef OHC_GUARD_EXEC_CUSTODY
+        syslog(LOG_ERR,"OPENHC_START_GUARD_CONFIGURATION_PREFLIGHT_DENIED");
+#endif
+        return 78;
+    }
+    if(!ohc_native_authority_recovery(a,&directory,incarnation) ||
        memcmp(incarnation,pins->guard_incarnation,16) || deny_pending_lease(pins)!=0)return 78;
     ohc_on_demand_start start={.pins=pins};
 #ifdef OHC_GUARD_FOREGROUND_HANDOFF
@@ -506,10 +510,6 @@ int main(int argc,char **argv) {
     pins=custody.pins;
     if(!ohc_private_stack_peer_identity_matches(OHC_GUARD_OBSERVER_FD,&custody.observer) ||
        !prepare_lease())goto end;
-    if (!ohc_start_receiver_keychain_matches(&policy)) {
-        syslog(LOG_ERR,"OPENHC_START_GUARD_RECEIVER_KEYCHAIN_DENIED");
-        goto end;
-    }
     ohc_native_authority *a=ohc_native_authority_provision_guard_custody(&custody);
     struct stat received,recovery;
     int directory=-1;

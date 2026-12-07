@@ -377,7 +377,7 @@ static bool direct_owner_effect(ohc_native_authority *a,const ohc_recovery_journ
 static int run_on_demand_guard(ohc_native_authority *a,const ohc_guard_provision_pins *pins,
     ohc_observer_channel *observer,bool *lease_open,ohc_native_presence expected_baseline
 #ifdef OHC_GUARD_EXEC_CUSTODY
-    ,ohc_guard_exec_custody *custody
+    ,ohc_guard_exec_custody *custody,bool *observer_consumed
 #endif
     ) {
     struct sigaction disposition={0};disposition.sa_handler=SIG_DFL;sigemptyset(&disposition.sa_mask);
@@ -392,6 +392,21 @@ static int run_on_demand_guard(ohc_native_authority *a,const ohc_guard_provision
     }
     if(!ohc_on_demand_guard_recovery_ready(a,&binding)) {
         syslog(LOG_ERR,"OPENHC_START_GUARD_RECOVERY_BACKEND_UNAVAILABLE");
+        return 78;
+    }
+    /* Leave a refused Start on the Observer's pre-turn EOF path. Once
+     * sent, the turn commits the Observer to the bound recovery loop.
+     * The byte updates Darwin LOCAL_PEERTOKEN on this inherited socket;
+     * it neither replaces peer verification nor grants an effect. */
+    if(!ohc_guard_provision_pins_valid(pins,ohc_lease_now()) ||
+       send(OHC_GUARD_OBSERVER_FD,OHC_START_OBSERVER_TURN,1,MSG_DONTWAIT)!=1) {
+        syslog(LOG_ERR,"OPENHC_START_GUARD_OBSERVER_TURN_DENIED");
+        return 78;
+    }
+    *observer_consumed=true;
+    if(!ohc_observer_channel_adopt_verified_on_demand(observer,OHC_GUARD_OBSERVER_FD,
+        &pins->binding,pins->guard_incarnation,ohc_private_stack_peer_identity_matches,&custody->observer)) {
+        syslog(LOG_ERR,"OPENHC_START_GUARD_OBSERVER_ADOPTION_DENIED");
         return 78;
     }
 #else
@@ -541,25 +556,14 @@ int main(int argc,char **argv) {
 #ifdef OHC_GUARD_ON_DEMAND_CANDIDATE
     /* The linked candidate is never selected by argv, env, or wire. */
     if(!a)goto end;
-    observer_consumed=true;
 #ifdef OHC_GUARD_EXEC_CUSTODY
-    /* Darwin LOCAL_PEERTOKEN describes the last actor on the inherited
-     * socket, initially the Launcher. Establish the Guard turn before the
-     * Observer adopts it. There is no reply or effect grant from this byte. */
-    observer_consumed=false;
-    if(!ohc_guard_provision_pins_valid(&pins,ohc_lease_now()) ||
-       send(OHC_GUARD_OBSERVER_FD,OHC_START_OBSERVER_TURN,1,MSG_DONTWAIT)!=1)goto end;
-    observer_consumed=true;
-    if(!ohc_observer_channel_adopt_verified_on_demand(&channel,OHC_GUARD_OBSERVER_FD,
-        &pins.binding,pins.guard_incarnation,ohc_private_stack_peer_identity_matches,&custody.observer))goto end;
+    diagnostic=NULL;
+    result=run_on_demand_guard(a,&pins,&channel,&lease_open,custody.bluetooth_baseline,&custody,&observer_consumed);
 #else
+    observer_consumed=true;
     if(!ohc_observer_channel_adopt_on_demand(&channel,OHC_GUARD_OBSERVER_FD,
         &pins.binding,pins.guard_incarnation))goto end;
-#endif
     diagnostic=NULL;
-#ifdef OHC_GUARD_EXEC_CUSTODY
-    result=run_on_demand_guard(a,&pins,&channel,&lease_open,custody.bluetooth_baseline,&custody);
-#else
     result=run_on_demand_guard(a,&pins,&channel,&lease_open,OHC_N_UNKNOWN);
 #endif
 #else

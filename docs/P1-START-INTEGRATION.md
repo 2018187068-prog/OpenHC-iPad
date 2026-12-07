@@ -123,9 +123,35 @@ the original private daemon is still live.
 | --- | --- |
 | App Start / authenticated Launcher request | Offline-project P-256 public key and epoch embedded in the build; matching detached-signed `OHCST005` installed. Package CDHashes alone are not the Start policy. The App checks the fixed policy path before contacting Launcher and logs `OPENHC_START_POLICY_MISSING`, `OPENHC_START_POLICY_UNREADABLE`, or `OPENHC_START_POLICY_INVALID` without policy contents. |
 | Launcher/Guard admission and original Owner | Approved exact v1 receiver digest, same Keychain access group on Launcher/Guard/Owner, actual protected item, local Bluetooth address and protected trust. Signed media peer/profile/dimensions are currently bound into Start and checked before QR; live frames and media transport are not. |
-| Before Bluetooth effects | The device Guard denies a missing recovery backend after configuration preflight and before opening the recovery journal or arming PREARM (`OPENHC_START_GUARD_RECOVERY_BACKEND_UNAVAILABLE`). A complete backend still needs pinned private BTdaemon provision/release and independent Stop/recovery. |
+| Before Bluetooth effects | After configuration preflight, the device Guard denies a missing recovery backend before handing off to the Observer, acknowledging custody, or opening the recovery journal (`OPENHC_START_GUARD_RECOVERY_BACKEND_UNAVAILABLE`). A complete backend still needs pinned private BTdaemon provision/release and independent Stop/recovery. |
 | Original Owner to iPad QR | FE35 dual readiness and original foreground fence. App logs `PAIRING_QR_DISPLAYED` after rendering without QR text or PIN. Then check `CONTROL_CONNECTED` and `FE36_AUTHENTICATED` for the same generation. |
 | After FE36 key commit | Hotspot eligibility, AP/credential facts, association, scoped TCP, and then live HiCar video. None is claimed by QR display. |
+
+On the formal Start path, the Launcher binds the Observer and transfers its
+socket in the Guard custody offer. In `4287361`, the Guard sent the Observer
+turn before checking configuration and backend readiness. On refusal, the
+Observer was already expecting bound recovery traffic and exited abnormally
+on EOF, so the Launcher kept the empty private-stack reservation.
+
+The Guard now reaches those same gates while the Observer still awaits its
+turn. The current backend returns false, so the Guard exits 78 and closes the
+original custody stream without an acknowledgment. EOF before the turn lets
+the Observer exit cleanly within its original wait. The Launcher can remove
+the pinned empty private-stack reservation after reaping the Guard, confirming
+that no journal was created, and reaping a clean Observer. A missing exit,
+missed deadline, or unexpected journal still leaves cleanup subject to the
+existing proof requirements. A successful future readiness check would still
+require verified Observer adoption and independent PREARM evidence before
+arming effects.
+
+Offline verification for this change covered the Guard source-order check
+(fails on `4287361` and passes with the fix), the Windows native recovery
+suite, and the inert `GUARD_RECOVERY_UNAVAILABLE_DISPATCH_DENIAL_OK` test. The
+Guard entry compiled with the custody flags for macOS arm64. The Observer and
+unavailable backend also compiled for that target. POSIX spawn fixtures were
+cross-compiled for Linux and did not run. The iPhoneOS SDK and Darwin runtime
+were unavailable on the Windows host. Device cleanup and Start remain
+unverified on hardware.
 
 The signer is the authorized project offline key custodian, not CI, the App
 or the receiver asset supplier by default. This checkout and the build

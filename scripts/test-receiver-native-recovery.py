@@ -39,8 +39,32 @@ def fixture_audit():
                 facts.append((name,node.lineno,'standard-timeout'))
     assert len([x for x in facts if x[2]=='full-result-namespace'])==4
     print('CID_LAUNCH_FIXTURE_CONTRACT_AUDIT='+json.dumps(facts,separators=(',',':')))
+def guard_observer_turn_order():
+    # Check the device-only entry even on hosts that cannot use Darwin peer tokens.
+    source = (ROOT / OWNER / 'ScanNativeGuardCandidateMain.c').read_text()
+    _, _, on_demand = source.partition('static int run_on_demand_guard(')
+    run, _, entry = on_demand.partition('int main(int argc,')
+    ordered = [
+        'if(!ohc_device_guard_configuration_preflight(a,&binding,now))',
+        'if(!ohc_on_demand_guard_recovery_ready(a,&binding))',
+        'OPENHC_START_GUARD_RECOVERY_BACKEND_UNAVAILABLE");\n        return 78;',
+        'send(OHC_GUARD_OBSERVER_FD,OHC_START_OBSERVER_TURN',
+        '*observer_consumed=true;',
+        'ohc_observer_channel_adopt_verified_on_demand(',
+        'ohc_guard_exec_complete(custody,true)',
+        'ohc_recovery_journal_open(',
+    ]
+    assert all(marker in run for marker in ordered), 'device Guard must gate the Observer turn in run_on_demand_guard'
+    offsets = [run.index(marker) for marker in ordered]
+    assert offsets == sorted(offsets)
+    assert source.count('OHC_START_OBSERVER_TURN') == 1
+    assert 'run_on_demand_guard(a,&pins,&channel,&lease_open,custody.bluetooth_baseline,&custody,&observer_consumed)' in entry
+    assert 'else (void)close(OHC_GUARD_OBSERVER_FD);' in entry
+    print('SCAN_DEVICE_GUARD_BACKEND_REFUSAL_PRECEDES_OBSERVER_TURN;SOURCE_ORDER_OK')
+
 def main():
     fixture_audit()
+    guard_observer_turn_order()
     cc=['zig','cc'] if shutil.which('zig') else ['cc']
     common=['-std=c11','-Wall','-Wextra','-Werror','-pedantic']
     with tempfile.TemporaryDirectory(prefix='receiver-native-candidate-') as d:

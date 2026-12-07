@@ -33,30 +33,41 @@ static pid_t spawn_observer(int socket_fd) {
     return child;
 }
 
-ohc_native_presence ohc_start_observer_baseline(const ohc_start_trust_policy *policy,int64_t deadline) {
+ohc_native_presence ohc_start_observer_baseline(const ohc_start_trust_policy *policy,int64_t deadline, ohc_start_observer *out) {
     int pair[2], one=1;
-    if(!policy || socketpair(AF_UNIX,SOCK_STREAM,0,pair))return OHC_N_UNKNOWN;
+    if(!policy || !out || out->child>0 || socketpair(AF_UNIX,SOCK_STREAM,0,pair))return OHC_N_UNKNOWN;
     pid_t child=-1;
     if(!setsockopt(pair[0],SOL_SOCKET,SO_NOSIGPIPE,&one,sizeof(one)))child=spawn_observer(pair[1]);
     close(pair[1]);
     uint8_t value=OHC_N_UNKNOWN;
     bool accepted=false;
+    ohc_private_stack_peer_identity peer={0};
     if(child>0 && send(pair[0],&deadline,sizeof(deadline),MSG_DONTWAIT)==sizeof(deadline)) {
         struct pollfd response={.fd=pair[0],.events=POLLIN};
         int64_t now=ohc_lease_now();
-        ohc_private_stack_peer_identity peer;
         accepted=now>=0 && deadline>now && deadline-now<=1500 && poll(&response,1,(int)(deadline-now))==1 &&
             recv(pair[0],&value,1,MSG_DONTWAIT)==1 && ohc_private_stack_peer_identity_read(pair[0],&peer) &&
             peer.token[5]==(uint32_t)child && !memcmp(peer.code_hash,policy->hash[OHC_START_OBSERVER],sizeof(peer.code_hash)) &&
             (value==OHC_N_ABSENT || value==OHC_N_PRESENT) && ohc_lease_now()<deadline && send(pair[0],"A",1,MSG_DONTWAIT)==1;
     }
+    if(accepted) {
+        *out=(ohc_start_observer){.child=child,.control=pair[0],.identity=peer};
+        return (ohc_native_presence)value;
+    }
     close(pair[0]);
     if(child>0) {
         int status=0;
-        if(!accepted)(void)kill(child,SIGKILL);
+        (void)kill(child,SIGKILL);
         pid_t reaped;
         do {reaped=waitpid(child,&status,0);} while(reaped<0 && errno==EINTR);
-        accepted=accepted && reaped==child && WIFEXITED(status) && WEXITSTATUS(status)==0;
+
     }
-    return accepted?(ohc_native_presence)value:OHC_N_UNKNOWN;
+    return OHC_N_UNKNOWN;
+}
+
+void ohc_start_observer_close(ohc_start_observer *observer) {
+    if(!observer || observer->child<=0)return;
+    close(observer->control);
+    while(waitpid(observer->child,NULL,0)<0 && errno==EINTR) {}
+    *observer=(ohc_start_observer){.control=-1};
 }

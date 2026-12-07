@@ -2,5 +2,14 @@
 #include "ScanNativeRecoveryCandidate.h"
 #include "../mach-receipt-candidate/StartTrustPolicy.h"
 
+#include "ScanPrivateStackPeerIdentity.h"
+#include <sys/types.h>
+typedef struct {
+    pid_t child;
+    int control;
+    ohc_private_stack_peer_identity identity;
+} ohc_start_observer;
+/* Close only state retained after a successful baseline. */
+void ohc_start_observer_close(ohc_start_observer *);
 /* Read-only baseline before handing custody to the Guard. */
-ohc_native_presence ohc_start_observer_baseline(const ohc_start_trust_policy *, int64_t deadline);
+ohc_native_presence ohc_start_observer_baseline(const ohc_start_trust_policy *, int64_t deadline, ohc_start_observer *);

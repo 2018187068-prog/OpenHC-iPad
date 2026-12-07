@@ -28,5 +28,9 @@ int main(void) {
     if (send(channel, &baseline, sizeof(baseline), 0) != 1) return 78;
     /* Keep the original child alive while the Launcher authenticates the responder. */
     uint8_t ack = 0;
-    return recv(channel, &ack, sizeof(ack), 0) == 1 && ack == 'A' ? 0 : 78;
+    if (recv(channel, &ack, sizeof(ack), 0) != 1 || ack != 'A') return 78;
+    /* Wait for closure of the Launcher's original control channel. */
+    timeout = (struct timeval){.tv_sec=OHC_LEASE_MAX_MS/1000+1};
+    if (setsockopt(channel, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout))) return 78;
+    return recv(channel, &ack, sizeof(ack), 0) == 0 ? 0 : 78;
 }

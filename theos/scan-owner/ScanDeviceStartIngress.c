@@ -23,6 +23,7 @@
 #define NS_PER_S UINT64_C(1000000000)
 struct ohc_device_start_ingress {
     ohc_start_trust_policy policy;
+    ohc_start_observer observer;
     ohc_start_request request;
     audit_token_t caller;
     ohc_start_device_platform *platform;
@@ -57,6 +58,7 @@ void ohc_device_start_ingress_close(ohc_device_start_ingress *s,bool guard_reape
     if(!s)return;
     ohc_start_request_close(&s->request);drop_receive(s->cancel);
     if(s->platform)ohc_start_device_platform_close(s->platform);
+    ohc_start_observer_close(&s->observer);
     if(s->recovery_directory>=0) {
         if(!s->guard_offer_attempted || guard_reaped)
             (void)ohc_recovery_start_discard_empty(s->recovery_root,s->recovery_lock,s->recovery_directory);
@@ -137,7 +139,7 @@ ohc_device_start_ingress *ohc_device_start_ingress_take(const ohc_start_trust_po
     if(baseline_start<0 || baseline_start>=end)goto fail;
     const int64_t baseline_end=end-baseline_start>START_BASELINE_MS?
         baseline_start+START_BASELINE_MS:end;
-    const ohc_native_presence baseline=ohc_start_observer_baseline(policy,baseline_end);
+    const ohc_native_presence baseline=ohc_start_observer_baseline(policy,baseline_end,&s->observer);
     if(baseline!=OHC_N_PRESENT && baseline!=OHC_N_ABSENT) {
         syslog(LOG_ERR,"OPENHC_START_BLUETOOTH_BASELINE_UNKNOWN");
         goto fail;
@@ -197,7 +199,7 @@ ohc_native_authority *ohc_device_start_ingress_finalize(ohc_device_start_ingress
     struct stat reserved,issued;
     int directory=-1;
     uint8_t incarnation[16];
-    if(!a || !ohc_private_stack_peer_identity_valid(&issued_observer) ||
+    if(!a || !ohc_private_stack_peer_identity_equal(&issued_observer,&s->observer.identity) ||
        memcmp(issued_observer.code_hash,s->policy.hash[OHC_START_OBSERVER],sizeof(issued_observer.code_hash)) ||
        !ohc_private_stack_identity_from_token(issued_observer.token,&live_observer) ||
        !ohc_private_stack_peer_identity_equal(&issued_observer,&live_observer) ||

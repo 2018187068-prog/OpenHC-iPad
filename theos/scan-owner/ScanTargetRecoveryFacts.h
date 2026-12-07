@@ -76,6 +76,14 @@ typedef struct {
 bool ohc_target_recovery_serve_next(ohc_target_journal_observer *,ohc_observer_channel *,
     int64_t idle_limit,int recovery_directory,const ohc_target_private_stack *);
 
+/* Standalone preparation witness, not the formal Start Observer loop.
+ * Serve exactly two PREARM turns on a fresh verified channel, using the
+ * sealed recovery directory and independently pinned exclusive namespace.
+ * The second turn reads the prepared NEW baseline and collects fresh facts
+ * again. Neither turn probes a controller or witnesses ARM/FINALIZE. */
+bool ohc_target_recovery_serve_preparation(ohc_observer_channel *,int64_t idle_limit,
+    int recovery_directory,const ohc_target_private_stack *);
+
 /* Current device cut: single independent PREARM response, with private
  * endpoint, competition and OFF explicitly unknown. Cannot authorize ARM. */
 bool ohc_target_recovery_serve_prearm_unprovisioned(ohc_observer_channel *,int64_t,int);

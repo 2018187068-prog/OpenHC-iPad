@@ -14,6 +14,12 @@ static bool pinned_directory(int directory,const char *path,uint64_t device,uint
         (uint64_t)held.st_dev==device && (uint64_t)held.st_ino==inode &&
         held.st_dev==visible.st_dev && held.st_ino==visible.st_ino;
 }
+bool ohc_private_stack_endpoint_absent(int directory,const char *path,uint64_t device,uint64_t inode) {
+    struct stat entry;
+    return pinned_directory(directory,path,device,inode) &&
+        fstatat(directory,"stack.sock",&entry,AT_SYMLINK_NOFOLLOW)<0 && errno==ENOENT &&
+        pinned_directory(directory,path,device,inode);
+}
 void ohc_private_stack_observe_endpoint(ohc_on_demand_facts *facts,int directory,
     const char *path,uint64_t device,uint64_t inode,bool (*verify_peer)(int,void *),void *context) {
     if(!facts)return;

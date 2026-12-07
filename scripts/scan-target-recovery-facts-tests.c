@@ -4,6 +4,10 @@
 #include "../theos/scan-owner/ScanTargetRecoveryFactsOS.h"
 #include "../theos/scan-owner/ScanLeaseChannel.h"
 #include "../theos/scan-owner/ScanRecoveryJournal.h"
+#include "../theos/scan-owner/ScanRecoveryPreparation.h"
+#include <errno.h>
+#include <signal.h>
+#include <sys/resource.h>
 #include "../theos/scan-owner/ScanPrivateStackEndpoint.h"
 #include <fcntl.h>
 #include <stdlib.h>
@@ -364,6 +368,104 @@ static void run_live_journal(unsigned fault) {
     assert(!unlinkat(directory,"recovery.journal",0) && !unlinkat(directory,"recovery.lock",0));
     close(directory);assert(!rmdir(path));
 }
+typedef enum { PREPARED_PRESENT, PREPARED_ABSENT, PREP_WRONG_LOCAL_BINDING, PREP_WRONG_PEER_BINDING,
+    PREP_NO_BASELINE, PREP_NO_WITNESS, PREP_CHANGED_BASELINE, PREP_APPEND_FAILURE, PREP_EXISTING } preparation_case;
+
+typedef struct { unsigned checks; preparation_case which; } preparation_namespace;
+static bool preparation_namespace_clean(void *context) {
+    preparation_namespace *p=context;
+    if(++p->checks==3 && p->which==PREP_CHANGED_BASELINE)mode=ABSENT;
+    return p->checks<=2 || p->which!=PREP_NO_WITNESS;
+}
+static bool no_probe(int fd,uint32_t pid,int64_t cutoff,void *context) {
+    (void)fd;(void)pid;(void)cutoff;(void)context;
+    assert(0);return false;
+}
+static void run_preparation(preparation_case which) {
+#ifdef __APPLE__
+    char recovery_path[]="/private/tmp/ohc-prep-recovery-XXXXXX",stack_path[]="/private/tmp/ohc-prep-stack-XXXXXX";
+#else
+    char recovery_path[]="/tmp/ohc-prep-recovery-XXXXXX",stack_path[]="/tmp/ohc-prep-stack-XXXXXX";
+#endif
+    assert(mkdtemp(recovery_path) && mkdtemp(stack_path));
+    int root=open(recovery_path,O_RDONLY|O_DIRECTORY|O_CLOEXEC);
+    int lock=ohc_recovery_start_lock(root),recovery=ohc_recovery_start_reserve(root,lock);
+    int directory=open(stack_path,O_RDONLY|O_DIRECTORY|O_CLOEXEC);
+    struct stat st;assert(root>=0 && lock>=0 && recovery>=0 && directory>=0 && !fstat(directory,&st));
+    if(which==PREP_EXISTING) {
+        ohc_recovery_journal prior;
+        assert(ohc_recovery_journal_open(&prior,recovery,&binding,guard)==OHC_R_FRESH);
+        ohc_recovery_journal_close(&prior);
+    }
+    ohc_native_binding wrong=binding;
+    wrong.launch.connection++;
+    const bool prepared=which==PREPARED_PRESENT || which==PREPARED_ABSENT;
+    int pair[2];assert(!socketpair(AF_UNIX,SOCK_STREAM,0,pair));
+    pid_t child=fork();assert(child>=0);
+    if(!child) {
+        close(pair[0]);close(root);close(lock);
+        mode=which==PREP_NO_BASELINE?MIXED_APPLE_JOBS:which==PREPARED_ABSENT?ABSENT:GOOD;
+        private_mode=0;
+        memset(jobs,0,sizeof(jobs));connects=sends=reads=0;
+        ohc_observer_channel observer={0};
+        assert(ohc_observer_channel_adopt_verified_on_demand(&observer,pair[1],
+            which==PREP_WRONG_PEER_BINDING?&wrong:&binding,guard,verified_guard,&pair[1]));
+        preparation_namespace ns={.which=which};
+        const ohc_target_private_stack stack={.directory=directory,.canonical_directory=stack_path,
+            .device=(uint64_t)st.st_dev,.inode=(uint64_t)st.st_ino,.authenticated_program=OHC_T_STACK_PROGRAM,
+            .verify_peer=no_probe,.context=&ns,.namespace_clean=preparation_namespace_clean};
+        assert(ohc_target_recovery_serve_preparation(&observer,ohc_lease_now()+4000,recovery,&stack)==prepared);
+        const unsigned samples=prepared || which==PREP_CHANGED_BASELINE?2:which==PREP_NO_BASELINE || which==PREP_NO_WITNESS ||
+            which==PREP_APPEND_FAILURE?1:0;
+        for(unsigned job=0;job<OHC_T_JOB_COUNT;job++)assert(jobs[job]==samples);
+        assert(ns.checks==(prepared?4:which==PREP_NO_WITNESS || which==PREP_CHANGED_BASELINE?3:which==PREP_APPEND_FAILURE?2:
+            which==PREP_NO_BASELINE?1:0));
+        assert(!connects && !sends && !reads);
+        ohc_observer_channel_close(&observer);_exit(0);
+    }
+    close(pair[1]);
+    ohc_observer_channel channel={0};
+    assert(ohc_observer_channel_adopt_verified_on_demand(&channel,pair[0],&binding,guard,verified_guard,&pair[0]));
+    struct rlimit original;
+    void (*old_handler)(int)=SIG_DFL;
+    if(which==PREP_APPEND_FAILURE) {
+        assert(!getrlimit(RLIMIT_FSIZE,&original));
+        struct rlimit limit=original;limit.rlim_cur=OHC_RECOVERY_RECORD_SIZE;
+        old_handler=signal(SIGXFSZ,SIG_IGN);assert(old_handler!=SIG_ERR && !setrlimit(RLIMIT_FSIZE,&limit));
+    }
+    assert(ohc_recovery_prepare_current(recovery,which==PREP_WRONG_LOCAL_BINDING?&wrong:&binding,
+        guard,&channel)==prepared);
+    if(which==PREP_APPEND_FAILURE) {
+        assert(channel.active && channel.last_query==1); /* No witness query on failed write. */
+        assert(!setrlimit(RLIMIT_FSIZE,&original) && signal(SIGXFSZ,old_handler)!=SIG_ERR);
+    }
+    if(prepared) {
+        assert(channel.active && channel.last_query==2);
+        assert(!ohc_recovery_prepare_current(recovery,&binding,guard,&channel));
+    }
+    ohc_observer_channel_close(&channel);
+    int status;assert(waitpid(child,&status,0)==child && WIFEXITED(status) && !WEXITSTATUS(status));
+    ohc_recovery_record record;
+    if(which==PREP_WRONG_LOCAL_BINDING) {
+        assert(fstatat(recovery,"recovery.journal",&st,0)<0 && errno==ENOENT);
+        assert(fstatat(recovery,"recovery.lock",&st,0)<0 && errno==ENOENT);
+    } else {
+        const bool baseline_written=prepared || which==PREP_NO_WITNESS || which==PREP_CHANGED_BASELINE;
+        assert(ohc_recovery_journal_inspect(recovery,&record)==OHC_R_OUTSTANDING);
+        assert(ohc_recovery_start_reserve(root,lock)<0);
+        assert(record.sequence==(baseline_written?2u:1u) && record.absent_baseline_query==(baseline_written?1u:0u));
+        assert(record.apple_baseline_absent==(which==PREPARED_ABSENT));
+        assert(record.state==OHC_N_NEW && !record.intent && !record.revoked && record.child==OHC_R_NOT_STARTED &&
+            record.stack_child==OHC_R_NOT_STARTED && !record.stack_session_inode && !record.stack_endpoint_inode);
+        assert(ohc_native_bindings_equal(&record.binding,&binding) && !memcmp(record.guard_incarnation,guard,16));
+        assert(!unlinkat(recovery,"recovery.journal",0) && !unlinkat(recovery,"recovery.lock",0));
+    }
+    assert(ohc_recovery_start_discard_empty(root,lock,recovery));
+    close(recovery);close(directory);close(lock);
+    assert(!unlinkat(root,"start.lock",0));close(root);
+    assert(!rmdir(recovery_path) && !rmdir(stack_path));
+}
+
 static void run_bluetooth_baseline(void) {
     static const struct {
         scenario mode;
@@ -408,6 +510,11 @@ int main(void) {
         run_live_journal(fault);
     }
     puts("SCAN_TARGET_LIVE_FINAL_OK=4;INDEPENDENT_CLEANUP_TIMESTAMP;RESTART_MIXED_BASELINE_SKIPPED_INTENT_DENIED;NO_RADIO");
+    for(preparation_case which=PREPARED_PRESENT;which<=PREP_EXISTING;which++) {
+        binding.launch.deadline=binding.video.deadline=ohc_lease_now()+4000;
+        run_preparation(which);
+    }
+    puts("SCAN_CURRENT_SESSION_PREPARATION_OK=9;TWO_PREARM_TURNS;NO_FENCE_OR_RADIO_EFFECT");
     run_bluetooth_baseline();
     return 0;
 }

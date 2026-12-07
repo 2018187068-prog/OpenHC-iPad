@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 static const char *const targets[OHC_T_JOB_COUNT]={
     "system/com.apple.bluetoothd", "system/com.apple.BlueTool",
@@ -212,7 +213,7 @@ typedef struct {
     ohc_native_binding binding;
     uint8_t guard[16];
     ohc_target_recovery_transaction transaction;
-    bool unprovisioned_prearm;
+    bool unprovisioned_prearm, preparation_only;
     const ohc_target_private_stack *private_stack;
     ohc_target_recovery_transaction_source transaction_source;
     void *source_context;
@@ -284,7 +285,15 @@ static bool collect(void *p,uint64_t query,ohc_observer_phase phase,int64_t end,
     inventory inv=read_inventory(ctx->private_stack?ctx->private_stack->authenticated_program:NULL,work_end);
     ohc_on_demand_facts private_facts={0};
     bool off;
-    if(ctx->private_stack) {
+    if(ctx->preparation_only) {
+        const ohc_target_private_stack *s=ctx->private_stack;
+        if(!s || stack.registration!=OHC_N_ABSENT || inv.stack!=OHC_N_ABSENT ||
+           inv.helpers!=OHC_N_ABSENT || !ohc_private_stack_endpoint_absent(s->directory,
+               s->canonical_directory,s->device,s->inode))return false;
+        private_facts.endpoint=OHC_OD_ENDPOINT_ABSENT;
+        private_facts.competing_session=OHC_N_ABSENT;
+        off=false;
+    } else if(ctx->private_stack) {
         private_facts=observe_private(ctx->private_stack,stack,inv,work_end);
         off=private_facts.sample.off==OHC_N_OFF_OBSERVED;
     } else off=!ctx->unprovisioned_prearm && observe_off(stack,inv,work_end);
@@ -360,6 +369,8 @@ static bool transaction_from_record(ohc_recovery_record record,int64_t cleanup_a
         *out=(ohc_target_recovery_transaction){OHC_OBSERVE_PREARM,original,OHC_N_FENCE_PREARM,0};
         return true;
     }
+    /* Phase metadata only. Neither the ARMED label nor
+     * FINALIZED below independently proves that a fence effect occurred. */
     if(!record.absent_baseline_query)return false;
     if(record.state==OHC_N_VERIFY_FINAL) {
         if(!record.revoked || cleanup_at<=0 || original==OHC_N_CHILD_RUNNING)return false;
@@ -383,17 +394,66 @@ typedef struct {
     const ohc_target_private_stack *stack;
 } live_journal_context;
 
-static bool independently_clean(const ohc_recovery_record *record,const ohc_observer_reply *reply) {
+static bool baseline_sample(const ohc_observer_reply *reply,ohc_native_presence expected) {
     const ohc_native_sample *s=&reply->sample;
-    const ohc_native_presence expected=record->apple_baseline_absent?OHC_N_ABSENT:OHC_N_PRESENT;
-    return record->revoked && (record->child==OHC_R_NOT_STARTED || record->child==OHC_R_EXITED) &&
-        (record->stack_child==OHC_R_NOT_STARTED || record->stack_child==OHC_R_EXITED) &&
+    return (expected==OHC_N_ABSENT || expected==OHC_N_PRESENT) &&
         reply->apple_daemon_job==expected && reply->apple_tool_job==expected &&
         s->apple_jobs==expected && s->apple_processes==expected && s->apple_btserver_le_job==expected &&
         s->stack_job==OHC_N_ABSENT && s->stack_process==OHC_N_ABSENT && s->recovery_helpers==OHC_N_ABSENT &&
         s->off==OHC_N_OFF_UNKNOWN && reply->competing_session==OHC_N_ABSENT &&
         reply->endpoint==OHC_OD_ENDPOINT_ABSENT && !reply->session_device && !reply->session_inode &&
         !reply->endpoint_inode;
+}
+
+static bool independently_clean(const ohc_recovery_record *record,const ohc_observer_reply *reply) {
+    return record->revoked && (record->child==OHC_R_NOT_STARTED || record->child==OHC_R_EXITED) &&
+        (record->stack_child==OHC_R_NOT_STARTED || record->stack_child==OHC_R_EXITED) &&
+        baseline_sample(reply,record->apple_baseline_absent?OHC_N_ABSENT:OHC_N_PRESENT);
+}
+
+typedef struct {
+    journal_transaction_source journal;
+    const ohc_target_private_stack *stack;
+    ohc_native_presence first_baseline;
+} preparation_context;
+
+static bool collect_preparation(void *context,uint64_t query,ohc_observer_phase phase,
+    int64_t end,ohc_observer_reply *reply) {
+    preparation_context *p=context;
+    const ohc_observer_channel *channel=p->journal.channel;
+    const bool first=channel->last_query==0;
+    ohc_recovery_record record,after;
+    if(phase!=OHC_OBSERVE_PREARM || query!=(first?1u:2u) ||
+       !p->stack->namespace_clean(p->stack->context) || !read_record(&p->journal,end,&record) ||
+       record.state!=OHC_N_NEW || record.sequence!=query || record.revoked ||
+       record.child!=OHC_R_NOT_STARTED || record.stack_child!=OHC_R_NOT_STARTED ||
+       record.absent_baseline_query!=(first?0u:1u) || (!first &&
+           p->first_baseline!=(record.apple_baseline_absent?OHC_N_ABSENT:OHC_N_PRESENT)))return false;
+    /* PREARM here describes a record with no effect intent; the independent
+     * evidence is the new sample and readback, not the fence label. */
+    target_context target={.binding=channel->binding,.private_stack=p->stack,.preparation_only=true,
+        .transaction={OHC_OBSERVE_PREARM,OHC_N_NOT_STARTED,OHC_N_FENCE_PREARM,0}};
+    memcpy(target.guard,channel->guard,sizeof(target.guard));
+    uint8_t before_bytes[OHC_RECOVERY_RECORD_SIZE],after_bytes[OHC_RECOVERY_RECORD_SIZE];
+    if(!ohc_recovery_record_encode(&record,before_bytes) || !collect(&target,query,phase,end,reply) ||
+       !baseline_sample(reply,first?reply->sample.apple_jobs:p->first_baseline) ||
+       !read_record(&p->journal,end,&after) || !ohc_recovery_record_encode(&after,after_bytes) ||
+       memcmp(before_bytes,after_bytes,sizeof(before_bytes)) || !p->stack->namespace_clean(p->stack->context))return false;
+    if(first)p->first_baseline=reply->sample.apple_jobs;
+    return true;
+}
+
+bool ohc_target_recovery_serve_preparation(ohc_observer_channel *channel,int64_t idle_limit,
+    int directory,const ohc_target_private_stack *stack) {
+    struct stat recovery;
+    if(!channel || !channel->active || !channel->on_demand || !channel->verify_peer ||
+       channel->last_query || directory<0 || !private_stack_valid(stack) || !stack->namespace_clean ||
+       fstat(directory,&recovery) || ((uint64_t)recovery.st_dev==stack->device &&
+           (uint64_t)recovery.st_ino==stack->inode))return false;
+    if(idle_limit>channel->binding.launch.deadline)idle_limit=channel->binding.launch.deadline;
+    preparation_context p={.journal={channel,directory,0},.stack=stack};
+    return ohc_observer_channel_serve(channel,idle_limit,collect_preparation,&p) &&
+        ohc_observer_channel_serve(channel,idle_limit,collect_preparation,&p);
 }
 
 static bool collect_live_journal(void *context,uint64_t query,ohc_observer_phase phase,
@@ -491,7 +551,6 @@ extern int proc_pidpath(int,void *,uint32_t) __attribute__((weak_import));
 #include <sys/proc.h>
 #endif
 #include <sys/socket.h>
-#include <sys/stat.h>
 #include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>

@@ -71,6 +71,7 @@ def main():
                 'ScanRecoveryObserverChannel', 'ScanRecoveryJournal', 'ScanRecoveryRecord', 'ScanNativeRecoveryCandidate',
                 'ScanNativeAuthorityUnavailable', 'ScanLeaseChannel', 'ScanLeaseProtocol',
                 'ScanPrivateStackEndpoint', 'ScanPrivateStackObservation',
+                'ScanRecoveryPreparation', 'ScanOnDemandFacts', 'ScanOnDemandJournal',
             )), '-o', str(fixture),
         ], check=True, timeout=120)
         if not args.compile_only:

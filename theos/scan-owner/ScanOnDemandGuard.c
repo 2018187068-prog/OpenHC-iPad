@@ -98,6 +98,8 @@ static bool effect_checked(ohc_on_demand_guard *g,ohc_native_effect e,bool *skip
     if(e==OHC_N_LOAD_STACK &&
        (g->journal->last.stack_child!=OHC_R_RUNNING || !g->journal->last.stack_session_inode))return false;
     if(e==OHC_N_UNLOAD_STACK && g->journal->last.stack_child!=OHC_R_EXITED)return false;
+    /* Completing the journal intent is bookkeeping, not an independent
+     * witness that ARM or FINALIZE occurred. The device backend stays gated. */
     return append(g,r.state,e==OHC_N_START_ORIGINAL?OHC_R_RUNNING:r.child,0,r.revoked || e==OHC_N_REVOKE);
 }
 static bool effect(ohc_on_demand_guard *g,ohc_native_effect e) {

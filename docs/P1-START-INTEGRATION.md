@@ -165,6 +165,21 @@ or unverified outcomes remain generic, and the first terminal response settles
 the attempt without reopening the Start fence. No policy/configuration contents
 are sent. This is denial reporting, not a recovery provider or a device result.
 
+A standalone preparation pair (`ohc_recovery_prepare_current` and
+`ohc_target_recovery_serve_preparation`) can exercise the application-owned
+recovery boundary with a fresh exclusive reservation and a dedicated verified
+Observer channel. The first PREARM query independently checks the baseline; the
+writer appends and syncs it while holding the journal lock. Only after that
+succeeds does the second PREARM query ask the Observer to read back the exact
+bound NEW checkpoint and corroborate the baseline with another live sample. The
+Observer checks its pinned private namespace and never connects to a listener
+in this operation. Any record left behind remains outstanding, including when
+witnessing fails. This is not wired to formal Start. It does not prepare a
+runnable Guard, perform ARM/FINALIZE, attest controller OFF, or make the backend
+ready. `ARMED` derived from the journal's recovery state is transaction metadata,
+not independent evidence of a fence effect. Formal Start still refuses before
+the Observer turn and PREARM until a trusted effect backend exists.
+
 The signer is the authorized project offline key custodian, not CI, the App
 or the receiver asset supplier by default. This checkout and the build
 manifest establish neither an assigned custodian nor an existing authorized

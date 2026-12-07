@@ -21,8 +21,8 @@ NS_ASSUME_NONNULL_BEGIN
  * separately in permitsNearbySocket and permitsSpeakerSocket. The claim grants no access. */
 - (BOOL)bindReportedStationMAC:(NSString *)mac generation:(int64_t)generation deadline:(int64_t)deadline;
 /* Required for the original Owner path. Independently revalidate the
- * FE36-bound network association and this borrowed Nearby bootstrap socket.
- * Still called after bootstrap FIN while its descriptor remains in custody.
+ * FE36-bound network association for each borrowed connected socket. This
+ * covers Nearby bootstrap (including after FIN) and DMSDP/HiSight endpoints.
  * This is a read-only, nonblocking check; matching an IPv4 alone is not proof.
  * No FD ownership or reentry. */
 - (BOOL)permitsNearbySocket:(int)fd generation:(int64_t)generation deadline:(int64_t)deadline;

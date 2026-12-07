@@ -706,6 +706,8 @@ static fe35_bridge_batch wifiTcpStep(void *p,int fd,const uint8_t *bytes,size_t 
             if(( [event.kind isEqualToString:@"TCP_DISCONNECT"] || [event.kind isEqualToString:@"TCP_REJECTED"] ) && _closeMediaSink) {
                 // Best-effort reference TEARDOWN, one nonblocking authorized turn.
                 // Pending output must not be certified drained or silently discarded.
+                if(_receiverSockets.at[2]!=_receiverSockets.count[2] &&
+                   ![self permitsOriginalSocket:_receiverSockets.connection[2] now:now])return nil;
                 if(!ohc_receiver_flush(&_receiverSockets,3) || _receiverSockets.at[2]!=_receiverSockets.count[2])return nil;
             }
             [out addObject:event];if(receiverTerminal(@[event]))return out;
@@ -724,6 +726,9 @@ static fe35_bridge_batch wifiTcpStep(void *p,int fd,const uint8_t *bytes,size_t 
             if(_cancelled || _touchFailed || now>=_deadline)return nil;
             int accepted=endpoint<=2?ohc_receiver_accept(&_receiverSockets,endpoint):ohc_receiver_finish_connect(&_receiverSockets,endpoint);
             if(accepted<0)return nil;
+            int i=endpoint-1,socketFD=_receiverSockets.connection[i];
+            // Authorize each connected endpoint before its first protocol event and every I/O turn.
+            if(_receiverSockets.connected[i] && ![self permitsOriginalSocket:socketFD now:now])return nil;
             if(accepted) {
                 NSArray *events=[self receiverEvents:[_tcpControl endpointConnectedGeneration:_generation connection:1
                     endpoint:endpoint nowMillis:now] now:now];
@@ -735,7 +740,6 @@ static fe35_bridge_batch wifiTcpStep(void *p,int fd,const uint8_t *bytes,size_t 
             if(endpoint==2) {
                 if(!_speakerSetupTaken && !ohc_receiver_flush(&_receiverSockets,2))return nil;
             } else if(endpoint!=5 && !ohc_receiver_flush(&_receiverSockets,endpoint))return nil;
-            int i=endpoint-1,socketFD=_receiverSockets.connection[i];
             if(socketFD<0 || !_receiverSockets.connected[i])continue;
             uint8_t bytes[4096];ssize_t n=recv(socketFD,bytes,sizeof(bytes),0);
             if(n<0 && (errno==EAGAIN || errno==EWOULDBLOCK || errno==EINTR)) {

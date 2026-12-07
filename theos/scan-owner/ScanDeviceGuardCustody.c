@@ -14,6 +14,8 @@ struct ohc_native_authority {
     ohc_guard_provision_pins pins;
     int directory;
     struct stat owner[3];
+    ohc_config_record receiver;
+    int64_t received_at;
 };
 static struct ohc_native_authority original = {.directory=-1};
 
@@ -54,17 +56,22 @@ ohc_native_authority *ohc_native_authority_provision_guard_custody(const ohc_gua
     }
     /* Read the protected item once, after authenticating every participant.
      * Do not publish a binding if Keychain I/O outlasted the original lease. */
-    if(!ohc_start_guard_receiver_identity_preflight(&policy,c->pins.binding.launch.deadline)) {
+    const int64_t received_at=ohc_lease_now();
+    if(!ohc_start_guard_receiver_identity_preflight(&policy,c->pins.binding.launch.deadline,&next.receiver)) {
         syslog(LOG_ERR,"OPENHC_START_GUARD_RECEIVER_IDENTITY_DENIED");
         close(directory);
         return NULL;
     }
-    if(!ohc_guard_provision_pins_valid(&c->pins,ohc_lease_now())) {
+    const int64_t now=ohc_lease_now();
+    if(received_at<0 || now<received_at || !ohc_guard_provision_pins_valid(&c->pins,now)) {
+        fe35_bridge_input_wipe(&next.receiver,sizeof(next.receiver));
         close(directory);
         return NULL;
     }
     next.directory=directory;
+    next.received_at=now;
     original=next;
+    fe35_bridge_input_wipe(&next.receiver,sizeof(next.receiver));
     return &original;
 }
 
@@ -96,4 +103,29 @@ bool ohc_native_authority_verify_guard_owner(ohc_native_authority *a,const ohc_g
         if(fstat(roles[i],&current) || !S_ISSOCK(current.st_mode) || !same_file(&current,&original.owner[i]))return false;
     }
     return true;
+}
+
+/* This is Guard-only custody. Owner will need a separately authenticated,
+ * one-shot record channel and does not link this provider. */
+bool ohc_owner_configuration_custody(ohc_native_authority *a,const ohc_native_binding *binding,
+        bool owner,const fe35_bridge_input *offered,fe35_bridge_input *checked) {
+    if(!checked)return false;
+    fe35_bridge_input_wipe(checked,sizeof(*checked));
+    const int64_t now=ohc_lease_now();
+    if(a!=&original || a->directory<0 || owner || !binding || !offered || now<a->received_at ||
+       !ohc_guard_provision_pins_valid(&a->pins,now) ||
+       !ohc_native_bindings_equal(binding,&a->pins.binding))return false;
+    if(fe35_bridge_input_decode(a->receiver.bytes,a->receiver.size,checked) &&
+       ohc_config_input_matches(offered,checked)) {
+        const int64_t finished=ohc_lease_now();
+        if(finished>=now && finished<a->pins.binding.launch.deadline)return true;
+    }
+    fe35_bridge_input_wipe(checked,sizeof(*checked));
+    return false;
+}
+
+void ohc_device_guard_custody_close(void) {
+    fe35_bridge_input_wipe(&original.receiver,sizeof(original.receiver));
+    if(original.directory>=0)close(original.directory);
+    original.directory=-1;
 }

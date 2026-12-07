@@ -619,6 +619,23 @@ static void config_truncated_control(void) {
  * endpoints from this fixture, not the pinned record or its source fd. */
 static const uint8_t snapshot_a[]={1,1,'x',5,1,2,3,4,5,5,6,7,8,9,10,5,11,12,13,14,15};
 
+static void config_record_comparison(void) {
+    fe35_bridge_input held, offered;
+    CHECK(fe35_bridge_input_decode(snapshot_a,sizeof(snapshot_a),&held));
+    offered=held;
+    CHECK(ohc_config_input_matches(&offered,&held));
+    offered.const_a[0]^=1;
+    CHECK(!ohc_config_input_matches(&offered,&held));
+    offered=held;
+    offered.const_b_size--;
+    CHECK(!ohc_config_input_matches(&offered,&held));
+    offered=held;
+    memset(offered.device_id,'x',sizeof(offered.device_id));
+    CHECK(!ohc_config_input_matches(&offered,&held));
+    fe35_bridge_input_wipe(&offered,sizeof(offered));
+    fe35_bridge_input_wipe(&held,sizeof(held));
+}
+
 static void snapshot_bytes_out(int fd,const uint8_t *bytes,size_t size) {
     CHECK(send(fd,bytes,size,0)==(ssize_t)size);
 }
@@ -759,6 +776,7 @@ int main(int argc,char **argv) {
     if(argc==2 && !strcmp(argv[1],"custody-foreground"))return custody_recipient(false);
     CHECK(argc==1);durable_restart();crash_window();finalized_status();unsafe_storage();private_pairs();private_owner_pair();
     config_record_fd();
+    config_record_comparison();
     config_role_transfer();
     snapshot_process_custody(argv[0]);
     config_unexpected_control();

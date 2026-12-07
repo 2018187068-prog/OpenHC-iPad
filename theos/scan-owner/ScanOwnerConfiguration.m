@@ -49,15 +49,6 @@ OHCScanOwnerConfiguration *ohc_owner_configuration_from_owned_bridge_fd(ohc_nati
             authentication,trust,network,profile,profileCommitment);
     } @finally {fe35_bridge_input_wipe(&record,sizeof(record));}
 }
-static BOOL same_bridge_input(const fe35_bridge_input *input,const fe35_bridge_input *checked) {
-    if(!fe35_bridge_input_shape_valid(checked) || strcmp(input->device_id,checked->device_id) ||
-       input->root_key_size!=checked->root_key_size)return NO;
-    unsigned different=0;
-    for(size_t i=0;i<input->root_key_size;i++)
-        different|=(input->root_key[i]^checked->root_key[i]) |
-            (input->const_a[i]^checked->const_a[i]) | (input->const_b[i]^checked->const_b[i]);
-    return !different;
-}
 /* Check the interface without polling, opening, or closing the provider. */
 static BOOL network_interface_available(id<OHCNearbyNetwork> network) {
     return [network respondsToSelector:@selector(poll)] &&
@@ -103,7 +94,7 @@ static OHCScanOwnerConfiguration *configuration_checked(ohc_native_authority *a,
     @try {
         if(valid || owner) {
             bool held=ohc_owner_configuration_custody(a,binding,owner,valid?&input:NULL,checked);
-            valid=valid && held && same_bridge_input(&input,checked) &&
+            valid=valid && held && ohc_config_input_matches(&input,checked) &&
                 ohc_native_authority_binding(a,&fresh) && ohc_native_bindings_equal(binding,&fresh);
         }
     } @catch(__unused NSException *exception) {valid=NO;}

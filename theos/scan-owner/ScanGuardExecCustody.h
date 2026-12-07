@@ -42,4 +42,6 @@ bool ohc_guard_exec_complete(ohc_guard_exec_custody *,bool ready);
  * recovery and observer sources. The borrowed custody packet alone cannot
  * constitute ohc_native_authority. No default provider is supplied. */
 ohc_native_authority *ohc_native_authority_provision_guard_custody(const ohc_guard_exec_custody *);
+/* Guard-only cleanup after the original transaction ends. */
+void ohc_device_guard_custody_close(void);
 #endif

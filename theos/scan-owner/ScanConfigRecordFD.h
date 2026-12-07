@@ -3,6 +3,7 @@
 
 #include "../fe35-control-bridge.h"
 #include <errno.h>
+#include <string.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -10,6 +11,16 @@ typedef struct {
     uint8_t bytes[FE35_BRIDGE_INPUT_MAX];
     size_t size;
 } ohc_config_record;
+
+static inline bool ohc_config_input_matches(const fe35_bridge_input *input,const fe35_bridge_input *checked) {
+    if (!fe35_bridge_input_shape_valid(input) || !fe35_bridge_input_shape_valid(checked) ||
+        strcmp(input->device_id, checked->device_id) || input->root_key_size != checked->root_key_size) return false;
+    unsigned different=0;
+    for(size_t i=0;i<input->root_key_size;i++)
+        different|=(input->root_key[i]^checked->root_key[i]) |
+            (input->const_a[i]^checked->const_a[i]) | (input->const_b[i]^checked->const_b[i]);
+    return !different;
+}
 
 typedef int64_t (*ohc_config_clock)(void *context);
 

@@ -570,6 +570,7 @@ int main(int argc,char **argv) {
 end:
 #ifdef OHC_GUARD_EXEC_CUSTODY
     (void)ohc_guard_exec_complete(&custody,false);
+    ohc_device_guard_custody_close();
 #endif
     if(observer_consumed)ohc_observer_channel_close(&channel);
     else (void)close(OHC_GUARD_OBSERVER_FD);

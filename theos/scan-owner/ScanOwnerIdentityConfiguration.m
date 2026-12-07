@@ -46,35 +46,40 @@ static NSString *local_controller_address(void) {
 }
 
 #if defined(OHC_START_GUARD_RECEIVER_PREFLIGHT)
-bool ohc_start_guard_receiver_identity_preflight(const ohc_start_trust_policy *policy,int64_t deadline) {
+bool ohc_start_guard_receiver_identity_preflight(const ohc_start_trust_policy *policy,int64_t deadline,
+        ohc_config_record *record) {
+    if(!record)return false;
+    fe35_bridge_input_wipe(record,sizeof(*record));
     const int64_t before=ohc_lease_now();
     if(!ohc_start_trust_policy_has_receiver_config(policy) || before<0 || deadline<=before ||
        deadline-before>OHC_LEASE_MAX_MS)return false;
+    bool ready=false;
     @autoreleasepool {
         @try {
             const BOOL loaded=ohc_owner_with_keychain_identity(@OHC_START_KEYCHAIN_ACCESS_GROUP,
                 policy->receiver_config_digest, ^BOOL(const uint8_t *asset,NSUInteger size) {
-                    ohc_config_record record={0};
                     fe35_bridge_input input={0};
                     @try {
                         OHCBOwnerReceiverIdentity *identity=parse_identity(asset,size,
-                            local_controller_address(),OHC_LEASE_MAX_MS,&record);
+                            local_controller_address(),OHC_LEASE_MAX_MS,record);
                         return identity.receiver && identity.authentication &&
-                            fe35_bridge_input_decode(record.bytes,record.size,&input) &&
+                            fe35_bridge_input_decode(record->bytes,record->size,&input) &&
                             fe35_bridge_input_shape_valid(&input) &&
                             [identity.authentication.selfAuthId isEqualToString:
                                 [NSString stringWithUTF8String:input.device_id]];
                     } @finally {
                         fe35_bridge_input_wipe(&input,sizeof(input));
-                        fe35_bridge_input_wipe(&record,sizeof(record));
                     }
                 });
             const int64_t after=ohc_lease_now();
-            return loaded && after>=before && after<deadline;
+            ready=loaded && after>=before && after<deadline;
         } @catch(__unused NSException *exception) {
-            return false;
+            ready=false;
+        } @finally {
+            if(!ready)fe35_bridge_input_wipe(record,sizeof(*record));
         }
     }
+    return ready;
 }
 #endif
 

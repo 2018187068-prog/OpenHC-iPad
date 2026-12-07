@@ -727,8 +727,10 @@ static fe35_bridge_batch wifiTcpStep(void *p,int fd,const uint8_t *bytes,size_t 
             int accepted=endpoint<=2?ohc_receiver_accept(&_receiverSockets,endpoint):ohc_receiver_finish_connect(&_receiverSockets,endpoint);
             if(accepted<0)return nil;
             int i=endpoint-1,socketFD=_receiverSockets.connection[i];
-            // Authorize each connected endpoint before its first protocol event and every I/O turn.
-            if(_receiverSockets.connected[i] && ![self permitsOriginalSocket:socketFD now:now])return nil;
+            // The connected flag also prevents reaccept after a clean FIN.
+            // Revalidate only live descriptors before releasing events or doing I/O.
+            if(socketFD>=0 && _receiverSockets.connected[i] &&
+               ![self permitsOriginalSocket:socketFD now:now])return nil;
             if(accepted) {
                 NSArray *events=[self receiverEvents:[_tcpControl endpointConnectedGeneration:_generation connection:1
                     endpoint:endpoint nowMillis:now] now:now];

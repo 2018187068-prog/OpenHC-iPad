@@ -47,6 +47,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--cc')
     parser.add_argument('--compile-fixed-owner-only', action='store_true')
+    parser.add_argument('--independent-wiring-only', action='store_true',
+                        help='Run independent custody/recovery fixtures; explicitly leave vendor daemon integration unverified')
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
     owner = Path('theos/scan-owner')
@@ -126,6 +128,9 @@ def main():
             ], cwd=root, check=True, timeout=120)
             subprocess.run([str(foreground_fixture)], check=True, timeout=25)
             fixed_owner_fixture(root, owner, compiler, temp)
+            if args.independent_wiring_only:
+                print('P1_INDEPENDENT_WIRING_ONLY;VENDOR_DAEMON_INTEGRATION_NOT_RUN;NO_DEVICE_ACCEPTANCE')
+                return
             vendor = Path('vendor/btstack-personal')
             includes = [owner, vendor / 'src', vendor / 'port/ios',
                         vendor / 'platform/daemon/src', vendor / 'platform/posix']

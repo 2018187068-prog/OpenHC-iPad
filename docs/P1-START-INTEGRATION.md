@@ -96,8 +96,10 @@ pin to the signed Observer. Observer independently opens that directory,
 checks it is the only entry in the namespace, and does not use shared BTstack.
 The authenticated Launcher-to-Guard offer also carries that same session pin.
 Guard reopens and holds the original inode before accepting custody; no second
-session or caller-selected path is allowed. The current signed daemon artifact
-remains standalone, not installed by this work.
+session or caller-selected path is allowed. The signed daemon artifact remains standalone and is not installed. The P1
+recipe embeds the same verifier pin in the daemon and checks its own
+policy image and the signed Guard parent before refusing unavailable issuer
+provisioning. The verifier alone does not authorize a role or initialize radio.
 After the Guard's authenticated turn, it serves the bound PREARM / RUNNING /
 FINAL loop. The live private daemon must match its signed CDHash, installed
 program, sole process, original Guard parent, retained incarnation and durable
@@ -134,7 +136,8 @@ signs the prepared policy bytes outside CI; `seal` verifies the detached
 signature. Do not put the private key or raw receiver record in chat, Git or
 CI. The asset digest requires a decision that the proposed asset is applicable
 to, and authorized for, this iPad role. Actual package files, not a previous
-build's hashes, supply the six CDHashes (five roles plus BTdaemon).
+build's hashes, supply the six CDHashes (five roles plus BTdaemon). All six
+images must carry the matching verifier pin before direct policy preparation.
 
 For the Windows project signer, use `scripts/sign-start-policy-cng.ps1`
 under PowerShell 7.4+ after `prepare` and review of the body SHA-256. Pass

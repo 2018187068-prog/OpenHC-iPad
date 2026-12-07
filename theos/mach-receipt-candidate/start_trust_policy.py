@@ -125,6 +125,7 @@ def main():
                 hashes.append(bytes(20))
                 continue
             if a.direct_start and role == 'btdaemon':
+                audit_verifier_pin(a.public_key, a.epoch, binary)
                 hashes.append(daemon_cdhash(binary))
                 continue
             audit_verifier_pin(a.public_key, a.epoch, binary)

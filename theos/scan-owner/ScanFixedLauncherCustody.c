@@ -6,6 +6,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
+#include <syslog.h>
 #include <spawn.h>
 #include <string.h>
 #include <sys/socket.h>
@@ -92,12 +93,15 @@ bool ohc_fixed_launcher_run_exec_custody(void) {
     if(attempted)return false;
     attempted=true;
     ohc_start_trust_policy policy;
-    if(!ohc_start_trust_policy_load(&policy))return false;
+    if(!ohc_start_trust_policy_load(&policy)) {
+        syslog(LOG_NOTICE,"OPENHC_START_LAUNCHER_POLICY_DENIED");
+        return false;
+    }
     ohc_guard_provision_pins draft={0},sealed={0};
     uint32_t caller[8]={0};uint64_t ns=0;
     ohc_native_presence bluetooth_baseline=OHC_N_UNKNOWN;
     ohc_device_start_ingress *ingress=ohc_device_start_ingress_take(&policy,&draft,caller,&ns,&bluetooth_baseline);
-    if(!ingress)return false;
+    if(!ingress) {syslog(LOG_NOTICE,"OPENHC_START_LAUNCHER_INGRESS_DENIED");return false;}
     ohc_guard_exec_bootstrap b={0};
     ohc_fixed_launcher_foreground foreground={0};
     ohc_fixed_launcher_foreground_input input=OHC_FIXED_LAUNCHER_INPUT_EMPTY;
@@ -105,11 +109,14 @@ bool ohc_fixed_launcher_run_exec_custody(void) {
     ohc_start_role_issuer *retained=NULL;
     int pair[2]={-1,-1};pid_t child=-1;
     bool offered=false,consumed=false;
+    const char *phase="GUARD_SPAWN";
     if(!ohc_guard_exec_begin(&b,&policy,caller,&draft,ns) || socketpair(AF_UNIX,SOCK_STREAM,0,pair) ||
        fcntl(pair[0],F_SETFD,FD_CLOEXEC)<0 || fcntl(pair[1],F_SETFD,FD_CLOEXEC)<0 ||
        !spawn_guard(pair[1],&child,draft.binding.launch.deadline))goto end;
     close(pair[1]);pair[1]=-1;
+    phase="GUARD_CAPTURE";
     if(!ohc_guard_exec_capture(&b,pair[0],child,&sealed))goto end;
+    phase="ORIGINAL_ROLE_BIND";
     ohc_private_stack_peer_identity observer={0};
     ohc_native_authority *a=ohc_device_start_ingress_finalize(ingress,&sealed,&b.guard,&observer);
     ohc_start_role_pin pin={.attempt=sealed.attempt,.binding=sealed.binding},issued={0};
@@ -118,8 +125,10 @@ bool ohc_fixed_launcher_run_exec_custody(void) {
     if(!live(a,issuer,&pin) || issued.attempt!=pin.attempt || memcmp(issued.guard,pin.guard,sizeof(pin.guard)) ||
        !ohc_native_bindings_equal(&pin.binding,&issued.binding) || !ohc_start_role_issuer_retain(issuer))goto end;
     retained=issuer;
+    phase="FOREGROUND_PREPARE";
     if(!prepare_foreground(&b,a,issuer,&pin,&input) ||
        !ohc_fixed_launcher_foreground_adopt(&foreground,a,issuer,&pin,&input))goto end;
+    phase="ROLE_TRANSFER_PREPARE";
     ohc_start_guard_roles guard=ohc_start_role_take_guard(issuer,a,&pin);
     if(guard.pins_fd<0) {ohc_start_guard_roles_close(&guard);goto end;}
     custody.fd[OHC_EXEC_OBSERVER]=guard.observer;guard.observer=-1;
@@ -135,15 +144,20 @@ bool ohc_fixed_launcher_run_exec_custody(void) {
     ohc_private_stack_session_pin private_session;
     custody.fd[OHC_EXEC_RECOVERY_DIRECTORY]=ohc_device_start_ingress_begin_guard_offer(ingress,&private_session);
     if(custody.fd[OHC_EXEC_RECOVERY_DIRECTORY]<0)goto end;
+    phase="GUARD_CUSTODY_ACK";
     offered=true; /* A failed send/receipt can still be ambiguous. */
     if(!ohc_guard_exec_offer(&b,&custody,observer,bluetooth_baseline,&private_session))goto end;
     close(pair[0]);pair[0]=-1;
+    phase="APP_OFFER";
     if(!ohc_device_start_ingress_offer(ingress,foreground.input.receive))goto end;
+    phase="FOREGROUND_GRANT";
     const struct timespec turn={.tv_nsec=20000000};
     while(!ohc_device_start_ingress_cancelled(ingress) && ohc_fixed_launcher_foreground_pump(&foreground))
         (void)nanosleep(&turn,NULL);
     consumed=foreground.grant.spent;
 end:
+    if(!consumed)syslog(LOG_NOTICE,"OPENHC_START_LAUNCHER_NOT_CONSUMED phase=%s generation=%llu",
+        phase,(unsigned long long)draft.binding.launch.generation);
     if(pair[0]>=0)close(pair[0]);
     if(pair[1]>=0)close(pair[1]);
     ohc_guard_exec_roles_close(&custody);

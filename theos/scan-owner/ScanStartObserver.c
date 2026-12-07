@@ -1,0 +1,62 @@
+#define _DARWIN_C_SOURCE 1
+#include "ScanStartObserver.h"
+#include "ScanPrivateStackPeerIdentity.h"
+#include "ScanLeaseChannel.h"
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
+#include <spawn.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+static pid_t spawn_observer(int socket_fd) {
+    char path[]="/var/jb/usr/libexec/openhc-owner-candidate/openhc-start-observer";
+    char *const argv[]={path,NULL}, *const env[]={NULL};
+    posix_spawnattr_t attr;
+    posix_spawn_file_actions_t actions;
+    if(posix_spawnattr_init(&attr))return -1;
+    if(posix_spawn_file_actions_init(&actions)) {posix_spawnattr_destroy(&attr);return -1;}
+    int source=fcntl(socket_fd,F_DUPFD_CLOEXEC,4);
+    pid_t child=-1;
+    int error=posix_spawnattr_setflags(&attr,POSIX_SPAWN_CLOEXEC_DEFAULT);
+    for(int fd=0;!error && fd<3;fd++)error=posix_spawn_file_actions_addopen(&actions,fd,"/dev/null",fd?O_WRONLY:O_RDONLY,0);
+    if(source>=0 && !error && !posix_spawn_file_actions_adddup2(&actions,source,3)) {
+        pid_t spawned;
+        if(!posix_spawn(&spawned,path,&actions,&attr,argv,env))child=spawned;
+    }
+    if(source>=0)close(source);
+    posix_spawn_file_actions_destroy(&actions);
+    posix_spawnattr_destroy(&attr);
+    return child;
+}
+
+ohc_native_presence ohc_start_observer_baseline(const ohc_start_trust_policy *policy,int64_t deadline) {
+    int pair[2], one=1;
+    if(!policy || socketpair(AF_UNIX,SOCK_STREAM,0,pair))return OHC_N_UNKNOWN;
+    pid_t child=-1;
+    if(!setsockopt(pair[0],SOL_SOCKET,SO_NOSIGPIPE,&one,sizeof(one)))child=spawn_observer(pair[1]);
+    close(pair[1]);
+    uint8_t value=OHC_N_UNKNOWN;
+    bool accepted=false;
+    if(child>0 && send(pair[0],&deadline,sizeof(deadline),MSG_DONTWAIT)==sizeof(deadline)) {
+        struct pollfd response={.fd=pair[0],.events=POLLIN};
+        int64_t now=ohc_lease_now();
+        ohc_private_stack_peer_identity peer;
+        accepted=now>=0 && deadline>now && deadline-now<=1500 && poll(&response,1,(int)(deadline-now))==1 &&
+            recv(pair[0],&value,1,MSG_DONTWAIT)==1 && ohc_private_stack_peer_identity_read(pair[0],&peer) &&
+            peer.token[5]==(uint32_t)child && !memcmp(peer.code_hash,policy->hash[OHC_START_OBSERVER],sizeof(peer.code_hash)) &&
+            (value==OHC_N_ABSENT || value==OHC_N_PRESENT) && ohc_lease_now()<deadline && send(pair[0],"A",1,MSG_DONTWAIT)==1;
+    }
+    close(pair[0]);
+    if(child>0) {
+        int status=0;
+        if(!accepted)(void)kill(child,SIGKILL);
+        pid_t reaped;
+        do {reaped=waitpid(child,&status,0);} while(reaped<0 && errno==EINTR);
+        accepted=accepted && reaped==child && WIFEXITED(status) && WEXITSTATUS(status)==0;
+    }
+    return accepted?(ohc_native_presence)value:OHC_N_UNKNOWN;
+}

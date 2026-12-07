@@ -45,7 +45,7 @@ def main():
                     policy_issued=False, receiver_configuration='absent',
                     receiver_keychain_access_group=keychain_group or None,
                     legal_start_verified=False, device_installed=False,
-                    auxiliary_roles='Real issuer/observer/BTdaemon providers not provisioned',
+                    auxiliary_roles='Observer pre-start baseline linked; recovery observer handoff, issuer and BTdaemon not provisioned',
                     public_key_source=os.environ['OHC_START_KEY_SOURCE'],
                     start_policy_epoch=int(os.environ['OHC_START_BUILD_EPOCH']),
                     public_key_sha256=sha(public_key),
@@ -59,6 +59,7 @@ def main():
     roles = {
         'App': ('var/jb/Applications/OpenHCScanProbe.app/OpenHCScanProbe', '_ohc_start_mach_begin'),
         'Launcher': ('var/jb/usr/libexec/openhc-owner-candidate/openhc-native-launcher', '_ohc_fixed_launcher_run_exec_custody'),
+        'Observer': ('var/jb/usr/libexec/openhc-owner-candidate/openhc-start-observer', '_ohc_target_bluetooth_baseline'),
         'Guard': ('var/jb/usr/libexec/openhc-owner-candidate/openhc-native-guard', '_ohc_guard_exec_accept'),
         'Owner': ('var/jb/usr/libexec/openhc-owner-candidate/openhc-scan-owner', '_ohc_owner_exec_wait_release'),
     }
@@ -83,7 +84,7 @@ def main():
         package = packages[0]
         command = ['python3', 'scripts/check-scan-demo-archive.py', '--require-xz', str(package)]
         if target == 'scan-owner-candidate':
-            command = ['python3', 'scripts/check-scan-owner-package.py', '--candidate', str(package)]
+            command = ['python3', 'scripts/check-scan-owner-package.py', '--candidate', '--observer', str(package)]
         (out / (target + '-archive-audit.log')).write_text(run(*command))
         shutil.copy2(package, out / package.name)
         manifest['packages'].append(dict(name=package.name, sha256=sha(package)))
@@ -126,9 +127,9 @@ def main():
                                                sha256=sha(binary), cdhash=match[0].lower(),
                                                linked_symbol=symbol, device_verified=False)
     if set(manifest['roles']) != set(roles):
-        raise RuntimeError('FOUR_ROLES_REQUIRED')
+        raise RuntimeError('P1_ROLES_REQUIRED')
     (out / 'unified-build-manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
-    print('P1_FOUR_ROLE_UNIFIED_BUILD_AUDITED;NO_LEGAL_START;NO_DEVICE_ACCEPTANCE')
+    print('P1_FIVE_ROLE_UNIFIED_BUILD_AUDITED;NO_LEGAL_START;NO_DEVICE_ACCEPTANCE')
 
 if __name__ == '__main__':
     main()

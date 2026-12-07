@@ -5,7 +5,7 @@
 #include "../mach-receipt-candidate/Rendezvous.h"
 #include "ScanLeaseChannel.h"
 #include "ScanRecoveryJournal.h"
-#include "ScanTargetRecoveryFacts.h"
+#include "ScanStartObserver.h"
 #include <fcntl.h>
 #include <stdint.h>
 #include <syslog.h>
@@ -137,7 +137,7 @@ ohc_device_start_ingress *ohc_device_start_ingress_take(const ohc_start_trust_po
     if(baseline_start<0 || baseline_start>=end)goto fail;
     const int64_t baseline_end=end-baseline_start>START_BASELINE_MS?
         baseline_start+START_BASELINE_MS:end;
-    const ohc_native_presence baseline=ohc_target_bluetooth_baseline(baseline_end);
+    const ohc_native_presence baseline=ohc_start_observer_baseline(policy,baseline_end);
     if(baseline!=OHC_N_PRESENT && baseline!=OHC_N_ABSENT) {
         syslog(LOG_ERR,"OPENHC_START_BLUETOOTH_BASELINE_UNKNOWN");
         goto fail;

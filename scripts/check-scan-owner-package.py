@@ -10,7 +10,7 @@ _archive = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_archive)
 
 
-def check(raw, candidate=False):
+def check(raw, candidate=False, observer=False):
     control_raw, data_raw = _archive.read_deb(raw)
     assert data_raw.startswith(bytes([0xfd,55,122,88,90,0])), 'inert package must use xz'
     control, data = _archive.read_tar(control_raw), _archive.read_tar(data_raw)
@@ -24,6 +24,9 @@ def check(raw, candidate=False):
     directories = {'var', 'var/jb', 'var/jb/usr', 'var/jb/usr/libexec', parent}
     binaries = {parent + '/' + name for name in ('openhc-scan-owner','openhc-native-guard','openhc-native-launcher')} if candidate else {
         parent + '/openhc-scan-' + name for name in ('broker', 'guard', 'preflight')}
+    if observer:
+        assert candidate
+        binaries.add(parent + '/openhc-start-observer')
     assert set(data) == directories | binaries, 'no launch job/config/links/extra payload'
     for name, (member, body) in data.items():
         assert member.mode == 0o755
@@ -40,7 +43,8 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('package', type=Path)
     parser.add_argument('--candidate',action='store_true')
+    parser.add_argument('--observer',action='store_true')
     args = parser.parse_args()
-    check(args.package.read_bytes(),candidate=args.candidate)
+    check(args.package.read_bytes(),candidate=args.candidate,observer=args.observer)
     print(('SCAN_OWNER_DENIED_CANDIDATE_PACKAGE_OK_NO_DEPLOYMENT' if args.candidate else
            'SCAN_OWNER_INERT_PACKAGE_OK_NO_DEPLOYMENT') + ' sha256=' + hashlib.sha256(args.package.read_bytes()).hexdigest())

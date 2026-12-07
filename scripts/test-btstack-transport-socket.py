@@ -186,6 +186,14 @@ def run_inbound_case(executable, case, authenticated_fd=False):
                 with conn:
                     conn.settimeout(4)
                     command(conn, 1, b'')
+                    if authenticated_fd and case == 'original_stop':
+                        send_frame(conn, 4, 0, bytes([0x60, 1, 0]))
+                        send_frame(conn, 4, 0, bytes([0x60, 1, 1]))
+                        time.sleep(.05)
+                    if case == 'original_controller_halting':
+                        send_frame(conn, 4, 0, bytes([0x60, 1, 3]))
+                        wire_check(conn.recv(1) == b'', 'halting must precede all registration')
+                        return
                     send_frame(conn, 4, 0, bytes([0x60, 1, 2]))
                     if authenticated_fd:
                         wire_check(recv_frame(conn) == (1, 0, bytes.fromhex('091000')),
@@ -363,6 +371,8 @@ def main():
             assert 'BTSTACK_FE35_INBOUND_FAILED=LOCAL_CONTROLLER_ADDRESS' in out
             assert 'a0:b1:c2:d3:e4:f5' not in out.lower()
         print('BTSTACK_AUTHENTICATED_FD_LOCAL_CONTROLLER_ADDRESS_OK=match,mismatch,truncated,error')
+        out = run_inbound_case(executable, 'original_controller_halting', authenticated_fd=True)
+        assert 'BTSTACK_FE35_INBOUND_FAILED=STATE' in out
         run_inbound_case(executable, 'original_stop', authenticated_fd=True)
         print('BTSTACK_AUTHENTICATED_FD_STOP_CLEANUP_CONFIRMED=1')
         proc = subprocess.run([executable, '--btstack-control-inbound-fd', '9999', '5000'],

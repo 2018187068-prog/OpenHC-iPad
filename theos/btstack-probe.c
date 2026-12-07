@@ -1038,6 +1038,27 @@ static const char *inbound_primary_stage(const char *stage) {
 #define OHC_INBOUND_TEST_PEER_WAIT_MS 150
 #endif
 #endif
+/* The pinned daemon powers the controller when it admits the original Owner.
+ * Initialization can still be in flight on that same socket. Ask once, then
+ * wait for a matching state event under the original cancellation/deadline. */
+static int wait_local_controller(int fd) {
+    const int64_t now=now_ms();
+    if(now<0 || now>INT64_MAX-4000)return -1;
+    const int64_t end=now+4000;
+    if(command(fd,1,NULL,0,end))return -1;
+    for(unsigned i=0;i<32;i++) {
+        uint8_t header[6],body[1024];
+        if(transfer(fd,header,sizeof(header),0,end))return -1;
+        const size_t size=le16(header+4);
+        if(size<2 || size>sizeof(body) || le16(header)!=4 || le16(header+2) ||
+           transfer(fd,body,size,0,end) || body[1]!=size-2)return -1;
+        if(body[0]!=0x60)continue;
+        if(size!=3 || body[2]>2)return -1;
+        if(body[2]==2)return scan_poll()?-1:0;
+    }
+    return -1;
+}
+
 /* The issuer-provided address must still match this controller after ARM.
  * Query on the same exclusive daemon stream, before registering either service. */
 static int verify_local_controller(int fd, const uint8_t expected_wire[6]) {
@@ -1139,7 +1160,8 @@ static int transport_inbound(int authenticated_fd, int64_t original_deadline,
 #endif
     }
     stage = "STATE";
-    if (query(fd, 1, 0x60, state, sizeof(state)) || state[2] != 2) goto done;
+    if (authenticated_fd >= 0 ? wait_local_controller(fd) :
+        (query(fd, 1, 0x60, state, sizeof(state)) || state[2] != 2)) goto done;
 
     if (authenticated_fd >= 0) {
         stage = "LOCAL_CONTROLLER_ADDRESS";

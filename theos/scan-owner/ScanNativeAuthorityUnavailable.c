@@ -6,7 +6,7 @@
  * Missing: pinned launch/caller capability, durable independent recovery actor,
  * native Apple/BTstack OFF observers and target descriptor/exec lifetime proof. */
 ohc_native_authority *ohc_native_authority_acquire(void) {return NULL;}
-#if !defined(OHC_START_LAUNCHER_ROLES) && !defined(OHC_START_GUARD_ROLES)
+#if !defined(OHC_START_LAUNCHER_ROLES) && !defined(OHC_START_GUARD_ROLES) && !defined(OHC_OWNER_EXEC_IMPORT)
 bool ohc_native_authority_binding(ohc_native_authority *a,ohc_native_binding *b) {
     (void)a;if(b)memset(b,0,sizeof(*b));return false;
 }

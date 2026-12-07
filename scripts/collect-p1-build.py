@@ -66,7 +66,7 @@ def main():
         'Launcher': ('var/jb/usr/libexec/openhc-owner-candidate/openhc-native-launcher', '_ohc_fixed_launcher_run_exec_custody'),
         'Observer': ('var/jb/usr/libexec/openhc-owner-candidate/openhc-start-observer', '_ohc_target_bluetooth_baseline'),
         'Guard': ('var/jb/usr/libexec/openhc-owner-candidate/openhc-native-guard', '_ohc_guard_exec_accept'),
-        'Owner': ('var/jb/usr/libexec/openhc-owner-candidate/openhc-scan-owner', '_ohc_owner_exec_wait_release'),
+        'Owner': ('var/jb/usr/libexec/openhc-owner-candidate/openhc-scan-owner', '_ohc_device_owner_import'),
     }
     job_template = ROOT / 'theos/scan-owner-candidate/StartLauncherJob.plist'
     start_header = (ROOT / 'theos/mach-receipt-candidate/StartIngressMach.h').read_text()

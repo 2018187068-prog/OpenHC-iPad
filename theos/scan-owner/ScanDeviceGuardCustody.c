@@ -1,5 +1,6 @@
 #define _DARWIN_C_SOURCE 1
 #include "ScanGuardExecCustody.h"
+#include "ScanOwnerExecConfig.h"
 #include "ScanLeaseChannel.h"
 #include "ScanStartReceiverKeychain.h"
 #include <fcntl.h>
@@ -16,6 +17,10 @@ struct ohc_native_authority {
     struct stat owner[3];
     ohc_config_record receiver;
     int64_t received_at;
+    uint64_t deadline_ns;
+    uint8_t receiver_config_digest[OHC_START_CONFIG_DIGEST_SIZE];
+    uint8_t owner_hash[OHC_START_CDHASH_SIZE];
+    bool owner_config_offered;
 };
 static struct ohc_native_authority original = {.directory=-1};
 
@@ -44,7 +49,8 @@ ohc_native_authority *ohc_native_authority_provision_guard_custody(const ohc_gua
     struct ohc_native_authority next={.pins=c->pins,.directory=-1};
     const int roles[]={OHC_EXEC_OWNER_CTL,OHC_EXEC_OWNER_MEDIA,OHC_EXEC_OWNER_LEASE};
     for(unsigned i=0;i<3;i++) {
-        if(fstat(c->roles.fd[roles[i]],&next.owner[i]) || !S_ISSOCK(next.owner[i].st_mode))return NULL;
+        if(fstat(c->roles.fd[roles[i]],&next.owner[i]) || !S_ISSOCK(next.owner[i].st_mode) || !next.owner[i].st_ino)return NULL;
+        for(unsigned j=0;j<i;j++)if(same_file(&next.owner[i],&next.owner[j]))return NULL;
     }
     int directory=open("/var/jb/var/db/openhc-owner-candidate/active",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
     if(directory<0)return NULL;
@@ -70,6 +76,9 @@ ohc_native_authority *ohc_native_authority_provision_guard_custody(const ohc_gua
     }
     next.directory=directory;
     next.received_at=now;
+    next.deadline_ns=c->deadline_ns;
+    memcpy(next.receiver_config_digest,policy.receiver_config_digest,sizeof(next.receiver_config_digest));
+    memcpy(next.owner_hash,policy.hash[OHC_START_OWNER],sizeof(next.owner_hash));
     original=next;
     fe35_bridge_input_wipe(&next.receiver,sizeof(next.receiver));
     return &original;
@@ -105,8 +114,7 @@ bool ohc_native_authority_verify_guard_owner(ohc_native_authority *a,const ohc_g
     return true;
 }
 
-/* This is Guard-only custody. Owner will need a separately authenticated,
- * one-shot record channel and does not link this provider. */
+/* The Guard keeps its preflight copy until transaction cleanup. */
 bool ohc_owner_configuration_custody(ohc_native_authority *a,const ohc_native_binding *binding,
         bool owner,const fe35_bridge_input *offered,fe35_bridge_input *checked) {
     if(!checked)return false;
@@ -122,6 +130,27 @@ bool ohc_owner_configuration_custody(ohc_native_authority *a,const ohc_native_bi
     }
     fe35_bridge_input_wipe(checked,sizeof(*checked));
     return false;
+}
+
+bool ohc_device_guard_owner_config_offer(ohc_native_authority *a,const ohc_recovery_journal *journal,
+        ohc_owner_exec_config_header *header,const uint8_t owner_hash[OHC_START_CDHASH_SIZE],
+        const ohc_config_record **record) {
+    const int64_t now=ohc_lease_now();
+    if(a!=&original || a->directory<0 || a->owner_config_offered || !a->receiver.size ||
+       now<a->received_at || !ohc_guard_provision_pins_valid(&a->pins,now) ||
+       memcmp(owner_hash,a->owner_hash,sizeof(a->owner_hash)) ||
+       !ohc_native_bindings_equal(&journal->last.binding,&a->pins.binding) ||
+       memcmp(journal->last.guard_incarnation,a->pins.guard_incarnation,sizeof(a->pins.guard_incarnation)))return false;
+    a->owner_config_offered=true;
+    *header=(ohc_owner_exec_config_header){.version=OHC_OWNER_EXEC_CONFIG_VERSION,
+        .record_size=(uint32_t)a->receiver.size,.deadline_ns=a->deadline_ns,.pins=a->pins};
+    memcpy(header->receiver_config_digest,a->receiver_config_digest,sizeof(header->receiver_config_digest));
+    for(unsigned i=0;i<3;i++) {
+        header->roles[i].device=(uint64_t)a->owner[i].st_dev;
+        header->roles[i].inode=(uint64_t)a->owner[i].st_ino;
+    }
+    *record=&a->receiver;
+    return true;
 }
 
 void ohc_device_guard_custody_close(void) {

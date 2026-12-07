@@ -371,7 +371,11 @@ static bool direct_owner_effect(ohc_native_authority *a,const ohc_recovery_journ
 }
 #endif
 static int run_on_demand_guard(ohc_native_authority *a,const ohc_guard_provision_pins *pins,
-    ohc_observer_channel *observer,bool *lease_open,ohc_native_presence expected_baseline) {
+    ohc_observer_channel *observer,bool *lease_open,ohc_native_presence expected_baseline
+#ifdef OHC_GUARD_EXEC_CUSTODY
+    ,const ohc_guard_exec_custody *custody
+#endif
+    ) {
     struct sigaction disposition={0};disposition.sa_handler=SIG_DFL;sigemptyset(&disposition.sa_mask);
     ohc_native_binding binding;int directory=-1;uint8_t incarnation[16]={0};
     int64_t now=ohc_lease_now();
@@ -384,9 +388,17 @@ static int run_on_demand_guard(ohc_native_authority *a,const ohc_guard_provision
 #ifdef OHC_GUARD_FOREGROUND_HANDOFF
     ohc_guard_foreground_pin foreground_pin={0};
     int foreground=-1;
+#ifdef OHC_GUARD_EXEC_CUSTODY
+    /* Main received this publisher on the authenticated Launcher stream.
+     * Keep the original nanosecond deadline and recheck the independently
+     * provisioned authority above before using the publisher. */
+    foreground=custody->roles.fd[OHC_EXEC_PUBLISHER];
+    foreground_pin=(ohc_guard_foreground_pin){.guard=custody->pins,.deadline_ns=custody->deadline_ns};
+#else
     if(ohc_native_authority_verify_guard_foreground(a,pins,OHC_GUARD_FOREGROUND_FD,&foreground_pin))
         foreground=OHC_GUARD_FOREGROUND_FD;
-    if(foreground<0 || foreground==directory || !ohc_guard_foreground_pin_matches(&foreground_pin,pins) ||
+#endif
+    if(foreground!=OHC_GUARD_FOREGROUND_FD || foreground==directory || !ohc_guard_foreground_pin_matches(&foreground_pin,pins) ||
        !ohc_guard_foreground_prepare(foreground) || !foreground_peer_live(foreground)) {
         close_foreground(&foreground);return 78;
     }
@@ -515,11 +527,10 @@ int main(int argc,char **argv) {
 #endif
     diagnostic=NULL;
 #ifdef OHC_GUARD_EXEC_CUSTODY
-    const ohc_native_presence expected_baseline=custody.bluetooth_baseline;
+    result=run_on_demand_guard(a,&pins,&channel,&lease_open,custody.bluetooth_baseline,&custody);
 #else
-    const ohc_native_presence expected_baseline=OHC_N_UNKNOWN;
+    result=run_on_demand_guard(a,&pins,&channel,&lease_open,OHC_N_UNKNOWN);
 #endif
-    result=run_on_demand_guard(a,&pins,&channel,&lease_open,expected_baseline);
 #else
     if(!a && deny_pending_lease(&pins)<0)goto end;
     observer_consumed=true;

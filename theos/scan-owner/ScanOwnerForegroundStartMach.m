@@ -2,6 +2,7 @@
 #include "ScanPrivateStackPeerIdentity.h"
 #include "../mach-receipt-candidate/StartIngressMach.h"
 #include "../mach-receipt-candidate/Rendezvous.h"
+#include <os/log.h>
 #include <stdatomic.h>
 #include <string.h>
 
@@ -81,11 +82,22 @@ static bool startMachBound(const audit_token_t *token,uint64_t attempt,uint64_t 
     dispatch_async(_io,^{
         mach_port_t service=MACH_PORT_NULL;
         ohc_private_stack_peer_identity app={0};
-        if(atomic_load(&self->_cancelled) || !ohc_start_trust_policy_load(&self->_policy) ||
-           !ohc_start_trust_policy_has_receiver_config(&self->_policy) ||
-           !ohc_private_stack_identity_self(&app) ||
-           memcmp(app.code_hash,self->_policy.hash[OHC_START_UI],sizeof(app.code_hash)) ||
-           bootstrap_look_up(bootstrap_port,OHC_START_SERVICE,&service)!=KERN_SUCCESS) {
+        if(atomic_load(&self->_cancelled)){[self finish:NO];return;}
+        if(!ohc_start_trust_policy_load(&self->_policy)) {
+            os_log_error(OS_LOG_DEFAULT,"OPENHC_START_POLICY_INVALID_OR_MISSING");
+            [self finish:NO];return;
+        }
+        if(!ohc_start_trust_policy_has_receiver_config(&self->_policy)) {
+            os_log_error(OS_LOG_DEFAULT,"OPENHC_START_RECEIVER_CONFIG_NOT_AUTHORIZED");
+            [self finish:NO];return;
+        }
+        if(!ohc_private_stack_identity_self(&app) ||
+           memcmp(app.code_hash,self->_policy.hash[OHC_START_UI],sizeof(app.code_hash))) {
+            os_log_error(OS_LOG_DEFAULT,"OPENHC_START_APP_IDENTITY_MISMATCH");
+            [self finish:NO];return;
+        }
+        if(bootstrap_look_up(bootstrap_port,OHC_START_SERVICE,&service)!=KERN_SUCCESS) {
+            os_log_error(OS_LOG_DEFAULT,"OPENHC_START_LAUNCHER_LOOKUP_FAILED");
             [self finish:NO];return;
         }
         const BOOL sent=!atomic_load(&self->_cancelled) && ohc_start_mach_begin(service,&self->_request);

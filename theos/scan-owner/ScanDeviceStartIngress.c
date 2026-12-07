@@ -7,6 +7,7 @@
 #include "ScanTargetRecoveryFacts.h"
 #include <fcntl.h>
 #include <stdint.h>
+#include <syslog.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -100,11 +101,17 @@ ohc_device_start_ingress *ohc_device_start_ingress_take(const ohc_start_trust_po
     if(geteuid()!=0)goto fail;
     s->recovery_root=open(DEVICE_RECOVERY_ROOT,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
     s->recovery_lock=ohc_recovery_start_lock(s->recovery_root);
-    if(s->recovery_lock<0)goto fail;
+    if(s->recovery_lock<0) {
+        syslog(LOG_ERR,"OPENHC_START_RECOVERY_LOCK_DENIED");
+        goto fail;
+    }
     ohc_start_device_profile profile={0};
     s->platform=ohc_start_device_platform_pin(policy,&s->caller,&profile);
     if(!s->platform || !profile.width || !profile.height || profile.width>4096 || profile.height>4096 ||
-       !not_empty(profile.peer,sizeof(profile.peer)) || !not_empty(profile.profile,sizeof(profile.profile)))goto fail;
+       !not_empty(profile.peer,sizeof(profile.peer)) || !not_empty(profile.profile,sizeof(profile.profile))) {
+        syslog(LOG_ERR,"OPENHC_START_DEVICE_PROFILE_DENIED");
+        goto fail;
+    }
     /* Observe the actual service baseline under Start custody. Guard must
      * independently sample again before applying any service effect. */
     const int64_t end=(int64_t)(s->deadline_ns/NS_PER_MS);
@@ -113,7 +120,10 @@ ohc_device_start_ingress *ohc_device_start_ingress_take(const ohc_start_trust_po
     const int64_t baseline_end=end-baseline_start>START_BASELINE_MS?
         baseline_start+START_BASELINE_MS:end;
     const ohc_native_presence baseline=ohc_target_bluetooth_baseline(baseline_end);
-    if(baseline!=OHC_N_PRESENT && baseline!=OHC_N_ABSENT)goto fail;
+    if(baseline!=OHC_N_PRESENT && baseline!=OHC_N_ABSENT) {
+        syslog(LOG_ERR,"OPENHC_START_BLUETOOTH_BASELINE_UNKNOWN");
+        goto fail;
+    }
     s->width=profile.width;s->height=profile.height;
     const uint64_t attempt=random_positive(),generation=random_positive(),connection=random_positive();
     s->draft=(ohc_guard_provision_pins){.version=OHC_GUARD_PROVISION_VERSION,.size=sizeof(s->draft),.attempt=attempt,
@@ -132,7 +142,10 @@ ohc_device_start_ingress *ohc_device_start_ingress_take(const ohc_start_trust_po
      * fresh idle pin already exist. Until offer, close discards this slot. */
     s->recovery_directory=ohc_recovery_start_reserve(s->recovery_root,s->recovery_lock);
     const uint64_t reserved_at=read_ns();
-    if(s->recovery_directory<0 || reserved_at<checked || reserved_at>=s->deadline_ns)goto fail;
+    if(s->recovery_directory<0 || reserved_at<checked || reserved_at>=s->deadline_ns) {
+        syslog(LOG_ERR,"OPENHC_START_RECOVERY_RESERVATION_DENIED");
+        goto fail;
+    }
     *draft=s->draft;memcpy(caller_trailer,s->caller.val,sizeof(s->caller.val));*original_ns=s->deadline_ns;
     *bluetooth_baseline=baseline;
     return s;

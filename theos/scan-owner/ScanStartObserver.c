@@ -65,6 +65,20 @@ ohc_native_presence ohc_start_observer_baseline(const ohc_start_trust_policy *po
     return OHC_N_UNKNOWN;
 }
 
+bool ohc_start_observer_bind_guard(ohc_start_observer *observer, const ohc_guard_provision_pins *pins) {
+    int64_t now = ohc_lease_now();
+    if (!observer || observer->child <= 0 || !ohc_guard_provision_pins_valid(pins, now) ||
+        !ohc_private_stack_peer_identity_matches(observer->control, &observer->identity)) return false;
+    if (send(observer->control, pins, sizeof(*pins), MSG_DONTWAIT) != (ssize_t)sizeof(*pins)) return false;
+    int64_t remaining = pins->binding.launch.deadline - now;
+    struct pollfd response = {.fd=observer->control,.events=POLLIN};
+    uint8_t ack = 0;
+    return poll(&response, 1, remaining < 1000 ? (int)remaining : 1000) == 1 &&
+        recv(observer->control, &ack, 1, MSG_DONTWAIT) == 1 && ack == 'G' &&
+        ohc_private_stack_peer_identity_matches(observer->control, &observer->identity) &&
+        ohc_guard_provision_pins_valid(pins, ohc_lease_now());
+}
+
 void ohc_start_observer_close(ohc_start_observer *observer) {
     if(!observer || observer->child<=0)return;
     close(observer->control);

@@ -1,5 +1,6 @@
 #define _DARWIN_C_SOURCE 1
 #include "ScanTargetRecoveryFacts.h"
+#include "ScanStartObserver.h"
 #include "ScanPrivateStackPeerIdentity.h"
 #include "ScanLeaseChannel.h"
 #include "../mach-receipt-candidate/StartTrustPolicy.h"
@@ -29,8 +30,20 @@ int main(void) {
     /* Keep the original child alive while the Launcher authenticates the responder. */
     uint8_t ack = 0;
     if (recv(channel, &ack, sizeof(ack), 0) != 1 || ack != 'A') return 78;
-    /* Wait for closure of the Launcher's original control channel. */
+    /* Receive the original transaction after the Guard has started. */
     timeout = (struct timeval){.tv_sec=OHC_LEASE_MAX_MS/1000+1};
     if (setsockopt(channel, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout))) return 78;
+    ohc_guard_provision_pins pins;
+    ssize_t received = recv(channel, &pins, sizeof(pins), MSG_WAITALL);
+    if (received == 0) return 0;
+    ohc_private_stack_peer_identity guard, caller;
+    if (received != (ssize_t)sizeof(pins) || !ohc_guard_provision_pins_valid(&pins, ohc_lease_now()) ||
+        pins.binding.launch.policy_epoch != policy.epoch ||
+        !ohc_private_stack_peer_identity_matches(channel, &launcher) ||
+        !ohc_private_stack_identity_from_token(pins.binding.launch.guard_token, &guard) ||
+        memcmp(guard.code_hash, policy.hash[OHC_START_GUARD], sizeof(guard.code_hash)) ||
+        !ohc_private_stack_identity_from_token(pins.binding.launch.caller_token, &caller) ||
+        memcmp(caller.code_hash, policy.hash[OHC_START_UI], sizeof(caller.code_hash)) ||
+        send(channel, "G", 1, 0) != 1) return 78;
     return recv(channel, &ack, sizeof(ack), 0) == 0 ? 0 : 78;
 }

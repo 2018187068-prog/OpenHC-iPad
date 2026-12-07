@@ -1,5 +1,5 @@
 #pragma once
-#include "ScanNativeRecoveryCandidate.h"
+#include "ScanNativeGuardProvision.h"
 #include "../mach-receipt-candidate/StartTrustPolicy.h"
 
 #include "ScanPrivateStackPeerIdentity.h"
@@ -9,6 +9,7 @@ typedef struct {
     int control;
     ohc_private_stack_peer_identity identity;
 } ohc_start_observer;
+bool ohc_start_observer_bind_guard(ohc_start_observer *, const ohc_guard_provision_pins *);
 /* Close only state retained after a successful baseline. */
 void ohc_start_observer_close(ohc_start_observer *);
 /* Read-only baseline before handing custody to the Guard. */

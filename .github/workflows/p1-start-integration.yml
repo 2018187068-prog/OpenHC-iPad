@@ -132,8 +132,8 @@ jobs:
           echo "OHC_START_BUILD_EPOCH=$epoch" >> "$GITHUB_ENV"
           echo "OPENHC_START_POLICY_INCLUDE_DIR=$RUNNER_TEMP/p1-policy" >> "$GITHUB_ENV"
           if [[ -n "$OHC_START_KEYCHAIN_GROUP" ]]; then
-            if [[ "$key_source" != offline-project || ! "$OHC_START_KEYCHAIN_GROUP" =~ ^[A-Z0-9]{10}\.io\.github\.gcbond\.openhc\.receiver$ ]]; then
-              echo 'A receiver Keychain group requires the offline key and a team-qualified OpenHC receiver group.' >&2
+            if [[ "$key_source" != offline-project || ! "$OHC_START_KEYCHAIN_GROUP" =~ ^[A-Za-z0-9][A-Za-z0-9.-]{0,254}$ ]]; then
+              echo 'A receiver Keychain group requires the offline key and a valid Keychain group identifier.' >&2
               exit 1
             fi
             python3 - "$OHC_START_KEYCHAIN_GROUP" "$RUNNER_TEMP/p1-policy/StartReceiverEntitlements.plist" <<'PY'

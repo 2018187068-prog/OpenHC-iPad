@@ -88,6 +88,17 @@ is not yet invoked by the Owner. Starting the system service, obtaining
 session-valid hotspot credentials and independent cleanup after Owner death
 remain gated; no Wi-Fi discovery or power overrides are made by this link.
 
+The signed Observer now takes over its verified endpoint from the Launcher
+and handles one bound PREARM query from the original Guard. The Launcher
+retires its control descriptor before transfer; the Observer checks the Guard
+only after its first write so it does not mistake the inherited socket's
+previous Launcher audit token for the Guard. The journal must match the
+sealed Start and original Guard before live Apple jobs and process inventory
+are sampled. This unprovisioned path deliberately leaves private endpoint,
+competition and controller OFF unknown, never contacts the shared BTstack
+socket, and rejects RUNNING/FINAL. It cannot pass ARM. Full service looping
+still needs the actual private session pins and independent cleanup evidence.
+
 The earlier Apple Simulator regression in run 47732052841 at 8bccedee
 failed at `same-peer-video-clean-control-eof:388`. Run 47753055405 at
 `ffd31af` passed that case and `original-association-revoked-stops-media`.

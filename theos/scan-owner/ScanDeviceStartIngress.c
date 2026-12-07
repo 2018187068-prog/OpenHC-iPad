@@ -207,6 +207,10 @@ ohc_native_authority *ohc_device_start_ingress_finalize(ohc_device_start_ingress
        memcmp(incarnation,sealed->guard_incarnation,sizeof(incarnation)) ||
        fstat(s->recovery_directory,&reserved) || fstat(directory,&issued) ||
        !S_ISDIR(issued.st_mode) || reserved.st_dev!=issued.st_dev || reserved.st_ino!=issued.st_ino)return NULL;
+    /* Only the original Guard may use the Launcher end after the offer.
+     * The issuer holds the one not-yet-delivered copy. */
+    close(s->observer.control);
+    s->observer.control=-1;
     *observer=issued_observer;
     s->sealed=*sealed;s->bound=true;
     return a;

@@ -4,6 +4,9 @@
 
 #include "ScanPrivateStackPeerIdentity.h"
 #include <sys/types.h>
+/* Sent only by the original Guard after authenticated descriptor transfer;
+ * never a replacement for checking the pinned Darwin peer identity. */
+#define OHC_START_OBSERVER_TURN "H"
 typedef struct {
     pid_t child;
     int control;

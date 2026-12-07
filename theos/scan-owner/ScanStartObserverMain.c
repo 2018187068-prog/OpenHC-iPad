@@ -6,6 +6,7 @@
 #include "../mach-receipt-candidate/StartTrustPolicy.h"
 #include <string.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <sys/stat.h>
 #include <sys/socket.h>
 #include <sys/time.h>
@@ -20,8 +21,9 @@ int main(void) {
         !ohc_private_stack_peer_identity_read(channel, &launcher) ||
         launcher.token[5] != (uint32_t)getppid() ||
         memcmp(launcher.code_hash, policy.hash[OHC_START_LAUNCHER], sizeof(launcher.code_hash))) return 78;
+    int one=1;
     struct timeval timeout = {.tv_sec=2};
-    if (setsockopt(channel, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout))) return 78;
+    if (setsockopt(channel, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one)) || setsockopt(channel, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout))) return 78;
     int64_t deadline;
     if (recv(channel, &deadline, sizeof(deadline), MSG_WAITALL) != sizeof(deadline)) return 78;
     int64_t now = ohc_lease_now();
@@ -56,7 +58,26 @@ int main(void) {
         close(directory);
         return 78;
     }
-    int result = recv(channel, &ack, sizeof(ack), 0) == 0 ? 0 : 78;
+    /* No effect can occur before Guard gets independent PREARM evidence.
+     * Check the original actor after it writes, not the inherited socket's
+     * Launcher token before its first use. */
+    now=ohc_lease_now();
+    struct pollfd turn={.fd=channel,.events=POLLIN};
+    if(!ohc_guard_provision_pins_valid(&pins,now) ||
+       poll(&turn,1,(int)(pins.binding.launch.deadline-now))!=1) {close(directory);return 78;}
+    received=recv(channel,&ack,sizeof(ack),MSG_DONTWAIT);
+    if(received==0) {close(directory);return 0;}
+    if(received!=1 || ack!=OHC_START_OBSERVER_TURN[0] ||
+       !ohc_guard_provision_pins_valid(&pins,ohc_lease_now())) {close(directory);return 78;}
+    ohc_observer_channel observation={0};
+    if(!ohc_observer_channel_adopt_verified_on_demand(&observation,channel,&pins.binding,
+        pins.guard_incarnation,ohc_private_stack_peer_identity_matches,&guard)) {close(directory);return 78;}
+    /* The current device package does not provision a private session. Read
+     * live PREARM facts, but do not claim the private endpoint is absent, or
+     * use the shared BTstack path as a substitute. */
+    const bool sampled=ohc_target_recovery_serve_prearm_unprovisioned(&observation,
+        pins.binding.launch.deadline,directory);
+    ohc_observer_channel_close(&observation);
     close(directory);
-    return result;
+    return sampled?0:78;
 }

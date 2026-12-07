@@ -17,6 +17,9 @@ int main(void) { return ohc_issuer_child_main(OHC_ISSUER_GUARD_ENTRY); }
 #include "ScanRecoveryJournal.h"
 #include "ScanPrivateDescriptors.h"
 #include "ScanRecoveryObserverChannel.h"
+#ifdef OHC_GUARD_EXEC_CUSTODY
+#include "ScanStartObserver.h"
+#endif
 #ifdef OHC_GUARD_ON_DEMAND_CANDIDATE
 #include "ScanOnDemandGuard.h"
 #ifdef OHC_GUARD_PRIVATE_OWNER_RELEASE
@@ -536,6 +539,13 @@ int main(int argc,char **argv) {
     if(!a)goto end;
     observer_consumed=true;
 #ifdef OHC_GUARD_EXEC_CUSTODY
+    /* Darwin LOCAL_PEERTOKEN describes the last actor on the inherited
+     * socket, initially the Launcher. Establish the Guard turn before the
+     * Observer adopts it. There is no reply or effect grant from this byte. */
+    observer_consumed=false;
+    if(!ohc_guard_provision_pins_valid(&pins,ohc_lease_now()) ||
+       send(OHC_GUARD_OBSERVER_FD,OHC_START_OBSERVER_TURN,1,MSG_DONTWAIT)!=1)goto end;
+    observer_consumed=true;
     if(!ohc_observer_channel_adopt_verified_on_demand(&channel,OHC_GUARD_OBSERVER_FD,
         &pins.binding,pins.guard_incarnation,ohc_private_stack_peer_identity_matches,&custody.observer))goto end;
 #else

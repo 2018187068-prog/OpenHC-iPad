@@ -211,6 +211,7 @@ typedef struct {
     ohc_native_binding binding;
     uint8_t guard[16];
     ohc_target_recovery_transaction transaction;
+    bool unprovisioned_prearm;
     const ohc_target_private_stack *private_stack;
     ohc_target_recovery_transaction_source transaction_source;
     void *source_context;
@@ -285,7 +286,7 @@ static bool collect(void *p,uint64_t query,ohc_observer_phase phase,int64_t end,
     if(ctx->private_stack) {
         private_facts=observe_private(ctx->private_stack,stack,inv,work_end);
         off=private_facts.sample.off==OHC_N_OFF_OBSERVED;
-    } else off=observe_off(stack,inv,work_end);
+    } else off=!ctx->unprovisioned_prearm && observe_off(stack,inv,work_end);
     if(inv.apple==OHC_N_PRESENT && daemon.running_pid!=inv.daemon_pid)inv.apple=OHC_N_UNKNOWN;
     int64_t now=ohc_lease_now();
     if(now<before || now>=end)return false; /* Never emit stale/over-budget IPC. */
@@ -294,9 +295,11 @@ static bool collect(void *p,uint64_t query,ohc_observer_phase phase,int64_t end,
         .apple_processes=inv.apple,.apple_btserver_le_job=le.registration,.stack_job=stack.registration,
         .stack_process=inv.stack,.recovery_helpers=inv.helpers,.off=off?OHC_N_OFF_OBSERVED:OHC_N_OFF_UNKNOWN},
         .sampled_at=now,.cleanup_at=t->cleanup_at};
-    if(ctx->private_stack) {
+    if(ctx->private_stack || ctx->unprovisioned_prearm) {
         reply->apple_daemon_job=daemon.registration;
         reply->apple_tool_job=tool.registration;
+    }
+    if(ctx->private_stack) {
         reply->endpoint=private_facts.endpoint;
         reply->session_device=private_facts.session_device;
         reply->session_inode=private_facts.session_inode;
@@ -364,6 +367,19 @@ static bool read_journal_transaction(void *context,int64_t end,ohc_target_recove
         *out=(ohc_target_recovery_transaction){OHC_OBSERVE_RUNNING,original,OHC_N_FENCE_ARMED,0};
     }
     return true;
+}
+
+static bool read_prearm_transaction(void *context,int64_t end,ohc_target_recovery_transaction *out) {
+    return read_journal_transaction(context,end,out) && out->phase==OHC_OBSERVE_PREARM;
+}
+
+bool ohc_target_recovery_serve_prearm_unprovisioned(ohc_observer_channel *channel,int64_t idle_limit,int directory) {
+    if(!channel || !channel->active || !channel->on_demand || !channel->verify_peer || directory<0)return false;
+    journal_transaction_source source={channel,directory,0};
+    target_context ctx={.binding=channel->binding,.unprovisioned_prearm=true,
+        .transaction_source=read_prearm_transaction,.source_context=&source};
+    memcpy(ctx.guard,channel->guard,sizeof(ctx.guard));
+    return ohc_observer_channel_serve(channel,idle_limit,collect,&ctx);
 }
 
 bool ohc_target_recovery_serve_journal(ohc_observer_channel *channel,int64_t idle_limit,

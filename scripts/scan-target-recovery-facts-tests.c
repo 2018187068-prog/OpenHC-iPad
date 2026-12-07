@@ -217,11 +217,12 @@ static bool bound_transaction(void *context,int64_t end,ohc_target_recovery_tran
 static void run_private(int which) {
     const bool final=which>=16 && which<=19;
     const bool journal_case=which>=21;
-    const bool accepted=which!=17 && which!=18 && which!=19 && which!=22 && which!=23;
+    const bool unprovisioned=which>=24;
+    const bool accepted=which!=17 && which!=18 && which!=19 && which!=22 && which!=23 && which!=25 && which!=26;
     private_mode=final || which>=20?0:which;
     mode=which==20?MIXED_APPLE_JOBS:GOOD;
     const ohc_observer_phase phase=final?OHC_OBSERVE_FINAL:
-        journal_case && which!=23?OHC_OBSERVE_PREARM:OHC_OBSERVE_RUNNING;
+        journal_case && which!=23 && which!=25?OHC_OBSERVE_PREARM:OHC_OBSERVE_RUNNING;
     const int64_t cleanup=final && which!=19?ohc_lease_now():0;
 #ifdef __APPLE__
     char path[]="/private/tmp/ohc-private-facts-XXXXXX";
@@ -235,7 +236,7 @@ static void run_private(int which) {
     if(journal_case) {
         uint8_t record_guard[sizeof(guard)];
         memcpy(record_guard,guard,sizeof(record_guard));
-        if(which==22)record_guard[0]^=1;
+        if(which==22 || which==26)record_guard[0]^=1;
         assert(ohc_recovery_journal_open(&journal,directory,&binding,record_guard)==OHC_R_FRESH);
     }
     ohc_private_stack_endpoint endpoint={0};
@@ -257,7 +258,9 @@ static void run_private(int which) {
             .authenticated_program=which==15?"/protected/OpenHC-BTdaemon-candidate":OHC_T_STACK_PROGRAM,
             .verify_peer=verify_private,.context=&binding};
         assert(!ohc_target_recovery_serve(&channel,ohc_lease_now()+2000,&tx));
-        if(journal_case)assert(ohc_target_recovery_serve_journal(&channel,ohc_lease_now()+2000,
+        if(unprovisioned)assert(ohc_target_recovery_serve_prearm_unprovisioned(&channel,ohc_lease_now()+2000,
+            directory)==accepted);
+        else if(journal_case)assert(ohc_target_recovery_serve_journal(&channel,ohc_lease_now()+2000,
             directory,0,&stack)==accepted);
         else if(final)assert(ohc_target_recovery_serve_bound(&channel,ohc_lease_now()+2000,
             bound_transaction,&tx,&stack)==accepted);
@@ -285,8 +288,8 @@ static void run_private(int which) {
             reply.apple_tool_job==(which==20?OHC_N_ABSENT:OHC_N_PRESENT));
         assert(reply.sample.apple_jobs==(which==20?OHC_N_UNKNOWN:OHC_N_PRESENT));
         bool owned=which==1 || which==2 || which==12 || which==15;
-        assert(reply.endpoint==(private_mode==0?OHC_OD_ENDPOINT_ABSENT:owned?OHC_OD_ENDPOINT_OWNED:OHC_OD_ENDPOINT_UNKNOWN));
-        assert(reply.competing_session==((private_mode==0 || owned)?OHC_N_ABSENT:OHC_N_UNKNOWN));
+        assert(reply.endpoint==(unprovisioned?OHC_OD_ENDPOINT_UNKNOWN:private_mode==0?OHC_OD_ENDPOINT_ABSENT:owned?OHC_OD_ENDPOINT_OWNED:OHC_OD_ENDPOINT_UNKNOWN));
+        assert(reply.competing_session==(!unprovisioned && (private_mode==0 || owned)?OHC_N_ABSENT:OHC_N_UNKNOWN));
         assert(reply.sample.off==((which==1 || which==15)?OHC_N_OFF_OBSERVED:OHC_N_OFF_UNKNOWN));
         if(owned)assert(reply.session_device==(uint64_t)st.st_dev && reply.session_inode==(uint64_t)st.st_ino && reply.endpoint_inode);
         else assert(!reply.session_device && !reply.session_inode && !reply.endpoint_inode);
@@ -334,11 +337,11 @@ int main(void) {
     }
     printf("SCAN_TARGET_RECOVERY_FACTS_OK=%d;OS_FIXTURE_ONLY;NO_RADIO\n",BAD_METADATA+1);
     mode=GOOD;
-    for(int which=0;which<24;which++) {
+    for(int which=0;which<27;which++) {
         binding.launch.deadline=binding.video.deadline=ohc_lease_now()+2000;
         run_private(which);
     }
-    puts("SCAN_TARGET_PRIVATE_STACK_FACTS_OK=24;JOURNAL_PREARM_AND_PHASE_DENIAL;SEPARATE_APPLE_JOBS;FINAL_UNSPAWNED;REAL_OHCO04_SOCKET;OS_FIXTURE_ONLY;NO_RADIO");
+    puts("SCAN_TARGET_PRIVATE_STACK_FACTS_OK=27;UNPROVISIONED_PREARM_CLOSED;JOURNAL_PREARM_AND_PHASE_DENIAL;SEPARATE_APPLE_JOBS;FINAL_UNSPAWNED;REAL_OHCO04_SOCKET;OS_FIXTURE_ONLY;NO_RADIO");
     run_bluetooth_baseline();
     return 0;
 }

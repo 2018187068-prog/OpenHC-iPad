@@ -58,6 +58,10 @@ bool ohc_target_recovery_serve_bound(ohc_observer_channel *,int64_t idle_limit,
 bool ohc_target_recovery_serve_journal(ohc_observer_channel *,int64_t idle_limit,
     int recovery_directory,int64_t observed_cleanup_at,const ohc_target_private_stack *);
 
+/* Current device cut: single independent PREARM response, with private
+ * endpoint, competition and OFF explicitly unknown. Cannot authorize ARM. */
+bool ohc_target_recovery_serve_prearm_unprovisioned(ohc_observer_channel *,int64_t,int);
+
 bool ohc_target_recovery_serve(ohc_observer_channel *, int64_t idle_limit,
     const ohc_target_recovery_transaction *);
 #endif

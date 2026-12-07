@@ -86,7 +86,7 @@ bool ohc_start_observer_bind_guard(ohc_start_observer *observer, const ohc_guard
 
 void ohc_start_observer_close(ohc_start_observer *observer) {
     if(!observer || observer->child<=0)return;
-    close(observer->control);
+    if(observer->control>=0)close(observer->control);
     while(waitpid(observer->child,NULL,0)<0 && errno==EINTR) {}
     *observer=(ohc_start_observer){.control=-1};
 }

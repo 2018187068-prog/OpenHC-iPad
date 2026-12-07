@@ -7,6 +7,9 @@
 #include <stdio.h>
 #include <string.h>
 
+_Static_assert(sizeof(struct rt_msghdr)==92 && offsetof(struct rt_msghdr,rtm_errno)==24 &&
+    offsetof(struct rt_msghdr,rtm_rmx)+offsetof(struct rt_metrics,rmx_expire)==48,"routing header ABI");
+
 static const uint8_t station[6]={2,1,2,3,4,5};
 static const unsigned interface=13;
 static size_t record(uint8_t *bytes,unsigned index,uint32_t ipv4,int flags,int expiry,const uint8_t *mac) {
@@ -15,7 +18,7 @@ static size_t record(uint8_t *bytes,unsigned index,uint32_t ipv4,int flags,int e
     link.sdl_len=offsetof(struct sockaddr_dl,sdl_data)+link.sdl_nlen+link.sdl_alen;
     memcpy(link.sdl_data,"test",4);memcpy(link.sdl_data+4,mac,6);
     const size_t width=sizeof(struct rt_msghdr)+sizeof(dst)+((link.sdl_len+3u)&~3u);
-    struct rt_msghdr header={.rtm_version=RTM_VERSION,.rtm_index=index,.rtm_msglen=width,
+    struct rt_msghdr header={.rtm_version=RTM_VERSION,.rtm_type=RTM_GET,.rtm_index=index,.rtm_msglen=width,
         .rtm_addrs=RTA_DST|RTA_GATEWAY,.rtm_flags=flags,.rtm_rmx={.rmx_expire=expiry}};
     memset(bytes,0,width);
     memcpy(bytes,&header,sizeof(header));
@@ -44,6 +47,12 @@ int main(void) {
     n=record(data,interface,peer,dynamic|RTF_STATIC,101,station);
     assert(!ohc_hotspot_neighbor_scan(data,n,interface,peer,station,100));
     n=record(data,interface,peer,dynamic|RTF_GATEWAY,101,station);
+    assert(!ohc_hotspot_neighbor_scan(data,n,interface,peer,station,100));
+    n=record(data,interface,peer,dynamic|RTF_PROTO2,101,station);
+    assert(!ohc_hotspot_neighbor_scan(data,n,interface,peer,station,100));
+    n=record(data,interface,peer,dynamic,101,station);
+    const uint16_t proxy=1;
+    memcpy(data+sizeof(struct rt_msghdr)+14,&proxy,sizeof(proxy));
     assert(!ohc_hotspot_neighbor_scan(data,n,interface,peer,station,100));
     n=record(data,interface,peer,dynamic,0,station);
     assert(!ohc_hotspot_neighbor_scan(data,n,interface,peer,station,100));

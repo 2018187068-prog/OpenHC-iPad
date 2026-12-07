@@ -18,10 +18,10 @@ ohc_start_device_platform *ohc_start_device_platform_pin(const ohc_start_trust_p
  * observer and durable recovery fence govern service effects. The launcher
  * holds exclusive Start custody and lends the reserved directory for this
  * attempt. The resulting authority must return that same directory inode.
- * Output the exact Observer process identity established independently by
+ * Use the exact Observer process identity established independently by
  * this transaction. Do not derive the pin from the transferred socket. */
 ohc_native_authority *ohc_start_device_platform_bind(ohc_start_device_platform *,
     const ohc_guard_provision_pins *sealed,const ohc_private_stack_peer_identity *guard,uint64_t original_ns,
-    int recovery_directory,ohc_private_stack_peer_identity *observer);
+    int recovery_directory,int observer_channel,const ohc_private_stack_peer_identity *observer);
 void ohc_start_device_platform_close(ohc_start_device_platform *);
 #endif

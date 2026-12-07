@@ -193,9 +193,9 @@ ohc_native_authority *ohc_device_start_ingress_finalize(ohc_device_start_ingress
     memcpy(expected.launch.guard_token,guard->token,sizeof(guard->token));
     if(!ohc_native_bindings_equal(&sealed->binding,&expected))return NULL;
     if(s->recovery_directory<0 || !ohc_start_observer_bind_guard(&s->observer,sealed,s->recovery_directory))return NULL;
-    ohc_private_stack_peer_identity issued_observer={0},live_observer={0};
+    ohc_private_stack_peer_identity issued_observer=s->observer.identity,live_observer={0};
     ohc_native_authority *a=ohc_start_device_platform_bind(s->platform,sealed,guard,s->deadline_ns,
-        s->recovery_directory,&issued_observer);
+        s->recovery_directory,s->observer.control,&issued_observer);
     struct stat reserved,issued;
     int directory=-1;
     uint8_t incarnation[16];

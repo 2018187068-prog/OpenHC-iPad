@@ -314,7 +314,7 @@ static unsigned fixtureRevocations;
 dispatch_block_t ohc_foreground_request_original_start(OHCOriginalStartOffer offer) {
     R(NSThread.isMainThread);
     if(!provisionFixture) {
-        offer(MACH_PORT_NULL,0,0,0,0,NULL,NULL,nil);return ^{};
+        offer(MACH_PORT_NULL,0,0,0,0,NULL,NULL,nil,OHC_START_ERROR_GENERIC);return ^{};
     }
     R(!delayedFixtureOffer);
     delayedFixtureOffer=[offer copy];
@@ -346,7 +346,7 @@ static void originalMachDelivery(void) {
         R(!completed && delayedFixtureOffer);
         if(scenario==CancelBeforeOffer){cancel();cancel();R(fixtureRevocations==1);}
         OHCOriginalStartOffer offer=delayedFixtureOffer;delayedFixtureOffer=nil;
-        offer(port,f->attempt,f->deadlineNS,64,64,machFixtureIssuer,machFixtureAdmit,f);
+        offer(port,f->attempt,f->deadlineNS,64,64,machFixtureIssuer,machFixtureAdmit,f,OHC_START_ERROR_NONE);
         if(scenario==CancelBeforeOffer) {
             __block BOOL settled=NO;
             dispatch_async(dispatch_get_main_queue(),^{settled=YES;});

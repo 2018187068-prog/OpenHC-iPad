@@ -42,6 +42,15 @@ def main():
                        'OHC_GUARD_FOREGROUND_HANDOFF', 'OHC_GUARD_PRIVATE_OWNER_RELEASE', 'OHC_GUARD_EXEC_CUSTODY')]
         sp.run([*ipad, *definitions, '-c', str(OWNER / 'ScanNativeGuardCandidateMain.c'),
                 '-o', str(d / 'ipad-guard.o')], check=True, timeout=60)
+        # Compile both sides of the production-selected exec configuration ABI
+        # here so an iPad SDK failure appears before the framework rebuild.
+        for role, flags, sources in (
+            ('guard', ['-DOHC_START_GUARD_ROLES'], ['ScanOwnerExecRelease', 'ScanDeviceGuardCustody']),
+            ('owner', ['-DOHC_OWNER_EXEC_IMPORT'], ['ScanOwnerExecRelease', 'ScanDeviceOwnerCustody']),
+        ):
+            for source in sources:
+                sp.run([*ipad, '-DOHC_OWNER_EXEC_CONFIG_CUSTODY', *flags, '-c', str(OWNER / (source + '.c')),
+                        '-o', str(d / f'ipad-{role}-{source}.o')], check=True, timeout=60)
         print('GUARD_EXEC_BOOTSTRAP_IPADOS_ARM64_OBJECT_OK;NOT_DEPLOYED')
 
 

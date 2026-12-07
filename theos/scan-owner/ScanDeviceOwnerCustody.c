@@ -1,10 +1,14 @@
 #include "ScanOwnerExecConfig.h"
 #include "ScanLeaseChannel.h"
+#include "ScanOwnerOriginal.h"
+#include "ScanPrivateDescriptors.h"
+#include <sys/stat.h>
 #include <unistd.h>
 
 struct ohc_native_authority {
     ohc_owner_exec_config_header header;
     ohc_config_record record;
+    ohc_private_stack_peer_identity guard, caller;
     bool released;
 };
 static struct ohc_native_authority original;
@@ -16,7 +20,8 @@ ohc_native_authority *ohc_device_owner_import(int fd) {
         return NULL;
     }
     attempted=true;
-    const bool received=ohc_owner_exec_receive_config(fd,&original.header,&original.record);
+    const bool received=ohc_owner_exec_receive_config(fd,&original.header,&original.record,
+        &original.guard,&original.caller);
     const bool closed=fd>=0 && close(fd)==0;
     if(!received || !closed || !ohc_guard_provision_pins_valid(&original.header.pins,ohc_lease_now())) {
         ohc_device_owner_custody_close();
@@ -31,6 +36,36 @@ bool ohc_native_authority_binding(ohc_native_authority *a,ohc_native_binding *ou
     *out=(ohc_native_binding){0};
     if(a!=&original || !a->released || !ohc_guard_provision_pins_valid(&a->header.pins,ohc_lease_now()))return false;
     *out=a->header.pins.binding;
+    return true;
+}
+
+static bool identity_live(const ohc_private_stack_peer_identity *expected) {
+    ohc_private_stack_peer_identity current;
+    return ohc_private_stack_identity_from_token(expected->token,&current) &&
+        ohc_private_stack_peer_identity_equal(expected,&current);
+}
+
+bool ohc_native_authority_owner_validate(ohc_native_authority *a,const ohc_native_binding *binding,
+        int control,int media,int lease,int64_t now,ohc_owner_peer *peer) {
+    if(!peer)return false;
+    *peer=(ohc_owner_peer){0};
+    ohc_native_binding current;
+    if(!binding || !ohc_native_authority_binding(a,&current) || !ohc_native_bindings_equal(binding,&current) ||
+       !ohc_guard_provision_pins_valid(&a->header.pins,now) || a->guard.token[5]!=(uint32_t)getppid() ||
+       !identity_live(&a->guard) || !identity_live(&a->caller))return false;
+    const int roles[]={control,media,lease};
+    for(unsigned i=0;i<3;i++) {
+        struct stat actual;
+        if(!ohc_private_connected_stream(roles[i]) || fstat(roles[i],&actual) ||
+           (uint64_t)actual.st_dev!=a->header.roles[i].device ||
+           (uint64_t)actual.st_ino!=a->header.roles[i].inode)return false;
+    }
+    const int64_t finished=ohc_lease_now();
+    if(finished<now || finished>=current.launch.deadline)return false;
+    *peer=(ohc_owner_peer){.connection=current.launch.connection,.policy_epoch=current.launch.policy_epoch,
+        .endpoint_device=a->header.roles[0].device,.endpoint_inode=a->header.roles[0].inode,
+        .kernel_verified=true,.endpoint_verified=true};
+    memcpy(peer->token,a->caller.token,sizeof(peer->token));
     return true;
 }
 

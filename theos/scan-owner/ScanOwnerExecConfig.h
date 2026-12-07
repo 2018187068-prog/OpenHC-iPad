@@ -3,6 +3,7 @@
 #include "ScanConfigRecordFD.h"
 #include "ScanNativeGuardProvision.h"
 #include "ScanRecoveryJournal.h"
+#include "ScanPrivateStackPeerIdentity.h"
 #include "../mach-receipt-candidate/StartTrustPolicy.h"
 
 #define OHC_OWNER_EXEC_CONFIG_VERSION 1u
@@ -20,7 +21,7 @@ typedef struct {
 
 bool ohc_device_guard_owner_config_offer(ohc_native_authority *,const ohc_recovery_journal *,
     ohc_owner_exec_config_header *,const uint8_t owner_hash[OHC_START_CDHASH_SIZE],const ohc_config_record **);
-bool ohc_owner_exec_receive_config(int fd,ohc_owner_exec_config_header *,ohc_config_record *);
+bool ohc_owner_exec_receive_config(int fd,ohc_owner_exec_config_header *,ohc_config_record *,ohc_private_stack_peer_identity *,ohc_private_stack_peer_identity *);
 /* Consumes fd even on failure. No binding is exposed until private BOUND. */
 ohc_native_authority *ohc_device_owner_import(int fd);
 void ohc_device_owner_custody_close(void);

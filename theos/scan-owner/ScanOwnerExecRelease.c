@@ -124,7 +124,10 @@ bool ohc_owner_exec_release_guard(ohc_native_authority *a,const ohc_recovery_jou
 
 #ifdef OHC_OWNER_EXEC_IMPORT
 bool ohc_owner_exec_receive_config(int fd,ohc_owner_exec_config_header *header,
-    ohc_config_record *record) {
+    ohc_config_record *record,ohc_private_stack_peer_identity *guard_out,
+    ohc_private_stack_peer_identity *caller_out) {
+    *guard_out=(ohc_private_stack_peer_identity){0};
+    *caller_out=(ohc_private_stack_peer_identity){0};
     *header=(ohc_owner_exec_config_header){0};
     fe35_bridge_input_wipe(record,sizeof(*record));
     const int64_t started=ohc_lease_now();
@@ -171,7 +174,10 @@ bool ohc_owner_exec_receive_config(int fd,ohc_owner_exec_config_header *header,
     ok=ok && finished>=received && finished<end && transfer(fd,'A',true,end,NULL,NULL);
 done:
     fe35_bridge_input_wipe(&checked,sizeof(checked));
-    if(!ok) {
+    if(ok) {
+        *guard_out=guard;
+        *caller_out=caller;
+    } else {
         *header=(ohc_owner_exec_config_header){0};
         fe35_bridge_input_wipe(record,sizeof(*record));
     }

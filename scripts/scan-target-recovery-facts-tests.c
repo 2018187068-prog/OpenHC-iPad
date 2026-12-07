@@ -565,16 +565,17 @@ static void service_driver(int directory,int fd,const ohc_native_binding *pins,c
     }
     next=j.last;next.intent=0;next.sequence++;
     assert(ohc_recovery_journal_write(&j,&next));
-    if(fault==3) {
+    if(fault==3 || fault==4) {
         next.state=OHC_N_RELEASE_STACK;next.sequence++;
         assert(ohc_recovery_journal_write(&j,&next));
         recovery_intent(&j,OHC_N_LOAD_STACK);
         next=j.last;next.stack_child=OHC_R_SPAWN_INTENT;next.sequence++;
+        next.stack_transport_blocked=fault==4;
         next.stack_session_device=(uint64_t)stack->st_dev;next.stack_session_inode=(uint64_t)stack->st_ino;
         assert(ohc_recovery_journal_write(&j,&next));
         next.stack_child=OHC_R_RUNNING;next.sequence++;
         assert(ohc_recovery_journal_write(&j,&next));
-        _exit(93); /* Bluetooth might still be on even when the process disappears. */
+        _exit(90+(int)fault);
     }
     write_recovery_step(&j,OHC_N_WAIT_EXIT,0);
     write_recovery_step(&j,OHC_N_RESTORE_STACK_ABSENT,0);
@@ -629,7 +630,7 @@ static void run_service(unsigned fault) {
         const ohc_target_private_stack stack={.directory=stack_fd,.canonical_directory=stack_path,
             .device=(uint64_t)st.st_dev,.inode=(uint64_t)st.st_ino,.authenticated_program=OHC_T_STACK_PROGRAM,
             .verify_peer=no_probe,.context=&pins,.namespace_clean=service_namespace};
-        assert(ohc_target_recovery_service(&channel,directory,&stack,OHC_N_PRESENT,(uint32_t)driver)==(fault<2));
+        assert(ohc_target_recovery_service(&channel,directory,&stack,OHC_N_PRESENT,(uint32_t)driver)==(fault<2 || fault==4));
         assert(daemon_off==(fault==3) && tool_off==(fault==3));
         assert(effects==(fault==3?2u:fault==2?0u:4u));
         ohc_observer_channel_close(&channel);_exit(0);
@@ -643,6 +644,7 @@ static void run_service(unsigned fault) {
     ohc_recovery_record r;
     assert(ohc_recovery_journal_inspect(directory,&r)==(fault?OHC_R_OUTSTANDING:OHC_R_FINALIZED));
     if(fault==1)assert(r.intent==OHC_N_UNLOAD_TOOL+1);
+    if(fault==3 || fault==4)assert(r.intent==OHC_N_LOAD_STACK+1 && r.stack_transport_blocked==(fault==4));
     assert(!unlinkat(directory,"recovery.journal",0) && !unlinkat(directory,"recovery.lock",0));
     close(directory);close(stack_fd);assert(!rmdir(journal_path) && !rmdir(stack_path));
 }
@@ -674,7 +676,7 @@ int main(void) {
     }
     puts("SCAN_CURRENT_SESSION_PREPARATION_OK=9;TWO_PREARM_TURNS;NO_FENCE_OR_RADIO_EFFECT");
     run_bluetooth_baseline();
-    for(unsigned fault=0;fault<4;fault++)run_service(fault);
-    puts("P1_RECOVERY_SERVICE_OK;REAL_UNIX_AND_GUARD_EXIT;ARM_FINALIZE_AND_TAKEOVER;UNWITNESSED_PRIVATE_OFF_DENIED;INERT_APPLE_OS");
+    for(unsigned fault=0;fault<5;fault++)run_service(fault);
+    puts("P1_RECOVERY_SERVICE_OK;REAL_UNIX_AND_GUARD_EXIT;ARM_FINALIZE_AND_TAKEOVER;DURABLE_PREGRANT_TAKEOVER;UNWITNESSED_PRIVATE_OFF_DENIED;INERT_APPLE_OS");
     return 0;
 }

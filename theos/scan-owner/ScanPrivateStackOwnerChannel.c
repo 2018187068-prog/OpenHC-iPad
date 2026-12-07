@@ -220,7 +220,8 @@ ohc_stack_owner_state ohc_private_stack_owner_channel_lookup(void *context,const
         const uint32_t owner_pid=c->owner.token[5];
         if(!ohc_private_stack_peer_identity_valid(&c->owner) || memcmp(c->owner.code_hash,c->expected_hash,20) ||
            owner_pid==pins->issuer.token[5] || owner_pid==pins->daemon.token[5] ||
-           owner_pid==pins->guard.token[5] || owner_pid==pins->observer.token[5])goto deny;
+           owner_pid==pins->guard.token[5] || owner_pid==pins->observer.token[5] ||
+           (c->guard_writer && !ohc_private_stack_identity_direct_child(&c->owner,&pins->guard)))goto deny;
         c->bound=true;
     }
     if(!no_extra_input(c->fd) || !identities_live(c) || !current(c))goto deny;

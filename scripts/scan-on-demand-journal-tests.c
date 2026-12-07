@@ -177,7 +177,7 @@ static void scenario(unsigned mode) {
         assert(!ohc_on_demand_pin_stack_session(&j,NULL));
         assert(!ohc_on_demand_pin_stack_session(&j,&session));
         char canonical[PATH_MAX];assert(realpath(dir,canonical));
-        assert(ohc_private_stack_session_create(&session,fd,canonical));
+        assert(ohc_private_stack_session_create(&session,root,canonical));
         ohc_private_stack_session invalid=session;
         invalid.directory_fd=fd;
         assert(!ohc_on_demand_pin_stack_session(&j,&invalid));

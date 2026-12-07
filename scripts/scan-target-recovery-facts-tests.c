@@ -205,6 +205,14 @@ static bool verify_private(int fd,uint32_t pid,int64_t end,void *context) {
     peers++;
     return private_mode!=3 && !(private_mode==10 && peers>1);
 }
+static bool verified_guard(int fd,void *context) {
+    return fd==*(const int *)context;
+}
+static bool bound_transaction(void *context,int64_t end,ohc_target_recovery_transaction *out) {
+    assert(ohc_lease_now()<end && !jobs[0] && !lists);
+    *out=*(const ohc_target_recovery_transaction *)context;
+    return true;
+}
 static void run_private(int which) {
     const bool final=which>=16 && which<=19;
     const bool accepted=which!=17 && which!=18 && which!=19;
@@ -227,7 +235,9 @@ static void run_private(int which) {
     if(!child) {
         close(pair[0]);if(endpoint.active)close(endpoint.listener);
         ohc_observer_channel channel={0};
-        assert(ohc_observer_channel_adopt_on_demand(&channel,pair[1],&binding,guard));
+        if(final)assert(ohc_observer_channel_adopt_verified_on_demand(&channel,pair[1],
+            &binding,guard,verified_guard,&pair[1]));
+        else assert(ohc_observer_channel_adopt_on_demand(&channel,pair[1],&binding,guard));
         ohc_target_recovery_transaction tx={.phase=phase,.cleanup_at=cleanup,
             .original=which==17?OHC_N_CHILD_RUNNING:which==18?OHC_N_CHILD_UNKNOWN:OHC_N_NOT_STARTED,
             .fence=final?OHC_N_FENCE_FINALIZED:OHC_N_FENCE_ARMED};
@@ -236,7 +246,12 @@ static void run_private(int which) {
             .authenticated_program=which==15?"/protected/OpenHC-BTdaemon-candidate":OHC_T_STACK_PROGRAM,
             .verify_peer=verify_private,.context=&binding};
         assert(!ohc_target_recovery_serve(&channel,ohc_lease_now()+2000,&tx));
-        assert(ohc_target_recovery_serve_on_demand(&channel,ohc_lease_now()+2000,&tx,&stack)==accepted);
+        if(final)assert(ohc_target_recovery_serve_bound(&channel,ohc_lease_now()+2000,
+            bound_transaction,&tx,&stack)==accepted);
+        else {
+            assert(!ohc_target_recovery_serve_bound(&channel,ohc_lease_now()+2000,bound_transaction,&tx,&stack));
+            assert(ohc_target_recovery_serve_on_demand(&channel,ohc_lease_now()+2000,&tx,&stack)==accepted);
+        }
         if(!accepted)assert(!jobs[0] && !lists);
         assert(!connects); /* The shared /tmp/BTstack transport is never used. */
         bool queried=which==1 || which==2 || which==9 || which==10 || which==12 || which==13 || which==15;

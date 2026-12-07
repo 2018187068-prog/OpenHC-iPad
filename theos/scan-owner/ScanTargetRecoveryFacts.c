@@ -211,6 +211,8 @@ typedef struct {
     uint8_t guard[16];
     ohc_target_recovery_transaction transaction;
     const ohc_target_private_stack *private_stack;
+    ohc_target_recovery_transaction_source transaction_source;
+    void *source_context;
 } target_context;
 typedef struct {
     const ohc_target_private_stack *stack;
@@ -255,7 +257,10 @@ static ohc_on_demand_facts observe_private(const ohc_target_private_stack *s,
 }
 static bool collect(void *p,uint64_t query,ohc_observer_phase phase,int64_t end,ohc_observer_reply *reply) {
     const target_context *ctx=p;
-    const ohc_target_recovery_transaction *t=&ctx->transaction;
+    ohc_target_recovery_transaction transaction=ctx->transaction;
+    if(ctx->transaction_source &&
+       (!within(end) || !ctx->transaction_source(ctx->source_context,end,&transaction)))return false;
+    const ohc_target_recovery_transaction *t=&transaction;
     int64_t before=ohc_lease_now();
     /* A private transaction can be revoked before any Owner exec. The
      * Guard separately proves NOT_STARTED from its own durable journal. The
@@ -308,12 +313,24 @@ bool ohc_target_recovery_serve(ohc_observer_channel *channel,int64_t idle_limit,
     return ohc_observer_channel_serve(channel,idle_limit,collect,&ctx);
 }
 
+static bool private_stack_valid(const ohc_target_private_stack *stack) {
+    return stack && stack->directory>=0 && stack->canonical_directory && stack->canonical_directory[0]=='/' &&
+        stack->authenticated_program && stack->authenticated_program[0]=='/' && stack->inode && stack->verify_peer;
+}
+
+bool ohc_target_recovery_serve_bound(ohc_observer_channel *channel,int64_t idle_limit,
+    ohc_target_recovery_transaction_source source,void *state,const ohc_target_private_stack *stack) {
+    if(!channel || !channel->active || !channel->on_demand || !channel->verify_peer ||
+       !source || !private_stack_valid(stack))return false;
+    target_context ctx={.binding=channel->binding,.private_stack=stack,
+        .transaction_source=source,.source_context=state};
+    memcpy(ctx.guard,channel->guard,sizeof(ctx.guard));
+    return ohc_observer_channel_serve(channel,idle_limit,collect,&ctx);
+}
+
 bool ohc_target_recovery_serve_on_demand(ohc_observer_channel *channel,int64_t idle_limit,
     const ohc_target_recovery_transaction *transaction,const ohc_target_private_stack *stack) {
-    if(!channel || !channel->active || !channel->on_demand || !transaction || !stack ||
-       stack->directory<0 || !stack->canonical_directory || stack->canonical_directory[0]!='/' ||
-       !stack->authenticated_program || stack->authenticated_program[0]!='/' ||
-       !stack->inode || !stack->verify_peer)return false;
+    if(!channel || !channel->active || !channel->on_demand || !transaction || !private_stack_valid(stack))return false;
     target_context ctx={.binding=channel->binding,.transaction=*transaction,.private_stack=stack};
     memcpy(ctx.guard,channel->guard,sizeof(ctx.guard));
     return ohc_observer_channel_serve(channel,idle_limit,collect,&ctx);

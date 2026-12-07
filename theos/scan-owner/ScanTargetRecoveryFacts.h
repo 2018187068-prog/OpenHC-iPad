@@ -44,6 +44,14 @@ typedef struct {
 bool ohc_target_recovery_serve_on_demand(ohc_observer_channel *,int64_t idle_limit,
     const ohc_target_recovery_transaction *,const ohc_target_private_stack *);
 
+/* The sealed Observer supplies fresh transaction state for each authenticated
+ * query. The callback reads independent local custody, with no wire phase or
+ * reply fields as inputs. Context is borrowed for the serialized serve call. */
+typedef bool (*ohc_target_recovery_transaction_source)(void *,int64_t not_after,
+    ohc_target_recovery_transaction *);
+bool ohc_target_recovery_serve_bound(ohc_observer_channel *,int64_t idle_limit,
+    ohc_target_recovery_transaction_source,void *,const ohc_target_private_stack *);
+
 bool ohc_target_recovery_serve(ohc_observer_channel *, int64_t idle_limit,
     const ohc_target_recovery_transaction *);
 #endif

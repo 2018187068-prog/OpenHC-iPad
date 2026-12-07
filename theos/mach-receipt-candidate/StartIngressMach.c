@@ -55,6 +55,9 @@ static bool authenticated(const audit_token_t *token,const ohc_start_trust_polic
     return p && p->epoch && token && ohc_private_stack_identity_from_token(token->val,&live_role) &&
         !memcmp(live_role.code_hash,p->hash[role],sizeof(live_role.code_hash));
 }
+bool ohc_start_app_live(const audit_token_t *token,const ohc_start_trust_policy *policy) {
+    return authenticated(token,policy,OHC_START_UI);
+}
 static bool audit(const mach_msg_audit_trailer_t *t) {
     return t->msgh_trailer_size==sizeof(*t) && t->msgh_trailer_type==MACH_MSG_TRAILER_FORMAT_0;
 }

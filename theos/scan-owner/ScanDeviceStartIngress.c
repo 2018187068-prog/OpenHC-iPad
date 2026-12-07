@@ -216,8 +216,15 @@ bool ohc_device_start_ingress_offer(ohc_device_start_ingress *s,mach_port_t gran
 }
 bool ohc_device_start_ingress_cancelled(ohc_device_start_ingress *s) {
     if(!s || !s->offered)return true;
+    if(s->cancelled)return true;
     const uint64_t now=read_ns();
-    if(!now || now>=s->deadline_ns || ohc_start_mach_cancelled(s->cancel,&s->policy,&s->caller,s->sealed.attempt,s->deadline_ns))
+    if(!now || now>=s->deadline_ns ||
+       ohc_start_mach_cancelled(s->cancel,&s->policy,&s->caller,s->sealed.attempt,s->deadline_ns)) {
         s->cancelled=true;
+    } else if(!ohc_start_app_live(&s->caller,&s->policy)) {
+        /* Launcher teardown closes the publisher peer. Guard owns recovery. */
+        syslog(LOG_NOTICE,"OPENHC_START_APP_IDENTITY_LOST");
+        s->cancelled=true;
+    }
     return s->cancelled;
 }

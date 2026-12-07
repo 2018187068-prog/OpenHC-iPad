@@ -103,6 +103,7 @@ static void run(char *ui,char *path,char *service,mach_port_t ingress,int mode) 
     } else assert(!request.reply);
     if(mode!=ABANDON){output(ready[1],'P');input(finish[0],'X');}
     if(mode==GOOD) {
+        assert(ohc_start_app_live(&ui_token,&policy));
         assert(!ohc_start_mach_cancelled(cancel,&policy,&ui_token,42,deadline));
         assert(ohc_start_mach_cancelled(cancel,&policy,&ui_token,42,deadline));
         assert(!ohc_start_mach_cancelled(cancel,&policy,&ui_token,42,deadline));
@@ -112,6 +113,7 @@ static void run(char *ui,char *path,char *service,mach_port_t ingress,int mode) 
     assert(!mach_port_mod_refs(mach_task_self(),cancel,MACH_PORT_RIGHT_RECEIVE,-1));
     output(ready[1],'X');close(ready[1]);close(finish[0]);
     int status=0;assert(waitpid(pid,&status,0)==pid && WIFEXITED(status) && WEXITSTATUS(status)==0);
+    if(mode==GOOD)assert(!ohc_start_app_live(&ui_token,&policy));
 }
 int main(int argc,char **argv) {
     assert(argc==3);alarm(35);

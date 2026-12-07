@@ -32,6 +32,8 @@ bool ohc_start_mach_take(mach_port_t receive,const ohc_start_trust_policy *,ohc_
 void ohc_start_request_close(ohc_start_request *);
 /* The caller may abandon its receive right before Guard custody is sent. */
 bool ohc_start_request_can_reply(const ohc_start_request *);
+/* Recheck the original audit token and signed App image. */
+bool ohc_start_app_live(const audit_token_t *,const ohc_start_trust_policy *);
 /* Borrows offer send rights. Consumes this original request on every outcome.
  * Call only after independently pinning the Guardian's accepted custody. */
 bool ohc_start_mach_reply(ohc_start_request *,const ohc_start_trust_policy *,const ohc_start_offer *);

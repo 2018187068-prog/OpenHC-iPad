@@ -34,7 +34,8 @@ int main(void) {
     const char payload='a'+OHC_EXEC_OBSERVER;
     assert(write(3,&payload,1)==1);
     char reply=0;
-    return read(3,&reply,1)==1 && reply=='A'+OHC_EXEC_OBSERVER?0:78;
+    if(read(3,&reply,1)!=1 || reply!='A'+OHC_EXEC_OBSERVER)return 78;
+    return read(3,&request,1)==1 && request=='S'?0:78;
 }
 #elif defined(OHC_EXEC_BOOTSTRAP_GUARD_PROBE)
 int main(void) {
@@ -178,7 +179,11 @@ static void run(int mode,const char *ui,const char *guard,const char *observer_b
                 observer=probe_ready(roles.fd[i],'O');
                 assert(observer.token[5]==(uint32_t)observer_child);
                 assert(!memcmp(observer.code_hash,policy.hash[OHC_START_OBSERVER],sizeof(observer.code_hash)));
-                if(transfer!=3)assert(write(roles.fd[i],transfer==1?"T":"S",1)==1);
+                if(transfer==1) {
+                    /* Keep the observed process live until Launcher finishes its post-ACK check. */
+                    observer_control=fcntl(roles.fd[i],F_DUPFD_CLOEXEC,16);
+                    assert(observer_control>=16 && write(roles.fd[i],"T",1)==1);
+                } else if(transfer!=3)assert(write(roles.fd[i],"S",1)==1);
                 continue;
             }
             char byte='a'+i;

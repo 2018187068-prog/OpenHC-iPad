@@ -554,7 +554,13 @@ static void run(unsigned mode) {
         assert(j.last.state==OHC_N_UNRESOLVED && !a.effects[OHC_N_LOAD_DAEMON] && !a.effects[OHC_N_FINALIZE]);
         if(mode==6)assert(j.last.stack_child==OHC_R_NOT_STARTED && !j.last.stack_session_inode);
         else assert(j.last.stack_child==OHC_R_CHILD_UNKNOWN && j.last.stack_session_inode!=0);
-        if(mode==2)assert(j.last.child==OHC_R_SPAWN_INTENT && j.last.intent==OHC_N_START_ORIGINAL+1);
+        if(mode==2) {
+            if(j.last.child!=OHC_R_SPAWN_INTENT || j.last.intent!=OHC_N_START_ORIGINAL+1)
+                fprintf(stderr,"mode 2 reached state=%u owner=%u stack=%u intent=%u query=%llu start_calls=%u\n",
+                    (unsigned)j.last.state,(unsigned)j.last.child,(unsigned)j.last.stack_child,
+                    j.last.intent,(unsigned long long)g.query,a.effects[OHC_N_START_ORIGINAL]);
+            assert(j.last.child==OHC_R_SPAWN_INTENT && j.last.intent==OHC_N_START_ORIGINAL+1);
+        }
         if(mode==3 || mode==4 || mode==8)assert(j.last.child==OHC_R_EXITED && !a.effects[OHC_N_UNLOAD_STACK]);
         if(mode==5 || mode==7 || mode==10 || mode==13 || mode==14)assert(j.last.child==OHC_R_NOT_STARTED && !a.effects[OHC_N_START_ORIGINAL]);
     }

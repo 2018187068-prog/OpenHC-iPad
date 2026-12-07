@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import plistlib
 import re
 import shutil
 import subprocess
@@ -52,6 +53,20 @@ def main():
         'Guard': ('var/jb/usr/libexec/openhc-owner-candidate/openhc-native-guard', '_ohc_guard_exec_accept'),
         'Owner': ('var/jb/usr/libexec/openhc-owner-candidate/openhc-scan-owner', '_ohc_owner_exec_wait_release'),
     }
+    job_template = ROOT / 'theos/scan-owner-candidate/StartLauncherJob.plist'
+    start_header = (ROOT / 'theos/mach-receipt-candidate/StartIngressMach.h').read_text()
+    service = re.search(r'^#define OHC_START_SERVICE "([^"]+)"$', start_header, re.M)
+    if not service:
+        raise RuntimeError('START_MACH_SERVICE_NOT_DEFINED')
+    label = service.group(1)
+    expected_job = dict(Label=label, MachServices={label: True},
+                        ProgramArguments=['/' + roles['Launcher'][0]],
+                        RunAtLoad=False, KeepAlive=False, UserName='root')
+    if plistlib.loads(job_template.read_bytes()) != expected_job:
+        raise RuntimeError('START_JOB_TEMPLATE_DOES_NOT_MATCH_LAUNCHER')
+    shutil.copy2(job_template, out / job_template.name)
+    manifest['launcher_job_template'] = dict(name=job_template.name, sha256=sha(job_template),
+                                             installed=False, loaded=False)
     for target in ('scan-ui', 'scan-owner-candidate'):
         packages = list((ROOT / 'theos' / target / 'packages').glob('*.deb'))
         if len(packages) != 1:

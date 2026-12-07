@@ -61,6 +61,7 @@ class Fe35NearbyControlSession internal constructor(
         checkNotNull(wifi).ready(g, c, info, now)
     fun wifiListening(g: Long, c: Long, port: Int, now: Long): List<Fe35SessionEvent> =
         checkNotNull(wifi).listening(g, c, port, now)
+    internal fun stationMac(g: Long, c: Long, now: Long): String? = wifi?.stationMac(g, c, now)
     fun tcpAccepted(g: Long, c: Long, now: Long): List<Fe35SessionEvent> =
         checkNotNull(wifi).accepted(g, c, now)
 
@@ -191,7 +192,7 @@ class Fe35NearbyControlSession internal constructor(
             ChannelManagement.OUTER_TYPE -> handleHandshake(payload)
             SocketMessages.OUTER_TYPE_MESSAGE -> handleMessageLayer(payload)
             SocketMessages.OUTER_TYPE_RESOURCE -> wifi?.resource(payload) ?: rejectDataChannel(payload)
-            33 -> wifi?.wifi(payload) ?: listOf(Fe35SessionEvent("WIFI_JOIN_FAILED"))
+            33 -> wifi?.wifi(payload, frame.isEncrypted) ?: listOf(Fe35SessionEvent("WIFI_JOIN_FAILED"))
             else -> listOf(Fe35SessionEvent("IGNORED_FRAME"))
         }
     }

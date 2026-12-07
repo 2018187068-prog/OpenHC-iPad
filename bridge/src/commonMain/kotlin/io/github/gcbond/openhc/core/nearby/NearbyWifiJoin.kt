@@ -17,6 +17,7 @@ internal class NearbyWifiJoin(
     private var confirmed = false
     private var listening = false
     private var infoSent = false
+    private var reportedStationMac: String? = null
     private var joined = false
     init { require(generation > 0 && connection > 0 && now >= 0 && deadline > now) }
     fun tick(now: Long): List<Fe35SessionEvent> {
@@ -42,11 +43,16 @@ internal class NearbyWifiJoin(
         listening = true
         return listOf(send(33, encodeTlv(1)))
     }
+    fun stationMac(g: Long, c: Long, now: Long): String? =
+        if (!closed && !joined && g == generation && c == connection && now >= last && now < deadline)
+            reportedStationMac else null
+
     fun accepted(g: Long, c: Long, now: Long): List<Fe35SessionEvent> {
         if (g != generation || c != connection) return fail()
         val expired = tick(now); if (expired.isNotEmpty()) return expired
         if (!infoSent || joined) return fail()
         joined = true
+        reportedStationMac = null
         return listOf(Fe35SessionEvent("TCP_CONTROL_ACCEPTED"))
     }
     fun resource(payload: ByteArray): List<Fe35SessionEvent> {
@@ -78,7 +84,7 @@ internal class NearbyWifiJoin(
         }
         return out
     }
-    fun wifi(payload: ByteArray): List<Fe35SessionEvent> {
+    fun wifi(payload: ByteArray, encrypted: Boolean): List<Fe35SessionEvent> {
         if (closed) return fail()
         val items = Tlv.parseAll(payload)
         val macs = items.map {
@@ -93,6 +99,7 @@ internal class NearbyWifiJoin(
         val out = ArrayList<Fe35SessionEvent>()
         for (i in items.indices) when (items[i].tag) {
             2 -> if (listening && !infoSent && macs[i] != "busy") {
+                if (encrypted) reportedStationMac = checkNotNull(macs[i]).lowercase()
                 infoSent = true
                 out += send(33, encodeTlv(3, checkNotNull(info).encode().encodeToByteArray()))
                 out += Fe35SessionEvent("WIFI_WAIT_TCP")
@@ -109,7 +116,13 @@ internal class NearbyWifiJoin(
         answered = true
         return listOf(send(4, DataChannelMessages.acceptPayload(3, 1, network.frequencyMhz)))
     }
-    fun close() { closed = true; info = null; network = null; pending = null }
+    fun close() {
+        closed = true
+        info = null
+        network = null
+        pending = null
+        reportedStationMac = null
+    }
     private fun fail(): List<Fe35SessionEvent> { close(); return listOf(Fe35SessionEvent("WIFI_JOIN_FAILED")) }
     override fun toString() = "NearbyWifiJoin(closed=$closed, joined=$joined)"
 }

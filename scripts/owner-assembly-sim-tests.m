@@ -63,6 +63,9 @@ ohc_native_child ohc_native_fixed_original_state(ohc_native_authority *a) {(void
 - (OHCBWifiNetworkConfig *)poll {self.calls++;return nil;}
 - (int)openListener {self.calls++;return -1;}
 - (NSString *)acceptedPeerIPv4 {self.calls++;return @"";}
+- (BOOL)bindReportedStationMAC:(NSString *)mac generation:(int64_t)g deadline:(int64_t)d {
+    (void)mac;(void)g;(void)d;self.calls++;return NO;
+}
 - (BOOL)permitsNearbySocket:(int)fd generation:(int64_t)g deadline:(int64_t)d {(void)fd;(void)g;(void)d;self.calls++;return NO;}
 - (BOOL)permitsSpeakerSocket:(int)fd generation:(int64_t)g deadline:(int64_t)d ticket:(int32_t)ticket
     dataSessionId:(NSString *)session listener:(int64_t)listener accepted:(int64_t)accepted {
@@ -80,6 +83,9 @@ ohc_native_child ohc_native_fixed_original_state(ohc_native_authority *a) {(void
 - (OHCBWifiNetworkConfig *)poll {abort();}
 - (int)openListener {abort();}
 - (NSString *)acceptedPeerIPv4 {abort();}
+- (BOOL)bindReportedStationMAC:(NSString *)mac generation:(int64_t)g deadline:(int64_t)d {
+    (void)mac;(void)g;(void)d;abort();
+}
 - (BOOL)permitsNearbySocket:(int)fd generation:(int64_t)g deadline:(int64_t)d {(void)fd;(void)g;(void)d;abort();}
 - (BOOL)permitsSpeakerSocket:(int)fd generation:(int64_t)g deadline:(int64_t)d ticket:(int32_t)ticket
     dataSessionId:(NSString *)session listener:(int64_t)listener accepted:(int64_t)accepted {
@@ -480,7 +486,8 @@ BOOL OHCCheckOwnerAssembly(void) {
     VERIFY(!ohc_owner_configuration_from_identity_asset(original,(const uint8_t *)asset,sizeof(asset)-1,
         receiver.bluetoothAddress,240000,trust,assetNetwork,displayOnly,commitment));
     const SEL requiredNetworkSelectors[]={@selector(poll),@selector(openListener),
-        @selector(acceptedPeerIPv4),@selector(permitsNearbySocket:generation:deadline:),
+        @selector(acceptedPeerIPv4),@selector(bindReportedStationMAC:generation:deadline:),
+        @selector(permitsNearbySocket:generation:deadline:),
         @selector(permitsSpeakerSocket:generation:deadline:ticket:dataSessionId:listener:accepted:),@selector(close)};
     const unsigned selectorCount=sizeof(requiredNetworkSelectors)/sizeof(requiredNetworkSelectors[0]);
     const unsigned networkCasesStart=38;

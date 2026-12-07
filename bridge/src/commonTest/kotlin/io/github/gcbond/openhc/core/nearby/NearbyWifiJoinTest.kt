@@ -35,11 +35,17 @@ class NearbyWifiJoinTest {
         assertEquals(listOf("WIFI_LISTEN"),kinds(j.resource(result())))
         assertTrue(j.resource(result()).isEmpty())
         assertContentEquals(encodeTlv(1),payload(j.listening(7,9,41000,120).single()))
-        val sent=j.wifi(mac())
+        val sent=j.wifi(mac(), encrypted = true)
         assertEquals(listOf("SEND_FRAME","WIFI_WAIT_TCP"),kinds(sent))
         assertContentEquals(encodeTlv(3,info.encode().encodeToByteArray()),payload(sent.first()))
-        assertTrue(j.wifi(mac()).isEmpty())
+        assertNull(j.stationMac(7, 9, 119))
+        assertNull(j.stationMac(7, 10, 150))
+        assertNull(j.stationMac(8, 9, 150))
+        assertNull(j.stationMac(7, 9, 200))
+        assertTrue(j.wifi(encodeTlv(2, "02:00:00:00:00:02".encodeToByteArray()), encrypted = true).isEmpty())
+        assertEquals("02:12:34:56:78:9a", j.stationMac(7, 9, 150))
         assertEquals(listOf("TCP_CONTROL_ACCEPTED"),kinds(j.accepted(7,9,150)))
+        assertNull(j.stationMac(7, 9, 150))
         assertEquals(listOf("WIFI_JOIN_FAILED"),kinds(j.accepted(7,9,151)))
     }
     @Test fun rejectsUnsupportedAndIncompatibleFrequency() {
@@ -52,13 +58,23 @@ class NearbyWifiJoinTest {
     }
     @Test fun resultBeforeAnswerAndUnsolicitedMacDoNotPromote() {
         val j=join()
-        assertTrue(j.resource(result()).isEmpty());assertTrue(j.wifi(mac()).isEmpty())
+        assertTrue(j.resource(result()).isEmpty());assertTrue(j.wifi(mac(), encrypted = true).isEmpty())
         assertEquals("WIFI_JOIN_FAILED",j.accepted(7,9,110).single().kind)
     }
     @Test fun busyWaitsForRealMacAndActualTcp() {
         val j=join();j.ready(7,9,network,110);j.resource(request());j.resource(result());j.listening(7,9,41000,120)
-        assertTrue(j.wifi(encodeTlv(2,"busy".encodeToByteArray())).isEmpty())
+        assertTrue(j.wifi(encodeTlv(2,"busy".encodeToByteArray()), encrypted = true).isEmpty())
+        assertNull(j.stationMac(7, 9, 125))
         assertEquals("WIFI_JOIN_FAILED",j.accepted(7,9,130).single().kind)
+    }
+    @Test fun plaintextMacDoesNotSupplyAssociationEvidence() {
+        val j = join()
+        j.ready(7, 9, network, 110)
+        j.resource(request())
+        j.resource(result())
+        j.listening(7, 9, 41000, 120)
+        assertEquals(listOf("SEND_FRAME", "WIFI_WAIT_TCP"), kinds(j.wifi(mac(), encrypted = false)))
+        assertNull(j.stationMac(7, 9, 125))
     }
     @Test fun originalExpiryAndClockReversalRevoke() {
         assertEquals("WIFI_JOIN_FAILED",join().tick(200).single().kind)
@@ -80,10 +96,10 @@ class NearbyWifiJoinTest {
         val j=join();j.ready(7,9,network,110);j.resource(request())
         assertEquals("WIFI_JOIN_FAILED",j.resource(result(255)).single().kind)
         assertFails { join().resource(request()+byteArrayOf(0x81.toByte())) }
-        assertFails { join().wifi(encodeTlv(2, "bad-mac".encodeToByteArray())) }
+        assertFails { join().wifi(encodeTlv(2, "bad-mac".encodeToByteArray()), encrypted = true) }
     }
     @Test fun remoteDisconnectReturnsAckThenRevocation() {
-        val events=join().wifi(encodeTlv(5))
+        val events=join().wifi(encodeTlv(5), encrypted = true)
         assertEquals(listOf("SEND_FRAME","WIFI_JOIN_FAILED"),kinds(events))
         assertContentEquals(encodeTlv(6),payload(events.first()))
     }
@@ -172,7 +188,10 @@ class NearbyWifiJoinTest {
                 for (part in macFrame.toList().chunked(17)) connection+=bridge.feed(part.toByteArray())
                 assertEquals(listOf("SEND_FRAME","WIFI_WAIT_TCP"),connection.map { it.kind })
                 assertContentEquals(encodeTlv(3,info.encode().encodeToByteArray()),decode(assertNotNull(connection.first().frame)))
+                val expectedMac = Tlv.parseAll(decode(macFrame)).single().valueView().decodeToString().lowercase()
+                assertEquals(expectedMac, bridge.wifiStationMac(7, 9, 140))
                 assertEquals("TCP_CONTROL_ACCEPTED",bridge.tcpAccepted(7,9,140).single().kind)
+                assertNull(bridge.wifiStationMac(7, 9, 140))
             } finally { bridge.close() }
         }
         cipher.close()

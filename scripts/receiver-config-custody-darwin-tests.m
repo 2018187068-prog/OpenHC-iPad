@@ -30,6 +30,9 @@
 - (int)openListener { abort(); }
 - (NSString *)acceptedPeerIPv4 { abort(); }
 // Preflight only checks the selector; a side-effectful call must fail the fixture.
+- (BOOL)bindReportedStationMAC:(NSString *)mac generation:(int64_t)g deadline:(int64_t)d {
+    (void)mac;(void)g;(void)d;abort();
+}
 - (BOOL)permitsNearbySocket:(int)fd generation:(int64_t)generation deadline:(int64_t)deadline {
     (void)fd; (void)generation; (void)deadline; abort();
 }

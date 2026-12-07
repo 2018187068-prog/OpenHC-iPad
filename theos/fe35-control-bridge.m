@@ -295,6 +295,7 @@ static fe35_bridge_batch wifiTcpStep(void *p,int fd,const uint8_t *bytes,size_t 
     [_stateLock lock];
     @try {
         if(_generation || _cancelled || _requireOriginalAssociation ||
+           ![_network respondsToSelector:@selector(bindReportedStationMAC:generation:deadline:)] ||
            ![_network respondsToSelector:@selector(permitsNearbySocket:generation:deadline:)])return NO;
         _requireOriginalAssociation=YES;
         return YES;
@@ -792,6 +793,14 @@ static fe35_bridge_batch wifiTcpStep(void *p,int fd,const uint8_t *bytes,size_t 
         @try {
             if(event==FE35_WIFI_BEGIN) return retainEvents([b authenticatedGeneration:_generation connection:1 deadlineMillis:_deadline nowMillis:now]);
             if(event==FE35_WIFI_ACCEPT) {
+                if(_requireOriginalAssociation) {
+                    NSString *mac=[b wifiStationMacGeneration:_generation connection:1 nowMillis:now];
+                    if(!mac)return NULL;
+                    [_networkLock lock];
+                    @try {
+                        if(![_network bindReportedStationMAC:mac generation:_generation deadline:_deadline])return NULL;
+                    } @finally { [_networkLock unlock]; }
+                }
                 if(![self permitsOriginalSocket:fd now:now])return NULL;
                 NSArray<OHCBFe35ControlBridgeEvent *> *events=[b tcpAcceptedGeneration:_generation connection:1 nowMillis:now];
                 if(events.count!=1 || ![events[0].kind isEqualToString:@"TCP_CONTROL_ACCEPTED"] ||

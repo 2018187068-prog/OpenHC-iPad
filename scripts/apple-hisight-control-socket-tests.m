@@ -91,6 +91,9 @@ static void closedFD(int fd){if(fd<0)return;errno=0;T(fcntl(fd,F_GETFD)==-1 && e
 - (OHCBWifiNetworkConfig *)poll{return nil;}
 - (int)openListener{return self.fd;}
 - (NSString *)acceptedPeerIPv4{return @"127.0.0.1";}
+- (BOOL)bindReportedStationMAC:(NSString *)mac generation:(int64_t)g deadline:(int64_t)d {
+    (void)mac;(void)g;(void)d;abort(); // This fixture starts after Nearby bootstrap accept.
+}
 - (BOOL)permitsNearbySocket:(int)fd generation:(int64_t)generation deadline:(int64_t)deadline {
     struct sockaddr_in peer={0};socklen_t size=sizeof(peer);
     return !self.denyAssociation && fd>=0 && generation==1 && deadline==240010 &&

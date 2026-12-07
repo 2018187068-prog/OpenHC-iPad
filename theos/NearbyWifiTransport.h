@@ -16,6 +16,10 @@ NS_ASSUME_NONNULL_BEGIN
 - (NSString *)acceptedPeerIPv4;
 - (BOOL)close;
 @optional
+/* Required for the original Owner path. Pin the station MAC claimed on the original Bluetooth session.
+ * Called before bootstrap authorization on the serialized worker. Verify the live station
+ * separately in permitsNearbySocket and permitsSpeakerSocket. The claim grants no access. */
+- (BOOL)bindReportedStationMAC:(NSString *)mac generation:(int64_t)generation deadline:(int64_t)deadline;
 /* Required for the original Owner path. Independently revalidate the
  * FE36-bound network association and this borrowed Nearby bootstrap socket.
  * Still called after bootstrap FIN while its descriptor remains in custody.

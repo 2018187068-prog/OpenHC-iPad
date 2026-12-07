@@ -59,6 +59,10 @@ class Fe35ControlBridge private constructor(
         invoke { session.networkReady(generation, connection, info, nowMillis) }
     fun wifiListening(generation: Long, connection: Long, port: Int, nowMillis: Long): List<Fe35ControlBridgeEvent> =
         invoke { session.wifiListening(generation, connection, port, nowMillis) }
+    /** Claimed by the authenticated control peer. Match against independent platform evidence. */
+    fun wifiStationMac(generation: Long, connection: Long, nowMillis: Long): String? = lock.withLock {
+        if (closed) null else session.stationMac(generation, connection, nowMillis)
+    }
     fun tcpAccepted(generation: Long, connection: Long, nowMillis: Long): List<Fe35ControlBridgeEvent> =
         invoke { session.tcpAccepted(generation, connection, nowMillis) }
 

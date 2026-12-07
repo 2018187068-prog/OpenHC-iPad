@@ -50,9 +50,9 @@ int main(void) {
         assert(fcntl(e.listener,F_GETFD)&FD_CLOEXEC);
         assert(write(ready[1],"R",1)==1);
         int client=accept(e.listener,NULL,NULL);assert(client>=0);
-        assert(write(client,"D",1)==1 && !close(client));
+        assert(write(client,"D",1)==1);
         char token;assert(read(finish[0],&token,1)==1 && token=='X');
-        assert(ohc_private_stack_endpoint_close(&e));
+        assert(!close(client) && ohc_private_stack_endpoint_close(&e));
         _exit(0);
     }
     close(ready[1]);close(finish[0]);
@@ -68,14 +68,16 @@ int main(void) {
     addr.sun_len=sizeof(addr);
 #endif
     assert(!connect(client,(struct sockaddr *)&addr,sizeof(addr)));
+    /* The child has accepted this connection and holds it until X. Do not
+     * race either the child entering accept() or its closing the peer. */
+    assert(read(client,&token,1)==1 && token=='D');
 #ifdef __APPLE__
-    /* Peer PID is available on a normal Darwin stream socket. A target
-     * observer must additionally pin the live audit token/incarnation. */
+    /* Also verify the live peer PID; production pins the audit incarnation. */
     pid_t peer=0;socklen_t peer_size=sizeof(peer);
     assert(!getsockopt(client,SOL_LOCAL,LOCAL_PEERPID,&peer,&peer_size) && peer==daemon);
 #endif
-    assert(read(client,&token,1)==1 && token=='D' && !close(client));
     assert(write(finish[1],"X",1)==1);
+    assert(!close(client));
     int status;assert(waitpid(daemon,&status,0)==daemon && WIFEXITED(status) && !WEXITSTATUS(status));
     assert(fstatat(d,"stack.sock",&node,AT_SYMLINK_NOFOLLOW)<0 && errno==ENOENT);
     assert(!close(ready[0]) && !close(finish[1]));

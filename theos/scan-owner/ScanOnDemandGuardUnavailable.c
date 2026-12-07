@@ -1,9 +1,17 @@
 #include "ScanOnDemandGuard.h"
 
-/* Candidate link has no sealed platform effect implementation. Never fall
- * back to the existing fixed (shared BTstack) backend. */
+#ifdef OHC_GUARD_EXEC_CUSTODY
+bool ohc_native_fixed_on_demand_apple_effect(ohc_native_authority *,const ohc_recovery_journal *,
+    ohc_native_effect);
+#endif
+
+/* ARM, FINALIZE and private-stack effects require the device provider. */
 bool ohc_on_demand_guard_effect(ohc_native_authority *a,ohc_recovery_journal *journal,ohc_native_effect effect) {
+#ifdef OHC_GUARD_EXEC_CUSTODY
+    return ohc_native_fixed_on_demand_apple_effect(a,journal,effect);
+#else
     (void)a;(void)journal;(void)effect;return false;
+#endif
 }
 
 bool ohc_on_demand_guard_quiesce(ohc_native_authority *a) {(void)a;return false;}

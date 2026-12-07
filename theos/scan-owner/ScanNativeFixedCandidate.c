@@ -328,6 +328,34 @@ static bool owns_on_demand_journal(ohc_native_authority *a,const ohc_recovery_jo
         ohc_native_bindings_equal(&startPin.binding,&j->last.binding) &&
         !memcmp(startPin.guard,j->last.guard_incarnation,sizeof(startPin.guard));
 }
+#ifdef OHC_GUARD_EXEC_CUSTODY
+bool ohc_native_fixed_on_demand_apple_effect(ohc_native_authority *a,
+    const ohc_recovery_journal *j,ohc_native_effect effect) {
+    if(!owns_on_demand_journal(a,j) || j->last.apple_baseline_absent ||
+       j->last.intent!=(unsigned)effect+1)return false;
+    const ohc_recovery_record *record=&j->last;
+    const bool release=effect==OHC_N_UNLOAD_DAEMON || effect==OHC_N_UNLOAD_TOOL;
+    const bool restore=effect==OHC_N_LOAD_DAEMON || effect==OHC_N_LOAD_TOOL;
+    if(release) {
+        if(record->state!=OHC_N_RELEASE_APPLE || record->revoked ||
+           record->child!=OHC_R_NOT_STARTED || record->stack_child!=OHC_R_NOT_STARTED ||
+           startCancelled || !guardReady || !start_roles_live())return false;
+    } else if(!restore || !record->revoked || record->state!=OHC_N_RESTORE_STACK_ABSENT ||
+              (record->child!=OHC_R_NOT_STARTED && record->child!=OHC_R_EXITED) ||
+              (record->stack_child!=OHC_R_NOT_STARTED && record->stack_child!=OHC_R_EXITED))return false;
+    ohc_native_binding binding;
+    if(!ohc_native_authority_binding(a,&binding) ||
+       !ohc_native_bindings_equal(&binding,&record->binding))return false;
+    const int64_t deadline=binding.launch.deadline;
+    if(deadline<=0 || (restore && deadline>INT64_MAX-60000))return false;
+    const int64_t cutoff=restore?deadline+60000:deadline;
+    int64_t checked=now();
+    if(checked<0 || checked>=cutoff || (release && deadline-checked>OHC_LEASE_MAX_MS) ||
+       !ohc_native_authority_effect(a,effect))return false;
+    if(release && (!guardReady || !start_roles_live()))return false;
+    return command(ohc_native_fixed_argv(effect),checked,cutoff);
+}
+#endif
 static bool request_original_stop(int64_t requested_at) {
     if(originalChild>0) {
         revokeAt=requested_at;

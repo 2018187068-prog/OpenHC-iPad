@@ -54,6 +54,10 @@ typedef struct {
  * A partial/corrupt/oversized record retains the file and denies all effects. */
 ohc_recovery_open_result ohc_recovery_journal_open(ohc_recovery_journal *,int directory,
     const ohc_native_binding *,const uint8_t guard_incarnation[16]);
+/* Inspect existing durable history without creating storage or adopting an
+ * authority. Busy, missing, untrusted and corrupt data all return STORAGE_ERROR
+ * and clear out. FINALIZED is historical and never proves current idle. */
+ohc_recovery_open_result ohc_recovery_journal_inspect(int directory,ohc_recovery_record *out);
 bool ohc_recovery_journal_write(ohc_recovery_journal *,const ohc_recovery_record *);
 void ohc_recovery_journal_close(ohc_recovery_journal *);
 /* Native guard attaches its fresh locked journal before ARM. Every native

@@ -9,6 +9,7 @@
 #include "../theos/scan-owner/ScanLeaseChannel.h"
 #include <assert.h>
 #include <fcntl.h>
+#include <errno.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -124,7 +125,13 @@ static void scenario(unsigned mode) {
     assert(fd>=0);
     ohc_recovery_journal j;
     const ohc_recovery_record pin=test_record();
+    ohc_recovery_record inspected=pin;
+    assert(ohc_recovery_journal_inspect(fd,&inspected)==OHC_R_STORAGE_ERROR && !inspected.sequence);
+    assert(faccessat(fd,"recovery.lock",F_OK,0)<0 && errno==ENOENT);
+    assert(faccessat(fd,"recovery.journal",F_OK,0)<0 && errno==ENOENT);
     assert(ohc_recovery_journal_open(&j,fd,&pin.binding,pin.guard_incarnation)==OHC_R_FRESH);
+    inspected=pin;
+    assert(ohc_recovery_journal_inspect(fd,&inspected)==OHC_R_STORAGE_ERROR && !inspected.sequence);
     ohc_on_demand_facts facts={.sample={.binding=pin.binding,.query=1,.original=OHC_N_NOT_STARTED,
         .fence=OHC_N_FENCE_PREARM,.apple_jobs=OHC_N_PRESENT,.apple_processes=OHC_N_PRESENT,
         .apple_btserver_le_job=OHC_N_PRESENT,.stack_job=OHC_N_ABSENT,.stack_process=OHC_N_ABSENT,
@@ -244,9 +251,13 @@ static void scenario(unsigned mode) {
         const int log=openat(fd,"recovery.journal",O_WRONLY|O_CLOEXEC);
         assert(log>=0 && pwrite(log,"x",1,OHC_RECOVERY_RECORD_SIZE+212)==1 && close(log)==0);
     }
+    const ohc_recovery_open_result expected=mode<2?OHC_R_FINALIZED:mode==2?OHC_R_OUTSTANDING:OHC_R_STORAGE_ERROR;
+    inspected=pin;
+    assert(ohc_recovery_journal_inspect(fd,&inspected)==expected);
+    if(mode<3)assert(ohc_native_bindings_equal(&pin.binding,&inspected.binding));
+    else assert(!inspected.sequence);
     uint8_t restarted[16]={0xff};
-    assert(ohc_recovery_journal_open(&j,fd,&pin.binding,restarted)==
-        (mode<2?OHC_R_FINALIZED:mode==2?OHC_R_OUTSTANDING:OHC_R_STORAGE_ERROR));
+    assert(ohc_recovery_journal_open(&j,fd,&pin.binding,restarted)==expected);
     assert(!j.writable);
     if(mode<3)assert(j.last.absent_baseline_query==1 && !memcmp(j.last.guard_incarnation,pin.guard_incarnation,16));
     if(mode==2) {
@@ -264,5 +275,5 @@ static void scenario(unsigned mode) {
 
 int main(void) {
     for(unsigned i=0;i<5;i++)scenario(i);
-    puts("SCAN_ON_DEMAND_JOURNAL_OK=5;REAL_FILES_IPC_AND_DIRECT_WAIT;NO_RADIO");
+    puts("SCAN_ON_DEMAND_JOURNAL_OK=5;READ_ONLY_HISTORY;REAL_FILES_IPC_AND_DIRECT_WAIT;NO_RADIO");
 }

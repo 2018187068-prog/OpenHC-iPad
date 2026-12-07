@@ -38,13 +38,58 @@ bool ohc_recovery_journal_write(ohc_recovery_journal *j,const ohc_recovery_recor
     }
     j->last=*r;return true;
 }
+static bool read_existing(int fd,ohc_recovery_record *out) {
+    struct stat s;
+    ohc_recovery_record last={0};
+    if(fd<0 || !regular(fd) || fstat(fd,&s) || s.st_size<=0 ||
+       s.st_size%OHC_RECOVERY_RECORD_SIZE || s.st_size>OHC_RECOVERY_MAX_RECORDS*OHC_RECOVERY_RECORD_SIZE)return false;
+    for(off_t at=0;at<s.st_size;at+=OHC_RECOVERY_RECORD_SIZE) {
+        uint8_t bytes[OHC_RECOVERY_RECORD_SIZE];ohc_recovery_record next;
+        if(!transfer(fd,bytes,sizeof(bytes),false) || !ohc_recovery_record_decode(&next,bytes) ||
+           (!at && (next.sequence!=1 || next.state!=OHC_N_NEW || next.child!=OHC_R_NOT_STARTED || next.intent || next.revoked)) ||
+           (at && !ohc_recovery_record_follows(&last,&next)))return false;
+        last=next;
+    }
+    *out=last;
+    return true;
+}
+static bool recovery_directory(int fd) {
+    struct stat s;
+    return !fstat(fd,&s) && S_ISDIR(s.st_mode) && s.st_uid==geteuid() && (s.st_mode&07777)==0700;
+}
+static int open_existing(int directory) {
+    return openat(directory,"recovery.journal",O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
+}
+static ohc_recovery_open_result record_status(const ohc_recovery_record *record) {
+    return record->state==OHC_N_RESTORED?OHC_R_FINALIZED:OHC_R_OUTSTANDING;
+}
+
+ohc_recovery_open_result ohc_recovery_journal_inspect(int directory,ohc_recovery_record *out) {
+    if(!out)return OHC_R_STORAGE_ERROR;
+    *out=(ohc_recovery_record){0};
+    if(!recovery_directory(directory))return OHC_R_STORAGE_ERROR;
+    const int lock=openat(directory,"recovery.lock",O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
+    if(lock<0) {
+        /* A newly created directory, absent lock, or raced startup cannot
+         * establish idle. Never create a lock or recovery record here. */
+        return OHC_R_STORAGE_ERROR;
+    }
+    ohc_recovery_open_result result=OHC_R_STORAGE_ERROR;
+    if(regular(lock) && !flock(lock,LOCK_SH|LOCK_NB)) {
+        const int fd=open_existing(directory);
+        if(fd>=0) {
+            if(read_existing(fd,out))result=record_status(out);
+            close(fd);
+        }
+    }
+    close(lock);
+    return result;
+}
 ohc_recovery_open_result ohc_recovery_journal_open(ohc_recovery_journal *j,int directory,
     const ohc_native_binding *binding,const uint8_t incarnation[16]) {
     if(!j)return OHC_R_STORAGE_ERROR;
     *j=(ohc_recovery_journal){.directory=-1,.lock=-1,.file=-1};
-    struct stat s;
-    if(!binding || !incarnation || fstat(directory,&s) || !S_ISDIR(s.st_mode) ||
-       s.st_uid!=geteuid() || (s.st_mode&07777)!=0700)return OHC_R_STORAGE_ERROR;
+    if(!binding || !incarnation || !recovery_directory(directory))return OHC_R_STORAGE_ERROR;
     j->directory=fcntl(directory,F_DUPFD_CLOEXEC,8);if(j->directory<0)goto error;
     j->lock=openat(j->directory,"recovery.lock",O_RDWR|O_CREAT|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK,0600);
     if(j->lock<0 || !regular(j->lock) || flock(j->lock,LOCK_EX|LOCK_NB))goto error;
@@ -57,19 +102,10 @@ ohc_recovery_open_result ohc_recovery_journal_open(ohc_recovery_journal *j,int d
         return OHC_R_FRESH;
     }
     if(errno!=EEXIST)goto error;
-    j->file=openat(j->directory,"recovery.journal",O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
-    if(j->file<0 || !regular(j->file) || fstat(j->file,&s) || s.st_size<=0 ||
-       s.st_size%OHC_RECOVERY_RECORD_SIZE || s.st_size>OHC_RECOVERY_MAX_RECORDS*OHC_RECOVERY_RECORD_SIZE)goto error;
-    for(off_t at=0;at<s.st_size;at+=OHC_RECOVERY_RECORD_SIZE) {
-        uint8_t bytes[OHC_RECOVERY_RECORD_SIZE];ohc_recovery_record next;
-        if(!transfer(j->file,bytes,sizeof(bytes),false) || !ohc_recovery_record_decode(&next,bytes) ||
-           (!at && (next.sequence!=1 || next.state!=OHC_N_NEW || next.child!=OHC_R_NOT_STARTED || next.intent || next.revoked)) ||
-           (at && !ohc_recovery_record_follows(&j->last,&next)))goto error;
-        j->last=next;
-    }
-    /* Deliberately return the stored original binding, even if a new issuer
-     * requested a different generation. Never overwrite outstanding ownership. */
-    return j->last.state==OHC_N_RESTORED?OHC_R_FINALIZED:OHC_R_OUTSTANDING;
+    j->file=open_existing(j->directory);
+    if(!read_existing(j->file,&j->last))goto error;
+    /* Return the stored original binding for the existing transaction. */
+    return record_status(&j->last);
 error:
     ohc_recovery_journal_close(j);j->failed=true;return OHC_R_STORAGE_ERROR;
 }

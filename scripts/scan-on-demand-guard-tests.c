@@ -113,13 +113,13 @@ static bool reap(ohc_native_authority *a) {
     a->facts.sample.original=ok?OHC_N_CHILD_EXITED:OHC_N_CHILD_UNKNOWN;
     return ok;
 }
-static bool test_direct_effect(ohc_native_authority *authority,const ohc_recovery_journal *journal,
-    ohc_native_effect effect) {
-    (void)journal;
-    return ohc_native_fixed_apply(authority,effect);
-}
 bool ohc_native_fixed_quiesce(ohc_native_authority *a) {return reap(a);}
 #endif
+static bool test_direct_effect(ohc_native_authority *authority,const ohc_recovery_journal *journal,
+    ohc_native_effect effect) {
+    (void)authority; (void)journal; (void)effect;
+    abort();
+}
 static void apple(ohc_native_authority *a,ohc_native_presence value) {
     a->daemon_job=a->tool_job=value;
     a->facts.sample.apple_jobs=a->facts.sample.apple_processes=a->facts.sample.apple_btserver_le_job=value;

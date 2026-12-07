@@ -16,16 +16,16 @@
 _Static_assert(sizeof(ohc_start_trust_public_key)==65,"uncompressed P-256 point required");
 _Static_assert(OHC_START_POLICY_EPOCH>0,"positive deployment epoch required");
 
-static bool signature(const uint8_t *bytes,size_t size) {
+static bool signature(const uint8_t *bytes,size_t body_size,size_t size) {
     const void *keys[]={kSecAttrKeyType,kSecAttrKeyClass};
     const void *values[]={kSecAttrKeyTypeECSECPrimeRandom,kSecAttrKeyClassPublic};
     CFDictionaryRef attrs=CFDictionaryCreate(kCFAllocatorDefault,keys,values,2,
         &kCFTypeDictionaryKeyCallBacks,&kCFTypeDictionaryValueCallBacks);
     CFDataRef pub=CFDataCreate(kCFAllocatorDefault,ohc_start_trust_public_key,sizeof(ohc_start_trust_public_key));
     SecKeyRef key=attrs && pub?SecKeyCreateWithData(pub,attrs,NULL):NULL;
-    CFDataRef body=CFDataCreate(kCFAllocatorDefault,bytes,OHC_START_POLICY_BODY_SIZE);
-    CFDataRef sig=CFDataCreate(kCFAllocatorDefault,bytes+OHC_START_POLICY_BODY_SIZE,
-        (CFIndex)(size-OHC_START_POLICY_BODY_SIZE));
+    CFDataRef body=CFDataCreate(kCFAllocatorDefault,bytes,(CFIndex)body_size);
+    CFDataRef sig=CFDataCreate(kCFAllocatorDefault,bytes+body_size,
+        (CFIndex)(size-body_size));
     const bool ok=key && body && sig && SecKeyVerifySignature(key,
         kSecKeyAlgorithmECDSASignatureMessageX962SHA256,body,sig,NULL);
     if(sig)CFRelease(sig);
@@ -39,9 +39,12 @@ static bool signature(const uint8_t *bytes,size_t size) {
 bool ohc_start_trust_policy_verify(const uint8_t *bytes,size_t size,ohc_start_trust_policy *out) {
     if(!out)return false;
     *out=(ohc_start_trust_policy){0};
-    if(!bytes || size<OHC_START_POLICY_BODY_SIZE+8 || size>OHC_START_POLICY_MAX_SIZE ||
-       memcmp(bytes,"OHCST001",8) || bytes[OHC_START_POLICY_BODY_SIZE]!=0x30 ||
-       bytes[OHC_START_POLICY_BODY_SIZE+1]!=size-OHC_START_POLICY_BODY_SIZE-2)return false;
+    if(!bytes || size<OHC_START_POLICY_BODY_SIZE+8 || size>OHC_START_POLICY_MAX_SIZE)return false;
+    const bool with_config=!memcmp(bytes,"OHCST002",8);
+    if(!with_config && memcmp(bytes,"OHCST001",8))return false;
+    const size_t body_size=with_config?OHC_START_POLICY_CONFIG_BODY_SIZE:OHC_START_POLICY_BODY_SIZE;
+    if(size<body_size+8 || size>body_size+72 || bytes[body_size]!=0x30 ||
+       bytes[body_size+1]!=size-body_size-2)return false;
     ohc_start_trust_policy candidate={0};
     for(size_t i=8;i<16;i++)candidate.epoch=candidate.epoch<<8 | bytes[i];
     if(candidate.epoch!=OHC_START_POLICY_EPOCH)return false;
@@ -51,9 +54,19 @@ bool ohc_start_trust_policy_verify(const uint8_t *bytes,size_t size,ohc_start_tr
         if(!memcmp(candidate.hash[i],zero,sizeof(zero)))return false;
         for(size_t j=0;j<i;j++)if(!memcmp(candidate.hash[i],candidate.hash[j],sizeof(zero)))return false;
     }
-    if(!signature(bytes,size))return false;
+    if(with_config) {
+        memcpy(candidate.receiver_config_digest,bytes+OHC_START_POLICY_BODY_SIZE,
+            sizeof(candidate.receiver_config_digest));
+        if(!ohc_start_trust_policy_has_receiver_config(&candidate))return false;
+    }
+    if(!signature(bytes,body_size,size))return false;
     *out=candidate;
     return true;
+}
+
+bool ohc_start_trust_policy_has_receiver_config(const ohc_start_trust_policy *policy) {
+    const uint8_t zero[OHC_START_CONFIG_DIGEST_SIZE]={0};
+    return policy && memcmp(policy->receiver_config_digest,zero,sizeof(zero))!=0;
 }
 
 bool ohc_start_trust_policy_load(ohc_start_trust_policy *out) {

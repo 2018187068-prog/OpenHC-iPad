@@ -12,10 +12,13 @@ typedef enum {
 } ohc_start_image_role;
 enum { OHC_START_CDHASH_SIZE=20,
     OHC_START_POLICY_BODY_SIZE=16+OHC_START_ROLE_COUNT*OHC_START_CDHASH_SIZE,
-    OHC_START_POLICY_MAX_SIZE=OHC_START_POLICY_BODY_SIZE+72 };
+    OHC_START_CONFIG_DIGEST_SIZE=32,
+    OHC_START_POLICY_CONFIG_BODY_SIZE=OHC_START_POLICY_BODY_SIZE+OHC_START_CONFIG_DIGEST_SIZE,
+    OHC_START_POLICY_MAX_SIZE=OHC_START_POLICY_CONFIG_BODY_SIZE+72 };
 typedef struct {
     uint64_t epoch;
     uint8_t hash[OHC_START_ROLE_COUNT][OHC_START_CDHASH_SIZE];
+    uint8_t receiver_config_digest[OHC_START_CONFIG_DIGEST_SIZE];
 } ohc_start_trust_policy;
 
 /* P-256/SHA-256 detached signature over OHCST001, big-endian deployment
@@ -23,5 +26,7 @@ typedef struct {
  * key and exact epoch are compiled into the role executables, not provided
  * by the peer, IPC, or manifest. On denial out is zero, never stale. */
 bool ohc_start_trust_policy_verify(const uint8_t *,size_t,ohc_start_trust_policy *out);
+/* Image-only policies carry a zero digest and cannot authorize device Start. */
+bool ohc_start_trust_policy_has_receiver_config(const ohc_start_trust_policy *);
 /* No caller-selected path or fallback to diagnostic policy. */
 bool ohc_start_trust_policy_load(ohc_start_trust_policy *out);

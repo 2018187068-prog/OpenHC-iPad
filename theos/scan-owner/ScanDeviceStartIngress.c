@@ -71,7 +71,8 @@ ohc_device_start_ingress *ohc_device_start_ingress_take(const ohc_start_trust_po
     if(!policy || !draft || !caller_trailer || !original_ns || !bluetooth_baseline)return NULL;
     *draft=(ohc_guard_provision_pins){0};memset(caller_trailer,0,8*sizeof(*caller_trailer));*original_ns=0;
     ohc_private_stack_peer_identity self={0};
-    if(!policy->epoch || !ohc_private_stack_identity_self(&self) ||
+    if(!policy->epoch || !ohc_start_trust_policy_has_receiver_config(policy) ||
+       !ohc_private_stack_identity_self(&self) ||
        memcmp(policy->hash[OHC_START_LAUNCHER],self.code_hash,sizeof(self.code_hash)))return NULL;
     const uint64_t begin=read_ns();
     if(!begin || begin>UINT64_MAX-WORK_NS-START_WAIT_NS)return NULL;

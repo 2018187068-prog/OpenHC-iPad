@@ -63,12 +63,12 @@ openhc-start-observer_FILES = $(OHC_OWNER_COMMON) $(OHC_P1_PEER) $(OHC_P1_POLICY
     $(OHC_OWNER_SOURCE)/ScanPrivateStackEndpoint.c
 openhc-native-launcher_CFLAGS += -DOHC_FIXED_LAUNCHER_EXEC_CUSTODY -DOHC_START_LAUNCHER_ROLES -I$(OPENHC_START_POLICY_INCLUDE_DIR)
 openhc-native-launcher_FRAMEWORKS += Foundation CoreFoundation Security LocalAuthentication
-openhc-native-guard_FILES += $(OHC_P1_PEER) $(OHC_P1_EXEC) $(OHC_P1_RELEASE) $(OHC_P1_POLICY) $(OHC_OWNER_SOURCE)/ScanStartDevicePlatformUnavailable.c $(OHC_OWNER_SOURCE)/ScanOnDemandFacts.c $(OHC_OWNER_SOURCE)/ScanOnDemandGuard.c $(OHC_OWNER_SOURCE)/ScanOnDemandGuardUnavailable.c $(OHC_OWNER_SOURCE)/ScanOnDemandJournal.c $(OHC_OWNER_SOURCE)/ScanPrivateStackSessionCreate.c
+openhc-native-guard_FILES += $(OHC_P1_PEER) $(OHC_P1_EXEC) $(OHC_P1_RELEASE) $(OHC_P1_POLICY) $(OHC_OWNER_SOURCE)/ScanDeviceGuardCustody.c $(OHC_OWNER_SOURCE)/ScanOnDemandFacts.c $(OHC_OWNER_SOURCE)/ScanOnDemandGuard.c $(OHC_OWNER_SOURCE)/ScanOnDemandGuardUnavailable.c $(OHC_OWNER_SOURCE)/ScanOnDemandJournal.c $(OHC_OWNER_SOURCE)/ScanPrivateStackSessionCreate.c
 openhc-native-guard_FILES += $(OHC_OWNER_SOURCE)/ScanPrivateStackLifecycle.c \
     $(OHC_OWNER_SOURCE)/ScanPrivateStackChild.c \
     $(OHC_OWNER_SOURCE)/ScanPrivateStackChildIdentity.c \
     $(OHC_OWNER_SOURCE)/ScanPrivateStackGuardChannel.c
-openhc-native-guard_CFLAGS += -DOHC_GUARD_ON_DEMAND_CANDIDATE -DOHC_GUARD_EXEC_CUSTODY -DOHC_GUARD_PRIVATE_OWNER_RELEASE -I$(OPENHC_START_POLICY_INCLUDE_DIR)
+openhc-native-guard_CFLAGS += -DOHC_GUARD_ON_DEMAND_CANDIDATE -DOHC_GUARD_EXEC_CUSTODY -DOHC_GUARD_PRIVATE_OWNER_RELEASE -DOHC_START_GUARD_ROLES -I$(OPENHC_START_POLICY_INCLUDE_DIR)
 openhc-native-guard_FRAMEWORKS += CoreFoundation Security LocalAuthentication
 openhc-scan-owner_FILES += $(OHC_P1_PEER) $(OHC_P1_RELEASE) $(OHC_P1_POLICY) \
     $(OHC_OWNER_SOURCE)/ScanOwnerKeychainIdentity.m \

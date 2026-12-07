@@ -375,7 +375,7 @@ static bool direct_owner_effect(ohc_native_authority *a,const ohc_recovery_journ
 static int run_on_demand_guard(ohc_native_authority *a,const ohc_guard_provision_pins *pins,
     ohc_observer_channel *observer,bool *lease_open,ohc_native_presence expected_baseline
 #ifdef OHC_GUARD_EXEC_CUSTODY
-    ,const ohc_guard_exec_custody *custody
+    ,ohc_guard_exec_custody *custody
 #endif
     ) {
     struct sigaction disposition={0};disposition.sa_handler=SIG_DFL;sigemptyset(&disposition.sa_mask);
@@ -415,6 +415,13 @@ static int run_on_demand_guard(ohc_native_authority *a,const ohc_guard_provision
 #endif
         fputs("NATIVE_GUARD_ORIGINAL_OWNER_CUSTODY_DENIED\n",stderr);return 78;
     }
+#ifdef OHC_GUARD_EXEC_CUSTODY
+    if(!ohc_guard_exec_complete(custody,true)) {
+        ohc_start_role_issuer_release(local);
+        close_foreground(&foreground);
+        return 78;
+    }
+#endif
 #endif
     ohc_recovery_journal journal;
     if(ohc_recovery_journal_open(&journal,directory,&binding,incarnation)!=OHC_R_FRESH) {
@@ -528,8 +535,7 @@ int main(int argc,char **argv) {
     observer_consumed=true;
 #ifdef OHC_GUARD_EXEC_CUSTODY
     if(!ohc_observer_channel_adopt_verified_on_demand(&channel,OHC_GUARD_OBSERVER_FD,
-        &pins.binding,pins.guard_incarnation,ohc_private_stack_peer_identity_matches,&custody.observer) ||
-       !ohc_guard_exec_complete(&custody,true))goto end;
+        &pins.binding,pins.guard_incarnation,ohc_private_stack_peer_identity_matches,&custody.observer))goto end;
 #else
     if(!ohc_observer_channel_adopt_on_demand(&channel,OHC_GUARD_OBSERVER_FD,
         &pins.binding,pins.guard_incarnation))goto end;

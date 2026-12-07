@@ -6,7 +6,7 @@
  * Missing: pinned launch/caller capability, durable independent recovery actor,
  * native Apple/BTstack OFF observers and target descriptor/exec lifetime proof. */
 ohc_native_authority *ohc_native_authority_acquire(void) {return NULL;}
-#ifndef OHC_START_LAUNCHER_ROLES
+#if !defined(OHC_START_LAUNCHER_ROLES) && !defined(OHC_START_GUARD_ROLES)
 bool ohc_native_authority_binding(ohc_native_authority *a,ohc_native_binding *b) {
     (void)a;if(b)memset(b,0,sizeof(*b));return false;
 }
@@ -18,7 +18,7 @@ bool ohc_native_authority_effect(ohc_native_authority *a,ohc_native_effect e) {(
 bool ohc_native_authority_owner_descriptors(ohc_native_authority *a,int64_t n,int *c,int *m) {
     (void)a;(void)n;if(c)*c=-1;if(m)*m=-1;return false;
 }
-#ifndef OHC_START_LAUNCHER_ROLES
+#if !defined(OHC_START_LAUNCHER_ROLES) && !defined(OHC_START_GUARD_ROLES)
 bool ohc_native_authority_recovery(ohc_native_authority *a,int *d,uint8_t i[16]) {
     (void)a;if(d)*d=-1;if(i)memset(i,0,16);return false;
 }
@@ -34,10 +34,12 @@ ohc_native_authority *ohc_native_authority_provision_guard(const ohc_guard_provi
     (void)pins;(void)lease;(void)observer;return NULL;
 }
 
+#ifndef OHC_START_GUARD_ROLES
 bool ohc_native_authority_verify_guard_owner(ohc_native_authority *a,
     const ohc_guard_provision_pins *pins,int control,int media,int lease) {
     (void)a;(void)pins;(void)control;(void)media;(void)lease;return false;
 }
+#endif
 
 bool ohc_native_authority_verify_guard_foreground(ohc_native_authority *a,
     const ohc_guard_provision_pins *pins,int publisher,ohc_guard_foreground_pin *out) {

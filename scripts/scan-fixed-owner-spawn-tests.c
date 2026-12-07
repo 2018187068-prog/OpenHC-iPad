@@ -20,10 +20,12 @@
  * missing-image modes record the real return from posix_spawn. */
 #ifndef OHC_FIXED_TEST_DENY
 static int inspect_dup2(posix_spawn_file_actions_t *,int,int);
+static int inspect_kill(pid_t,int);
 static int inspect_clock(clockid_t,struct timespec *);
 static int inspect_spawn(pid_t *,const char *,const posix_spawn_file_actions_t *,
     const posix_spawnattr_t *,char *const [],char *const []);
 #define posix_spawn inspect_spawn
+#define kill inspect_kill
 #define posix_spawn_file_actions_adddup2 inspect_dup2
 #define clock_gettime inspect_clock
 #endif
@@ -31,6 +33,7 @@ static int inspect_spawn(pid_t *,const char *,const posix_spawn_file_actions_t *
 #undef posix_spawn_file_actions_adddup2
 #undef clock_gettime
 #undef posix_spawn
+#undef kill
 
 #ifdef OHC_FIXED_TEST_DENY
 int main(void) {
@@ -57,6 +60,11 @@ static int guard_spawn_result=-1,owner_spawn_result=-1;
 static bool ready_query,armed,apple=true,stack=true,expire_in_setup,setup_fails,shift_clock;
 static const char *mode;
 static bool is(const char *test) {return !strcmp(mode,test);}
+static bool forbid_signal;
+static int inspect_kill(pid_t pid,int sig) {
+    assert(!forbid_signal);
+    return kill(pid,sig);
+}
 static bool should_spawn(void) {return is("success") || is("untaken-revoke");}
 static int inspect_spawn(pid_t *pid,const char *path,const posix_spawn_file_actions_t *actions,
     const posix_spawnattr_t *attr,char *const argv[],char *const env[]) {
@@ -180,7 +188,8 @@ static void reap(pid_t pid,int code) {
     assert(pid>0 && waitpid(pid,&status,0)==pid && WIFEXITED(status) && WEXITSTATUS(status)==code);
 }
 static bool gated_mode(void) {return is("on-demand-owner-release") || is("on-demand-owner-release-denied");}
-static bool demand_mode(void) {return is("on-demand-owner") || gated_mode();}
+static bool demand_mode(void) {return is("on-demand-owner") || gated_mode() ||
+    is("on-demand-owner-lost-wait") || is("on-demand-owner-lost-wait-stop");}
 static bool release_owner(ohc_native_authority *a,const ohc_recovery_journal *j,pid_t child,int gate,
     int64_t deadline,bool *definitely_unsent,void *context) {
     assert(definitely_unsent);*definitely_unsent=true;
@@ -227,6 +236,19 @@ static void on_demand_owner(ohc_recovery_journal *j,int lease_peer) {
     tag(lease_peer,'L');
     assert(ohc_native_fixed_original_state(&authority)==OHC_N_CHILD_RUNNING);
     const pid_t child=originalChild;
+    if(is("on-demand-owner-lost-wait") || is("on-demand-owner-lost-wait-stop")) {
+        /* A competing waiter consumed the test child. Neither cancellation
+         * path may signal its old PID, even once. */
+        assert(!kill(child,SIGKILL) && waitpid(child,NULL,0)==child);
+        forbid_signal=true;
+        if(is("on-demand-owner-lost-wait-stop")) {
+            assert(!request_original_stop(now()));
+            assert(!ohc_native_fixed_quiesce(&authority));
+        } else assert(!ohc_native_fixed_quiesce(&authority));
+        assert(originalChild<0 && originalState==OHC_N_CHILD_UNKNOWN && j->last.child==OHC_R_RUNNING);
+        forbid_signal=false;
+        puts("DIRECT_OWNER_LOST_WAIT_DENIED_WITHOUT_SIGNAL");return;
+    }
     assert(ohc_native_fixed_quiesce(&authority));
     assert(j->last.child==OHC_R_EXITED && waitpid(child,NULL,WNOHANG)<0 && errno==ECHILD);
     assert_sources_closed(3,5);

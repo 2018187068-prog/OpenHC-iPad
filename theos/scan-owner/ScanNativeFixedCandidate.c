@@ -239,7 +239,7 @@ ohc_native_child ohc_native_fixed_original_state(ohc_native_authority *a) {
              * path. Preserve UNKNOWN and the durable fence, discard the PID. */
             originalState=OHC_N_CHILD_UNKNOWN;originalChild=-1;drop_start_roles();
         }
-        else if(revokeAt>=0) {
+        else if(r==0 && revokeAt>=0) {
             int64_t t=now();
             if(t>=revokeAt && t-revokeAt>=2000)(void)kill(originalChild,SIGKILL);
         }
@@ -252,8 +252,8 @@ bool ohc_native_fixed_quiesce(ohc_native_authority *a) {
     if(originalChild<=0)return originalState==OHC_N_NOT_STARTED || originalState==OHC_N_CHILD_EXITED;
     /* No effects or recovery receipt here. Even a failed journal must not
      * prevent cancellation of a child we still own by the wait relation. */
-    int64_t begin=now();
-    (void)kill(originalChild,SIGTERM);
+    const int64_t begin=now();
+    bool terminated=false, escalated=false;
     while(originalChild>0) {
         int status;pid_t r=waitpid(originalChild,&status,WNOHANG);
         if(r==originalChild) {
@@ -267,7 +267,10 @@ bool ohc_native_fixed_quiesce(ohc_native_authority *a) {
         if(r<0 && errno!=EINTR) {originalState=OHC_N_CHILD_UNKNOWN;originalChild=-1;return false;}
         int64_t t=now();
         if(begin<0 || t<begin || t-begin>=3000)return false;
-        if(t-begin>=2000)(void)kill(originalChild,SIGKILL);
+        /* Only a zero WNOHANG result still identifies a live direct child.
+         * EINTR does not establish ownership; ECHILD discards the PID. */
+        if(r==0 && !terminated) {terminated=true;(void)kill(originalChild,SIGTERM);}
+        if(r==0 && !escalated && t-begin>=2000) {escalated=true;(void)kill(originalChild,SIGKILL);}
         struct timespec pause={0,10000000};(void)nanosleep(&pause,NULL);
     }
     return false;
@@ -358,6 +361,12 @@ bool ohc_native_fixed_on_demand_apple_effect(ohc_native_authority *a,
 #endif
 static bool request_original_stop(int64_t requested_at) {
     if(originalChild>0) {
+        siginfo_t state={0};
+        if(waitid(P_PID,(id_t)originalChild,&state,WEXITED|WNOHANG|WNOWAIT)<0) {
+            if(errno==ECHILD) {originalState=OHC_N_CHILD_UNKNOWN;originalChild=-1;}
+            return false;
+        }
+        if(state.si_pid)return state.si_pid==originalChild; /* Let the original waiter reap. */
         revokeAt=requested_at;
         return !kill(originalChild,SIGTERM) || errno==ESRCH;
     }

@@ -142,8 +142,8 @@ bool ohc_private_stack_child_quiesce(ohc_private_stack_child *child,int64_t not_
         }
         int64_t now=ohc_lease_now();
         if(now<begin || now>=not_after)return false;
-        if(!terminated && now-begin>=200) {(void)kill(child->pid,SIGTERM);terminated=true;}
-        if(!killed && now-begin>=500) {(void)kill(child->pid,SIGKILL);killed=true;}
+        if(result==0 && !terminated && now-begin>=200) {(void)kill(child->pid,SIGTERM);terminated=true;}
+        if(result==0 && !killed && now-begin>=500) {(void)kill(child->pid,SIGKILL);killed=true;}
         struct timespec pause={.tv_nsec=1000000};(void)nanosleep(&pause,NULL);
     }
 }

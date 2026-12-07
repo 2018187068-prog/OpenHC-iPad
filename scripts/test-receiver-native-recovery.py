@@ -48,6 +48,9 @@ def main():
             p=Path(d)/(name+('.exe' if os.name=='nt' else ''))
             subprocess.run(cc+common+paths+['-o',str(p)],cwd=ROOT,check=True,timeout=120)
             return str(p)
+        if os.name!='nt':
+            p=build('guard-backend-denial',['-DOHC_GUARD_EXEC_CUSTODY','scripts/scan-guard-backend-denial-tests.c',OWNER+'ScanOnDemandGuardUnavailable.c'])
+            subprocess.run([p],check=True,timeout=10)
         p=build('recovery',['scripts/receiver-native-recovery-tests.c',OWNER+'ScanNativeRecoveryCandidate.c'])
         subprocess.run([p],check=True,timeout=10)
         p=build('config-snapshot',['scripts/receiver-config-snapshot-tests.c',OWNER+'ScanNativeRecoveryCandidate.c'])

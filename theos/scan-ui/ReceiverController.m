@@ -746,6 +746,7 @@ static bool verifyReceiptResponder(const audit_token_t *sender, void *context) {
             UIImage *image=OHCScanQRCode(qr,3,NULL);
             if(!image){[strong stopReceiver];strong.statusLabel.text=@"二维码显示失败；已请求停止";return;}
             strong.qrView.image=image;strong.qrView.hidden=NO;strong.pinLabel.text=pin;strong.pinLabel.hidden=NO;
+            NSLog(@"FE35_SCAN_PHASE phase=PAIRING_QR_DISPLAYED generation=%llu",(unsigned long long)generation);
             strong.statusLabel.text=@"FE35 双就绪；等待同会话扫码";
 #ifdef OPENHC_RECEIVER_OWNER_SIM_FIXTURE
             if(strong->_fixturePairingDisplayed)strong->_fixturePairingDisplayed(generation);

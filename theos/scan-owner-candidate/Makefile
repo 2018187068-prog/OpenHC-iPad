@@ -38,7 +38,7 @@ ifeq ($(OPENHC_P1_START_LINK),1)
 ifeq ($(strip $(OPENHC_START_POLICY_INCLUDE_DIR)),)
 $(error OPENHC_START_POLICY_INCLUDE_DIR must contain independently supplied StartTrustPolicyKey.h)
 endif
-OHC_P1_NETWORK = $(OHC_OWNER_SOURCE)/ScanDeviceNearbyNetworkUnavailable.m \
+OHC_P1_NETWORK = $(OHC_OWNER_SOURCE)/ScanDeviceNearbyNetwork.m $(OHC_OWNER_SOURCE)/ScanDeviceNearbyNetworkPlatformUnavailable.m \
     $(OHC_OWNER_SOURCE)/ScanHotspotMIS.m $(OHC_OWNER_SOURCE)/ScanHotspotLifecycle.c
 OHC_OWNER_CONFIG_PROVIDER = $(OHC_OWNER_SOURCE)/ScanDeviceOwnerConfiguration.m $(OHC_P1_NETWORK)
 OHC_P1_PEER = $(OHC_OWNER_SOURCE)/ScanPrivateStackPeerIdentity.c $(OHC_OWNER_SOURCE)/ScanPrivateStackPeerIdentityDarwin.c
@@ -52,7 +52,7 @@ OHC_P1_KEYCHAIN_FLAGS += -DOHC_START_KEYCHAIN_ACCESS_GROUP='"$(OPENHC_START_KEYC
 endif
 openhc-native-launcher_FILES += $(OHC_P1_KEYCHAIN)
 openhc-native-launcher_OBJCFLAGS += -fobjc-arc $(OHC_P1_KEYCHAIN_FLAGS)
-openhc-native-guard_FILES += $(OHC_P1_NETWORK) $(OHC_OWNER_SOURCE)/ScanDeviceNetworkPreflight.m $(OHC_P1_KEYCHAIN) $(OHC_OWNER_SOURCE)/ScanOwnerIdentityConfiguration.m $(OHC_OWNER_SOURCE)/ScanLocalControllerIdentity.c $(OHC_OWNER_SOURCE)/ScanOwnerProtectedTrust.m
+openhc-native-guard_FILES += $(OHC_P1_KEYCHAIN) $(OHC_OWNER_SOURCE)/ScanOwnerIdentityConfiguration.m $(OHC_OWNER_SOURCE)/ScanLocalControllerIdentity.c $(OHC_OWNER_SOURCE)/ScanOwnerProtectedTrust.m
 openhc-native-guard_OBJCFLAGS += $(OHC_P1_KEYCHAIN_FLAGS) -DOHC_START_GUARD_RECEIVER_PREFLIGHT -DOHC_GUARD_EXEC_CUSTODY
 openhc-scan-owner_OBJCFLAGS += $(OHC_P1_KEYCHAIN_FLAGS)
 openhc-native-launcher_FILES += $(OHC_P1_PEER) $(OHC_P1_EXEC) $(OHC_P1_POLICY) $(OHC_MACH_SOURCE)/StartIngressMach.c $(OHC_OWNER_SOURCE)/ScanFixedLauncherCustody.c $(OHC_OWNER_SOURCE)/ScanDeviceStartIngress.c $(OHC_OWNER_SOURCE)/ScanStartDeviceProfile.c $(OHC_OWNER_SOURCE)/ScanStartDevicePlatformUnavailable.c

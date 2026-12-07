@@ -140,10 +140,8 @@ bool ohc_device_guard_configuration_preflight(ohc_native_authority *a,const ohc_
     if(a!=&original || a->directory<0 || a->configuration_preflight || !a->receiver.size ||
        !binding || now<a->received_at || !ohc_guard_provision_pins_valid(&a->pins,now) ||
        !ohc_native_bindings_equal(binding,&a->pins.binding))return false;
-    if(!ohc_device_guard_network_preflight(binding)) {
-        syslog(LOG_ERR,"OPENHC_START_GUARD_NEARBY_NETWORK_UNAVAILABLE");
-        return false;
-    }
+    /* QR / FE36 use Bluetooth only. The original Owner checks hotspot
+     * eligibility at authenticated Nearby entry, before any network effect. */
     const int64_t checked=ohc_lease_now();
     if(checked<now || !ohc_guard_provision_pins_valid(&a->pins,checked))return false;
     a->configuration_preflight=true;

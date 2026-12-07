@@ -864,7 +864,21 @@ static fe35_bridge_batch wifiTcpStep(void *p,int fd,const uint8_t *bytes,size_t 
         if(!valid) return NULL;
         OHCBFe35ControlBridge *b=(__bridge OHCBFe35ControlBridge *)bridge;
         @try {
-            if(event==FE35_WIFI_BEGIN) return retainEvents([b authenticatedGeneration:_generation connection:1 deadlineMillis:_deadline nowMillis:now]);
+            if(event==FE35_WIFI_BEGIN) {
+#ifdef OHC_OWNER_REQUIRE_PRIVATE_RELEASE
+                [_networkLock lock];
+                BOOL admitted=NO,hasBoundary=NO;
+                @try {
+                    hasBoundary=[_network respondsToSelector:@selector(beginAuthenticatedGeneration:deadline:)];
+                    admitted=hasBoundary && [_network beginAuthenticatedGeneration:_generation deadline:_deadline];
+                } @finally { [_networkLock unlock]; }
+                if(!admitted)return NULL;
+                const int64_t checked=hasBoundary?ohc_lease_now():now;
+                if(checked<now || checked>=_deadline)return NULL;
+                now=checked;
+#endif
+                return retainEvents([b authenticatedGeneration:_generation connection:1 deadlineMillis:_deadline nowMillis:now]);
+            }
             if(event==FE35_WIFI_ACCEPT) {
                 if(_requireOriginalAssociation) {
                     NSString *mac=[b wifiStationMacGeneration:_generation connection:1 nowMillis:now];

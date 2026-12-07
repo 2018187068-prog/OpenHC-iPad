@@ -51,15 +51,17 @@ and the Owner config constructor reconstructs the corresponding HiSight
 profile and recomputes the commitment before assembling the receiver.
 The original Guard also constructs and checks the signed HiSight profile
 and opens the protected trust store read-only under the same Start deadline.
-These checks precede acceptance of the protected receiver record. The Guard
-still requires complete configuration preflight before ARM, including a
-trusted network provider. The device Guard now checks the network factory
-against its retained, already validated material and marks that same custody
-as eligible for transfer only before the original deadline. The device Owner links the sealed assembly source,
-which takes its expected asset digest from the original released custody,
-opens the same protected trust store, and binds the resulting snapshot to the
-exact v1 record retained by Guard. The device network factory still denies;
-no default hotspot, loopback, or pre-existing station can satisfy this gate. Once
+These checks precede acceptance of the protected receiver record. The
+original Guard marks that same custody eligible for transfer only before the
+original deadline. The Owner compares its snapshot to the exact v1 record
+retained by Guard and pins an inert, single-use Nearby entry. Neither its
+construction nor Guard configuration preflight requires a hotspot. The
+entry checks generation/deadline and samples hotspot OFF/down **after** FE36
+authentication and private key commit, before Wi-Fi advertisement or socket
+creation. The platform backend still denies because no independently
+recoverable hotspot provider is linked. This denial ends the session without
+inventing a hotspot, pairing result or media result.
+Once
 it returns a listener, the device Owner requires the configured IPv4 on the
 live `bridge100` interface and verifies the listener's Darwin `IP_BOUND_IF`
 scope before publishing its port. The same index scopes the DMSDP, HiSight,
@@ -78,8 +80,8 @@ The private Darwin routing-table read is bounded and never initiates ARP.
 An unavailable or redacted table denies. Target support for that read still
 needs device validation.
 
-The Guard checks that system Personal Hotspot reports OFF and that
-`bridge100` is down before considering network admission. The owned hotspot
+At the post-FE36 boundary the original Owner checks that Personal Hotspot
+reports OFF and `bridge100` is down before considering network admission. The owned hotspot
 lifecycle can request ON once from that baseline, but treats ON as ready only
 when the system reports ON and the bridge has IPv4. After a possibly delivered
 ON, Stop issues one compensating OFF and requires a new OFF/down observation;
@@ -98,6 +100,27 @@ are sampled. This unprovisioned path deliberately leaves private endpoint,
 competition and controller OFF unknown, never contacts the shared BTstack
 socket, and rejects RUNNING/FINAL. It cannot pass ARM. Full service looping
 still needs the actual private session pins and independent cleanup evidence.
+
+### First device scan: gating and signature inputs
+
+| Transition | Requirement |
+| --- | --- |
+| App Start / authenticated Launcher request | Offline-project P-256 public key and epoch embedded in the build; matching detached-signed `OHCST005` installed. Package CDHashes alone are not the Start policy. |
+| Launcher/Guard admission and original Owner | Approved exact v1 receiver digest, same Keychain access group on Launcher/Guard/Owner, actual protected item, local Bluetooth address and protected trust. Signed media peer/profile/dimensions are currently bound into Start and checked before QR; live frames and media transport are not. |
+| Before Bluetooth effects | Independent PREARM with the private session pinned, private BTdaemon provision/release, and independent Stop/recovery. The unprovisioned Observer cannot authorize ARM. |
+| Original Owner to iPad QR | FE35 dual readiness and original foreground fence. App logs `PAIRING_QR_DISPLAYED` after rendering without QR text or PIN. Then check `CONTROL_CONNECTED` and `FE36_AUTHENTICATED` for the same generation. |
+| After FE36 key commit | Hotspot eligibility, AP/credential facts, association, scoped TCP, and then live HiCar video. None is claimed by QR display. |
+
+The signer is the authorized project offline key custodian, not CI, the App
+or the receiver asset supplier by default. This checkout and the build
+manifest establish neither an assigned custodian nor an existing authorized
+key. Build inputs are the public PEM, selected positive epoch, and authorized
+receiver Keychain access group. After the same-source build, the custodian
+signs the prepared policy bytes outside CI; `seal` verifies the detached
+signature. Do not put the private key or raw receiver record in chat, Git or
+CI. The asset digest requires a decision that the proposed asset is applicable
+to, and authorized for, this iPad role. Actual package files, not a previous
+build's hashes, supply the six CDHashes (five roles plus BTdaemon).
 
 The earlier Apple Simulator regression in run 47732052841 at 8bccedee
 failed at `same-peer-video-clean-control-eof:388`. Run 47753055405 at

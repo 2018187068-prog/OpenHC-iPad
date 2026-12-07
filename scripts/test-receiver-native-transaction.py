@@ -51,6 +51,12 @@ def checked_config_custody(header):
                        cwd=ROOT, check=True, timeout=120)
         subprocess.run([str(custodian), 'checked-config-custody', str(recipient)],
                        cwd=ROOT, check=True, timeout=20)
+        network = scratch / 'deferred-device-nearby'
+        subprocess.run(cc + ['-fobjc-arc', '-Wall', '-Wextra', '-Werror', '-isystem', tmp,
+                             '-framework', 'Foundation', 'scripts/deferred-device-nearby-darwin-tests.m',
+                             OWNER + 'ScanDeviceNearbyNetwork.m', '-o', str(network)],
+                       cwd=ROOT, check=True, timeout=60)
+        subprocess.run([str(network)], cwd=ROOT, check=True, timeout=20)
 
 def main():
     cc = ['zig', 'cc'] if shutil.which('zig') else ['cc']

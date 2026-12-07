@@ -18,6 +18,10 @@ NS_ASSUME_NONNULL_BEGIN
 - (NSString *)acceptedPeerIPv4;
 - (BOOL)close;
 @optional
+/* Device phase boundary. Called once only after FE36 authentication and
+ * private session-key handoff. May acquire the original network provider,
+ * never renew the lease. Failure stops the same session before advertising. */
+- (BOOL)beginAuthenticatedGeneration:(int64_t)generation deadline:(int64_t)deadline;
 /* Required for the original Owner path. Pin the station MAC claimed on the original Bluetooth session.
  * Called before bootstrap authorization on the serialized worker. Verify the live station
  * separately in permitsNearbySocket and permitsSpeakerSocket. The claim grants no access. */

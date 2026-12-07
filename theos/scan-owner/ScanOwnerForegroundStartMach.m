@@ -81,6 +81,7 @@ static bool startMachBound(const audit_token_t *token,uint64_t attempt,uint64_t 
     dispatch_async(_io,^{
         mach_port_t service=MACH_PORT_NULL;
         if(atomic_load(&self->_cancelled) || !ohc_start_trust_policy_load(&self->_policy) ||
+           !ohc_start_trust_policy_has_receiver_config(&self->_policy) ||
            bootstrap_look_up(bootstrap_port,OHC_START_SERVICE,&service)!=KERN_SUCCESS) {
             [self finish:NO];return;
         }

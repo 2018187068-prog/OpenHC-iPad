@@ -12,8 +12,11 @@
 #include <unistd.h>
 
 #define OHC_DAEMON_ISSUER_FD 4
+#define OHC_DAEMON_OWNER_CHANNEL_FD 5
 
 static ohc_stack_issuer_offer issued;
+static ohc_private_stack_owner_channel owner_reader;
+static uint8_t owner_hash[OHC_START_CDHASH_SIZE];
 static int64_t start_end;
 static bool listen_pending;
 
@@ -83,7 +86,19 @@ static bool authenticate_offer(int guard,const char *session,int64_t end) {
        !ohc_stack_issuer_write(issuer,&request,1,end) || !ohc_stack_issuer_read(issuer,&issued,sizeof(issued),end) ||
        !same_offer(&expected,&issued) || !ohc_private_stack_peer_identity_matches(issuer,&expected.roles.issuer) ||
        !ohc_private_stack_peer_identity_matches(guard,&parent))return false;
+    memcpy(owner_hash,policy.hash[OHC_START_OWNER],sizeof(owner_hash));
     return true;
+}
+static bool owner_request(int fd,uint16_t type,uint16_t channel,const uint8_t *payload,uint16_t length,void *context) {
+    (void)fd;(void)context;
+    return ohc_private_stack_scan_owner_request(type,channel,payload,length);
+}
+static bool adopt_owner_channel(int64_t end) {
+    const int fd=OHC_DAEMON_OWNER_CHANNEL_FD;
+    const char ready=OHC_STACK_OWNER_CHANNEL_READY;
+    return ohc_stack_issuer_marker(fd,OHC_STACK_OWNER_CHANNEL_TURN,end) &&
+        ohc_private_stack_owner_channel_adopt_guard(&owner_reader,fd,&issued.roles,owner_hash,false) &&
+        ohc_stack_issuer_write(fd,&ready,1,end);
 }
 #endif
 bool ohc_private_stack_daemon_provision_session(ohc_private_stack_daemon_admission *admission,int guard,const char *session) {
@@ -94,8 +109,10 @@ bool ohc_private_stack_daemon_provision_session(ohc_private_stack_daemon_admissi
        authenticate_offer(guard,session,now+2000)) {
         const int64_t deadline=issued.roles.transaction.binding.launch.deadline;
         start_end=deadline<now+2000?deadline:now+2000;
-        const ohc_private_stack_role_source source={.live=original_work,.recovery_live=original_recovery,.context=admission};
-        if(ohc_private_stack_daemon_admission_begin(admission,guard,&issued.roles,source) &&
+        const ohc_private_stack_role_source source={.live=original_work,.recovery_live=original_recovery,
+            .owner_request=owner_request,.context=admission};
+        if(adopt_owner_channel(start_end) &&
+           ohc_private_stack_daemon_admission_begin_with_owner_channel(admission,guard,&issued.roles,source,&owner_reader) &&
            original_work(admission,&admission->roles.pins,ohc_private_stack_peer_now()) &&
            ohc_stack_issuer_write(guard,&accepted,1,start_end) && ohc_stack_issuer_marker(guard,OHC_STACK_ACTIVATE,start_end) &&
            original_work(admission,&admission->roles.pins,ohc_private_stack_peer_now())) {
@@ -103,6 +120,7 @@ bool ohc_private_stack_daemon_provision_session(ohc_private_stack_daemon_admissi
             return true;
         }
     }
+    ohc_private_stack_owner_channel_close(&owner_reader);
 #else
     (void)guard;(void)session;
 #endif

@@ -61,19 +61,29 @@ static bool connected(int fd) {
 #endif
     return true;
 }
-bool ohc_private_stack_owner_channel_adopt(ohc_private_stack_owner_channel *c,int fd,
-    const ohc_private_stack_role_pins *pins,const uint8_t hash[20],bool writer) {
+static bool adopt(ohc_private_stack_owner_channel *c,int fd,
+    const ohc_private_stack_role_pins *pins,const uint8_t hash[20],bool writer,bool guard_writer) {
     if(c && c->active && c->fd==fd)return false;
     if(!c || c->attempted) {if(fd>=0)(void)close(fd);return false;}
     *c=(ohc_private_stack_owner_channel){.fd=fd,.attempted=true,.writer=writer,.active=fd>=0};
-    if(!pins || !hash || !ohc_private_stack_peer_identity_valid(&pins->issuer) || !ohc_private_stack_peer_identity_valid(&pins->daemon) ||
+    const ohc_private_stack_peer_identity *publisher=pins?(guard_writer?&pins->guard:&pins->issuer):NULL;
+    if(!hash || !ohc_private_stack_peer_identity_valid(publisher) || !ohc_private_stack_peer_identity_valid(&pins->daemon) ||
        memcmp(hash,(uint8_t[20]){0},20)==0 ||
        !prefix(c->bytes,&pins->transaction))goto deny;
-    c->deadline=pins->transaction.binding.launch.deadline;c->issuer=pins->issuer;c->daemon=pins->daemon;
+    c->deadline=pins->transaction.binding.launch.deadline;c->issuer=*publisher;c->daemon=pins->daemon;
+    c->guard_writer=guard_writer;
     memcpy(c->expected_hash,hash,sizeof(c->expected_hash));
     if(current(c) && c->deadline-c->last_now<=OHC_LEASE_MAX_MS && connected(fd) && identities_live(c) && current(c))return true;
 deny:
     ohc_private_stack_owner_channel_close(c);return false;
+}
+bool ohc_private_stack_owner_channel_adopt(ohc_private_stack_owner_channel *c,int fd,
+    const ohc_private_stack_role_pins *pins,const uint8_t hash[20],bool writer) {
+    return adopt(c,fd,pins,hash,writer,false);
+}
+bool ohc_private_stack_owner_channel_adopt_guard(ohc_private_stack_owner_channel *c,int fd,
+    const ohc_private_stack_role_pins *pins,const uint8_t hash[20],bool writer) {
+    return adopt(c,fd,pins,hash,writer,true);
 }
 static bool send_record(int fd,const void *bytes,size_t length) {
     int flags=MSG_DONTWAIT;
@@ -174,7 +184,7 @@ deny:
 bool ohc_private_stack_owner_channel_matches(const ohc_private_stack_owner_channel *c,const ohc_private_stack_role_pins *pins) {
     uint8_t expected[OHC_STACK_OWNER_PREFIX];
     return c && c->active && !c->writer && pins &&
-        ohc_private_stack_peer_identity_equal(&pins->issuer,&c->issuer) &&
+        ohc_private_stack_peer_identity_equal(c->guard_writer?&pins->guard:&pins->issuer,&c->issuer) &&
         ohc_private_stack_peer_identity_equal(&pins->daemon,&c->daemon) &&
         prefix(expected,&pins->transaction) && !memcmp(expected,c->bytes,sizeof(expected));
 }

@@ -41,7 +41,8 @@ static bool scan_record(const uint8_t *p,uint8_t length) {
         !memcmp(p+offset+17,suffix+17,sizeof(suffix)-17);
 }
 
-static bool scan_owner_request(uint16_t type,uint16_t channel,const uint8_t *p,uint16_t length) {
+bool ohc_private_stack_scan_owner_request(uint16_t type,uint16_t channel,const uint8_t *p,uint16_t length) {
+    if(!p)return false;
     if(type==7)return channel && length && length<=512;
     if(type!=1 || channel || length<3 || length!=3u+p[2])return false;
     if(p[1]==0x10)return p[0]==0x09 && !p[2]; /* Read BD_ADDR. */
@@ -66,7 +67,7 @@ bool ohc_private_stack_client_request_allows(int fd,uint16_t packet_type,
         return ohc_private_stack_observer_request(packet_type,channel,payload,length);
     return role==OHC_PRIVATE_STACK_OWNER && payload && request_validator &&
 #ifdef OHC_START_BTDAEMON_POLICY
-        scan_owner_request(packet_type,channel,payload,length) &&
+        ohc_private_stack_scan_owner_request(packet_type,channel,payload,length) &&
 #endif
         request_validator(fd,packet_type,channel,payload,length,validator_context);
 }

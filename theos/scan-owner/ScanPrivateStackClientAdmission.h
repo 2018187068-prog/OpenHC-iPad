@@ -23,6 +23,9 @@ typedef ohc_private_stack_client_role (*ohc_private_stack_role_validator)(int fd
 bool ohc_private_stack_client_admission_install_roles(ohc_private_stack_role_validator,
     ohc_private_stack_request_validator owner_requests,void *context);
 ohc_private_stack_client_role ohc_private_stack_client_role_for(int fd);
+#ifdef OHC_START_BTDAEMON_POLICY
+bool ohc_private_stack_scan_owner_request(uint16_t type,uint16_t channel,const uint8_t *payload,uint16_t length);
+#endif
 bool ohc_private_stack_observer_request(uint16_t type,uint16_t channel,
     const uint8_t *payload,uint16_t length);
 bool ohc_private_stack_observer_event(uint16_t type,uint16_t channel,

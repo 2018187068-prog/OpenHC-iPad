@@ -17,6 +17,8 @@ typedef struct {
 #define OHC_STACK_ADMITTED 'A'
 #define OHC_STACK_ACTIVATE 'G'
 #define OHC_STACK_LISTENING 'L'
+#define OHC_STACK_OWNER_CHANNEL_TURN 'W'
+#define OHC_STACK_OWNER_CHANNEL_READY 'D'
 
 /* Monotonic, bounded socket I/O. The caller owns peer authentication. */
 bool ohc_stack_issuer_read(int,void *,size_t,int64_t);

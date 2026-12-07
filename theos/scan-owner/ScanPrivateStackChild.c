@@ -15,7 +15,7 @@
 #include <unistd.h>
 
 static bool spawn_child(ohc_private_stack_child *child,ohc_recovery_journal *journal,
-    const ohc_private_stack_session *session,const char *executable,int issuer,bool transport_blocked) {
+    const ohc_private_stack_session *session,const char *executable,int issuer,int owner_channel,bool transport_blocked) {
 #if defined(__APPLE__) || defined(__GLIBC__)
     if(!child || child->attempted || !journal || !session || !session->active || !executable || executable[0]!='/')return false;
     int64_t now=ohc_lease_now();
@@ -30,16 +30,23 @@ static bool spawn_child(ohc_private_stack_child *child,ohc_recovery_journal *jou
         return false;
     }
     const int issuer_copy=issuer>=0?fcntl(issuer,F_DUPFD_CLOEXEC,8):-1;
-    if(issuer>=0 && issuer_copy<0) {close(parent);close(daemon);return false;}
+    const int owner_copy=owner_channel>=0?fcntl(owner_channel,F_DUPFD_CLOEXEC,8):-1;
+    if((issuer>=0 && issuer_copy<0) || (owner_channel>=0 && owner_copy<0)) {
+        if(issuer_copy>=0)close(issuer_copy);
+        if(owner_copy>=0)close(owner_copy);
+        close(parent);close(daemon);return false;
+    }
     posix_spawn_file_actions_t actions;
     posix_spawnattr_t attributes;
     if(posix_spawn_file_actions_init(&actions)) {
         if(issuer_copy>=0)close(issuer_copy);
+        if(owner_copy>=0)close(owner_copy);
         close(parent);close(daemon);return false;
     }
     if(posix_spawnattr_init(&attributes)) {
         posix_spawn_file_actions_destroy(&actions);
         if(issuer_copy>=0)close(issuer_copy);
+        if(owner_copy>=0)close(owner_copy);
         close(parent);close(daemon);return false;
     }
     sigset_t defaults,mask;sigemptyset(&defaults);sigemptyset(&mask);
@@ -55,8 +62,9 @@ static bool spawn_child(ohc_private_stack_child *child,ohc_recovery_journal *jou
         if(posix_spawn_file_actions_addopen(&actions,fd,"/dev/null",fd?O_WRONLY:O_RDONLY,0))ok=false;
     if(posix_spawn_file_actions_adddup2(&actions,daemon,3))ok=false;
     if(issuer_copy>=0 && posix_spawn_file_actions_adddup2(&actions,issuer_copy,4))ok=false;
+    if(owner_copy>=0 && posix_spawn_file_actions_adddup2(&actions,owner_copy,5))ok=false;
 #ifdef __GLIBC__
-    if(posix_spawn_file_actions_addclosefrom_np(&actions,issuer_copy>=0?5:4))ok=false;
+    if(posix_spawn_file_actions_addclosefrom_np(&actions,owner_copy>=0?6:issuer_copy>=0?5:4))ok=false;
 #endif
     char *const argv[]={(char *)executable,"--session-dir",(char *)session->path,"--guard-fd","3",NULL};
     char *const environment[]={NULL};
@@ -77,28 +85,30 @@ static bool spawn_child(ohc_private_stack_child *child,ohc_recovery_journal *jou
     }
     posix_spawnattr_destroy(&attributes);posix_spawn_file_actions_destroy(&actions);close(daemon);
     if(issuer_copy>=0)close(issuer_copy);
+    if(owner_copy>=0)close(owner_copy);
     if(!child->attempted || child->pid<=0) {
         close(parent);
         if(child->attempted)child->control=-1;
     }
     return ok;
 #else
-    (void)child;(void)journal;(void)session;(void)executable;(void)issuer;(void)transport_blocked;return false;
+    (void)child;(void)journal;(void)session;(void)executable;(void)issuer;(void)owner_channel;(void)transport_blocked;return false;
 #endif
 }
 
 bool ohc_private_stack_child_spawn(ohc_private_stack_child *child,ohc_recovery_journal *journal,
     const ohc_private_stack_session *session,const char *executable) {
-    return spawn_child(child,journal,session,executable,-1,false);
+    return spawn_child(child,journal,session,executable,-1,-1,false);
 }
 bool ohc_private_stack_child_spawn_with_issuer(ohc_private_stack_child *child,ohc_recovery_journal *journal,
     const ohc_private_stack_session *session,const char *executable,int issuer) {
-    return issuer>=3 && ohc_private_connected_stream(issuer) && spawn_child(child,journal,session,executable,issuer,false);
+    return issuer>=3 && ohc_private_connected_stream(issuer) && spawn_child(child,journal,session,executable,issuer,-1,false);
 }
 
 bool ohc_private_stack_child_spawn_blocked(ohc_private_stack_child *child,ohc_recovery_journal *journal,
-    const ohc_private_stack_session *session,const char *executable,int issuer) {
-    return issuer>=3 && ohc_private_connected_stream(issuer) && spawn_child(child,journal,session,executable,issuer,true);
+    const ohc_private_stack_session *session,const char *executable,int issuer,int owner_channel) {
+    return issuer>=3 && owner_channel>=3 && issuer!=owner_channel && ohc_private_connected_stream(issuer) &&
+        ohc_private_connected_stream(owner_channel) && spawn_child(child,journal,session,executable,issuer,owner_channel,true);
 }
 
 bool ohc_private_stack_child_ready(ohc_private_stack_child *child,int64_t not_after) {

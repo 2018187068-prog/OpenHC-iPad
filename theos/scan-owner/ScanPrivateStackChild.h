@@ -25,7 +25,7 @@ bool ohc_private_stack_child_spawn_with_issuer(ohc_private_stack_child *,ohc_rec
     const ohc_private_stack_session *,const char *authenticated_executable,int issuer);
 /* Production daemon protocol: blocks transport durably before exec. */
 bool ohc_private_stack_child_spawn_blocked(ohc_private_stack_child *,ohc_recovery_journal *,
-    const ohc_private_stack_session *,const char *,int issuer);
+    const ohc_private_stack_session *,const char *,int issuer,int owner_channel);
 /* One-shot bounded consumption of the direct child's fixed exec marker. Failure
  * consumes the attempt. Caller must quiesce the original child on failure.
  * Readiness permits identity capture only, never authority or endpoint use. */

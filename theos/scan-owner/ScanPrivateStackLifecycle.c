@@ -38,7 +38,7 @@ bool ohc_private_stack_start(ohc_private_stack_child *child,ohc_recovery_journal
        !provider.live(provider.context,&pins) || !current_since(start,cutoff) ||
 #ifdef OHC_GUARD_PRIVATE_STACK_EXEC
        !(provider.fence_transport?
-           (provider.pass_issuer && ohc_private_stack_child_spawn_blocked(child,journal,session,executable,provider.issuer_fd)):
+           (provider.pass_issuer && ohc_private_stack_child_spawn_blocked(child,journal,session,executable,provider.issuer_fd,provider.owner_channel_fd)):
            (provider.pass_issuer?ohc_private_stack_child_spawn_with_issuer(child,journal,session,executable,provider.issuer_fd):
                ohc_private_stack_child_spawn(child,journal,session,executable))) ||
 #else

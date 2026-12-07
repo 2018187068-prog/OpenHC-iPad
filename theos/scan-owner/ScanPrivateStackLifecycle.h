@@ -23,6 +23,7 @@ typedef struct {
     bool pass_issuer;
 #ifdef OHC_GUARD_PRIVATE_STACK_EXEC
     bool fence_transport;
+    int owner_channel_fd;
 #endif
     int issuer_fd;
 } ohc_private_stack_start_provider;

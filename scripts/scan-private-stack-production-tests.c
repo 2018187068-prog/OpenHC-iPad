@@ -34,6 +34,7 @@ bool ohc_start_trust_policy_load(ohc_start_trust_policy *policy) {
     memcpy(policy->hash[OHC_START_GUARD],hashes[0],sizeof(hashes[0]));
     memcpy(policy->hash[OHC_START_LAUNCHER],hashes[0],sizeof(hashes[0]));
     memcpy(policy->hash[OHC_START_OBSERVER],hashes[0],sizeof(hashes[0]));
+    memcpy(policy->hash[OHC_START_OWNER],hashes[0],sizeof(hashes[0]));
     return true;
 }
 bool ohc_start_trust_policy_has_receiver_config(const ohc_start_trust_policy *policy) {

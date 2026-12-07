@@ -39,6 +39,9 @@ bool ohc_on_demand_guard_recovery_ready(ohc_native_authority *a,const ohc_native
 #include "ScanDevicePrivateStackRoot.h"
 #include "ScanPrivateStackIssuer.h"
 #include "ScanPrivateStackLifecycle.h"
+#include "ScanOwnerExecRelease.h"
+#include <fcntl.h>
+#include <sys/socket.h>
 #include <stdlib.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -46,6 +49,9 @@ bool ohc_on_demand_guard_recovery_ready(ohc_native_authority *a,const ohc_native
 static ohc_private_stack_child stack_child;
 static ohc_private_stack_start_pins stack_pins;
 static ohc_stack_issuer_offer guard_offer;
+static ohc_private_stack_owner_channel owner_publisher;
+static int owner_ends[2]={-1,-1};
+static uint8_t owner_hash[OHC_START_CDHASH_SIZE];
 static int *stack_issuer_fd;
 static bool (*stack_start_live)(void *);
 static void *stack_start_context;
@@ -59,6 +65,7 @@ bool ohc_on_demand_guard_bind_stack(ohc_native_authority *a,ohc_guard_exec_custo
        memcmp(stack_pins.guard.code_hash,policy.hash[OHC_START_GUARD],OHC_START_CDHASH_SIZE) ||
        memcmp(stack_pins.guard.token,custody->pins.binding.launch.guard_token,sizeof(stack_pins.guard.token)) ||
        !ohc_private_stack_peer_identity_matches(custody->roles.fd[OHC_EXEC_STACK_ISSUER],&custody->launcher))return false;
+    memcpy(owner_hash,policy.hash[OHC_START_OWNER],sizeof(owner_hash));
     stack_pins.transaction=(ohc_start_role_pin){.binding=custody->pins.binding,.attempt=custody->pins.attempt};
     memcpy(stack_pins.transaction.guard,custody->pins.guard_incarnation,16);
     memcpy(stack_pins.expected_daemon_hash,policy.hash[OHC_START_BTDAEMON],OHC_START_CDHASH_SIZE);
@@ -85,10 +92,15 @@ static void close_stack_issuer_copy(void) {
 }
 static bool provision_stack(void *context,int fd,const ohc_private_stack_peer_identity *daemon,int64_t end) {
     ohc_recovery_journal *journal=context;
-    const char activate=OHC_STACK_ACTIVATE;
+    const char activate=OHC_STACK_ACTIVATE,turn=OHC_STACK_OWNER_CHANNEL_TURN;
     close_stack_issuer_copy();
     guard_offer.roles.daemon=*daemon;
-    return ohc_stack_issuer_write(fd,&guard_offer,sizeof(guard_offer),end) &&
+    close(owner_ends[1]);owner_ends[1]=-1;
+    if(!ohc_stack_issuer_write(owner_ends[0],&turn,1,end) ||
+       !ohc_stack_issuer_write(fd,&guard_offer,sizeof(guard_offer),end) ||
+       !ohc_stack_issuer_marker(owner_ends[0],OHC_STACK_OWNER_CHANNEL_READY,end))return false;
+    const int owner_fd=owner_ends[0];owner_ends[0]=-1;
+    return ohc_private_stack_owner_channel_adopt_guard(&owner_publisher,owner_fd,&guard_offer.roles,owner_hash,true) &&
         ohc_stack_issuer_marker(fd,OHC_STACK_ADMITTED,end) &&
         ohc_private_stack_peer_identity_matches(fd,(void *)daemon) && original_stack_live(journal,&stack_pins) &&
         /* Fsync before any activation byte can reach the daemon. */
@@ -97,6 +109,9 @@ static bool provision_stack(void *context,int fd,const ohc_private_stack_peer_id
         ohc_stack_issuer_marker(fd,OHC_STACK_LISTENING,end) &&
         ohc_private_stack_peer_identity_matches(fd,(void *)daemon);
 }
+static void close_owner_ends(void) {
+    for(size_t i=0;i<2;i++)if(owner_ends[i]>=0) {close(owner_ends[i]);owner_ends[i]=-1;}
+}
 static bool load_stack(ohc_native_authority *a,ohc_recovery_journal *journal) {
     const ohc_private_stack_session *session=ohc_device_guard_private_session(a);
     char executable[PATH_MAX];
@@ -104,12 +119,28 @@ static bool load_stack(ohc_native_authority *a,ohc_recovery_journal *journal) {
     if(!stack_issuer_fd || *stack_issuer_fd<0 || !session ||
        !realpath(OHC_DEVICE_STACK_DAEMON,executable) || lstat(executable,&program) ||
        !S_ISREG(program.st_mode) || program.st_uid!=0 || (program.st_mode&0022) || !(program.st_mode&S_IXUSR))return false;
+    if(socketpair(AF_UNIX,SOCK_STREAM,0,owner_ends) || fcntl(owner_ends[0],F_SETFD,FD_CLOEXEC) ||
+       fcntl(owner_ends[1],F_SETFD,FD_CLOEXEC)) {close_owner_ends();return false;}
     const ohc_private_stack_start_provider provider={.live=original_stack_live,.provision=provision_stack,
-        .context=journal,.pass_issuer=true,.fence_transport=true,.issuer_fd=*stack_issuer_fd};
+        .context=journal,.pass_issuer=true,.fence_transport=true,.issuer_fd=*stack_issuer_fd,.owner_channel_fd=owner_ends[1]};
     ohc_private_stack_peer_identity daemon;
     const bool loaded=ohc_private_stack_start(&stack_child,journal,session,executable,&stack_pins,provider,&daemon);
     close_stack_issuer_copy();
+    close_owner_ends();
+    if(!loaded)ohc_private_stack_owner_channel_close(&owner_publisher);
     return loaded;
+}
+
+bool ohc_native_authority_owner_release_source(ohc_native_authority *a,const ohc_recovery_journal *j,
+    ohc_owner_release_source *out) {
+    if(!out)return false;
+    *out=(ohc_owner_release_source){0};
+    if(a!=original || !j || stack_child.journal!=j || !owner_publisher.active ||
+       !original_stack_live((void *)j,&stack_pins) ||
+       !ohc_private_stack_owner_channel_can_publish(&owner_publisher,&stack_pins.transaction,j))return false;
+    *out=(ohc_owner_release_source){.pin=stack_pins.transaction,.channel=&owner_publisher,
+        .live=stack_start_live,.context=stack_start_context};
+    return true;
 }
 #endif
 
@@ -126,6 +157,7 @@ bool ohc_on_demand_guard_effect(ohc_native_authority *a,ohc_recovery_journal *jo
             const int64_t now=ohc_lease_now(),deadline=journal->last.binding.launch.deadline;
             if(now<0 || now>INT64_MAX-2000 || deadline>INT64_MAX-60000 || now>=deadline+60000)return false;
             const int64_t end=now+2000<deadline+60000?now+2000:deadline+60000;
+            ohc_private_stack_owner_channel_close(&owner_publisher);
             return ohc_private_stack_child_stop(&stack_child,journal,end);
         }
 #endif
@@ -154,6 +186,8 @@ bool ohc_on_demand_guard_quiesce(ohc_native_authority *a) {
 #ifdef OHC_GUARD_PRIVATE_STACK_EXEC
     if(a && a==original) {
         close_stack_issuer_copy();
+        close_owner_ends();
+        ohc_private_stack_owner_channel_close(&owner_publisher);
         const int64_t now=ohc_lease_now();
         if(now>=0 && now<=INT64_MAX-2000 && stack_child.attempted)
             return ohc_private_stack_child_quiesce(&stack_child,now+2000);

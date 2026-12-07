@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 OWNER = ROOT / "theos/scan-owner"
 FIXTURE = ROOT / "scripts/scan-private-stack-production-tests.c"
 COMMON = ("ScanPrivateStackIssuer", "ScanPrivateStackPeerIdentity", "ScanPrivateStackPeerIdentityDarwin",
-          "ScanPrivateStackGuardChannel", "ScanPrivateStackEndpoint")
+          "ScanPrivateStackGuardChannel", "ScanPrivateStackEndpoint", "ScanPrivateStackOwnerChannel")
 DRIVER = ("ScanPrivateStackIssuerLaunch", "ScanOnDemandGuard", "ScanOnDemandGuardUnavailable",
           "ScanOnDemandJournal", "ScanOnDemandFacts", "ScanGuardExecCustody", "ScanGuardExecBootstrap",
           "ScanPrivateStackSessionCreate", "ScanPrivateStackChild", "ScanPrivateStackChildIdentity",
@@ -19,7 +19,7 @@ DRIVER = ("ScanPrivateStackIssuerLaunch", "ScanOnDemandGuard", "ScanOnDemandGuar
           "ScanStartRoleIssuer", "ScanNativeRecoveryCandidate", "ScanNativeAuthorityUnavailable",
           "ScanRecoveryJournal", "ScanRecoveryRecord", "ScanLeaseChannel", "ScanLeaseProtocol")
 DAEMON = ("ScanPrivateStackDaemonProvisionUnavailable", "ScanPrivateStackDaemonAdmission",
-          "ScanPrivateStackPeerRoles", "ScanPrivateStackOwnerChannel", "ScanPrivateStackClientAdmission")
+          "ScanPrivateStackPeerRoles", "ScanPrivateStackClientAdmission")
 
 
 def build(command, directory):
@@ -58,11 +58,12 @@ def main():
         (directory / "hashes").write_bytes(b"".join(identities))
         stack, normal, deny = (directory / name for name in ("stack", "normal", "deny"))
         sp.run(["sudo", "-n", "install", "-d", "-m", "0700", stack, normal, deny], check=True, timeout=20)
+        sp.run(["sudo", "-n", "chown", "0", daemon], check=True, timeout=20)
         try:
             for journal in (normal, deny):
                 sp.run(["sudo", "-n", probe, journal, journal.name], check=True, timeout=25)
         finally:
-            sp.run(["sudo", "-n", "chown", "-R", str(os.getuid()), stack, normal, deny], check=True, timeout=20)
+            sp.run(["sudo", "-n", "chown", "-R", str(os.getuid()), stack, normal, deny, daemon], check=True, timeout=20)
 
 
 if __name__ == "__main__":

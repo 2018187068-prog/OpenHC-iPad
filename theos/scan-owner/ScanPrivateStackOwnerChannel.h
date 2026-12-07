@@ -15,13 +15,17 @@ typedef struct {
     int64_t last_now,deadline;
     size_t used;
     uint8_t bytes[OHC_STACK_OWNER_FRAME],expected_hash[20];
-    bool attempted,active,writer,bound,acknowledged;
+    bool attempted,active,writer,bound,acknowledged,guard_writer;
 } ohc_private_stack_owner_channel;
 
 /* Zero-initialize once; adopt consumes the fd even on denial. Both ends
  * check the original issuer and post-exec daemon kernel identities.
  * The original Start launcher supplies exclusive ends and retains custody. */
 bool ohc_private_stack_owner_channel_adopt(ohc_private_stack_owner_channel *,int,
+    const ohc_private_stack_role_pins *,const uint8_t expected_owner_hash[20],bool writer);
+/* Same original transaction, but the authenticated Guard is the delegated
+ * publisher and owns the Owner's direct-child wait relationship. */
+bool ohc_private_stack_owner_channel_adopt_guard(ohc_private_stack_owner_channel *,int,
     const ohc_private_stack_role_pins *,const uint8_t expected_owner_hash[20],bool writer);
 void ohc_private_stack_owner_channel_close(ohc_private_stack_owner_channel *);
 bool ohc_private_stack_owner_channel_matches(const ohc_private_stack_owner_channel *,const ohc_private_stack_role_pins *);

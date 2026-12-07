@@ -23,8 +23,8 @@ bool ohc_observer_channel_adopt(ohc_observer_channel *,int,
 /* The on-demand endpoint is locally provisioned for OHCO04 with endpoint/session identity and separate Apple job registrations. Never negotiate from wire; OHCO01 remains unchanged. */
 bool ohc_observer_channel_adopt_on_demand(ohc_observer_channel *,int,
     const ohc_native_binding *,const uint8_t guard[16]);
-/* Guard-side device link. The verifier and its context are local, never IPC
- * inputs. Context must retain the original peer identity until close. */
+/* Device link for either end. The verifier and its context are local, never
+ * IPC inputs. Context must retain the original peer identity until close. */
 bool ohc_observer_channel_adopt_verified_on_demand(ohc_observer_channel *,int,
     const ohc_native_binding *,const uint8_t guard[16],bool (*verify_peer)(int,void *),void *);
 void ohc_observer_channel_close(ohc_observer_channel *);

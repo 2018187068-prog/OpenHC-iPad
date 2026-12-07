@@ -164,7 +164,7 @@ bool ohc_observer_channel_serve(ohc_observer_channel *c,int64_t idle,
     bool (*collect)(void *,uint64_t,ohc_observer_phase,int64_t,ohc_observer_reply *),void *context) {
     if(!c || !c->active)return false;
     uint8_t frame[FRAME_V4]={0},expected[OHC_RECOVERY_RECORD_SIZE];
-    if(!collect || !pin(c,expected) || !transfer(c->fd,frame,SAMPLED,idle,false) ||
+    if(!collect || !peer_live(c) || !pin(c,expected) || !transfer(c->fd,frame,SAMPLED,idle,false) ||
        memcmp(frame,c->on_demand?"OHCO04Q":"OHCO01Q",7) || memcmp(frame+PIN,expected,sizeof(expected)))goto fail;
     ohc_observer_phase phase=(ohc_observer_phase)frame[7];
     uint64_t q=get(frame+QUERY),budget=get(frame+LIMIT);
@@ -173,7 +173,7 @@ bool ohc_observer_channel_serve(ohc_observer_channel *c,int64_t idle,
        (int64_t)budget<=now || (int64_t)budget-now>OHC_OBSERVER_WINDOW_MS)goto fail;
     int64_t end=(int64_t)budget<idle?(int64_t)budget:idle;
     ohc_observer_reply r={0};
-    if(end<=now || !collect(context,q,phase,end,&r))goto fail;
+    if(end<=now || !peer_live(c) || !collect(context,q,phase,end,&r))goto fail;
     int64_t after=ohc_lease_now();
     if(after<now || after>=end || r.sampled_at<now || r.sampled_at>after || r.cleanup_at<0 ||
        !ohc_native_sample_matches(&r.sample,&c->binding,c->guard,q))goto fail;
@@ -198,7 +198,7 @@ bool ohc_observer_channel_serve(ohc_observer_channel *c,int64_t idle,
         frame[FRAME_V3]=(uint8_t)r.apple_daemon_job;
         frame[FRAME_V3+1]=(uint8_t)r.apple_tool_job;
     }
-    if(!transfer(c->fd,frame,c->on_demand?FRAME_V4:FRAME_V1,end,true))goto fail;
+    if(!peer_live(c) || !transfer(c->fd,frame,c->on_demand?FRAME_V4:FRAME_V1,end,true))goto fail;
     c->last_query=q;return true;
 fail:
     ohc_observer_channel_close(c);return false;

@@ -184,6 +184,9 @@ static void run(int mode,const char *ui,const char *guard,const char *observer_b
                     /* Keep the observed process live until Launcher finishes its post-ACK check. */
                     observer_control=fcntl(roles.fd[i],F_DUPFD_CLOEXEC,16);
                     assert(observer_control>=16 && write(roles.fd[i],"T",1)==1);
+                } else if(transfer==4) {
+                    observer_control=fcntl(roles.fd[i],F_DUPFD_CLOEXEC,16);
+                    assert(observer_control>=16);
                 } else if(transfer!=3)assert(write(roles.fd[i],"S",1)==1);
                 continue;
             }

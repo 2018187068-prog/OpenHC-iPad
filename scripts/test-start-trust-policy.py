@@ -320,22 +320,25 @@ int main(int argc,char **argv) {
         owner = ROOT / 'theos/scan-owner'
         fixture = d / 'signed-migration'
         run('xcrun', '--sdk', 'macosx', 'clang', *flags, '-Drenameat=ohc_test_renameat',
-            '-Dfsync=ohc_test_fsync', '-c', str(owner / 'ScanRecoveryJournal.c'), '-o', str(d / 'migration-journal.o'))
+            '-Dfsync=ohc_test_fsync', '-Dwrite=ohc_test_write', '-c', str(owner / 'ScanRecoveryJournal.c'), '-o', str(d / 'migration-journal.o'))
         run('xcrun', '--sdk', 'macosx', 'clang', *flags, '-I', str(ROOT / 'scripts'),
             str(ROOT / 'scripts/scan-start-maintenance-security-tests.c'),
             str(d / 'migration-open.c'), str(d / 'migration-policy.o'),
             str(d / 'migration-journal.o'), str(owner / 'ScanRecoveryRecord.c'),
             str(owner / 'ScanNativeRecoveryCandidate.c'), '-framework', 'CoreFoundation',
             '-framework', 'Security', '-o', str(fixture))
-        recovery = d / 'recovery'
-        recovery.mkdir(mode=0o700)
-        run(str(fixture), 'init', str(recovery))
-        journal_hash = hashlib.sha256((recovery / 'active' / 'recovery.journal').read_bytes()).digest()
-        paths[3] = str(d / 'journal-old-ticket')
-        paths[4] = str(d / 'journal-new-ticket')
-        Path(paths[3]).write_bytes(ticket(old_body,100,220))
-        Path(paths[4]).write_bytes(ticket(new_body,220,340))
-        run(str(fixture), 'migrate', str(recovery), paths[0], paths[1], paths[3], paths[4])
+        for phase in range(5,13):
+            recovery = d / ('recovery-' + str(phase))
+            recovery.mkdir(mode=0o700)
+            run(str(fixture), 'init', str(recovery))
+            original_journal = (recovery / 'active' / 'recovery.journal').read_bytes()
+            journal_hash = hashlib.sha256(original_journal).digest()
+            paths[3] = str(d / 'journal-old-ticket')
+            paths[4] = str(d / 'journal-new-ticket')
+            Path(paths[3]).write_bytes(ticket(old_body,100,220))
+            Path(paths[4]).write_bytes(ticket(new_body,220,340))
+            run(str(fixture), 'migrate', str(recovery), paths[0], paths[1], paths[3], paths[4], str(phase))
+            assert (recovery / 'active' / 'recovery.journal').read_bytes() == original_journal
         print('START_TRUST_POLICY_SECURITY_OK;SIGNED_PRESENTATION;SIGNED_RECEIVER_DIGEST;SIGNED_CONTROLLER_MATCH;EXACT_EPOCH;DISTINCT_ROLE_PINS;IPADOS_ARM64_OBJECT;NOT_DEPLOYED')
 
 

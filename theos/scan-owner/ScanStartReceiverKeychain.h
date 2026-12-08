@@ -16,4 +16,6 @@ bool ohc_start_guard_receiver_identity_preflight(const ohc_start_trust_policy *,
 /* Read-only material checks before ARM. Network availability is a separate gate. */
 bool ohc_start_guard_media_matches(const ohc_start_trust_policy *);
 bool ohc_start_guard_protected_trust_available(void);
+/* Root-only administrative import from a private regular file on stdin. */
+bool ohc_start_guard_admin_receiver_identity(bool rollback);
 #endif

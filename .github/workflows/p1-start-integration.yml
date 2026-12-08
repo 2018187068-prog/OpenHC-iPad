@@ -221,6 +221,19 @@ jobs:
             echo "OHC_START_RECEIVER_ENTITLEMENTS=$RUNNER_TEMP/p1-policy/StartReceiverEntitlements.plist" >> "$GITHUB_ENV"
           fi
           echo OPENHC_P1_START_LINK=1 >> "$GITHUB_ENV"
+      - name: Exercise add-only receiver identity provisioning with synthetic inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcrun --sdk macosx clang -fobjc-arc -Wall -Wextra -Werror \
+            -DOHC_START_RECEIVER_KEYCHAIN_CHECK -DOHC_START_GUARD_RECEIVER_PREFLIGHT \
+            '-DOHC_START_KEYCHAIN_ACCESS_GROUP="synthetic"' \
+            -DSecItemAdd=ohc_test_keychain_add -DSecItemDelete=ohc_test_keychain_delete \
+            -DSecItemCopyMatching=ohc_test_keychain_copy \
+            -framework Foundation -framework LocalAuthentication -framework Security \
+            scripts/receiver-keychain-import-darwin-tests.m theos/scan-owner/ScanOwnerKeychainIdentity.m \
+            -o "$RUNNER_TEMP/receiver-keychain-import-tests"
+          "$RUNNER_TEMP/receiver-keychain-import-tests" | tee artifacts/p1/receiver-keychain-import-test.log
       - name: Build the private Bluetooth daemon against the current device interfaces
         shell: bash
         run: |

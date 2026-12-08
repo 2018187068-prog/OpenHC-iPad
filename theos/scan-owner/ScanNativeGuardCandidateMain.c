@@ -14,6 +14,9 @@ int main(void) { return ohc_issuer_child_main(OHC_ISSUER_GUARD_ENTRY); }
 #endif
 #include "ScanNativeLease.h"
 #include "ScanOwnerConfigurationGate.h"
+#ifdef OHC_START_RECEIVER_KEYCHAIN_IMPORT
+#include "ScanStartReceiverKeychain.h"
+#endif
 #include "ScanRecoveryJournal.h"
 #include "ScanPrivateDescriptors.h"
 #include "ScanRecoveryObserverChannel.h"
@@ -538,6 +541,17 @@ static int run_on_demand_guard(ohc_native_authority *a,const ohc_guard_provision
 #endif
 
 int main(int argc,char **argv) {
+#ifdef OHC_START_RECEIVER_KEYCHAIN_IMPORT
+    if(argc==2) {
+        const bool rollback=strcmp(argv[1],"--rollback-receiver-identity")==0;
+        if(rollback || strcmp(argv[1],"--import-receiver-identity")==0) {
+            const bool ok=ohc_start_guard_admin_receiver_identity(rollback);
+            puts(ok ? (rollback ? "receiver-identity=removed" : "receiver-identity=added") :
+                "receiver-identity=denied");
+            return ok ? 0 : 78;
+        }
+    }
+#endif
     (void)argv;
 #if defined(__APPLE__) || defined(OHC_GUARD_SPAWN_TEST)
     const char *diagnostic="NATIVE_GUARD_DIRECT_EXEC_PROVISION_AUTHORITY_UNAVAILABLE_DENIED\n";

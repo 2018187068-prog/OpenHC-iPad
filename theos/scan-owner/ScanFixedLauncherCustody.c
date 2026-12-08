@@ -180,8 +180,11 @@ bool ohc_fixed_launcher_run_exec_custody(void) {
     }
     consumed=foreground.grant.spent;
 end:
-    if(!consumed)syslog(LOG_NOTICE,"OPENHC_START_LAUNCHER_NOT_CONSUMED phase=%s generation=%llu",
-        phase,(unsigned long long)draft.binding.launch.generation);
+    if(!consumed) {
+        ohc_start_diagnostic("launcher_custody",phase,0);
+        syslog(LOG_NOTICE,"OPENHC_START_LAUNCHER_NOT_CONSUMED phase=%s generation=%llu",
+            phase,(unsigned long long)draft.binding.launch.generation);
+    }
     if(pair[0]>=0)close(pair[0]);
     if(pair[1]>=0)close(pair[1]);
     if(stack[0]>=0)close(stack[0]);

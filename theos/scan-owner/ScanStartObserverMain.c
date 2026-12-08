@@ -122,14 +122,31 @@ int main(void) {
         memcmp(guard.code_hash, policy.hash[OHC_START_GUARD], sizeof(guard.code_hash)) ||
         !ohc_private_stack_identity_from_token(pins.binding.launch.caller_token, &caller) ||
         memcmp(caller.code_hash, policy.hash[OHC_START_UI], sizeof(caller.code_hash))) return 78;
-    int directory = open("/var/jb/var/db/openhc-owner-candidate/active", O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
-    if (directory < 0) return 78;
-    struct stat held;
-    if (fstat(directory, &held) || held.st_uid != geteuid() || (held.st_mode & 07777) != 0700 ||
-        (uint64_t)held.st_dev != binding.directory_device || (uint64_t)held.st_ino != binding.directory_inode ||
-        !ohc_guard_provision_pins_valid(&pins, ohc_lease_now()) || send(channel, "G", 1, 0) != 1) {
+    const int database=open("/var/jb/var/db",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+    if(database<0)return handshake_denied("journal_database");
+    const int root=ohc_recovery_open_start_root(database);
+    close(database);
+    if(root<0)return handshake_denied("journal_root");
+    const char *const slots[]={"active","maintenance-v1.active"};
+    int directory=-1;
+    for(size_t i=0;i<sizeof(slots)/sizeof(slots[0]);i++) {
+        const int candidate=openat(root,slots[i],O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+        if(candidate<0)continue;
+        struct stat held;
+        if(!fstat(candidate,&held) && held.st_uid==geteuid() && (held.st_mode&07777)==0700 &&
+           (uint64_t)held.st_dev==binding.directory_device && (uint64_t)held.st_ino==binding.directory_inode) {
+            if(directory>=0) {
+                close(candidate);close(directory);close(root);
+                return handshake_denied("journal_slot_ambiguous");
+            }
+            directory=candidate;
+        } else close(candidate);
+    }
+    close(root);
+    if(directory<0)return handshake_denied("journal_slot_mismatch");
+    if(!ohc_guard_provision_pins_valid(&pins,ohc_lease_now()) || send(channel,"G",1,0)!=1) {
         close(directory);
-        return 78;
+        return handshake_denied("journal_ack");
     }
     /* No effect can occur before Guard gets independent PREARM evidence.
      * Check the original actor after it writes, not the inherited socket's

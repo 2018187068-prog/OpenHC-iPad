@@ -64,6 +64,9 @@ bool ohc_start_trust_policy_load(ohc_start_trust_policy *out);
 
 /* Fixed release-key authorization for a one-shot successor. Current boot and
  * monotonic window are sampled locally at reservation and again at offer. */
-bool ohc_start_trust_maintenance_verify(const void *policy,const uint8_t *ticket,size_t length,
+typedef enum {
+    OHC_MAINTENANCE_DENIED, OHC_MAINTENANCE_VALID, OHC_MAINTENANCE_EXPIRED
+} ohc_start_maintenance_status;
+ohc_start_maintenance_status ohc_start_trust_maintenance_verify(const void *policy,const uint8_t *ticket,size_t length,
     const uint8_t *journal,size_t journal_length);
 bool ohc_start_maintenance_clock(char boot[37],uint64_t *monotonic_ms);

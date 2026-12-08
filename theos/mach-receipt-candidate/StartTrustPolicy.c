@@ -197,7 +197,7 @@ bool ohc_start_maintenance_clock(char boot[37],uint64_t *monotonic_ms) {
     return true;
 }
 
-bool ohc_start_trust_maintenance_verify(const void *verified_policy,const uint8_t *ticket,size_t length,
+ohc_start_maintenance_status ohc_start_trust_maintenance_verify(const void *verified_policy,const uint8_t *ticket,size_t length,
     const uint8_t *journal,size_t journal_length) {
     enum { policy_at=8,journal_at=40,boot_at=72,boot_size=36,begin_at=108,end_at=116,body_size=124 };
     const ohc_start_trust_policy *policy=verified_policy;
@@ -206,12 +206,13 @@ bool ohc_start_trust_maintenance_verify(const void *verified_policy,const uint8_
        !memcmp(policy->signed_body_digest,zero,sizeof(zero)) || !ticket || !journal ||
        !journal_length || journal_length>UINT32_MAX || length<body_size+8 || length>body_size+72 ||
        memcmp(ticket,"OHCMT001",8) || ticket[body_size]!=0x30 || ticket[body_size+1]!=length-body_size-2 ||
-       memcmp(ticket+policy_at,policy->signed_body_digest,32))return false;
+       memcmp(ticket+policy_at,policy->signed_body_digest,32))return OHC_MAINTENANCE_DENIED;
     uint8_t digest[32];
     char boot[boot_size+1];uint64_t elapsed;
     if(!CC_SHA256(journal,(CC_LONG)journal_length,digest) || memcmp(ticket+journal_at,digest,sizeof(digest)) ||
        !signature(ticket,body_size,length) || !ohc_start_maintenance_clock(boot,&elapsed) ||
-       memcmp(ticket+boot_at,boot,boot_size))return false;
+       memcmp(ticket+boot_at,boot,boot_size))return OHC_MAINTENANCE_DENIED;
     const uint64_t begin=maintenance_be64(ticket+begin_at),end=maintenance_be64(ticket+end_at);
-    return begin<end && end-begin<=120000 && elapsed>=begin && elapsed<end;
+    if(begin>=end || end-begin>120000 || elapsed<begin)return OHC_MAINTENANCE_DENIED;
+    return elapsed<end?OHC_MAINTENANCE_VALID:OHC_MAINTENANCE_EXPIRED;
 }

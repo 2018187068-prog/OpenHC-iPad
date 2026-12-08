@@ -1,6 +1,7 @@
 #ifndef OHC_SCAN_RECOVERY_JOURNAL_H
 #define OHC_SCAN_RECOVERY_JOURNAL_H
 #include "ScanNativeRecoveryCandidate.h"
+#include "../mach-receipt-candidate/StartTrustPolicy.h"
 #include <sys/types.h>
 /* Internal recovery storage, never admission. The issuer pins the directory
  * and the independent guard's random incarnation. No PID, key, identity,
@@ -85,7 +86,7 @@ bool ohc_recovery_start_discard_empty(int root,int lock,int reservation);
 /* Optional one-shot maintenance admission. Production supplies only the fixed
  * release verifier. The old journal lock stays held until Launcher cleanup. */
 enum { OHC_START_MAINTENANCE_MAX = 196 };
-typedef bool (*ohc_start_maintenance_verify)(const void *,const uint8_t *,size_t,
+typedef ohc_start_maintenance_status (*ohc_start_maintenance_verify)(const void *,const uint8_t *,size_t,
     const uint8_t *,size_t);
 bool ohc_recovery_maintenance_stage(int root,int lock,const uint8_t *,size_t,
     ohc_start_maintenance_verify,const void *);

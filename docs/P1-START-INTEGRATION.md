@@ -40,8 +40,9 @@ prepare --direct-start` and `seal --direct-start` against those images
 using the independently held signing key. The policy tool receives only
 the public key and the detached signature.
 
-The App, Launcher, Guard and Owner require the `OHCST005` policy shape for
-normal Start. For this shape, use `--direct-start --media-peer <commitment>
+The App, Launcher, Guard and Owner require `OHCST005` or `OHCST006` for
+normal Start. `OHCST006` additionally binds the controller in the signed policy
+and is required without a compiled controller pin. For either shape, use `--direct-start --media-peer <commitment>
 --media-values <sw> <sh> <vw> <vh> <fps> <dpi> <gop> <bitrate> <device-type>`
 with both `prepare` and `seal`. The tool derives the profile commitment
 and advertised video dimensions. GOP and bitrate use zero for absent
@@ -121,7 +122,7 @@ the original private daemon is still live.
 
 | Transition | Requirement |
 | --- | --- |
-| App Start / authenticated Launcher request | Offline-project P-256 public key and epoch embedded in the build; matching detached-signed `OHCST005` installed. Package CDHashes alone are not the Start policy. The App checks the fixed policy path before contacting Launcher and logs `OPENHC_START_POLICY_MISSING`, `OPENHC_START_POLICY_UNREADABLE`, or `OPENHC_START_POLICY_INVALID` without policy contents. |
+| App Start / authenticated Launcher request | Offline-project P-256 public key and epoch embedded in the build; matching detached-signed `OHCST005` or `OHCST006` installed. Package CDHashes alone are not the Start policy. The App checks the fixed policy path before contacting Launcher and logs `OPENHC_START_POLICY_MISSING`, `OPENHC_START_POLICY_UNREADABLE`, or `OPENHC_START_POLICY_INVALID` without policy contents. |
 | Launcher/Guard admission and original Owner | Approved exact v1 receiver digest, same Keychain access group on Launcher/Guard/Owner, actual protected item, local Bluetooth address and protected trust. Signed media peer/profile/dimensions are currently bound into Start and checked before QR; live frames and media transport are not. |
 | Before Bluetooth effects | After configuration preflight, the device Guard denies a missing recovery backend before handing off to the Observer, acknowledging custody, or opening the recovery journal (`OPENHC_START_GUARD_RECOVERY_BACKEND_UNAVAILABLE`). A complete backend still needs pinned private BTdaemon provision/release and independent Stop/recovery. |
 | Original Owner to iPad QR | FE35 dual readiness and original foreground fence. App logs `PAIRING_QR_DISPLAYED` after rendering without QR text or PIN. Then check `CONTROL_CONNECTED` and `FE36_AUTHENTICATED` for the same generation. |
@@ -194,7 +195,7 @@ images must carry the matching verifier pin before direct policy preparation.
 
 For the Windows project signer, use `scripts/sign-start-policy-cng.ps1`
 under PowerShell 7.4+ after `prepare` and review of the body SHA-256. Pass
-the prepared `OHCST005` body, the build public PEM, the reviewed SHA-256, the
+the prepared `OHCST005` or `OHCST006` body, the build public PEM, the reviewed SHA-256, the
 matching epoch and a new detached signature path. The script neither issues
 a deployment policy nor copies a key; run `seal` against the exact build
 images and authorized inputs before treating the result as a policy.

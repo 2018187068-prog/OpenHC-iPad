@@ -15,6 +15,11 @@ on:
         type: boolean
         required: false
         default: false
+      development_receiver:
+        description: Build with the fixed public P1 development receiver group (no asset or target binding)
+        type: boolean
+        required: false
+        default: false
   push:
     branches: [openhc-p1-real-device, openhc-p1-real-device-d]
 permissions:
@@ -173,6 +178,7 @@ jobs:
           OHC_START_PUBLIC_KEY: ${{ inputs.start_public_key }}
           OHC_START_POLICY_EPOCH: ${{ inputs.start_policy_epoch }}
           OHC_SYNTHETIC_RECEIVER_PREFLIGHT: ${{ inputs.synthetic_receiver_preflight }}
+          OHC_DEVELOPMENT_RECEIVER: ${{ inputs.development_receiver }}
         shell: bash
         run: |
           set -euo pipefail
@@ -207,9 +213,18 @@ jobs:
           echo "OHC_START_KEY_SOURCE=$key_source" >> "$GITHUB_ENV"
           echo "OHC_START_BUILD_EPOCH=$epoch" >> "$GITHUB_ENV"
           echo "OPENHC_START_POLICY_INCLUDE_DIR=$RUNNER_TEMP/p1-policy" >> "$GITHUB_ENV"
-          if [[ "$OHC_SYNTHETIC_RECEIVER_PREFLIGHT" == true ]]; then
-            test "$key_source" = offline-project
+          if [[ "$OHC_SYNTHETIC_RECEIVER_PREFLIGHT" == true && "$OHC_DEVELOPMENT_RECEIVER" == true ]]; then
+            echo 'Choose at most one receiver group preset.' >&2
+            exit 1
+          fi
+          OHC_START_KEYCHAIN_GROUP=''
+          if [[ "$OHC_DEVELOPMENT_RECEIVER" == true ]]; then
+            OHC_START_KEYCHAIN_GROUP='com.gcbond.openhc.p1-development'
+          elif [[ "$OHC_SYNTHETIC_RECEIVER_PREFLIGHT" == true ]]; then
             OHC_START_KEYCHAIN_GROUP='com.example.openhc.synthetic'
+          fi
+          if [[ -n "$OHC_START_KEYCHAIN_GROUP" ]]; then
+            test "$key_source" = offline-project
             python3 - "$OHC_START_KEYCHAIN_GROUP" "$RUNNER_TEMP/p1-policy/StartReceiverEntitlements.plist" <<'PY'
           import plistlib
           import sys
@@ -224,9 +239,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          group="${OPENHC_START_KEYCHAIN_ACCESS_GROUP:-com.example.openhc.synthetic}"
           xcrun --sdk macosx clang -fobjc-arc -Wall -Wextra -Werror \
             -DOHC_START_RECEIVER_KEYCHAIN_CHECK -DOHC_START_GUARD_RECEIVER_PREFLIGHT \
-            '-DOHC_START_KEYCHAIN_ACCESS_GROUP="synthetic"' \
+            "-DOHC_START_KEYCHAIN_ACCESS_GROUP=\"$group\"" \
             -DSecItemAdd=ohc_test_keychain_add -DSecItemDelete=ohc_test_keychain_delete \
             -DSecItemCopyMatching=ohc_test_keychain_copy \
             -framework Foundation -framework LocalAuthentication -framework Security \

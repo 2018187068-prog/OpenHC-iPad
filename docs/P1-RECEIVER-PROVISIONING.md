@@ -1,6 +1,6 @@
 # One-time P1 receiver provisioning
 
-The administrative Guard commands use the existing receiver Keychain group.
+The administrative Guard commands use the receiver Keychain entitlement compiled into the build.
 They are not Start requests and do not arm recovery, open a session, change
 Bluetooth, or write `owner-trust-v1`. The default Apple CI package has no
 receiver group or target pin and cannot provision a device.
@@ -11,9 +11,14 @@ receiver group or target pin and cannot provision a device.
   Honor phone. A parseable v1 JSON is not proof of interoperability or rights
   to reuse it. Do not synthesize protocol keys or replace fields just to pass
   parsing. Prepare SHA-256 over the exact authorized file bytes offline.
-- Provision in the approved existing receiver Keychain access group, granted
-  identically to Launcher, Guard, and Owner. Do not assume a historical group
-  is authorized or add entitlements to a new executable.
+- For a fresh development import, select `development_receiver` with the
+  approved project public key and epoch in the public Apple workflow. It
+  builds Launcher, Guard and Owner with the same fixed development group
+  (`com.gcbond.openhc.p1-development`); App, Observer and BTdaemon have no
+  receiver group. It does not upload a receiver asset or a controller pin.
+  The new group does not read or migrate a historical item. Apple CI checks
+  the package and synthetic API calls, not the target device's authorization
+  of that entitlement. If the target rejects it, stop without changing trust.
 - For a build without a fixed pin, prepare and seal an OHCST006 policy with
   `--receiver-controller-sha256-file` in both commands. The file contains the
   SHA-256 of the six raw bytes of the authorized iPad controller address in the

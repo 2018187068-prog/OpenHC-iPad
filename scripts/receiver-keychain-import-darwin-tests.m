@@ -19,7 +19,7 @@ static void check_item(NSDictionary *item) {
     assert([item[(__bridge id)kSecClass] isEqual:(__bridge id)kSecClassGenericPassword]);
     assert([item[(__bridge id)kSecAttrService] isEqual:@"io.github.gcbond.openhc.fe36"]);
     assert([item[(__bridge id)kSecAttrAccount] isEqual:@"receiver-identity-v1"]);
-    assert([item[(__bridge id)kSecAttrAccessGroup] isEqual:@"synthetic"]);
+    assert([item[(__bridge id)kSecAttrAccessGroup] isEqual:@OHC_START_KEYCHAIN_ACCESS_GROUP]);
     assert([item[(__bridge id)kSecAttrSynchronizable] isEqual:@NO]);
     LAContext *context=item[(__bridge id)kSecUseAuthenticationContext];
     assert(context.interactionNotAllowed);
@@ -42,7 +42,7 @@ OSStatus ohc_test_keychain_add(CFDictionaryRef attrs,CFTypeRef *result) {
 
 OSStatus ohc_test_keychain_copy(CFDictionaryRef attrs,CFTypeRef *result) {
     NSDictionary *item=(__bridge NSDictionary *)attrs;
-    assert([item[(__bridge id)kSecAttrAccessGroup] isEqual:@"synthetic"]);
+    assert([item[(__bridge id)kSecAttrAccessGroup] isEqual:@OHC_START_KEYCHAIN_ACCESS_GROUP]);
     assert([item[(__bridge id)kSecAttrService] isEqual:@"io.github.gcbond.openhc.fe36"]);
     assert([item[(__bridge id)kSecAttrAccount] isEqual:@"receiver-identity-v1"]);
     assert(!item[(__bridge id)kSecReturnData]);

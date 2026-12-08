@@ -301,6 +301,53 @@ bool ohc_recovery_maintenance_stage(int root,int lock,const uint8_t *ticket,size
     return ok;
 }
 
+/* Keep a durable byte-for-byte copy before replacing the original approval. */
+static bool preserve_approval(int root,int source) {
+    static const char archive[]="maintenance-v1.original-approval";
+    static const char pending[]="maintenance-v1.original-pending";
+    uint8_t original[OHC_START_MAINTENANCE_MAX],copy[OHC_START_MAINTENANCE_MAX];
+    const size_t n=read_exact_file(root,approval,source,original,sizeof(original));
+    if(!n)return false;
+    int fd=openat(root,archive,O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
+    if(fd>=0) {
+        const size_t copied=read_exact_file(root,archive,fd,copy,sizeof(copy));
+        close(fd);
+        return copied==n && !memcmp(copy,original,n);
+    }
+    if(errno!=ENOENT)return false;
+    fd=openat(root,pending,O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
+    if(fd>=0) {
+        const bool safe=regular(fd) && same_named_inode(root,pending,fd);
+        close(fd);
+        if(!safe || unlinkat(root,pending,0))return false;
+    } else if(errno!=ENOENT)return false;
+    fd=openat(root,pending,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600);
+    if(fd<0)return false;
+    bool ok=regular(fd) && transfer(fd,original,n,true) && !fsync(fd) &&
+        same_named_inode(root,pending,fd) && same_named_inode(root,approval,source) &&
+        !renameat(root,pending,root,archive) && !fsync(root);
+    close(fd);
+    return ok;
+}
+
+bool ohc_recovery_maintenance_migrate(int root,int lock,const uint8_t *ticket,size_t length,
+    ohc_start_maintenance_verify verify,const void *old_policy,const void *current_policy) {
+    if(!start_locked(root,lock) || !missing(root,successor) || !missing(root,used) ||
+       !missing(root,cancelled))return false;
+    const int old=maintenance_legacy_lock(root);
+    if(old<0)return false;
+    const int source=openat(root,approval,O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
+    const bool ok=source>=0 && regular(source) && same_named_inode(root,approval,source) &&
+        approval_status(root,old,verify,old_policy)==OHC_MAINTENANCE_EXPIRED &&
+        verify_legacy(root,old,verify,current_policy,ticket,length)==OHC_MAINTENANCE_VALID &&
+        preserve_approval(root,source) &&
+        approval_status(root,old,verify,old_policy)==OHC_MAINTENANCE_EXPIRED &&
+        publish_approval(root,old,ticket,length,verify,current_policy);
+    if(source>=0)close(source);
+    close(old);
+    return ok;
+}
+
 int ohc_recovery_start_reserve_checked(int root,int lock,int *legacy_lock,
     ohc_start_maintenance_verify verify,const void *context) {
     if(!legacy_lock)return -1;

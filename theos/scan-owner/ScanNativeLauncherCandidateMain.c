@@ -18,9 +18,10 @@ int main(void) { return ohc_issuer_child_main(OHC_ISSUER_LAUNCHER_ENTRY); }
 
 static int run_maintenance(const char *action) {
     const bool stage=!strcmp(action,"--maintenance-stage");
+    const bool migrate=!strcmp(action,"--maintenance-migrate");
     const bool rollback=!strcmp(action,"--maintenance-rollback");
     if(geteuid()!=0)return 78;
-    if(!stage && !rollback) {
+    if(!stage && !migrate && !rollback) {
         ohc_start_trust_policy policy;
         char boot[37];uint64_t now;
         if(strcmp(action,"--maintenance-clock") || !ohc_start_trust_policy_load(&policy) ||
@@ -30,15 +31,25 @@ static int run_maintenance(const char *action) {
         putchar('\n');
         return 0;
     }
-    uint8_t ticket[OHC_START_MAINTENANCE_MAX+1];size_t length=0;
-    ohc_start_trust_policy policy;
-    if(stage) {
+    uint8_t input_bytes[2+OHC_START_POLICY_MAX_SIZE+OHC_START_MAINTENANCE_MAX+1];
+    const uint8_t *ticket=input_bytes;
+    size_t length=0;
+    ohc_start_trust_policy policy,old_policy;
+    if(stage || migrate) {
         struct stat input;
-        /* The caller passes a fixed regular file on stdin, not a device IPC. */
         if(fstat(STDIN_FILENO,&input) || !S_ISREG(input.st_mode) || input.st_size<=0 ||
-           input.st_size>OHC_START_MAINTENANCE_MAX || !ohc_start_trust_policy_load(&policy))return 78;
-        length=fread(ticket,1,sizeof(ticket),stdin);
+           input.st_size>=(off_t)sizeof(input_bytes) || !ohc_start_trust_policy_load(&policy))return 78;
+        length=fread(input_bytes,1,sizeof(input_bytes),stdin);
         if(ferror(stdin) || length!=(size_t)input.st_size)return 78;
+        if(migrate) {
+            if(length<2)return 78;
+            const size_t old_length=((size_t)input_bytes[0]<<8)|input_bytes[1];
+            if(old_length>OHC_START_POLICY_MAX_SIZE || old_length+2>=length ||
+               !ohc_start_trust_policy_verify(input_bytes+2,old_length,&old_policy))return 78;
+            ticket=input_bytes+2+old_length;
+            length-=2+old_length;
+        }
+        if(length>OHC_START_MAINTENANCE_MAX)return 78;
     }
     const int db=open("/var/jb/var/db",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
     if(db<0)return 78;
@@ -48,8 +59,11 @@ static int run_maintenance(const char *action) {
     const int lock=ohc_recovery_start_lock(root);
     bool ok=false;
     if(lock>=0) {
-        ok=stage?ohc_recovery_maintenance_stage(root,lock,ticket,length,
-            ohc_start_trust_maintenance_verify,&policy):ohc_recovery_maintenance_rollback(root,lock);
+        if(stage)ok=ohc_recovery_maintenance_stage(root,lock,ticket,length,
+            ohc_start_trust_maintenance_verify,&policy);
+        else if(migrate)ok=ohc_recovery_maintenance_migrate(root,lock,ticket,length,
+            ohc_start_trust_maintenance_verify,&old_policy,&policy);
+        else ok=ohc_recovery_maintenance_rollback(root,lock);
         close(lock);
     }
     close(root);

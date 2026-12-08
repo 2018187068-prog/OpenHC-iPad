@@ -90,6 +90,8 @@ typedef ohc_start_maintenance_status (*ohc_start_maintenance_verify)(const void 
     const uint8_t *,size_t);
 bool ohc_recovery_maintenance_stage(int root,int lock,const uint8_t *,size_t,
     ohc_start_maintenance_verify,const void *);
+bool ohc_recovery_maintenance_migrate(int root,int lock,const uint8_t *,size_t,
+    ohc_start_maintenance_verify,const void *old_policy,const void *current_policy);
 int ohc_recovery_start_reserve_checked(int root,int lock,int *legacy_lock,
     ohc_start_maintenance_verify,const void *);
 bool ohc_recovery_maintenance_begin_offer(int root,int lock,int reservation,int legacy_lock,

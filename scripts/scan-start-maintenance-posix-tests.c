@@ -203,10 +203,66 @@ static void renewal_case(void) {
     close(root);assert(!rmdir(path));
 }
 
+typedef struct { uint64_t now; bool old; bool signature_ok; } policy_fixture;
+static ohc_start_maintenance_status verify_policy(const void *context,const uint8_t *body,size_t n,
+    const uint8_t *journal,size_t size) {
+    const policy_fixture *policy=context;
+    if(!policy || !policy->signature_ok ||
+       (policy->old ? n!=sizeof(ticket) || memcmp(body,ticket,n) :
+                      n!=sizeof(replacement) || memcmp(body,replacement,n)))return OHC_MAINTENANCE_DENIED;
+    return verify(&policy->now,body,n,journal,size);
+}
+
+static void migration_case(int phase) {
+    char path[]="/tmp/ohc-migrate-XXXXXX";
+    assert(mkdtemp(path));
+    const int root=open(path,O_RDONLY|O_DIRECTORY|O_CLOEXEC);
+    assert(root>=0);
+    int lock=ohc_recovery_start_lock(root);
+    const int old=create_original(root,lock);
+    policy_fixture prior={220,true,true}, current={220,false,true}, bad={220,true,false};
+    assert(!ohc_recovery_maintenance_migrate(root,lock,replacement,sizeof(replacement),verify_policy,&bad,&current));
+    assert(!ohc_recovery_maintenance_migrate(root,lock,replacement,sizeof(replacement),verify_policy,&current,&current));
+    assert(!ohc_recovery_maintenance_migrate(root,lock,ticket,sizeof(ticket),verify_policy,&prior,&current));
+    contender(root,lock);
+    if(phase) {
+        close(lock);
+        const pid_t child=fork();assert(child>=0);
+        if(!child) {
+            interrupt_publication=phase;
+            lock=ohc_recovery_start_lock(root);assert(lock>=0);
+            (void)ohc_recovery_maintenance_migrate(root,lock,replacement,sizeof(replacement),verify_policy,&prior,&current);
+            _exit(99);
+        }
+        child_done(child,50+phase);
+        lock=ohc_recovery_start_lock(root);assert(lock>=0);
+        if(phase==1) {
+            check_ticket(root,ticket,sizeof(ticket));
+            assert(ohc_recovery_maintenance_migrate(root,lock,replacement,sizeof(replacement),verify_policy,&prior,&current));
+        }
+    } else assert(ohc_recovery_maintenance_migrate(root,lock,replacement,sizeof(replacement),verify_policy,&prior,&current));
+    check_ticket(root,replacement,sizeof(replacement));
+    const int archived=openat(root,"maintenance-v1.original-approval",O_RDONLY|O_NOFOLLOW);
+    uint8_t bytes[sizeof(ticket)];
+    assert(archived>=0 && read(archived,bytes,sizeof(bytes))==(ssize_t)sizeof(bytes) && !memcmp(bytes,ticket,sizeof(bytes)));
+    close(archived);
+    assert(!ohc_recovery_maintenance_migrate(root,lock,replacement,sizeof(replacement),verify_policy,&prior,&current));
+    check_old(root,lock,old);
+    assert(!unlinkat(old,"recovery.journal",0) && !unlinkat(old,"recovery.lock",0));
+    close(old);
+    assert(!unlinkat(root,"active",AT_REMOVEDIR) && !unlinkat(root,"maintenance-v1.approval",0));
+    assert(!unlinkat(root,"maintenance-v1.original-approval",0));
+    close(lock);assert(!unlinkat(root,"start.lock",0));close(root);assert(!rmdir(path));
+}
+
 int main(void) {
     crash_case(false);
     crash_case(true);
     renewal_case();
+    migration_case(0);
+    migration_case(1);
+    migration_case(2);
+    puts("P1_MAINTENANCE_POLICY_MIGRATION_SYNTHETIC_OK");
     puts("P1_MAINTENANCE_POSIX_OK;LEGACY_DENIED;CONTENTION;PRE_OFFER_ROLLBACK;POST_OFFER_FENCED;SYNTHETIC_AUTHORITY");
     puts("P1_MAINTENANCE_RENEWAL_POSIX_OK;EXPIRY;LOCK_CONTENTION;EXIT_BEFORE_AND_AFTER_RENAME;NO_REOPEN");
 }

@@ -6,9 +6,7 @@
 #include "ScanPrivateStackIssuer.h"
 #include "ScanPrivateStackGuardChannel.h"
 #include <fcntl.h>
-#include <stdio.h>
 #include <string.h>
-#include <sys/stat.h>
 #include <unistd.h>
 
 #define OHC_DAEMON_ISSUER_FD 4
@@ -20,17 +18,11 @@ static uint8_t owner_hash[OHC_START_CDHASH_SIZE];
 static int64_t start_end;
 static bool listen_pending;
 
-static bool session_matches(const char *session,const ohc_private_stack_session_pin *pin) {
-    char expected[OHC_PRIVATE_STACK_SESSION_PATH_MAX];
-    struct stat directory;
-    if(!session || pin->name[28] || memcmp(pin->name,"ohc-",4))return false;
-    for(size_t i=4;i<28;i++)
-        if(!strchr("0123456789abcdef",pin->name[i]) || !pin->name[i])return false;
-    const int size=snprintf(expected,sizeof(expected),OHC_DEVICE_STACK_ROOT "/%s",pin->name);
-    return size>0 && (size_t)size<sizeof(expected) && !strcmp(session,expected) &&
-        !lstat(session,&directory) && S_ISDIR(directory.st_mode) && directory.st_uid==0 &&
-        (directory.st_mode&07777)==0700 && (uint64_t)directory.st_dev==pin->device &&
-        (uint64_t)directory.st_ino==pin->inode;
+static bool session_matches(const char *path,const ohc_private_stack_session_pin *pin) {
+    ohc_private_stack_session session={0};
+    const bool matches=path && ohc_device_stack_reopen_session(&session,pin) && !strcmp(path,session.path);
+    ohc_private_stack_session_release(&session);
+    return matches;
 }
 static bool same_offer(const ohc_stack_issuer_offer *guard,const ohc_stack_issuer_offer *issuer) {
     const ohc_private_stack_role_pins *g=&guard->roles,*i=&issuer->roles;

@@ -263,11 +263,13 @@ static void run_guard(int launcher,int issuer,ohc_native_authority *authority,in
 int main(int argc,char **argv) {
     alarm(20);
     assert(argc==3 && geteuid()==0);
-    const bool deny=!strcmp(argv[2],"deny"),exercise_owner=!strcmp(argv[2],"bound");
-    const int root=open(OHC_DEVICE_STACK_ROOT,O_RDONLY|O_DIRECTORY|O_CLOEXEC);
+    const bool deny=!strcmp(argv[2],"deny"),maintenance=!strcmp(argv[2],"maintenance");
+    const bool exercise_owner=!strcmp(argv[2],"bound") || maintenance;
+    const int root=ohc_device_stack_open_root(maintenance,maintenance);
+    const char *path=maintenance?OHC_DEVICE_STACK_MAINTENANCE_ROOT:OHC_DEVICE_STACK_ROOT;
     ohc_native_authority authority={.directory=open(argv[1],O_RDONLY|O_DIRECTORY|O_CLOEXEC),
         .owner_state=OHC_N_NOT_STARTED};
-    assert(root>=0 && authority.directory>=0 && ohc_private_stack_session_create(&authority.session,root,OHC_DEVICE_STACK_ROOT));
+    assert(root>=0 && authority.directory>=0 && ohc_private_stack_session_create(&authority.session,root,path));
     close(root);
     const int64_t end=ohc_lease_now()+14000;
     int sync[2],issuer[2],lease[2];
@@ -308,6 +310,7 @@ int main(int argc,char **argv) {
     ohc_start_role_issuer_destroy(roles);
     assert(ohc_private_stack_session_close_empty(&authority.session));
     puts(deny?"PRODUCTION_LOAD_WRONG_ISSUER_OBSERVER_DENIED_BEFORE_TRANSPORT":"PRODUCTION_LOAD_LISTENER_READY_AND_UNLOAD_AFTER_INDEPENDENT_OFF");
+    if(maintenance)puts("PRODUCTION_MAINTENANCE_NAMESPACE_OK;LEGACY_NAMESPACE_RETAINED");
     return 0;
 }
 #endif

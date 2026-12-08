@@ -20,6 +20,8 @@ def render(original):
         '  $OPENHC_ROOT/theos/scan-owner/ScanPrivateStackDaemonProvisionUnavailable.c ${LDFLAGS[@]} -o $OUT':
             '  $OPENHC_ROOT/theos/mach-receipt-candidate/StartTrustPolicy.c \\\n'
             '  $OPENHC_ROOT/theos/scan-owner/ScanPrivateStackIssuer.c \\\n'
+            '  $OPENHC_ROOT/theos/scan-owner/ScanDevicePrivateStackRoot.c \\\n'
+            '  $OPENHC_ROOT/theos/scan-owner/ScanPrivateStackSessionCreate.c \\\n'
             '  $OPENHC_ROOT/theos/scan-owner/ScanPrivateStackDaemonProvisionUnavailable.c ${LDFLAGS[@]} -o $OUT',
         'SDK=${SDK:?set SDK to the local iPhoneOS SDK path}':
             'SDK=${SDK:?set SDK to the local iPhoneOS SDK path}\n'

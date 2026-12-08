@@ -64,11 +64,10 @@ static int serve_private(ohc_observer_channel *channel,int directory,const ohc_s
         syslog(LOG_NOTICE,"OPENHC_START_PRIVATE_BTDAEMON_IMAGE_UNAVAILABLE");
         return 78;
     }
-    const int root=ohc_device_stack_open_root(false);
     ohc_private_stack_session session={0};
-    const bool reopened=root>=0 && ohc_private_stack_session_reopen(&session,root,OHC_DEVICE_STACK_ROOT,&binding->private_session);
-    if(root>=0)close(root);
-    if(!reopened) {syslog(LOG_NOTICE,"OPENHC_START_PRIVATE_STACK_PIN_DENIED");return 78;}
+    if(!ohc_device_stack_reopen_session(&session,&binding->private_session)) {
+        syslog(LOG_NOTICE,"OPENHC_START_PRIVATE_STACK_PIN_DENIED");return 78;
+    }
     device_observer_peer peer={.pins=&binding->pins,.guard=guard,.session=&session,.policy=policy,
         .program=executable,.journal_directory=directory};
     const ohc_target_private_stack stack={.directory=session.directory_fd,.canonical_directory=session.path,

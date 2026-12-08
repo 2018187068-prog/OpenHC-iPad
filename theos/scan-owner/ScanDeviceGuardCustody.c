@@ -111,10 +111,7 @@ ohc_native_authority *ohc_native_authority_provision_guard_custody(const ohc_gua
         close(directory);
         return NULL;
     }
-    const int root=ohc_device_stack_open_root(false);
-    const bool session_ok=root>=0 && ohc_private_stack_parent_exclusive(root,c->private_session.name) &&
-        ohc_private_stack_session_reopen(&next.private_session,root,OHC_DEVICE_STACK_ROOT,&c->private_session);
-    if(root>=0)close(root);
+    const bool session_ok=ohc_device_stack_reopen_session(&next.private_session,&c->private_session);
     if(!session_ok || !ohc_guard_provision_pins_valid(&c->pins,ohc_lease_now())) {
         syslog(LOG_NOTICE,"OPENHC_START_GUARD_PRIVATE_STACK_PIN_DENIED");
         ohc_private_stack_session_release(&next.private_session);

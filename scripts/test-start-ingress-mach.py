@@ -55,6 +55,13 @@ def maintenance_wiring():
     assert admin.index('geteuid()!=0') < admin.index('ohc_recovery_start_lock(')
     assert admin.index('ohc_recovery_start_lock(') < admin.index('ohc_recovery_maintenance_stage(')
     assert 'ohc_start_trust_maintenance_verify,&policy' in admin
+    assert 'ohc_start_observer_bind_guard(&s->observer,sealed,s->recovery_directory,s->legacy_lock>=0)' in entry
+    for filename, pin in (('ScanDeviceGuardCustody.c', '&c->private_session'),
+                          ('ScanStartObserverMain.c', '&binding->private_session'),
+                          ('ScanDeviceOwnerCustody.c', 'pin'),
+                          ('ScanPrivateStackDaemonProvisionUnavailable.c', 'pin')):
+        source = (OWNER / filename).read_text(encoding='utf-8')
+        assert re.search(r'ohc_device_stack_reopen_session\([^,]+,' + re.escape(pin) + r'\)', source)
     print('P1_MAINTENANCE_ENTRY_WIRING_OK;SOURCE_ONLY;NO_DEVICE')
 
 

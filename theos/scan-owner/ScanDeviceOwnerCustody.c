@@ -62,11 +62,7 @@ bool ohc_native_authority_owner_btstack_descriptor(ohc_native_authority *authori
     authority->stack_attempted=true;
     const ohc_private_stack_session_pin *pin=&authority->header.stack_session;
     ohc_private_stack_session session={0};
-    const int root=ohc_device_stack_open_root(false);
-    if(root<0)return false;
-    const bool opened=ohc_private_stack_session_reopen(&session,root,OHC_DEVICE_STACK_ROOT,pin) &&
-        ohc_private_stack_parent_exclusive(root,pin->name);
-    close(root);
+    const bool opened=ohc_device_stack_reopen_session(&session,pin);
     int fd=-1;
     if(opened)fd=ohc_private_stack_endpoint_connect_pinned(session.directory_fd,session.path,
         authority->header.stack_endpoint_inode,ohc_private_stack_peer_identity_matches,&authority->header.stack_daemon);

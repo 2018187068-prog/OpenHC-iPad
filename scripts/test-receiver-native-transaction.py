@@ -72,6 +72,10 @@ def main():
             executable('posix', POSIX)
             executable('maintenance', ['scripts/scan-start-maintenance-posix-tests.c'] + CORE +
                        [OWNER + 'ScanRecoveryJournal.c'])
+            if os.geteuid() == 0:
+                executable('maintenance-namespace', [f'-DOHC_DEVICE_STACK_PARENT="{Path(tmp).resolve()}/stack-parent"',
+                           'scripts/scan-start-maintenance-namespace-posix-tests.c',
+                           OWNER + 'ScanDevicePrivateStackRoot.c', OWNER + 'ScanPrivateStackSessionCreate.c'])
         else:
             print('RECOVERY_POSIX_RUNTIME_NOT_RUN=Windows;NO_PLATFORM_ACCEPTANCE')
         if sys.platform == 'darwin':

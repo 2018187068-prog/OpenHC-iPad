@@ -16,17 +16,20 @@ DRIVER = ("ScanPrivateStackIssuerLaunch", "ScanOnDemandGuard", "ScanOnDemandGuar
           "ScanOnDemandJournal", "ScanOnDemandFacts", "ScanGuardExecCustody", "ScanGuardExecBootstrap",
           "ScanPrivateStackSessionCreate", "ScanPrivateStackChild", "ScanPrivateStackChildIdentity",
           "ScanPrivateStackLifecycle", "ScanPrivateDescriptors", "ScanRecoveryObserverChannel",
+          "ScanDevicePrivateStackRoot",
           "ScanStartRoleIssuer", "ScanNativeRecoveryCandidate", "ScanNativeAuthorityUnavailable",
           "ScanRecoveryJournal", "ScanRecoveryRecord", "ScanLeaseChannel", "ScanLeaseProtocol", "ScanOwnerExecRelease",
           "ScanOwnerExecReleaseUnavailable")
 DAEMON = ("ScanPrivateStackDaemonProvisionUnavailable", "ScanPrivateStackDaemonAdmission",
-          "ScanPrivateStackPeerRoles", "ScanPrivateStackClientAdmission")
+          "ScanPrivateStackPeerRoles", "ScanPrivateStackClientAdmission",
+          "ScanDevicePrivateStackRoot", "ScanPrivateStackSessionCreate")
 
 
 def build(command, directory):
     probe, daemon = directory / "probe", directory / "daemon"
     flags = ["-std=c11", "-Wall", "-Wextra", "-Werror", "-pedantic",
-             f'-DOHC_DEVICE_STACK_ROOT="{(directory / "stack").as_posix()}"', f'-DOHC_DEVICE_STACK_DAEMON="{daemon.as_posix()}"',
+             f'-DOHC_DEVICE_STACK_PARENT="{directory.as_posix()}"', '-DOHC_DEVICE_STACK_NAME="stack"',
+             f'-DOHC_DEVICE_STACK_DAEMON="{daemon.as_posix()}"',
              f'-DOHC_STACK_FIXTURE_HASHES="{(directory / "hashes").as_posix()}"']
     for binary, units, definitions in (
         (probe, DRIVER, ("OHC_GUARD_EXEC_CUSTODY", "OHC_GUARD_PRIVATE_STACK_EXEC", "OHC_START_LAUNCHER_ROLES")),
@@ -57,14 +60,20 @@ def main():
         identities = (code_hash(probe), code_hash(daemon))
         assert identities[0] != identities[1]
         (directory / "hashes").write_bytes(b"".join(identities))
-        stack, normal, deny, bound = (directory / name for name in ("stack", "normal", "deny", "bound"))
-        sp.run(["sudo", "-n", "install", "-d", "-m", "0700", stack, normal, deny, bound], check=True, timeout=20)
+        stack, normal, deny, bound, maintenance = (directory / name for name in
+                                                   ("stack", "normal", "deny", "bound", "maintenance"))
+        sp.run(["sudo", "-n", "install", "-d", "-m", "0700", stack, normal, deny, bound, maintenance], check=True, timeout=20)
         sp.run(["sudo", "-n", "chown", "0", daemon], check=True, timeout=20)
         try:
+            sp.run(["sudo", "-n", "chown", "0", directory], check=True, timeout=20)
             for journal in (normal, deny, bound):
                 sp.run(["sudo", "-n", probe, journal, journal.name], check=True, timeout=25)
+            retired = stack / "retired-sentinel"
+            sp.run(["sudo", "-n", "install", "-d", "-m", "0700", retired], check=True, timeout=20)
+            sp.run(["sudo", "-n", probe, maintenance, maintenance.name], check=True, timeout=25)
+            sp.run(["sudo", "-n", "test", "-d", retired], check=True, timeout=20)
         finally:
-            sp.run(["sudo", "-n", "chown", "-R", str(os.getuid()), stack, normal, deny, bound, daemon], check=True, timeout=20)
+            sp.run(["sudo", "-n", "chown", "-R", str(os.getuid()), directory], check=True, timeout=20)
 
 
 if __name__ == "__main__":

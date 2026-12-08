@@ -9,9 +9,9 @@ include $(THEOS)/makefiles/common.mk
 override _THEOS_PLATFORM_DPKG_DEB := $(THEOS_PROJECT_DIR)/../../scripts/scan-demo-dpkg-deb.sh
 
 APPLICATION_NAME = OpenHCDemo
-# This is a UI-only build: no owner, bridge, radio, or identity provider.
-OpenHCDemo_FILES = main.m
-OpenHCDemo_FRAMEWORKS = UIKit Foundation
+# Read-only controller observation. No radio command or owner authority.
+OpenHCDemo_FILES = main.m ScanLocalControllerIdentity.c
+OpenHCDemo_FRAMEWORKS = UIKit Foundation CoreFoundation
 OpenHCDemo_CFLAGS = -Wall -Wextra -Werror
 OpenHCDemo_OBJCFLAGS = -fobjc-arc
 

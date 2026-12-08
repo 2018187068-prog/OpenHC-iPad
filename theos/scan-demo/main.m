@@ -1,10 +1,12 @@
 #import <UIKit/UIKit.h>
+#include "ScanLocalControllerIdentity.h"
 
 @interface OHCDemoController : UIViewController
 @end
 
 @implementation OHCDemoController {
     UILabel *_statusLabel;
+    UIButton *_startButton;
 }
 
 - (void)viewDidLoad {
@@ -18,20 +20,20 @@
     title.numberOfLines = 0;
 
     _statusLabel = [UILabel new];
-    _statusLabel.text = @"界面预览 · 不支持手机连接";
+    _statusLabel.text = @"此构建仅检查本机蓝牙地址，不启动配对。";
     _statusLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
     _statusLabel.adjustsFontForContentSizeCategory = YES;
     _statusLabel.numberOfLines = 0;
     _statusLabel.accessibilityIdentifier = @"demo.status";
 
-    UIButton *start = [UIButton buttonWithType:UIButtonTypeSystem];
+    _startButton = [UIButton buttonWithType:UIButtonTypeSystem];
     UIButtonConfiguration *buttonConfiguration = [UIButtonConfiguration filledButtonConfiguration];
     buttonConfiguration.title = @"Start";
-    start.configuration = buttonConfiguration;
-    start.accessibilityIdentifier = @"demo.start";
-    [start addTarget:self action:@selector(startTapped) forControlEvents:UIControlEventTouchUpInside];
+    _startButton.configuration = buttonConfiguration;
+    _startButton.accessibilityIdentifier = @"demo.start";
+    [_startButton addTarget:self action:@selector(startTapped) forControlEvents:UIControlEventTouchUpInside];
 
-    UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[title, _statusLabel, start]];
+    UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[title, _statusLabel, _startButton]];
     stack.axis = UILayoutConstraintAxisVertical;
     stack.alignment = UIStackViewAlignmentLeading;
     stack.spacing = 16;
@@ -47,10 +49,24 @@
 }
 
 - (void)startTapped {
-    // Same default-deny behavior as scan-ui without its trusted owner handoff.
-    // Do not start radio effects or display a fabricated QR or PIN.
-    _statusLabel.text = @"无法启动：此版本未接入可信会话服务，不会生成二维码。";
-    UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification, _statusLabel.text);
+    if (!_startButton.enabled) return;
+    _startButton.enabled = NO;
+    _statusLabel.text = @"正在检查本机蓝牙地址…";
+    __weak OHCDemoController *weak = self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        uint8_t address[6];
+        const bool available = ohc_owner_read_local_bd_addr(address);
+        // Return only the availability bit to UIKit. Never log or persist the address.
+        dispatch_async(dispatch_get_main_queue(), ^{
+            OHCDemoController *controller = weak;
+            if (!controller) return;
+            controller->_statusLabel.text = available
+                ? @"已读到本机蓝牙地址；没有可用的可信 FE35 会话服务，不出码。"
+                : @"当前进程无法读取本机蓝牙地址；未启动配对。";
+            controller->_startButton.enabled = YES;
+            UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification, controller->_statusLabel.text);
+        });
+    });
 }
 
 @end

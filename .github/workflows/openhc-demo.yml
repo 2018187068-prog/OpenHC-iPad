@@ -1,4 +1,4 @@
-name: OpenHC Demo UI package
+name: OpenHC Demo controller-probe package
 
 on:
   workflow_dispatch:
@@ -16,7 +16,7 @@ permissions:
 
 jobs:
   package:
-    runs-on: macos-15
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
         with:
@@ -37,7 +37,12 @@ jobs:
           set -euo pipefail
           python3 scripts/test-scan-demo-archive.py
           python3 scripts/test-scan-demo-archive.py --native-writer scripts/scan-demo-dpkg-deb.sh
-      - name: Build standalone rootless UI package
+          # The address reader has no usable address in a non-iPad process.
+          xcrun --sdk macosx clang -std=c11 -Wall -Wextra -Werror \
+            theos/scan-demo/test-controller-probe.c theos/scan-demo/ScanLocalControllerIdentity.c \
+            -o "$RUNNER_TEMP/demo-controller-probe-test"
+          "$RUNNER_TEMP/demo-controller-probe-test"
+      - name: Build standalone rootless controller-probe package
         shell: bash
         run: make -C theos/scan-demo package FINALPACKAGE=1 TARGET_CODESIGN=ldid TARGET_CODESIGN_FLAGS=-S
       - name: Check exact archive layout, deployment target, and signature
@@ -56,6 +61,6 @@ jobs:
           (cd "$RUNNER_TEMP/demo-package" && shasum -a 256 ./*.deb > SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
-          name: openhc-demo-ui-${{ github.sha }}
+          name: openhc-demo-controller-probe-${{ github.sha }}
           path: ${{ runner.temp }}/demo-package/
           if-no-files-found: error

@@ -1,8 +1,8 @@
 Package: com.gcbond.openhc-demo
-Name: OpenHC Demo (UI Preview)
+Name: OpenHC Demo (Controller Probe)
 Version: 0.1.0
 Architecture: iphoneos-arm64
-Description: UI-only OpenHC iPad preview; live pairing is unavailable.
+Description: Read-only OpenHC iPad controller probe; live pairing is unavailable.
 Maintainer: OpenHC
 Section: Development
 Depends: firmware (>= 15.0)

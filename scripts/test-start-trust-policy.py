@@ -241,6 +241,81 @@ def main():
             path.write_bytes(payload)
             inputs.append(str(path))
         run(str(d / 'probe'), *inputs)
+        # Use ephemeral fixture keys and a deterministic boot clock. The actual
+        # verifier and Security.framework perform every signature check.
+        migration_probe = r'''
+#include "StartTrustPolicy.h"
+#include <assert.h>
+#include <errno.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/types.h>
+#include <time.h>
+static uint64_t now_ms=220;
+int fixture_sysctl(const char *name,void *out,size_t *length,void *newp,size_t newlen) {
+    const char boot[]="00000000-0000-0000-0000-000000000001";
+    (void)newp;(void)newlen;
+    if(strcmp(name,"kern.bootsessionuuid") || *length<sizeof(boot))return -1;
+    memcpy(out,boot,sizeof(boot));*length=sizeof(boot);return 0;
+}
+int fixture_clock(clockid_t id,struct timespec *ts) {
+    (void)id;ts->tv_sec=now_ms/1000;ts->tv_nsec=(now_ms%1000)*1000000;return 0;
+}
+static size_t read_file(const char *path,uint8_t *bytes,size_t cap) {
+    FILE *f=fopen(path,"rb");assert(f);size_t n=fread(bytes,1,cap,f);assert(!ferror(f));fclose(f);return n;
+}
+int main(int argc,char **argv) {
+    assert(argc==7);
+    uint8_t bytes[512],oldticket[256],newticket[256];
+    ohc_start_trust_policy old,current,wrong;
+    size_t n=read_file(argv[1],bytes,sizeof(bytes));assert(ohc_start_trust_policy_verify(bytes,n,&old));
+    n=read_file(argv[2],bytes,sizeof(bytes));assert(ohc_start_trust_policy_verify(bytes,n,&current));
+    n=read_file(argv[3],bytes,sizeof(bytes));assert(!ohc_start_trust_policy_verify(bytes,n,&wrong));
+    size_t a=read_file(argv[4],oldticket,sizeof(oldticket));
+    size_t b=read_file(argv[5],newticket,sizeof(newticket));
+    const uint8_t journal[]="synthetic journal";
+    assert(ohc_start_trust_maintenance_verify(&old,oldticket,a,journal,sizeof(journal)-1)==OHC_MAINTENANCE_EXPIRED);
+    assert(ohc_start_trust_maintenance_verify(&current,newticket,b,journal,sizeof(journal)-1)==OHC_MAINTENANCE_VALID);
+    assert(ohc_start_trust_maintenance_verify(&current,oldticket,a,journal,sizeof(journal)-1)==OHC_MAINTENANCE_DENIED);
+    assert(ohc_start_trust_maintenance_verify(&old,oldticket,a,(const uint8_t *)"wrong",5)==OHC_MAINTENANCE_DENIED);
+    oldticket[a-1]^=1;
+    assert(ohc_start_trust_maintenance_verify(&old,oldticket,a,journal,sizeof(journal)-1)==OHC_MAINTENANCE_DENIED);
+    a=read_file(argv[6],oldticket,sizeof(oldticket));
+    assert(ohc_start_trust_maintenance_verify(&old,oldticket,a,journal,sizeof(journal)-1)==OHC_MAINTENANCE_DENIED);
+    puts("MAINTENANCE_REAL_SIGNATURES_OK");return 0;
+}
+'''
+        (d / 'migration-probe.c').write_text(migration_probe)
+        (d / 'clock-shim.h').write_text('#include <sys/types.h>\n#include <sys/sysctl.h>\n#include <time.h>\n'
+            'int fixture_sysctl(const char *,void *,size_t *,void *,size_t);\n'
+            'int fixture_clock(clockid_t,struct timespec *);\n'
+            '#define sysctlbyname fixture_sysctl\n#define clock_gettime fixture_clock\n')
+        run('xcrun', '--sdk', 'macosx', 'clang', *flags, '-include', str(d / 'open-shim.h'),
+            '-include', str(d / 'clock-shim.h'), '-c', source, '-o', str(d / 'migration-policy.o'))
+        # Keep the normal fixed-path shim linked, although this probe uses verify directly.
+        (d / 'migration-open.c').write_text('#include <errno.h>\nint ohc_fixture_policy_open(const char *p,int f)'
+            '{(void)p;(void)f;errno=ENOENT;return -1;}\n')
+        run('xcrun', '--sdk', 'macosx', 'clang', *flags, str(d / 'migration-probe.c'),
+            str(d / 'migration-open.c'), str(d / 'migration-policy.o'), '-framework', 'CoreFoundation',
+            '-framework', 'Security', '-o', str(d / 'migration-probe'))
+        old_body = bound
+        changed_pins = [bytes([role + 10]) * 20 for role in range(1, 8)]
+        changed_pins[1] = bytes(20)
+        new_body = policy_body(42, changed_pins, config_digest, signed_media, direct_start=True,
+                               media_values=media_values, controller_digest=controller)
+        journal_hash = hashlib.sha256(b'synthetic journal').digest()
+        boot = b'00000000-0000-0000-0000-000000000001'
+        def ticket(policy, begin, end, signer=primary):
+            return signed(b'OHCMT001' + hashlib.sha256(policy).digest() + journal_hash + boot +
+                          begin.to_bytes(8, 'big') + end.to_bytes(8, 'big'), signer)
+        payloads = [signed(old_body), signed(new_body), signed(old_body, foreign),
+                    ticket(old_body,100,220), ticket(new_body,220,340), ticket(old_body,100,220,foreign)]
+        paths = []
+        for index, payload in enumerate(payloads):
+            path = d / ('migration-' + str(index))
+            path.write_bytes(payload)
+            paths.append(str(path))
+        run(str(d / 'migration-probe'), *paths)
         print('START_TRUST_POLICY_SECURITY_OK;SIGNED_PRESENTATION;SIGNED_RECEIVER_DIGEST;SIGNED_CONTROLLER_MATCH;EXACT_EPOCH;DISTINCT_ROLE_PINS;IPADOS_ARM64_OBJECT;NOT_DEPLOYED')
 
 

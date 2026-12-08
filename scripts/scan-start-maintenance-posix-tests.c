@@ -34,9 +34,12 @@ static ohc_start_maintenance_status verify(const void *clock,const uint8_t *body
 static int interrupt_publication;
 int ohc_test_renameat(int from,const char *source,int to,const char *target) {
     const bool watched=!strcmp(source,"maintenance-v1.pending") && !strcmp(target,"maintenance-v1.approval");
+    const bool archive=!strcmp(source,"maintenance-v1.original-pending") && !strcmp(target,"maintenance-v1.original-approval");
+    if(archive && interrupt_publication==3)_exit(53);
     if(watched && interrupt_publication==1)_exit(51);
     const int result=renameat(from,source,to,target);
     if(watched && !result && interrupt_publication==2)_exit(52);
+    if(archive && !result && interrupt_publication==4)_exit(54);
     return result;
 }
 
@@ -236,7 +239,7 @@ static void migration_case(int phase) {
         }
         child_done(child,50+phase);
         lock=ohc_recovery_start_lock(root);assert(lock>=0);
-        if(phase==1) {
+        if(phase!=2) {
             check_ticket(root,ticket,sizeof(ticket));
             assert(ohc_recovery_maintenance_migrate(root,lock,replacement,sizeof(replacement),verify_policy,&prior,&current));
         }
@@ -262,6 +265,8 @@ int main(void) {
     migration_case(0);
     migration_case(1);
     migration_case(2);
+    migration_case(3);
+    migration_case(4);
     puts("P1_MAINTENANCE_POLICY_MIGRATION_SYNTHETIC_OK");
     puts("P1_MAINTENANCE_POSIX_OK;LEGACY_DENIED;CONTENTION;PRE_OFFER_ROLLBACK;POST_OFFER_FENCED;SYNTHETIC_AUTHORITY");
     puts("P1_MAINTENANCE_RENEWAL_POSIX_OK;EXPIRY;LOCK_CONTENTION;EXIT_BEFORE_AND_AFTER_RENAME;NO_REOPEN");

@@ -72,7 +72,9 @@ int main(void) {
         BOOL (^accept)(const uint8_t *,NSUInteger)=^BOOL(const uint8_t *bytes,NSUInteger n) {
             return bytes==asset.bytes && n==asset.length;
         };
-        assert(!ohc_start_receiver_keychain_import(NULL,asset,accept));
+        ohc_start_trust_policy unverified=policy;
+        unverified.epoch=0;
+        assert(!ohc_start_receiver_keychain_import(&unverified,asset,accept));
         assert(!ohc_start_receiver_keychain_import(&policy,[NSData data],accept));
         assert(!ohc_start_receiver_keychain_import(&policy,asset,^BOOL(__unused const uint8_t *b,__unused NSUInteger n){return NO;}));
         assert(adds==0);

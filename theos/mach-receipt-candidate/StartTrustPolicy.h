@@ -70,3 +70,7 @@ typedef enum {
 ohc_start_maintenance_status ohc_start_trust_maintenance_verify(const void *policy,const uint8_t *ticket,size_t length,
     const uint8_t *journal,size_t journal_length);
 bool ohc_start_maintenance_clock(char boot[37],uint64_t *monotonic_ms);
+
+/* Detached preservation authorization over the old ticket and exact directory pins. */
+enum { OHC_PRESERVE_BODY_SIZE=101, OHC_PRESERVE_MAX_SIZE=173 };
+bool ohc_start_trust_preservation_verify(const uint8_t *,size_t,const uint8_t *,size_t);

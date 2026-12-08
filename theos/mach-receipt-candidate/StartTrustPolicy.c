@@ -53,6 +53,15 @@ static bool signature(const uint8_t *bytes,size_t body_size,size_t size) {
     return ok;
 }
 
+bool ohc_start_trust_preservation_verify(const uint8_t *envelope,size_t size,const uint8_t *ticket,size_t length) {
+    uint8_t digest[32];
+    return envelope && ticket && length && length<=196 && size>=OHC_PRESERVE_BODY_SIZE+8 &&
+        size<=OHC_PRESERVE_MAX_SIZE && !memcmp(envelope,"OHCMPS01",8) &&
+        envelope[OHC_PRESERVE_BODY_SIZE]==0x30 && envelope[OHC_PRESERVE_BODY_SIZE+1]==size-OHC_PRESERVE_BODY_SIZE-2 &&
+        CC_SHA256(ticket,(CC_LONG)length,digest) && !memcmp(envelope+8,digest,sizeof(digest)) &&
+        signature(envelope,OHC_PRESERVE_BODY_SIZE,size);
+}
+
 /* Same preimage as OwnerMediaProfile.commitment, including the input flags. */
 static bool decode_media(const uint8_t *record,ohc_start_trust_policy *policy) {
     const char tag[]="OPENHC-HISIGHT-V1";

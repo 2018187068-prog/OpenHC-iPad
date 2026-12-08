@@ -6,9 +6,8 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-int ohc_device_stack_open_root(bool create,bool maintenance) {
+static int open_named_stack_root(const char *name,bool create) {
     if(geteuid()!=0)return -1;
-    const char *name=maintenance?OHC_DEVICE_STACK_MAINTENANCE_NAME:OHC_DEVICE_STACK_NAME;
     const int parent=open(OHC_DEVICE_STACK_PARENT,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
     if(parent<0)return -1;
     struct stat info,named;
@@ -24,6 +23,14 @@ int ohc_device_stack_open_root(bool create,bool maintenance) {
     }
     close(parent);
     return root;
+}
+
+int ohc_device_stack_open_root(bool create,bool maintenance) {
+    return open_named_stack_root(maintenance?OHC_DEVICE_STACK_MAINTENANCE_NAME:OHC_DEVICE_STACK_NAME,create);
+}
+
+int ohc_device_stack_open_preservation_archive(void) {
+    return open_named_stack_root("openhc-p1-maint-archive",true);
 }
 
 static bool reopen_fixed(ohc_private_stack_session *out,const ohc_private_stack_session_pin *pin,bool maintenance) {

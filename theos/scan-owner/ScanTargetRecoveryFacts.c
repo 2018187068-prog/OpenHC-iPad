@@ -20,10 +20,10 @@
 #include <syslog.h>
 #endif
 
-static const char *const targets[OHC_T_JOB_COUNT]={
+static const char *const targets[OHC_T_JOB_COUNT+1]={
     "system/com.apple.bluetoothd", "system/com.apple.BlueTool",
     "system/com.apple.BTServer.le", "system/ch.ringwald.BTstack",
-    "system/io.github.gcbond.openhc.stage0-power-recovery"
+    "system/io.github.gcbond.openhc.stage0-power-recovery", "system/org.openhc.scan-start"
 };
 static const char *const programs[OHC_T_JOB_COUNT]={
     "/usr/sbin/bluetoothd", "/usr/sbin/BlueTool", "/usr/sbin/BTLEServer", OHC_T_STACK_PROGRAM
@@ -67,7 +67,7 @@ static job read_job_checked(unsigned which,int64_t end,int *status) {
     }
     /* No registered legacy recovery job is compatible with this transaction.
      * The only admissible result for this label is the exact absence above. */
-    if(which==OHC_T_JOB_LEGACY_RECOVERY || r.status!=0)return unknown;
+    if(which>=OHC_T_JOB_LEGACY_RECOVERY || r.status!=0)return unknown;
     int n=snprintf(exact,sizeof(exact),"%s = {\n",targets[which]);
     if(n<=0 || (size_t)n>=r.size || memcmp(r.bytes,exact,(size_t)n))return unknown;
     bool domain=false,program=false,state=false,running=false,pid=false,activation=false;
@@ -118,7 +118,7 @@ static job read_job(unsigned which,int64_t end) { return read_job_checked(which,
 typedef struct {
     ohc_native_presence apple,stack,helpers;
     uint32_t sole_stack, daemon_pid;
-    bool mutator;
+    bool mutator, reservation_users;
 } inventory;
 static int cmp_pid(const void *a,const void *b) {
     uint32_t l=*(const uint32_t *)a,r=*(const uint32_t *)b;
@@ -134,7 +134,7 @@ static inventory read_inventory_checked(const char *private_program,int64_t end,
     uint32_t pids[OHC_T_PID_LIMIT],after[OHC_T_PID_LIMIT],stack_pid=0;
     size_t n=0,m=0,stacks=0,daemons=0;
     uint32_t daemon_pid=0;
-    bool apple=false,helper=false,mutator=false,complete=list(pids,&n,end);
+    bool apple=false,helper=false,mutator=false,reservation_users=false,complete=list(pids,&n,end);
     if(!complete) {if(reason)*reason="pid_list_before";return (inventory){0};}
     for(size_t i=0;i<n;i++) {
         char path[OHC_T_PATH_BYTES]={0};
@@ -150,6 +150,9 @@ static inventory read_inventory_checked(const char *private_program,int64_t end,
            (private_program && !strcmp(path,private_program)))
             {stacks++;stack_pid=pids[i];}
         if(!strcmp(name,"openhc-scan-owner") || !strcmp(name,"launchctl"))mutator=true;
+        if(pids[i]!=(uint32_t)getpid() && (!strcmp(name,"openhc-native-launcher") ||
+           !strcmp(name,"openhc-native-guard") || !strcmp(name,"openhc-start-observer") ||
+           !strcmp(name,"openhc-scan-owner")))reservation_users=true;
         if(!strcmp(name,"CarDisplaySim") || !strcmp(name,"carplay_bt"))helper=true;
     }
     /* Re-enumerate after resolving paths; churn/missing rows cannot establish
@@ -167,7 +170,7 @@ static inventory read_inventory_checked(const char *private_program,int64_t end,
      * at an unexpected path; BTServer.le registration is a separate fact. */
     return (inventory){daemons==1?OHC_N_PRESENT:(!apple?OHC_N_ABSENT:OHC_N_UNKNOWN),
         stacks?OHC_N_PRESENT:OHC_N_ABSENT,helper?OHC_N_PRESENT:OHC_N_ABSENT,
-        stacks==1?stack_pid:0,daemons==1?daemon_pid:0,mutator};
+        stacks==1?stack_pid:0,daemons==1?daemon_pid:0,mutator,reservation_users};
 }
 static inventory read_inventory(const char *private_program,int64_t end) {
     return read_inventory_checked(private_program,end,NULL);
@@ -206,6 +209,13 @@ ohc_native_presence ohc_target_bluetooth_baseline(int64_t end) {
            after.activation!=before[i].activation)return baseline_denied("observer_job_after",job_label[i],exit_code);
     }
     return within(end)?apple:baseline_denied("observer_baseline","final_deadline",0);
+}
+bool ohc_target_reservation_idle(int64_t end) {
+    if(read_job(OHC_T_JOB_START,end).registration!=OHC_N_ABSENT ||
+       ohc_target_bluetooth_baseline(end)==OHC_N_UNKNOWN)return false;
+    const inventory inv=read_inventory(NULL,end);
+    return inv.stack==OHC_N_ABSENT && inv.helpers==OHC_N_ABSENT && !inv.mutator &&
+        !inv.reservation_users && read_job(OHC_T_JOB_START,end).registration==OHC_N_ABSENT;
 }
 static bool exact_path(const char *path,const char *canonical) {
     return memchr(path,0,OHC_T_PATH_BYTES) && (!strcmp(path,OHC_T_STACK_PROGRAM) || !strcmp(path,canonical));
@@ -838,7 +848,7 @@ static bool print_stdout_end(int fd,ohc_t_job_output *out,int64_t end) {
 }
 bool ohc_t_os_job(unsigned which,int64_t end,ohc_t_job_output *out) {
     struct stat executable;
-    if(which>=OHC_T_JOB_COUNT || geteuid()!=0 || !within(end) || stat(FIXED_PRINT,&executable) ||
+    if(which>OHC_T_JOB_START || geteuid()!=0 || !within(end) || stat(FIXED_PRINT,&executable) ||
        !S_ISREG(executable.st_mode) || executable.st_uid!=0 || (executable.st_mode&(S_IWGRP|S_IWOTH)))return false;
     struct sigaction sig;
     if(sigaction(SIGCHLD,NULL,&sig) || sig.sa_handler!=SIG_DFL || (sig.sa_flags&SA_NOCLDWAIT))return false;

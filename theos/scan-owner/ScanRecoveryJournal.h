@@ -97,6 +97,16 @@ int ohc_recovery_start_reserve_checked(int root,int lock,int *legacy_lock,
     ohc_start_maintenance_verify,const void *);
 bool ohc_recovery_maintenance_begin_offer(int root,int lock,int reservation,int legacy_lock,
     ohc_start_maintenance_verify,const void *);
+/* Pins are encoded by the signed maintenance-preservation envelope. */
+typedef struct {
+    uint64_t recovery_device,recovery_inode,session_device,session_inode;
+    char session[29];
+} ohc_empty_reservation_pins;
+typedef bool (*ohc_preservation_authorize)(const void *,const uint8_t *,size_t);
+typedef bool (*ohc_preservation_idle)(void);
+bool ohc_recovery_maintenance_preserve_empty(int root,int lock,int stack,int stack_archive,
+    const ohc_empty_reservation_pins *,ohc_start_maintenance_verify,ohc_preservation_authorize,
+    const void *,ohc_preservation_idle);
 bool ohc_recovery_maintenance_rollback(int root,int lock);
 bool ohc_recovery_start_discard_checked(int root,int lock,int reservation,int legacy_lock);
 bool ohc_recovery_journal_write(ohc_recovery_journal *,const ohc_recovery_record *);

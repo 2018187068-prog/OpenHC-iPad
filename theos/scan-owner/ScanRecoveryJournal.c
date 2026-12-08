@@ -3,7 +3,9 @@
 #endif
 #include "ScanRecoveryJournal.h"
 #include "ScanStartDiagnostic.h"
+#include <dirent.h>
 #include <errno.h>
+#include <inttypes.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
@@ -175,6 +177,7 @@ static const char approval_pending[]="maintenance-v1.pending";
 static const char successor[]="maintenance-v1.active";
 static const char used[]="maintenance-v1.used";
 static const char cancelled[]="maintenance-v1.cancelled";
+static const char preserving[]="maintenance-v1.preserving";
 static const char migrating[]="maintenance-v1.migrating";
 static const char original_approval[]="maintenance-v1.original-approval";
 
@@ -293,7 +296,7 @@ static bool publish_approval(int root,int old,const uint8_t *ticket,size_t lengt
 bool ohc_recovery_maintenance_stage(int root,int lock,const uint8_t *ticket,size_t length,
     ohc_start_maintenance_verify verify,const void *context) {
     if(!start_locked(root,lock) || !missing(root,successor) || !missing(root,used) ||
-       !missing(root,cancelled) || !missing(root,migrating))return false;
+       !missing(root,cancelled) || !missing(root,migrating) || !missing(root,preserving))return false;
     const int old=maintenance_legacy_lock(root);
     if(old<0)return false;
     const bool ok=(missing(root,approval) || approval_status(root,old,verify,context)==OHC_MAINTENANCE_EXPIRED) &&
@@ -346,7 +349,7 @@ static bool preserve_approval(int root,int source,const char *archive,uint8_t *o
 bool ohc_recovery_maintenance_migrate(int root,int lock,const uint8_t *ticket,size_t length,
     ohc_start_maintenance_verify verify,const void *old_policy,const void *current_policy) {
     if(!start_locked(root,lock) || !missing(root,successor) || !missing(root,used) ||
-       !missing(root,cancelled))return false;
+       !missing(root,cancelled) || !missing(root,preserving))return false;
     const int old=maintenance_legacy_lock(root);
     if(old<0)return false;
     const int source=openat(root,approval,O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
@@ -384,7 +387,7 @@ int ohc_recovery_start_reserve_checked(int root,int lock,int *legacy_lock,
     *legacy_lock=-1;
     const char *reason=NULL;
     if(!start_locked(root,lock))reason="start_lock";
-    else if(!missing(root,migrating))reason="migration_pending";
+    else if(!missing(root,migrating) || !missing(root,preserving))reason="migration_pending";
     else if(!missing(root,successor))reason="successor";
     else if(!missing(root,used))reason="used";
     else if(!missing(root,cancelled))reason="cancelled";
@@ -450,12 +453,104 @@ int ohc_recovery_open_pinned_slot(int database,uint64_t device,uint64_t inode) {
 bool ohc_recovery_maintenance_begin_offer(int root,int lock,int reservation,int legacy_lock,
     ohc_start_maintenance_verify verify,const void *context) {
     return start_locked(root,lock) && recovery_directory(reservation) &&
-        same_named_inode(root,successor,reservation) && missing(root,migrating) && missing(root,used) && missing(root,cancelled) &&
+        same_named_inode(root,successor,reservation) && missing(root,migrating) && missing(root,preserving) && missing(root,used) && missing(root,cancelled) &&
         approval_status(root,legacy_lock,verify,context)==OHC_MAINTENANCE_VALID && !mkdirat(root,used,0700) && !fsync(root);
 }
 
+/* Check emptiness via a fresh description. Never move a populated directory. */
+static bool directory_entries(int parent,const char *only) {
+    const int fd=openat(parent,".",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+    if(fd<0)return false;
+    DIR *dir=fdopendir(fd);
+    if(!dir) {close(fd);return false;}
+    bool ok=true,found=false;
+    errno=0;
+    for(struct dirent *entry;(entry=readdir(dir));) {
+        if(!strcmp(entry->d_name,".") || !strcmp(entry->d_name,".."))continue;
+        if(!only || found || strcmp(entry->d_name,only)) {ok=false;break;}
+        found=true;
+    }
+    ok=ok && !errno && found==(only!=NULL);
+    return closedir(dir)==0 && ok;
+}
+
+static int open_empty_pinned(int parent,const char *name,uint64_t dev,uint64_t ino) {
+    const int fd=openat(parent,name,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+    if(fd<0)return -1;
+    struct stat st;
+    if(recovery_directory(fd) && same_named_inode(parent,name,fd) && !fstat(fd,&st) &&
+       (uint64_t)st.st_dev==dev && (uint64_t)st.st_ino==ino && directory_entries(fd,NULL))return fd;
+    close(fd);return -1;
+}
+
+static bool preserve_directory(int parent,const char *name,int archive,const char *saved,int fd,bool moved) {
+    if(!directory_entries(fd,NULL))return false;
+    if(!moved && (!same_named_inode(parent,name,fd) || !missing(archive,saved) ||
+       renameat(parent,name,archive,saved)))return false;
+    return missing(parent,name) && same_named_inode(archive,saved,fd) && !fsync(archive) &&
+        (parent==archive || !fsync(parent));
+}
+
+bool ohc_recovery_maintenance_preserve_empty(int root,int lock,int stack,int stack_archive,
+    const ohc_empty_reservation_pins *pins,ohc_start_maintenance_verify verify,
+    ohc_preservation_authorize authorize,const void *context,ohc_preservation_idle idle) {
+    if(!pins || !pins->recovery_inode || !pins->session_inode || !authorize || !idle ||
+       memcmp(pins->session,"ohc-",4) || pins->session[28] ||
+       !start_locked(root,lock) || !recovery_directory(stack) || !recovery_directory(stack_archive) ||
+       !missing(root,used) || !missing(root,cancelled) || !missing(root,migrating))return false;
+    for(size_t i=4;i<28;i++)if(!pins->session[i] || !strchr("0123456789abcdef",pins->session[i]))return false;
+    char saved[80],intent[128];
+    snprintf(saved,sizeof(saved),"maintenance-v1.saved.%016" PRIx64 ".%016" PRIx64,
+        pins->recovery_device,pins->recovery_inode);
+    snprintf(intent,sizeof(intent),"%016" PRIx64 ".%016" PRIx64 ".%016" PRIx64 ".%016" PRIx64 ".%s",
+        pins->recovery_device,pins->recovery_inode,pins->session_device,pins->session_inode,pins->session);
+    const int old=maintenance_legacy_lock(root);
+    if(old<0)return false;
+    uint8_t ticket[OHC_START_MAINTENANCE_MAX];
+    const int source=openat(root,approval,O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
+    const size_t n=read_exact_file(root,approval,source,ticket,sizeof(ticket));
+    const bool retry=!missing(root,preserving), moved_slot=missing(root,successor), moved_session=missing(stack,pins->session);
+    char complete[96];
+    snprintf(complete,sizeof(complete),"%s.done",saved);
+    const bool completed=!retry && moved_slot && moved_session && !missing(root,complete);
+    int slot=-1,session=-1,marker=-1;
+    bool ok=n && authorize(context,ticket,n) &&
+        verify_legacy(root,old,verify,context,ticket,n)==OHC_MAINTENANCE_EXPIRED &&
+        (retry || completed || (!moved_slot && !moved_session)) && (moved_slot || !moved_session) &&
+        (moved_slot || missing(root,saved)) && (moved_session || missing(stack_archive,pins->session)) &&
+        directory_entries(stack,moved_session?NULL:pins->session);
+    if(ok) {
+        slot=open_empty_pinned(root,moved_slot?saved:successor,pins->recovery_device,pins->recovery_inode);
+        session=open_empty_pinned(moved_session?stack_archive:stack,pins->session,pins->session_device,pins->session_inode);
+        ok=slot>=0 && session>=0 && idle();
+    }
+    if(ok && !retry && !completed)ok=missing(root,complete) && !mkdirat(root,preserving,0700);
+    const char *marker_name=completed?complete:preserving;
+    if(ok)marker=openat(root,marker_name,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+    ok=ok && marker>=0 && recovery_directory(marker) && same_named_inode(root,marker_name,marker);
+    if(ok && !moved_slot && !moved_session && directory_entries(marker,NULL))ok=!mkdirat(marker,intent,0700);
+    /* Lock the exact signed identities into the durable fence before either rename. */
+    if(ok)ok=directory_entries(marker,intent) && !fsync(marker) && !fsync(root) &&
+        preserve_directory(root,successor,root,saved,slot,moved_slot) &&
+        directory_entries(stack,moved_session?NULL:pins->session) &&
+        preserve_directory(stack,pins->session,stack_archive,pins->session,session,moved_session) &&
+        idle() && directory_entries(stack,NULL) && same_named_inode(root,approval,source) &&
+        verify_legacy(root,old,verify,context,ticket,n)==OHC_MAINTENANCE_EXPIRED;
+    /* Moving the completed marker preserves intent and makes its removal a
+     * single rename after both archives are durable. */
+    if(ok && !completed)ok=missing(root,complete) && same_named_inode(root,preserving,marker) &&
+        !renameat(root,preserving,root,complete);
+    if(ok)ok=!fsync(root);
+    if(marker>=0)close(marker);
+    if(session>=0)close(session);
+    if(slot>=0)close(slot);
+    if(source>=0)close(source);
+    close(old);
+    return ok;
+}
+
 bool ohc_recovery_maintenance_rollback(int root,int lock) {
-    if(!start_locked(root,lock) || !missing(root,used) || missing(root,approval))return false;
+    if(!start_locked(root,lock) || !missing(root,used) || !missing(root,preserving) || missing(root,approval))return false;
     /* Persist denial before removal so an interrupted rollback is retryable. */
     if(mkdirat(root,cancelled,0700) && errno!=EEXIST)return false;
     const int marker=openat(root,cancelled,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);

@@ -17,6 +17,7 @@ typedef struct {
  * describes the Apple jobs and matching live inventory only. The caller must
  * separately establish hotspot/network state and check durable recovery. */
 ohc_native_presence ohc_target_bluetooth_baseline(int64_t not_after);
+bool ohc_target_reservation_idle(int64_t not_after);
 
 /* Independent observer entry. An exclusive already-adopted and pinned channel
  * is required. Does not provision the channel, authorize an effect, or install

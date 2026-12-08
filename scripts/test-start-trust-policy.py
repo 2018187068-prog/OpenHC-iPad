@@ -265,7 +265,7 @@ static size_t read_file(const char *path,uint8_t *bytes,size_t cap) {
     FILE *f=fopen(path,"rb");assert(f);size_t n=fread(bytes,1,cap,f);assert(!ferror(f));fclose(f);return n;
 }
 int main(int argc,char **argv) {
-    assert(argc==7);
+    assert(argc==9);
     uint8_t bytes[512],oldticket[256],newticket[256];
     ohc_start_trust_policy old,current,wrong;
     size_t n=read_file(argv[1],bytes,sizeof(bytes));assert(ohc_start_trust_policy_verify(bytes,n,&old));
@@ -278,6 +278,14 @@ int main(int argc,char **argv) {
     assert(ohc_start_trust_maintenance_verify(&current,newticket,b,journal,sizeof(journal)-1)==OHC_MAINTENANCE_VALID);
     assert(ohc_start_trust_maintenance_verify(&current,oldticket,a,journal,sizeof(journal)-1)==OHC_MAINTENANCE_DENIED);
     assert(ohc_start_trust_maintenance_verify(&old,oldticket,a,(const uint8_t *)"wrong",5)==OHC_MAINTENANCE_DENIED);
+    n=read_file(argv[7],bytes,sizeof(bytes));
+    assert(ohc_start_trust_preservation_verify(bytes,n,oldticket,a));
+    assert(!ohc_start_trust_preservation_verify(bytes,n,newticket,b));
+    bytes[48]^=1;
+    assert(!ohc_start_trust_preservation_verify(bytes,n,oldticket,a));
+    n=read_file(argv[8],bytes,sizeof(bytes));
+    assert(!ohc_start_trust_preservation_verify(bytes,n,oldticket,a));
+    puts("MAINTENANCE_PRESERVATION_REAL_SIGNATURE_OK");
     oldticket[a-1]^=1;
     assert(ohc_start_trust_maintenance_verify(&old,oldticket,a,journal,sizeof(journal)-1)==OHC_MAINTENANCE_DENIED);
     a=read_file(argv[6],oldticket,sizeof(oldticket));
@@ -310,6 +318,9 @@ int main(int argc,char **argv) {
                           begin.to_bytes(8, 'big') + end.to_bytes(8, 'big'), signer)
         payloads = [signed(old_body), signed(new_body), signed(old_body, foreign),
                     ticket(old_body,100,220), ticket(new_body,220,340), ticket(old_body,100,220,foreign)]
+        preserve_body = (b'OHCMPS01' + hashlib.sha256(payloads[3]).digest() +
+                         bytes(range(32)) + b'ohc-000000000000000000000001\0')
+        payloads += [signed(preserve_body), signed(preserve_body, foreign)]
         paths = []
         for index, payload in enumerate(payloads):
             path = d / ('migration-' + str(index))

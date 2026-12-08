@@ -18,6 +18,7 @@
  * Only the transaction Launcher is allowed to create it. */
 #include "ScanPrivateStackSessionCreate.h"
 int ohc_device_stack_open_root(bool create,bool maintenance);
+int ohc_device_stack_open_preservation_archive(void);
 /* After role authentication, reopen the exact transferred pin in one fixed
  * namespace. A basename alone never selects a directory. */
 bool ohc_device_stack_reopen_session(ohc_private_stack_session *,const ohc_private_stack_session_pin *);

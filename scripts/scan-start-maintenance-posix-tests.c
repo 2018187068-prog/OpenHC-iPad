@@ -10,6 +10,7 @@
 #include <assert.h>
 #include <fcntl.h>
 #include <errno.h>
+#include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/stat.h>
@@ -73,7 +74,10 @@ int ohc_test_renameat(int from,const char *source,int to,const char *target) {
     }
     if(archive && interrupt_publication==3)_exit(53);
     if(watched && interrupt_publication==1)_exit(51);
+    const bool preserve_slot=!strcmp(source,"maintenance-v1.active") && !strncmp(target,"maintenance-v1.saved.",21);
+    if(preserve_slot && interrupt_publication==15)_exit(65);
     const int result=renameat(from,source,to,target);
+    if(preserve_slot && !result && interrupt_publication==16)_exit(66);
     if(watched && !result && interrupt_publication==2)_exit(52);
     if(watched && !result && interrupt_publication==5)fail_directory_sync=1;
     if(archive && !result && fault_phase==12) {fault_phase=0;fail_directory_sync=1;}
@@ -361,7 +365,89 @@ static void pinned_recovery_slots(void) {
     assert(!rmdir(path));
 }
 
+static bool preservation_idle=true;
+static bool check_idle(void) {return preservation_idle;}
+static bool authorize_saved(const void *context,const uint8_t *bytes,size_t length) {
+    return context && length==sizeof(ticket) && !memcmp(ticket,bytes,length);
+}
+
+static void preservation_case(int phase) {
+    char path[]="/tmp/ohc-preserve-XXXXXX";
+    assert(mkdtemp(path));
+    const int root=open(path,O_RDONLY|O_DIRECTORY|O_CLOEXEC);assert(root>=0);
+    int lock=ohc_recovery_start_lock(root);assert(lock>=0);
+    const int old=create_original(root,lock);
+    const char slot[]="maintenance-v1.active";
+    assert(!mkdirat(root,slot,0700) && !mkdirat(root,"stack",0700) && !mkdirat(root,"archive",0700));
+    const int stack=openat(root,"stack",O_RDONLY|O_DIRECTORY), archive=openat(root,"archive",O_RDONLY|O_DIRECTORY);
+    assert(stack>=0 && archive>=0);
+    ohc_empty_reservation_pins pins={.session="ohc-000000000000000000000001"};
+    assert(!mkdirat(stack,pins.session,0700));
+    struct stat st;
+    assert(!fstatat(root,slot,&st,0));pins.recovery_device=st.st_dev;pins.recovery_inode=st.st_ino;
+    assert(!fstatat(stack,pins.session,&st,0));pins.session_device=st.st_dev;pins.session_inode=st.st_ino;
+#define PRESERVE(p,c) ohc_recovery_maintenance_preserve_empty(root,lock,stack,archive,p,verify,authorize_saved,c,check_idle)
+    assert(!PRESERVE(&pins,&early));
+    assert(!PRESERVE(&pins,NULL));
+    ohc_empty_reservation_pins wrong=pins;wrong.session_inode++;
+    assert(!PRESERVE(&wrong,&expired));
+    preservation_idle=false;assert(!PRESERVE(&pins,&expired));preservation_idle=true;
+    const char *const fences[]={"maintenance-v1.used","maintenance-v1.cancelled","maintenance-v1.migrating"};
+    for(size_t i=0;i<sizeof(fences)/sizeof(fences[0]);i++) {
+        assert(!mkdirat(root,fences[i],0700));assert(!PRESERVE(&pins,&expired));
+        assert(!unlinkat(root,fences[i],AT_REMOVEDIR));
+    }
+    const int slot_fd=openat(root,slot,O_RDONLY|O_DIRECTORY);
+    const int session_fd=openat(stack,pins.session,O_RDONLY|O_DIRECTORY);
+    assert(slot_fd>=0 && session_fd>=0);
+    const int dirs[]={slot_fd,session_fd};
+    for(size_t i=0;i<2;i++) {
+        int fd=openat(dirs[i],"evidence",O_CREAT|O_EXCL|O_WRONLY,0600);assert(fd>=0);close(fd);
+        assert(!PRESERVE(&pins,&expired));assert(!unlinkat(dirs[i],"evidence",0));
+    }
+    contender(root,lock);
+    if(phase) {
+        close(lock);
+        const pid_t child=fork();assert(child>=0);
+        if(!child) {
+            interrupt_publication=phase;
+            lock=ohc_recovery_start_lock(root);assert(lock>=0);
+            (void)PRESERVE(&pins,&expired);_exit(99);
+        }
+        child_done(child,phase+50);
+        lock=ohc_recovery_start_lock(root);assert(lock>=0);
+        int blocked=-1;
+        assert(ohc_recovery_start_reserve_checked(root,lock,&blocked,verify,&early)<0);
+        assert(!ohc_recovery_maintenance_rollback(root,lock));
+        assert(!PRESERVE(&wrong,&expired));
+    }
+    assert(PRESERVE(&pins,&expired));
+    assert(PRESERVE(&pins,&expired)); /* exact completed request is read-only/idempotent */
+    assert(fstatat(root,slot,&st,0)<0 && errno==ENOENT);
+    assert(fstatat(stack,pins.session,&st,0)<0 && errno==ENOENT);
+    assert(!fstatat(archive,pins.session,&st,0) && (uint64_t)st.st_ino==pins.session_inode);
+    char saved[80],done[96],intent[128];
+    snprintf(saved,sizeof(saved),"maintenance-v1.saved.%016" PRIx64 ".%016" PRIx64,pins.recovery_device,pins.recovery_inode);
+    assert(!fstatat(root,saved,&st,0) && (uint64_t)st.st_ino==pins.recovery_inode);
+    check_old(root,lock,old);check_ticket(root,ticket,sizeof(ticket));
+    snprintf(done,sizeof(done),"%s.done",saved);
+    snprintf(intent,sizeof(intent),"%016" PRIx64 ".%016" PRIx64 ".%016" PRIx64 ".%016" PRIx64 ".%s",
+        pins.recovery_device,pins.recovery_inode,pins.session_device,pins.session_inode,pins.session);
+    int marker=openat(root,done,O_RDONLY|O_DIRECTORY);
+    assert(marker>=0 && !unlinkat(marker,intent,AT_REMOVEDIR));close(marker);
+    assert(!unlinkat(root,done,AT_REMOVEDIR) && !unlinkat(root,saved,AT_REMOVEDIR));
+    assert(!unlinkat(archive,pins.session,AT_REMOVEDIR));
+    close(slot_fd);close(session_fd);close(stack);close(archive);
+    assert(!unlinkat(root,"stack",AT_REMOVEDIR) && !unlinkat(root,"archive",AT_REMOVEDIR));
+    assert(!unlinkat(old,"recovery.journal",0) && !unlinkat(old,"recovery.lock",0));close(old);
+    assert(!unlinkat(root,"active",AT_REMOVEDIR) && !unlinkat(root,"maintenance-v1.approval",0));
+    close(lock);assert(!unlinkat(root,"start.lock",0));close(root);assert(!rmdir(path));
+#undef PRESERVE
+}
+
 int main(void) {
+    preservation_case(0);preservation_case(15);preservation_case(16);
+    puts("P1_EMPTY_RESERVATION_PRESERVATION_OK");
     pinned_recovery_slots();
     crash_case(false);
     crash_case(true);

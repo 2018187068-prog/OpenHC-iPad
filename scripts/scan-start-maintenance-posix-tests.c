@@ -305,7 +305,36 @@ static void migration_case(int phase) {
     close(lock);assert(!unlinkat(root,"start.lock",0));close(root);assert(!rmdir(path));
 }
 
+static void pinned_recovery_slots(void) {
+    char path[]="/tmp/openhc-recovery-pins-XXXXXX";
+    assert(mkdtemp(path));
+    int db=open(path,O_RDONLY|O_DIRECTORY);
+    assert(db>=0);
+    int root=ohc_recovery_open_start_root(db);
+    assert(root>=0);
+    const char *const names[]={"active","maintenance-v1.active"};
+    for(size_t i=0;i<sizeof(names)/sizeof(names[0]);i++) {
+        assert(!mkdirat(root,names[i],0700));
+        struct stat entry;
+        assert(!fstatat(root,names[i],&entry,0));
+        int fd=ohc_recovery_open_pinned_slot(db,(uint64_t)entry.st_dev,(uint64_t)entry.st_ino);
+        assert(fd>=0);
+        struct stat held;
+        assert(!fstat(fd,&held) && held.st_dev==entry.st_dev && held.st_ino==entry.st_ino);
+        close(fd);
+        assert(ohc_recovery_open_pinned_slot(db,(uint64_t)entry.st_dev+1,(uint64_t)entry.st_ino)<0);
+        assert(!fchmodat(root,names[i],0755,0));
+        assert(ohc_recovery_open_pinned_slot(db,(uint64_t)entry.st_dev,(uint64_t)entry.st_ino)<0);
+        assert(!unlinkat(root,names[i],AT_REMOVEDIR));
+    }
+    close(root);
+    assert(!unlinkat(db,"openhc-owner-candidate",AT_REMOVEDIR));
+    close(db);
+    assert(!rmdir(path));
+}
+
 int main(void) {
+    pinned_recovery_slots();
     crash_case(false);
     crash_case(true);
     renewal_case();

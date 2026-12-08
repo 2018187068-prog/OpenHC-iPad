@@ -124,25 +124,8 @@ int main(void) {
         memcmp(caller.code_hash, policy.hash[OHC_START_UI], sizeof(caller.code_hash))) return 78;
     const int database=open("/var/jb/var/db",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
     if(database<0)return handshake_denied("journal_database");
-    const int root=ohc_recovery_open_start_root(database);
+    const int directory=ohc_recovery_open_pinned_slot(database,binding.directory_device,binding.directory_inode);
     close(database);
-    if(root<0)return handshake_denied("journal_root");
-    const char *const slots[]={"active","maintenance-v1.active"};
-    int directory=-1;
-    for(size_t i=0;i<sizeof(slots)/sizeof(slots[0]);i++) {
-        const int candidate=openat(root,slots[i],O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
-        if(candidate<0)continue;
-        struct stat held;
-        if(!fstat(candidate,&held) && held.st_uid==geteuid() && (held.st_mode&07777)==0700 &&
-           (uint64_t)held.st_dev==binding.directory_device && (uint64_t)held.st_ino==binding.directory_inode) {
-            if(directory>=0) {
-                close(candidate);close(directory);close(root);
-                return handshake_denied("journal_slot_ambiguous");
-            }
-            directory=candidate;
-        } else close(candidate);
-    }
-    close(root);
     if(directory<0)return handshake_denied("journal_slot_mismatch");
     if(!ohc_guard_provision_pins_valid(&pins,ohc_lease_now()) || send(channel,"G",1,0)!=1) {
         close(directory);

@@ -5,6 +5,8 @@
 #include "ScanOnDemandGuard.h"
 #include "ScanOwnerExecConfig.h"
 #include "ScanLeaseChannel.h"
+#include "ScanRecoveryJournal.h"
+#include "ScanStartDiagnostic.h"
 #include "ScanStartReceiverKeychain.h"
 #include "ScanOwnerConfigurationGate.h"
 #include <fcntl.h>
@@ -68,12 +70,14 @@ ohc_native_authority *ohc_native_authority_provision_guard_custody(const ohc_gua
         if(fstat(c->roles.fd[roles[i]],&next.owner[i]) || !S_ISSOCK(next.owner[i].st_mode) || !next.owner[i].st_ino)return NULL;
         for(unsigned j=0;j<i;j++)if(same_file(&next.owner[i],&next.owner[j]))return NULL;
     }
-    int directory=open("/var/jb/var/db/openhc-owner-candidate/active",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
-    if(directory<0)return NULL;
-    struct stat actual,received;
-    if(fstat(directory,&actual) || actual.st_uid!=geteuid() || (actual.st_mode & 07777)!=0700 ||
-       fstat(c->roles.fd[OHC_EXEC_RECOVERY_DIRECTORY],&received) || !same_file(&actual,&received)) {
-        close(directory);
+    struct stat received;
+    if(fstat(c->roles.fd[OHC_EXEC_RECOVERY_DIRECTORY],&received) || !S_ISDIR(received.st_mode))return NULL;
+    const int database=open("/var/jb/var/db",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+    if(database<0)return NULL;
+    const int directory=ohc_recovery_open_pinned_slot(database,(uint64_t)received.st_dev,(uint64_t)received.st_ino);
+    close(database);
+    if(directory<0) {
+        ohc_start_diagnostic("guard_custody","journal_slot_mismatch",0);
         return NULL;
     }
     const int64_t received_at=ohc_lease_now();

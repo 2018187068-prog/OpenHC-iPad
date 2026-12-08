@@ -411,6 +411,33 @@ int ohc_recovery_start_reserve_checked(int root,int lock,int *legacy_lock,
     return -1;
 }
 
+int ohc_recovery_open_pinned_slot(int database,uint64_t device,uint64_t inode) {
+    const char *const slots[]={active_slot,successor};
+    struct stat parent;
+    if(!inode || fstat(database,&parent) || !S_ISDIR(parent.st_mode) ||
+       parent.st_uid!=geteuid() || (parent.st_mode&0022))return -1;
+    const int root=openat(database,"openhc-owner-candidate",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+    if(root<0)return -1;
+    if(!recovery_directory(root) || !same_named_inode(database,"openhc-owner-candidate",root)) {
+        close(root);return -1;
+    }
+    int match=-1;
+    for(size_t i=0;i<sizeof(slots)/sizeof(slots[0]);i++) {
+        const int fd=openat(root,slots[i],O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+        if(fd<0)continue;
+        struct stat held;
+        if(recovery_directory(fd) && same_named_inode(root,slots[i],fd) && !fstat(fd,&held) &&
+           (uint64_t)held.st_dev==device && (uint64_t)held.st_ino==inode) {
+            if(match>=0) {
+                close(fd);close(match);close(root);return -1;
+            }
+            match=fd;
+        } else close(fd);
+    }
+    close(root);
+    return match;
+}
+
 bool ohc_recovery_maintenance_begin_offer(int root,int lock,int reservation,int legacy_lock,
     ohc_start_maintenance_verify verify,const void *context) {
     return start_locked(root,lock) && recovery_directory(reservation) &&

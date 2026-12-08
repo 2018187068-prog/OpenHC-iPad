@@ -73,6 +73,7 @@ bool ohc_recovery_journal_read_bound(int directory,const ohc_native_binding *,
 int ohc_recovery_start_lock(int root);
 /* Open or create the fixed private recovery root under the trusted database directory. */
 int ohc_recovery_open_start_root(int database);
+int ohc_recovery_open_pinned_slot(int database,uint64_t device,uint64_t inode);
 /* Reserve a durable active directory while holding that lock, after a fresh
  * independent idle sample. Archive only a verified on-demand FINALIZED journal.
  * Empty, busy, corrupt or outstanding active directories keep Start fenced.

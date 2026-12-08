@@ -1,0 +1,9 @@
+Package: com.gcbond.openhc-demo
+Name: OpenHC Demo (First Version)
+Version: 0.1.0
+Architecture: iphoneos-arm64
+Description: OpenHC-iPad 第一版粗糙 Demo - 扫码/认证/投屏/音频/触控
+Maintainer: OpenHC
+Author: AI 统筹安排
+Section: Development
+Depends: firmware (>= 15.0)

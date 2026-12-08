@@ -179,7 +179,8 @@ static ohc_native_presence baseline_denied(const char *phase,const char *reason,
     ohc_start_diagnostic(phase,reason,status);
     return OHC_N_UNKNOWN;
 }
-ohc_native_presence ohc_target_bluetooth_baseline(int64_t end) {
+static ohc_native_presence read_bluetooth_baseline(int64_t end,bool *pid_churn) {
+    *pid_churn=false;
     static const char *const job_label[OHC_T_JOB_COUNT]={"bluetoothd","bluetool","btserver_le","legacy_stack","legacy_recovery"};
     if(!within(end))return baseline_denied("observer_baseline","entry_deadline",0);
     job before[OHC_T_JOB_COUNT];
@@ -198,6 +199,7 @@ ohc_native_presence ohc_target_bluetooth_baseline(int64_t end) {
     const inventory inv=read_inventory_checked(NULL,end,&incomplete);
     if(inv.apple!=apple || inv.stack!=OHC_N_ABSENT || inv.helpers!=OHC_N_ABSENT ||
        before[OHC_T_JOB_DAEMON].running_pid!=inv.daemon_pid) {
+        *pid_churn=incomplete && !strcmp(incomplete,"pid_list_changed");
         const char *reason=incomplete?incomplete:inv.apple!=apple?"apple_inventory":
             inv.stack!=OHC_N_ABSENT?"private_stack":inv.helpers!=OHC_N_ABSENT?"parallel_helper":"daemon_pid";
         return baseline_denied("observer_inventory",reason,0);
@@ -209,6 +211,15 @@ ohc_native_presence ohc_target_bluetooth_baseline(int64_t end) {
            after.activation!=before[i].activation)return baseline_denied("observer_job_after",job_label[i],exit_code);
     }
     return within(end)?apple:baseline_denied("observer_baseline","final_deadline",0);
+}
+ohc_native_presence ohc_target_bluetooth_baseline(int64_t end) {
+    bool pid_churn;
+    ohc_native_presence baseline=read_bluetooth_baseline(end,&pid_churn);
+    /* A changing PID list invalidates the whole sample. Start over within the
+     * original deadline, including both snapshots of the launchd jobs. */
+    for(unsigned retry=0;retry<2 && pid_churn && within(end);retry++)
+        baseline=read_bluetooth_baseline(end,&pid_churn);
+    return baseline;
 }
 bool ohc_target_reservation_idle(int64_t end) {
     if(read_job(OHC_T_JOB_START,end).registration!=OHC_N_ABSENT ||
@@ -624,8 +635,14 @@ static bool service_turn(recovery_service *s,uint8_t turn,int64_t end) {
     if(turn==OHC_RECOVERY_ARM) {
         if(observations->armed || r.state!=OHC_N_NEW || r.intent!=OHC_N_ARM+1 ||
            r.revoked || r.child!=OHC_R_NOT_STARTED || r.stack_child!=OHC_R_NOT_STARTED ||
-           r.absent_baseline_query!=observations->last_query || r.sequence!=observations->last_sequence+2 ||
-           !clean_baseline(s,end))return false;
+           r.absent_baseline_query!=observations->last_query || r.sequence!=observations->last_sequence+2) {
+            ohc_start_diagnostic("observer_arm","journal_preconditions",0);
+            return false;
+        }
+        if(!clean_baseline(s,end)) {
+            ohc_start_diagnostic("observer_arm","baseline_or_namespace",0);
+            return false;
+        }
         observations->armed=true;
         return true;
     }

@@ -34,7 +34,7 @@ typedef enum {
     WRONG_PROCESS_PATH, WRONG_PROCESS_PARENT, REUSED_PROCESS, WRONG_PEER_PID, WRONG_PEER_PATH,
     WRONG_PEER_UID, CHANGED_PEER, MALFORMED_EVENT, BAD_CHANNEL, WORKING, EVENT_TIMEOUT,
     EXPIRED_SAMPLE, CONFLICT_SIM, CONFLICT_BT, SUFFIX_HELPER, DUP_STACK, PARTIAL_PIDS, MISSING_PATH,
-    PID_CHURN, LAUNCHD_SOCKET, KERNEL_LISTENER_DENIED, DIFFERENT_STACK_AFTER, PREARM, FINAL, FINAL_UNSPAWNED_SHARED, ABSENT_WITH_LE_PROCESS, BAD_METADATA, BASELINE_DAEMON_CHANGED, MIXED_APPLE_JOBS,
+    PID_CHURN, LAUNCHD_SOCKET, KERNEL_LISTENER_DENIED, DIFFERENT_STACK_AFTER, PREARM, FINAL, FINAL_UNSPAWNED_SHARED, ABSENT_WITH_LE_PROCESS, BAD_METADATA, BASELINE_PID_CHURN_ONCE, BASELINE_DAEMON_CHANGED, MIXED_APPLE_JOBS,
     LEGACY_RECOVERY_PRESENT, LEGACY_RECOVERY_UNKNOWN
 } scenario;
 static scenario mode;
@@ -171,7 +171,8 @@ bool ohc_t_os_pids(uint32_t pids[OHC_T_PID_LIMIT],size_t *n,int64_t end) {
     if(!service_test || !daemon_off) {pids[(*n)++]=10;pids[(*n)++]=30;}
     if(private_mode==5 || private_mode==8 || private_mode==14 ||
        mode==CONFLICT_SIM || mode==CONFLICT_BT || mode==SUFFIX_HELPER || mode==DUP_STACK ||
-       mode==MISSING_PATH || (mode==PID_CHURN && lists%2==0))pids[(*n)++]=40;
+       mode==MISSING_PATH || (mode==PID_CHURN && lists%2==0) ||
+       (mode==BASELINE_PID_CHURN_ONCE && lists==2))pids[(*n)++]=40;
     return true;
 }
 bool ohc_t_os_path(uint32_t pid,char out[OHC_T_PATH_BYTES],int64_t end) {
@@ -569,7 +570,8 @@ static void run_bluetooth_baseline(void) {
         {GOOD,0,OHC_N_PRESENT}, {ABSENT,0,OHC_N_ABSENT},
         {GOOD,1,OHC_N_UNKNOWN}, {GOOD,4,OHC_N_UNKNOWN},
         {BASELINE_DAEMON_CHANGED,0,OHC_N_UNKNOWN}, {CONFLICT_BT,0,OHC_N_UNKNOWN},
-        {PID_CHURN,0,OHC_N_UNKNOWN}, {WRONG_DAEMON_JOB_PID,0,OHC_N_UNKNOWN},
+        {PID_CHURN,0,OHC_N_UNKNOWN}, {BASELINE_PID_CHURN_ONCE,0,OHC_N_PRESENT},
+        {WRONG_DAEMON_JOB_PID,0,OHC_N_UNKNOWN},
         {ABSENT_WITH_LE_PROCESS,0,OHC_N_UNKNOWN}, {JOB_TIMEOUT,0,OHC_N_UNKNOWN},
         {LEGACY_RECOVERY_PRESENT,0,OHC_N_UNKNOWN}, {LEGACY_RECOVERY_UNKNOWN,0,OHC_N_UNKNOWN},
     };
@@ -578,10 +580,12 @@ static void run_bluetooth_baseline(void) {
         memset(jobs,0,sizeof(jobs));lists=0;connects=sends=reads=0;
         assert(ohc_target_bluetooth_baseline(ohc_lease_now()+1500)==cases[i].expected);
         assert(!connects && !sends && !reads);
+        if(mode==BASELINE_PID_CHURN_ONCE)assert(lists==4 && jobs[OHC_T_JOB_DAEMON]==3);
+        if(mode==PID_CHURN)assert(lists==6);
     }
     assert(ohc_target_bluetooth_baseline(ohc_lease_now())==OHC_N_UNKNOWN);
     private_mode=-1;
-    puts("SCAN_TARGET_BLUETOOTH_BASELINE_OK=11;STABLE_JOBS_AND_INVENTORY;OS_FIXTURE_ONLY;NO_RADIO");
+    puts("SCAN_TARGET_BLUETOOTH_BASELINE_OK=13;STABLE_JOBS_AND_INVENTORY;OS_FIXTURE_ONLY;NO_RADIO");
 }
 
 static bool service_namespace(void *context) {return context!=NULL;}

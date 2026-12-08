@@ -59,6 +59,10 @@ def main():
     daemon = out / 'OpenHC-BTdaemon-candidate'
     run('lipo', str(daemon), '-verify_arch', 'arm64')
     audit_verifier_pin(public_key, epoch, daemon)
+    daemon_entitlements = run(signer, '-e', str(daemon))
+    (out / 'BTdaemon-entitlements.plist').write_text(daemon_entitlements)
+    if daemon_entitlements.strip() and plistlib.loads(daemon_entitlements.encode()).get('keychain-access-groups', []):
+        raise RuntimeError('KEYCHAIN_GROUP_ENTITLEMENT_MISMATCH:BTdaemon')
     daemon_signature = run(signer, '-h', str(daemon))
     (out / 'BTdaemon-ldid.txt').write_text(daemon_signature)
     daemon_hashes = re.findall(r'^CDHash=([a-fA-F0-9]{40})$', daemon_signature, re.M)

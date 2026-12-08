@@ -249,6 +249,17 @@ jobs:
             scripts/receiver-keychain-import-darwin-tests.m theos/scan-owner/ScanOwnerKeychainIdentity.m \
             -o "$RUNNER_TEMP/receiver-keychain-import-tests"
           "$RUNNER_TEMP/receiver-keychain-import-tests" | tee artifacts/p1/receiver-keychain-import-test.log
+      - name: Build the standalone read-only controller probe (not installed by either package)
+        shell: bash
+        run: |
+          set -euo pipefail
+          probe=artifacts/p1/scan-local-controller-source-probe
+          xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=15.0 -std=c11 -Wall -Wextra -Werror \
+            scripts/scan-local-controller-source-probe.c theos/scan-owner/ScanLocalControllerIdentity.c \
+            -framework CoreFoundation -o "$probe"
+          xcrun lipo "$probe" -verify_arch arm64
+          ldid -S "$probe"
+          (cd artifacts/p1 && shasum -a 256 scan-local-controller-source-probe > LOCAL-CONTROLLER-PROBE.sha256)
       - name: Build the private Bluetooth daemon against the current device interfaces
         shell: bash
         run: |

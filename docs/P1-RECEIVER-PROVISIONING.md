@@ -22,8 +22,14 @@ receiver group or target pin and cannot provision a device.
 - For a build without a fixed pin, prepare and seal an OHCST006 policy with
   `--receiver-controller-sha256-file` in both commands. The file contains the
   SHA-256 of the six raw bytes of the authorized iPad controller address in the
-  order read by `ScanLocalControllerIdentity.c`. Derive it in the approved
-  inventory context and keep it with the local signing inputs. The receiver
+  order read by `ScanLocalControllerIdentity.c`. If no approved inventory
+  value exists, separately authorize staging and running the standalone probe
+  from the matching Apple artifact (not part of the DEBs). Verify its SHA-256,
+  run `scan-local-controller-source-probe --binding-sha256` in a private
+  device session, and remove only the staged probe. Success writes one
+  lowercase 64-digit line; failure writes no digest and exits nonzero. The
+  probe reads the same registry source as Guard, twice, with no radio control
+  or Keychain operations. Keep the digest with the local signing inputs. The receiver
   configuration digest still covers the exact asset bytes. The signed policy
   also covers the six image CDHashes and media binding. Review the final
   entitlements, package digests and policy body before authorizing signature.

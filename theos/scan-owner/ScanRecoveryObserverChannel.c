@@ -40,6 +40,9 @@ static bool transfer(int fd,uint8_t *data,size_t size,int64_t end,bool write) {
         if(result<0 && errno==EINTR)continue;
         if(result<0 || (p.revents&(POLLNVAL|POLLERR)))return false;
         if(!result)continue;
+        now=ohc_lease_now();
+        if(now<previous || now>=end)return false;
+        previous=now;
 #if defined(__linux__)
         const int flags=MSG_NOSIGNAL;
 #else
@@ -105,11 +108,50 @@ void ohc_observer_channel_close(ohc_observer_channel *c) {
 static bool verified_recovery(const ohc_observer_channel *c) {
     return c && c->active && c->on_demand && c->verify_peer && peer_live(c);
 }
+static int64_t recovery_limit(const ohc_observer_channel *c,uint8_t turn,int64_t now) {
+    int64_t end=c->binding.launch.deadline;
+    int64_t budget;
+    switch(turn) {
+        case OHC_RECOVERY_READY:budget=1000;break;
+        case OHC_RECOVERY_ARM:budget=12000;break;
+        case OHC_RECOVERY_UNLOAD_DAEMON:budget=15000+OHC_RECOVERY_ACK_MS;break;
+        case OHC_RECOVERY_UNLOAD_TOOL:budget=12000+OHC_RECOVERY_ACK_MS;break;
+        case OHC_RECOVERY_FINALIZE:
+        case OHC_RECOVERY_LOAD_TOOL:
+        case OHC_RECOVERY_LOAD_DAEMON:
+            if(end<=0 || end>INT64_MAX-60000)return 0;
+            end+=60000;
+            budget=turn==OHC_RECOVERY_FINALIZE?12000:12000+OHC_RECOVERY_ACK_MS;
+            break;
+        default:return 0;
+    }
+    return now<0 || end<=now?0:end-now>budget?now+budget:end;
+}
+int64_t ohc_observer_recovery_deadline(const ohc_observer_channel *c,ohc_recovery_turn turn) {
+    return c && c->active?recovery_limit(c,turn,ohc_lease_now()):0;
+}
+
+/* Uppercase R is rejected by v1 and lowercase v1 requests are rejected
+ * before reading a v2 payload. The verified local socket pins the sender to
+ * this transaction. The ACK echoes the exact accepted turn and deadline. */
+enum { CONTROL_VERSION=2, CONTROL_ACK='K', CONTROL_END=3, CONTROL_SIZE=CONTROL_END+8 };
+static bool recovery_before(int64_t end) {
+    const int64_t now=ohc_lease_now();
+    return now>=0 && now<end;
+}
 bool ohc_observer_recovery_request(ohc_observer_channel *c,ohc_recovery_turn turn,int64_t end) {
-    if(!verified_recovery(c))return false;
-    uint8_t request=(uint8_t)turn,reply=0;
-    if(transfer(c->fd,&request,1,end,true) && transfer(c->fd,&reply,1,end,false) &&
-       reply==(uint8_t)(request-'a'+'A') && verified_recovery(c))return true;
+    uint8_t frame[CONTROL_SIZE]={OHC_RECOVERY_TURN_REQUEST,CONTROL_VERSION,(uint8_t)turn};
+    uint8_t reply[CONTROL_SIZE];
+    if(verified_recovery(c)) {
+        const int64_t now=ohc_lease_now();
+        if(end>now && end>0 && end<=recovery_limit(c,turn,now)) {
+            put(frame+CONTROL_END,(uint64_t)end);
+            if(transfer(c->fd,frame,sizeof(frame),end,true) && transfer(c->fd,reply,sizeof(reply),end,false)) {
+                frame[0]=CONTROL_ACK;
+                if(!memcmp(frame,reply,sizeof(frame)) && verified_recovery(c) && recovery_before(end))return true;
+            }
+        }
+    }
     ohc_observer_channel_close(c);
     return false;
 }
@@ -130,13 +172,34 @@ bool ohc_observer_recovery_wait(ohc_observer_channel *c,int64_t end,uint8_t *tur
         return received==1 && verified_recovery(c);
     }
 }
-bool ohc_observer_recovery_accept(ohc_observer_channel *c,uint8_t turn,int64_t end) {
-    uint8_t actual;
-    return verified_recovery(c) && transfer(c->fd,&actual,1,end,false) && actual==turn && verified_recovery(c);
+bool ohc_observer_recovery_accept(ohc_observer_channel *c,uint8_t *turn,int64_t idle,int64_t *end) {
+    if(!turn || !end || !verified_recovery(c))return false;
+    const int64_t now=ohc_lease_now();
+    if(now<0 || now>=idle)return false;
+    const int64_t read_end=idle-now>1000?now+1000:idle;
+    uint8_t frame[CONTROL_SIZE];
+    if(!transfer(c->fd,frame,1,read_end,false) || frame[0]!=OHC_RECOVERY_TURN_REQUEST ||
+       !transfer(c->fd,frame+1,sizeof(frame)-1,read_end,false) || frame[1]!=CONTROL_VERSION ||
+       !verified_recovery(c))return false;
+    const uint64_t wire_end=get(frame+CONTROL_END);
+    const int64_t after=ohc_lease_now();
+    if(after<now || wire_end>INT64_MAX || (int64_t)wire_end<=after || (int64_t)wire_end>idle ||
+       (int64_t)wire_end>recovery_limit(c,frame[2],after))return false;
+    *turn=frame[2];*end=(int64_t)wire_end;
+    return true;
+}
+bool ohc_observer_recovery_live(const ohc_observer_channel *c) {
+    if(!verified_recovery(c))return false;
+    uint8_t unexpected;
+    const ssize_t n=recv(c->fd,&unexpected,1,MSG_PEEK|MSG_DONTWAIT);
+    return n<0 && (errno==EAGAIN || errno==EWOULDBLOCK);
 }
 bool ohc_observer_recovery_ack(ohc_observer_channel *c,uint8_t turn,int64_t end) {
-    uint8_t reply=(uint8_t)(turn-'a'+'A');
-    return verified_recovery(c) && transfer(c->fd,&reply,1,end,true) && verified_recovery(c);
+    uint8_t frame[CONTROL_SIZE]={CONTROL_ACK,CONTROL_VERSION,turn};
+    if(end<=0)return false;
+    put(frame+CONTROL_END,(uint64_t)end);
+    return verified_recovery(c) && transfer(c->fd,frame,sizeof(frame),end,true) &&
+        verified_recovery(c) && recovery_before(end);
 }
 static bool matches(void *context,const ohc_native_binding *b,const uint8_t guard[16]) {
     ohc_observer_channel *c=context;

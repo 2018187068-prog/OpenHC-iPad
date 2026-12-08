@@ -1,4 +1,5 @@
 #define _DARWIN_C_SOURCE 1
+#define _DEFAULT_SOURCE 1
 #define _POSIX_C_SOURCE 200809L
 #include "../theos/scan-owner/ScanTargetRecoveryFacts.h"
 #include "../theos/scan-owner/ScanTargetRecoveryFactsOS.h"
@@ -7,6 +8,8 @@
 #include "../theos/scan-owner/ScanRecoveryPreparation.h"
 #include <errno.h>
 #include <signal.h>
+#include <stdatomic.h>
+#include <sys/mman.h>
 #include <sys/resource.h>
 #include "../theos/scan-owner/ScanPrivateStackEndpoint.h"
 #include <fcntl.h>
@@ -38,8 +41,34 @@ static scenario mode;
 static int private_mode=-1;
 static bool service_test, daemon_off, tool_off;
 static unsigned effects;
+
+enum {
+    FIRST_WITH_ROOM=5, FIRST_OLD_EXACT_RESERVE, FIRST_OLD_SHORT_RESERVE,
+    FIRST_SHARED_SKEW, FIRST_EXACT_RESERVE, FIRST_SHORT_RESERVE,
+    FIRST_LEASE_CAP, FIRST_LATE_ACK, FIRST_LOST_ACK, FIRST_UNREAPED, SERVICE_CASES,
+};
+static _Atomic(int64_t) *fixture_time;
+static unsigned timing_case, release_jobs, release_lists;
+static bool timing_release;
+static int64_t delay_ack_to;
+static int timing_socket;
+
+/* Only ScanLeaseChannel's fixture object uses this clock. Both sides of
+ * the Unix socket share it, so scheduler latency cannot move a boundary. */
+int ohc_fixture_clock_gettime(clockid_t id,struct timespec *out) {
+    if(!fixture_time)return clock_gettime(id,out);
+    assert(id==CLOCK_MONOTONIC);
+    const int64_t ms=atomic_load(fixture_time);
+    *out=(struct timespec){.tv_sec=(time_t)(ms/1000),.tv_nsec=(long)(ms%1000)*1000000};
+    return 0;
+}
+static void advance_fixture_time(int64_t ms) {
+    assert(fixture_time);
+    (void)atomic_fetch_add(fixture_time,ms);
+}
 bool ohc_native_fixed_recovery_available(void) {return service_test;}
-bool ohc_native_fixed_recovery_command(ohc_native_effect effect,int64_t end) {
+bool ohc_native_fixed_recovery_command(ohc_native_effect effect,int64_t end,bool *settled) {
+    *settled=true;
     assert(service_test && ohc_lease_now()<end);
     switch(effect) {
         case OHC_N_UNLOAD_DAEMON:assert(!daemon_off && !tool_off);daemon_off=true;break;
@@ -49,6 +78,18 @@ bool ohc_native_fixed_recovery_command(ohc_native_effect effect,int64_t end) {
         default:assert(0);
     }
     effects++;
+    if(effect==OHC_N_UNLOAD_DAEMON && timing_release) {
+        /* Mirror the real fixed command's minimum admission budget. */
+        assert(end-ohc_lease_now()>=OHC_RECOVERY_COMMAND_MS+OHC_RECOVERY_REAP_MS);
+        timing_release=false;
+        if(timing_case==FIRST_SHARED_SKEW)advance_fixture_time(7000);
+        if(timing_case==FIRST_LATE_ACK)delay_ack_to=end+OHC_RECOVERY_ACK_MS;
+        if(timing_case==FIRST_UNREAPED) {
+            *settled=false;
+            return false;
+        }
+        if(timing_case==FIRST_LOST_ACK)assert(!shutdown(timing_socket,SHUT_WR));
+    }
     return true;
 }
 static unsigned connects,sends,reads,closes,peers,lists,processes,jobs[OHC_T_JOB_COUNT];
@@ -59,6 +100,12 @@ static const char *const paths[]={"/usr/sbin/bluetoothd","/usr/sbin/BlueTool","/
 bool ohc_t_os_job(unsigned which,int64_t end,ohc_t_job_output *out) {
     assert(which<OHC_T_JOB_COUNT && ohc_lease_now()<end);
     jobs[which]++;
+    if(timing_release) {
+        advance_fixture_time(100);
+        if(++release_jobs==12 && (timing_case==FIRST_SHORT_RESERVE || timing_case==FIRST_LEASE_CAP))
+            timing_release=false;
+    }
+    assert(ohc_lease_now()<end);
     if(mode==JOB_TIMEOUT && which==OHC_T_JOB_LE)return false;
     if(which==OHC_T_JOB_LEGACY_RECOVERY) {
         if(mode==LEGACY_RECOVERY_UNKNOWN)return false;
@@ -101,6 +148,19 @@ bool ohc_t_os_job(unsigned which,int64_t end,ohc_t_job_output *out) {
 bool ohc_t_os_pids(uint32_t pids[OHC_T_PID_LIMIT],size_t *n,int64_t end) {
     assert(ohc_lease_now()<end);
     lists++;
+    if(timing_release) {
+        /* Twelve job queries cost 1200 ms. Spread the remaining
+         * precheck delay over the four inventory enumerations. */
+        int total=2000;
+        switch(timing_case) {
+            case FIRST_WITH_ROOM:total=1999;break;
+            case FIRST_OLD_SHORT_RESERVE:total=2001;break;
+            case FIRST_EXACT_RESERVE:total=5000;break;
+            case FIRST_SHORT_RESERVE:total=5001;break;
+        }
+        const int budget=total-1200;
+        advance_fixture_time(budget/4+(++release_lists==4?budget%4:0));
+    }
     if(mode==PARTIAL_PIDS || private_mode==6){*n=OHC_T_PID_LIMIT;return true;}
     pids[0]=1;*n=1;
     if(mode==ABSENT || mode==ABSENT_WITH_LE_PROCESS) {
@@ -525,6 +585,23 @@ static void run_bluetooth_baseline(void) {
 }
 
 static bool service_namespace(void *context) {return context!=NULL;}
+typedef struct {int socket, directory; const ohc_native_binding *pins;} service_peer;
+static bool verified_service_peer(int fd,void *context) {
+    const service_peer *peer=context;
+    if(delay_ack_to) {
+        atomic_store(fixture_time,delay_ack_to);
+        delay_ack_to=0;
+    }
+    if(timing_case && !timing_release && !effects && !release_lists) {
+        ohc_recovery_record record;
+        if(ohc_recovery_journal_read_bound(peer->directory,peer->pins,guard,&record) &&
+           record.intent==OHC_N_UNLOAD_DAEMON+1) {
+            if(timing_case==FIRST_SHARED_SKEW)advance_fixture_time(3000);
+            timing_release=true;
+        }
+    }
+    return fd==peer->socket;
+}
 static void recovery_intent(ohc_recovery_journal *j,ohc_native_effect effect) {
     ohc_recovery_record next=j->last;
     next.intent=(unsigned)effect+1;next.sequence++;
@@ -552,8 +629,16 @@ static void service_driver(int directory,int fd,const ohc_native_binding *pins,c
     next.state=OHC_N_RELEASE_APPLE;next.sequence++;
     assert(ohc_recovery_journal_write(&j,&next));
     assert(source.collect(source.context,2,OHC_OBSERVE_RUNNING,ohc_lease_now()+1000,&reply));
+    if(fault==FIRST_LEASE_CAP)atomic_store(fixture_time,pins->launch.deadline-11999);
     recovery_intent(&j,OHC_N_UNLOAD_DAEMON);
-    assert(ohc_observer_recovery_request(&channel,OHC_RECOVERY_UNLOAD_DAEMON,ohc_lease_now()+12000));
+    const int64_t caller_end=ohc_observer_recovery_deadline(&channel,OHC_RECOVERY_UNLOAD_DAEMON);
+    const bool acknowledged=ohc_observer_recovery_request(&channel,OHC_RECOVERY_UNLOAD_DAEMON,caller_end);
+    if(fault>=FIRST_SHORT_RESERVE) {
+        assert(!acknowledged && !channel.active);
+        if(fault==FIRST_LATE_ACK)assert(ohc_lease_now()==caller_end);
+        _exit(90+(int)fault);
+    }
+    assert(acknowledged);
     next=j.last;next.intent=0;next.sequence++;
     assert(ohc_recovery_journal_write(&j,&next));
     recovery_intent(&j,OHC_N_UNLOAD_TOOL);
@@ -613,6 +698,14 @@ static void run_service(unsigned fault) {
     int stack_fd=open(stack_path,O_RDONLY|O_DIRECTORY|O_CLOEXEC);
     struct stat st;assert(directory>=0 && stack_fd>=0 && !fstat(stack_fd,&st));
     int pair[2];assert(!socketpair(AF_UNIX,SOCK_STREAM,0,pair));
+    if(fault>=FIRST_WITH_ROOM) {
+        void *shared=mmap(NULL,sizeof(*fixture_time),PROT_READ|PROT_WRITE,MAP_SHARED|MAP_ANON,-1,0);
+        assert(shared!=MAP_FAILED);
+        const int64_t now=ohc_lease_now();
+        fixture_time=shared;
+        atomic_init(fixture_time,now);
+        assert(atomic_is_lock_free(fixture_time));
+    }
     ohc_native_binding pins=binding;
     pins.launch.deadline=pins.video.deadline=ohc_lease_now()+25000;
     pid_t driver=fork();assert(driver>=0);
@@ -626,27 +719,83 @@ static void run_service(unsigned fault) {
     if(!service) {
         service_test=true;mode=GOOD;private_mode=0;
         ohc_observer_channel channel={0};
-        assert(ohc_observer_channel_adopt_verified_on_demand(&channel,pair[1],&pins,guard,verified_guard,&pair[1]));
+        timing_case=fault>=FIRST_WITH_ROOM?fault:0;
+        timing_socket=pair[1];
+        service_peer peer={.socket=pair[1],.directory=directory,.pins=&pins};
+        assert(ohc_observer_channel_adopt_verified_on_demand(&channel,pair[1],&pins,guard,verified_service_peer,&peer));
         const ohc_target_private_stack stack={.directory=stack_fd,.canonical_directory=stack_path,
             .device=(uint64_t)st.st_dev,.inode=(uint64_t)st.st_ino,.authenticated_program=OHC_T_STACK_PROGRAM,
             .verify_peer=no_probe,.context=&pins,.namespace_clean=service_namespace};
-        assert(ohc_target_recovery_service(&channel,directory,&stack,OHC_N_PRESENT,(uint32_t)driver)==(fault<2 || fault==4));
-        assert(daemon_off==(fault==3) && tool_off==(fault==3));
-        assert(effects==(fault==3?2u:fault==2?0u:4u));
+        const bool restored=ohc_target_recovery_service(&channel,directory,&stack,OHC_N_PRESENT,(uint32_t)driver);
+        assert(restored==(fault!=2 && fault!=3 && fault!=FIRST_UNREAPED));
+        assert(daemon_off==(fault==3 || fault==FIRST_UNREAPED) && tool_off==(fault==3));
+        unsigned expected=4;
+        if(fault==2 || fault==FIRST_SHORT_RESERVE || fault==FIRST_LEASE_CAP)expected=0;
+        if(fault==3 || fault==FIRST_LATE_ACK || fault==FIRST_LOST_ACK)expected=2;
+        if(fault==FIRST_UNREAPED)expected=1;
+        assert(effects==expected);
+        if(timing_case)assert(release_jobs==12 && release_lists==4);
         ohc_observer_channel_close(&channel);_exit(0);
     }
     close(pair[1]);
     int status;
     assert(waitpid(driver,&status,0)==driver);
     if(fault==1)assert(WIFSIGNALED(status) && WTERMSIG(status)==SIGKILL);
-    else assert(WIFEXITED(status) && WEXITSTATUS(status)==(fault?90+(int)fault:0));
+    else assert(WIFEXITED(status) && WEXITSTATUS(status)==((fault && fault<FIRST_WITH_ROOM) ||
+        fault>=FIRST_SHORT_RESERVE?90+(int)fault:0));
     assert(waitpid(service,&status,0)==service && WIFEXITED(status) && WEXITSTATUS(status)==0);
     ohc_recovery_record r;
-    assert(ohc_recovery_journal_inspect(directory,&r)==(fault?OHC_R_OUTSTANDING:OHC_R_FINALIZED));
+    const bool finalized=!fault || (fault>=FIRST_WITH_ROOM && fault<FIRST_SHORT_RESERVE);
+    assert(ohc_recovery_journal_inspect(directory,&r)==(finalized?OHC_R_FINALIZED:OHC_R_OUTSTANDING));
+    if(fault>=FIRST_SHORT_RESERVE)assert(r.intent==OHC_N_UNLOAD_DAEMON+1 && r.state==OHC_N_RELEASE_APPLE);
+    if(fixture_time) {
+        assert(!munmap(fixture_time,sizeof(*fixture_time)));
+        fixture_time=NULL;
+    }
     if(fault==1)assert(r.intent==OHC_N_UNLOAD_TOOL+1);
     if(fault==3 || fault==4)assert(r.intent==OHC_N_LOAD_STACK+1 && r.stack_transport_blocked==(fault==4));
     assert(!unlinkat(directory,"recovery.journal",0) && !unlinkat(directory,"recovery.lock",0));
     close(directory);close(stack_fd);assert(!rmdir(journal_path) && !rmdir(stack_path));
+}
+typedef enum {
+    CONTROL_OLD_REQUEST, CONTROL_WRONG_VERSION, CONTROL_PAST_LEASE, CONTROL_EXPIRED,
+    CONTROL_DISCONNECTED, CONTROL_OLD_ACK, CONTROL_WRONG_ACK_DEADLINE,
+} control_fault;
+static void check_recovery_control(control_fault fault) {
+    int pair[2];assert(!socketpair(AF_UNIX,SOCK_STREAM,0,pair));
+    const int64_t now=ohc_lease_now();
+    binding.launch.deadline=binding.video.deadline=now+4000;
+    ohc_observer_channel channel={0};
+    assert(ohc_observer_channel_adopt_verified_on_demand(&channel,pair[0],&binding,guard,verified_guard,&pair[0]));
+    const int64_t deadline=now+2000;
+    uint8_t frame[]={ 'R',2,'d',0,0,0,0,0,0,0,0 };
+    uint64_t wire_end=(uint64_t)deadline;
+    if(fault==CONTROL_WRONG_VERSION)frame[1]=1;
+    if(fault==CONTROL_PAST_LEASE)wire_end=(uint64_t)binding.launch.deadline+1;
+    if(fault==CONTROL_EXPIRED)wire_end=(uint64_t)now;
+    if(fault==CONTROL_WRONG_ACK_DEADLINE) {frame[0]='K';wire_end++;}
+    /* The control deadline is a little-endian absolute monotonic value. */
+    for(unsigned i=0;i<8;i++)frame[3+i]=(uint8_t)(wire_end>>(8*i));
+    if(fault==CONTROL_OLD_REQUEST || fault==CONTROL_OLD_ACK) {
+        const char marker=fault==CONTROL_OLD_REQUEST?'d':'D';
+        assert(write(pair[1],&marker,1)==1);
+    } else assert(write(pair[1],frame,sizeof(frame))==(ssize_t)sizeof(frame));
+    assert(!shutdown(pair[1],SHUT_WR));
+    if(fault==CONTROL_OLD_ACK || fault==CONTROL_WRONG_ACK_DEADLINE) {
+        assert(!ohc_observer_recovery_request(&channel,OHC_RECOVERY_UNLOAD_DAEMON,deadline) && !channel.active);
+    } else {
+        uint8_t turn=0;
+        int64_t accepted=0;
+        assert(ohc_observer_recovery_wait(&channel,binding.launch.deadline,&turn));
+        assert(turn==(fault==CONTROL_OLD_REQUEST?'d':OHC_RECOVERY_TURN_REQUEST));
+        assert(ohc_observer_recovery_accept(&channel,&turn,binding.launch.deadline,&accepted)==
+            (fault==CONTROL_DISCONNECTED));
+        if(fault==CONTROL_DISCONNECTED) {
+            assert(turn==OHC_RECOVERY_UNLOAD_DAEMON && accepted==deadline);
+            assert(!ohc_observer_recovery_live(&channel));
+        }
+    }
+    ohc_observer_channel_close(&channel);close(pair[1]);
 }
 int main(void) {
     binding.launch.generation=binding.video.generation=1;
@@ -676,7 +825,9 @@ int main(void) {
     }
     puts("SCAN_CURRENT_SESSION_PREPARATION_OK=9;TWO_PREARM_TURNS;NO_FENCE_OR_RADIO_EFFECT");
     run_bluetooth_baseline();
-    for(unsigned fault=0;fault<5;fault++)run_service(fault);
+    for(control_fault fault=CONTROL_OLD_REQUEST;fault<=CONTROL_WRONG_ACK_DEADLINE;fault++)check_recovery_control(fault);
+    for(unsigned fault=0;fault<SERVICE_CASES;fault++)run_service(fault);
+    puts("P1_FIRST_APPLE_RELEASE_TIMING_OK;2001_AND_SHARED_SKEW_ACK;5001_AND_LEASE_CAP_NO_COMMAND;LATE_LOST_ACK_AND_UNREAPED_RETAIN_INTENT");
     puts("P1_RECOVERY_SERVICE_OK;REAL_UNIX_AND_GUARD_EXIT;ARM_FINALIZE_AND_TAKEOVER;DURABLE_PREGRANT_TAKEOVER;UNWITNESSED_PRIVATE_OFF_DENIED;INERT_APPLE_OS");
     return 0;
 }

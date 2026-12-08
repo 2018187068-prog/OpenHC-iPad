@@ -34,10 +34,20 @@ typedef enum {
     OHC_RECOVERY_UNLOAD_DAEMON='d', OHC_RECOVERY_UNLOAD_TOOL='t',
     OHC_RECOVERY_LOAD_TOOL='u', OHC_RECOVERY_LOAD_DAEMON='b',
 } ohc_recovery_turn;
+enum {
+    OHC_RECOVERY_TURN_REQUEST='R',
+    OHC_RECOVERY_COMMAND_MS=8000,
+    OHC_RECOVERY_REAP_MS=2000,
+    OHC_RECOVERY_ACK_MS=250,
+};
+int64_t ohc_observer_recovery_deadline(const ohc_observer_channel *,ohc_recovery_turn);
 bool ohc_observer_recovery_request(ohc_observer_channel *,ohc_recovery_turn,int64_t);
 /* A zero byte denotes EOF. Other results require an authenticated peer. */
 bool ohc_observer_recovery_wait(ohc_observer_channel *,int64_t,uint8_t *);
-bool ohc_observer_recovery_accept(ohc_observer_channel *,uint8_t,int64_t);
+/* Recovery control v2 uses a separate discriminator from fact queries and
+ * v1 single-byte turns. A caller gets exactly the deadline it sent. */
+bool ohc_observer_recovery_accept(ohc_observer_channel *,uint8_t *,int64_t,int64_t *);
+bool ohc_observer_recovery_live(const ohc_observer_channel *);
 bool ohc_observer_recovery_ack(ohc_observer_channel *,uint8_t,int64_t);
 /* Channel outlives the observer. Close it once on teardown. */
 bool ohc_observer_channel_source(ohc_observer_channel *,ohc_recovery_source *);

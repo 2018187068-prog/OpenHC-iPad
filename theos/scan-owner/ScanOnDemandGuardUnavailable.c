@@ -16,8 +16,8 @@ bool ohc_on_demand_guard_bind_recovery(ohc_native_authority *a,const ohc_native_
     if(original || !a || !binding || !channel || !channel->verify_peer || now<0 ||
        !ohc_native_authority_binding(a,&expected) || !ohc_native_bindings_equal(binding,&expected) ||
        !ohc_native_bindings_equal(binding,&channel->binding) || now>=binding->launch.deadline) return false;
-    const int64_t end=binding->launch.deadline;
-    if(!ohc_observer_recovery_request(channel,OHC_RECOVERY_READY,end-now>1000?now+1000:end))return false;
+    if(!ohc_observer_recovery_request(channel,OHC_RECOVERY_READY,
+        ohc_observer_recovery_deadline(channel,OHC_RECOVERY_READY)))return false;
     original=a;
     recovery=channel;
     return true;
@@ -169,14 +169,7 @@ bool ohc_on_demand_guard_effect(ohc_native_authority *a,ohc_recovery_journal *jo
         case OHC_N_LOAD_TOOL:turn=OHC_RECOVERY_LOAD_TOOL;break;
         default:return false;
     }
-    int64_t end=journal->last.binding.launch.deadline;
-    if(effect==OHC_N_FINALIZE || effect==OHC_N_LOAD_TOOL || effect==OHC_N_LOAD_DAEMON) {
-        if(end>INT64_MAX-60000)return false;
-        end+=60000;
-    }
-    const int64_t now=ohc_lease_now();
-    if(now<0 || now>=end)return false;
-    return ohc_observer_recovery_request(recovery,turn,end-now>12000?now+12000:end);
+    return ohc_observer_recovery_request(recovery,turn,ohc_observer_recovery_deadline(recovery,turn));
 #else
     (void)a;(void)journal;(void)effect;return false;
 #endif

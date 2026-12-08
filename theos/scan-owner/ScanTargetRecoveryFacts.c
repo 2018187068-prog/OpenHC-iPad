@@ -15,6 +15,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#ifdef OHC_START_RECOVERY_SERVICE
+#include <syslog.h>
+#endif
 
 static const char *const targets[OHC_T_JOB_COUNT]={
     "system/com.apple.bluetoothd", "system/com.apple.BlueTool",
@@ -524,7 +527,7 @@ bool ohc_target_recovery_serve_next(ohc_target_journal_observer *state,ohc_obser
 
 #if defined(OHC_START_RECOVERY_SERVICE) || defined(OHC_TARGET_RECOVERY_TEST_LINK)
 bool ohc_native_fixed_recovery_available(void);
-bool ohc_native_fixed_recovery_command(ohc_native_effect,int64_t);
+bool ohc_native_fixed_recovery_command(ohc_native_effect,int64_t,bool *settled);
 
 typedef struct {
     ohc_target_journal_observer observations;
@@ -534,8 +537,19 @@ typedef struct {
     int directory;
     uint32_t guard_pid;
     uint64_t last_effect;
-    bool ready, daemon_attempted, tool_attempted;
+    bool ready, daemon_attempted, tool_attempted, command_unsettled;
 } recovery_service;
+
+static bool release_unconfirmed(uint8_t turn,const char *stage) {
+#ifdef OHC_START_RECOVERY_SERVICE
+    if(turn==OHC_RECOVERY_UNLOAD_DAEMON || turn==OHC_RECOVERY_UNLOAD_TOOL)
+        syslog(LOG_NOTICE,"OPENHC_START_APPLE_RELEASE_UNCONFIRMED job=%s stage=%s",
+            turn==OHC_RECOVERY_UNLOAD_DAEMON?"bluetoothd":"BlueTool",stage);
+#else
+    (void)turn;(void)stage;
+#endif
+    return false;
+}
 
 static bool recovery_namespace(const recovery_service *s) {
     const ohc_target_private_stack *stack=s->stack;
@@ -566,7 +580,7 @@ static bool service_turn(recovery_service *s,uint8_t turn,int64_t end) {
     if(!s->ready || observations->finalized ||
        !ohc_recovery_journal_read_bound(s->directory,&s->channel->binding,s->channel->guard,&r) ||
        !original_baseline(s,&r) || r.sequence<=s->last_effect || r.sequence<=observations->last_sequence ||
-       r.legacy_stack_unknown || r.legacy_endpoint_unknown || !within(end))return false;
+       r.legacy_stack_unknown || r.legacy_endpoint_unknown || !within(end))return release_unconfirmed(turn,"JOURNAL_CHECK");
     s->last_effect=r.sequence;
     if(turn==OHC_RECOVERY_ARM) {
         if(observations->armed || r.state!=OHC_N_NEW || r.intent!=OHC_N_ARM+1 ||
@@ -576,7 +590,7 @@ static bool service_turn(recovery_service *s,uint8_t turn,int64_t end) {
         observations->armed=true;
         return true;
     }
-    if(!observations->armed)return false;
+    if(!observations->armed)return release_unconfirmed(turn,"NOT_ARMED");
     if(turn==OHC_RECOVERY_FINALIZE) {
         if(r.state!=OHC_N_VERIFY_OFF || r.intent!=OHC_N_FINALIZE+1 || !r.revoked ||
            !observations->independently_clean_at || r.sequence!=observations->last_sequence+1 ||
@@ -586,7 +600,7 @@ static bool service_turn(recovery_service *s,uint8_t turn,int64_t end) {
         observations->finalized=true;
         return true;
     }
-    if(s->baseline!=OHC_N_PRESENT || !recovery_namespace(s))return false;
+    if(s->baseline!=OHC_N_PRESENT || !recovery_namespace(s))return release_unconfirmed(turn,"BASELINE_OR_NAMESPACE");
     ohc_native_effect effect;
     switch(turn) {
         case OHC_RECOVERY_UNLOAD_DAEMON:effect=OHC_N_UNLOAD_DAEMON;break;
@@ -595,14 +609,14 @@ static bool service_turn(recovery_service *s,uint8_t turn,int64_t end) {
         case OHC_RECOVERY_LOAD_DAEMON:effect=OHC_N_LOAD_DAEMON;break;
         default:return false;
     }
-    if(r.intent!=(unsigned)effect+1)return false;
+    if(r.intent!=(unsigned)effect+1)return release_unconfirmed(turn,"INTENT_CHECK");
     if(effect==OHC_N_UNLOAD_DAEMON || effect==OHC_N_UNLOAD_TOOL) {
         if(r.state!=OHC_N_RELEASE_APPLE || r.revoked || r.child!=OHC_R_NOT_STARTED ||
-           r.stack_child!=OHC_R_NOT_STARTED)return false;
+           r.stack_child!=OHC_R_NOT_STARTED)return release_unconfirmed(turn,"STATE_CHECK");
         if(effect==OHC_N_UNLOAD_DAEMON) {
-            if(s->daemon_attempted || !clean_baseline(s,end))return false;
+            if(s->daemon_attempted || !clean_baseline(s,end))return release_unconfirmed(turn,"BASELINE_RECHECK");
         } else {
-            if(!s->daemon_attempted || s->tool_attempted)return false;
+            if(!s->daemon_attempted || s->tool_attempted)return release_unconfirmed(turn,"EFFECT_ORDER");
         }
     } else if(r.state!=OHC_N_RESTORE_STACK_ABSENT || !r.revoked ||
               (r.child!=OHC_R_NOT_STARTED && r.child!=OHC_R_EXITED) ||
@@ -611,13 +625,18 @@ static bool service_turn(recovery_service *s,uint8_t turn,int64_t end) {
     const inventory inv=read_inventory(s->stack->authenticated_program,end);
     if(inv.stack!=OHC_N_ABSENT || inv.helpers!=OHC_N_ABSENT || inv.mutator ||
        read_job(OHC_T_JOB_STACK,end).registration!=OHC_N_ABSENT ||
-       read_job(OHC_T_JOB_LEGACY_RECOVERY,end).registration!=OHC_N_ABSENT)return false;
+       read_job(OHC_T_JOB_LEGACY_RECOVERY,end).registration!=OHC_N_ABSENT)return release_unconfirmed(turn,"INVENTORY_CHECK");
+    if(!ohc_observer_recovery_live(s->channel))return release_unconfirmed(turn,"PEER_CHECK");
+    if(!recovery_namespace(s))return release_unconfirmed(turn,"NAMESPACE_RECHECK");
     const int64_t now=ohc_lease_now();
-    if(now<0 || end-now<10000 || !s->channel->verify_peer(s->channel->fd,s->channel->peer_context) ||
-       !recovery_namespace(s))return false;
+    if(now<0 || end<=now || end-now<OHC_RECOVERY_COMMAND_MS+OHC_RECOVERY_REAP_MS+OHC_RECOVERY_ACK_MS)
+        return release_unconfirmed(turn,"COMMAND_BUDGET");
     if(effect==OHC_N_UNLOAD_DAEMON)s->daemon_attempted=true;
     if(effect==OHC_N_UNLOAD_TOOL)s->tool_attempted=true;
-    return ohc_native_fixed_recovery_command(effect,end);
+    bool settled;
+    const bool confirmed=ohc_native_fixed_recovery_command(effect,end-OHC_RECOVERY_ACK_MS,&settled);
+    s->command_unsettled=!settled;
+    return confirmed || release_unconfirmed(turn,"COMMAND_UNCONFIRMED");
 }
 
 static bool guard_exited(const recovery_service *s) {
@@ -625,7 +644,7 @@ static bool guard_exited(const recovery_service *s) {
     return kill((pid_t)s->guard_pid,0)<0 && errno==ESRCH;
 }
 static bool takeover(recovery_service *s,int64_t end) {
-    bool loaded_tool=false,loaded_daemon=false;
+    bool loaded_tool=false,loaded_daemon=false,settled;
     while(within(end)) {
         ohc_recovery_record r;
         if(guard_exited(s) && recovery_namespace(s) &&
@@ -648,11 +667,11 @@ static bool takeover(recovery_service *s,int64_t end) {
                    daemon.registration!=OHC_N_UNKNOWN && guard_exited(s) && recovery_namespace(s)) {
                     if(tool.registration==OHC_N_ABSENT && s->tool_attempted && !loaded_tool) {
                         loaded_tool=true;
-                        if(!ohc_native_fixed_recovery_command(OHC_N_LOAD_TOOL,end))return false;
+                        if(!ohc_native_fixed_recovery_command(OHC_N_LOAD_TOOL,end,&settled))return false;
                     } else if(tool.registration==OHC_N_PRESENT && daemon.registration==OHC_N_ABSENT &&
                               s->daemon_attempted && !loaded_daemon) {
                         loaded_daemon=true;
-                        if(!ohc_native_fixed_recovery_command(OHC_N_LOAD_DAEMON,end))return false;
+                        if(!ohc_native_fixed_recovery_command(OHC_N_LOAD_DAEMON,end,&settled))return false;
                     }
                 }
             }
@@ -682,11 +701,13 @@ bool ohc_target_recovery_service(ohc_observer_channel *channel,int directory,
             if(!s.ready || !ohc_target_recovery_serve_next(&s.observations,channel,end,directory,stack))break;
             continue;
         }
-        const bool working=turn==OHC_RECOVERY_READY || turn==OHC_RECOVERY_ARM ||
-            turn==OHC_RECOVERY_UNLOAD_DAEMON || turn==OHC_RECOVERY_UNLOAD_TOOL;
-        const int64_t turn_end=slice(working?work_end:end,12000);
-        if(!turn_end || !ohc_observer_recovery_accept(channel,turn,turn_end) ||
-           !service_turn(&s,turn,turn_end) || !ohc_observer_recovery_ack(channel,turn,turn_end))break;
+        int64_t turn_end;
+        if(turn!=OHC_RECOVERY_TURN_REQUEST || !ohc_observer_recovery_accept(channel,&turn,end,&turn_end))break;
+        if(!service_turn(&s,turn,turn_end))break;
+        if(!ohc_observer_recovery_ack(channel,turn,turn_end)) {
+            (void)release_unconfirmed(turn,"ACK_UNCONFIRMED");
+            break;
+        }
     }
     if(s.observations.final_sent) {
         ohc_recovery_record r;
@@ -695,7 +716,8 @@ bool ohc_target_recovery_service(ohc_observer_channel *channel,int directory,
     }
     ohc_observer_channel_close(channel);
     s.channel=&original;
-    return s.observations.armed && takeover(&s,end);
+    /* Keep the journal fenced if the direct command child was not reaped. */
+    return !s.command_unsettled && s.observations.armed && takeover(&s,end);
 }
 #endif
 

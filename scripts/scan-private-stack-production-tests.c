@@ -195,8 +195,10 @@ static void observe(int fd,const ohc_private_stack_session *session,int64_t end,
     while(ohc_observer_recovery_wait(&channel,end,&turn) && turn) {
         if(turn=='O')assert(ohc_observer_channel_serve(&channel,end,sample,&state));
         else {
+            int64_t deadline;
+            assert(turn==OHC_RECOVERY_TURN_REQUEST && ohc_observer_recovery_accept(&channel,&turn,end,&deadline));
             assert(turn==OHC_RECOVERY_READY || turn==OHC_RECOVERY_ARM);
-            assert(ohc_observer_recovery_accept(&channel,turn,end) && ohc_observer_recovery_ack(&channel,turn,end));
+            assert(ohc_observer_recovery_ack(&channel,turn,deadline));
         }
     }
     _exit(0);

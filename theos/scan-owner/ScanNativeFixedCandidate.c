@@ -223,6 +223,7 @@ static bool command(const char *const *args,int64_t checkedAt,int64_t deadline) 
     }
 }
 #ifdef OHC_START_RECOVERY_SERVICE
+#include "ScanRecoveryObserverChannel.h"
 static bool recovery_file(const char *path,mode_t required) {
     struct stat file;
     return !stat(path,&file) && S_ISREG(file.st_mode) && file.st_uid==0 &&
@@ -232,15 +233,45 @@ bool ohc_native_fixed_recovery_available(void) {
     return geteuid()==0 && recovery_file(FIXED_SERVICE,S_IXUSR) &&
         recovery_file(loadTool[2],S_IRUSR) && recovery_file(loadDaemon[2],S_IRUSR);
 }
-bool ohc_native_fixed_recovery_command(ohc_native_effect effect,int64_t end) {
+bool ohc_native_fixed_recovery_command(ohc_native_effect effect,int64_t end,bool *settled) {
+    if(!settled)return false;
+    *settled=true;
     if(effect!=OHC_N_UNLOAD_DAEMON && effect!=OHC_N_UNLOAD_TOOL &&
        effect!=OHC_N_LOAD_TOOL && effect!=OHC_N_LOAD_DAEMON)return false;
-    const int64_t start=now();
-    /* The fixed direct child gets at most eight seconds, plus its bounded
-     * reap. Reserve that budget before invoking any mutating command. */
-    return start>=0 && end>start && end-start>=10000 && ohc_native_fixed_recovery_available() &&
-        command(ohc_native_fixed_argv(effect),start,end);
+    if(!ohc_native_fixed_recovery_available())return false;
+    int64_t checked=now();
+    if(checked<0 || end<=checked || end-checked<OHC_RECOVERY_COMMAND_MS+OHC_RECOVERY_REAP_MS)return false;
+    const int64_t run_end=checked+OHC_RECOVERY_COMMAND_MS;
+    const int64_t reap_end=run_end+OHC_RECOVERY_REAP_MS;
+    pid_t child=-1;
+    if(!spawnFixed(ohc_native_fixed_argv(effect),NULL,&child,&checked,run_end,NULL,-1,-1))return false;
+    *settled=false;
+    bool killed=false;
+    for(;;) {
+        int status=0;
+        const pid_t waited=waitpid(child,&status,WNOHANG);
+        const int wait_error=errno;
+        const int64_t t=now();
+        if(waited==child) {
+            *settled=true;
+            return !killed && t>=checked && t<run_end && WIFEXITED(status) && WEXITSTATUS(status)==0;
+        }
+        /* Never signal a PID after losing the wait relation. */
+        if(waited<0 && wait_error!=EINTR)return false;
+        if(!killed && (t<checked || t>=run_end)) {
+            /* The serial Observer is the sole waiter for this direct child. */
+            killed=true;
+            (void)kill(child,SIGKILL);
+        }
+        if(t<checked || t>=reap_end)return false;
+        checked=t;
+        const int64_t next=killed?reap_end:run_end;
+        const int64_t pause_ms=next-t>10?10:next-t;
+        const struct timespec pause={.tv_nsec=(long)pause_ms*1000000};
+        (void)nanosleep(&pause,NULL);
+    }
 }
+
 #endif
 ohc_native_child ohc_native_fixed_original_state(ohc_native_authority *a) {
     if(a && a==startAuthority && guardReady)(void)start_roles_live();

@@ -64,12 +64,18 @@ def main():
                 shutil.copy2(out / 'target-inventory-abi', args.export_dir / 'target-inventory-abi')
             print('SCAN_TARGET_RECOVERY_DARWIN_BUILD_OK;INVENTORY_ABI_LINKED;NOT_DEVICE_EXECUTED', flush=True)
         fixture = out / 'fixture'
+        cc = shlex.split(args.cc)
+        fixture_clock = out / 'fixture-clock.o'
         subprocess.run([
-            *shlex.split(args.cc), *strict, '-DOHC_TARGET_RECOVERY_TEST_LINK',
+            *cc, *strict, '-Dclock_gettime=ohc_fixture_clock_gettime',
+            '-c', str(owner / 'ScanLeaseChannel.c'), '-o', str(fixture_clock),
+        ], check=True, timeout=90)
+        subprocess.run([
+            *cc, *strict, '-DOHC_TARGET_RECOVERY_TEST_LINK', str(fixture_clock),
             str(root / 'scripts' / 'scan-target-recovery-facts-tests.c'), collector,
             *(str(owner / (name + '.c')) for name in (
                 'ScanRecoveryObserverChannel', 'ScanRecoveryJournal', 'ScanRecoveryRecord', 'ScanNativeRecoveryCandidate',
-                'ScanNativeAuthorityUnavailable', 'ScanLeaseChannel', 'ScanLeaseProtocol',
+                'ScanNativeAuthorityUnavailable', 'ScanLeaseProtocol',
                 'ScanPrivateStackEndpoint', 'ScanPrivateStackObservation',
                 'ScanRecoveryPreparation', 'ScanOnDemandFacts', 'ScanOnDemandJournal',
             )), '-o', str(fixture),

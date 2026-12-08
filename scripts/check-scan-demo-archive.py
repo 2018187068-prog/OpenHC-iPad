@@ -12,15 +12,24 @@ class InvalidArchive(ValueError):
     pass
 
 
-APP = 'var/jb/Applications/OpenHCScanProbe.app'
+# Scan Probe App (original)
+APP_SCAN = 'var/jb/Applications/OpenHCScanProbe.app'
+# Demo App (new)
+APP_DEMO = 'var/jb/Applications/OpenHCDemo.app'
+# Helper
 HELPER = 'var/jb/usr/libexec/openhc-scan-ping-helper'
 JOB = 'var/jb/Library/LaunchDaemons/com.gcbond.openhc-scan-ping-helper.plist'
 RUNTIME = 'var/jb/var/run/openhc'
+
 LAYOUTS = {
     'com.gcbond.openhc-scan-probe': {
         'var': 0o755, 'var/jb': 0o755, 'var/jb/Applications': 0o755,
-        APP: 0o755, APP+'/Info.plist': 0o644, APP+'/OpenHCScanProbe': 0o755,
-        APP+'/QR-Code-generator-LICENSE.txt': 0o644,
+        APP_SCAN: 0o755, APP_SCAN+'/Info.plist': 0o644, APP_SCAN+'/OpenHCScanProbe': 0o755,
+        APP_SCAN+'/QR-Code-generator-LICENSE.txt': 0o644,
+    },
+    'com.gcbond.openhc-demo': {
+        'var': 0o755, 'var/jb': 0o755, 'var/jb/Applications': 0o755,
+        APP_DEMO: 0o755, APP_DEMO+'/Info.plist': 0o644, APP_DEMO+'/OpenHCDemo': 0o755,
     },
     'com.gcbond.openhc-scan-ping-helper': {
         'var': 0o755, 'var/jb': 0o755, 'var/jb/usr': 0o755,
@@ -30,8 +39,11 @@ LAYOUTS = {
         RUNTIME+'/README.txt': 0o644,
     },
 }
-FILES = {APP+'/Info.plist', APP+'/OpenHCScanProbe', APP+'/QR-Code-generator-LICENSE.txt',
-         HELPER, JOB, RUNTIME+'/README.txt'}
+FILES = {
+    APP_SCAN+'/Info.plist', APP_SCAN+'/OpenHCScanProbe', APP_SCAN+'/QR-Code-generator-LICENSE.txt',
+    APP_DEMO+'/Info.plist', APP_DEMO+'/OpenHCDemo',
+    HELPER, JOB, RUNTIME+'/README.txt'
+}
 
 
 def require(condition, message):
@@ -113,9 +125,17 @@ def check(raw, require_xz=False):
             'ProcessType': 'Background',
         }, 'HELPER_JOB_SCOPE')
     else:
-        info = plistlib.loads(data[APP+'/Info.plist'][1])
+        # Check which app package this is
+        if package == 'com.gcbond.openhc-scan-probe':
+            info = plistlib.loads(data[APP_SCAN+'/Info.plist'][1])
+            expect_exec = 'OpenHCScanProbe'
+        elif package == 'com.gcbond.openhc-demo':
+            info = plistlib.loads(data[APP_DEMO+'/Info.plist'][1])
+            expect_exec = 'OpenHCDemo'
+        else:
+            raise InvalidArchive('UNKNOWN_PACKAGE:'+package)
         require(info.get('CFBundleIdentifier') == package and
-                info.get('CFBundleExecutable') == 'OpenHCScanProbe', 'APP_IDENTITY')
+                info.get('CFBundleExecutable') == expect_exec, 'APP_IDENTITY')
     return package
 
 

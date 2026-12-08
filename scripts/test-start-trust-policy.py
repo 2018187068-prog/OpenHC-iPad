@@ -316,6 +316,26 @@ int main(int argc,char **argv) {
             path.write_bytes(payload)
             paths.append(str(path))
         run(str(d / 'migration-probe'), *paths)
+        # Exercise the actual journal migration with the same ephemeral signing key.
+        owner = ROOT / 'theos/scan-owner'
+        fixture = d / 'signed-migration'
+        run('xcrun', '--sdk', 'macosx', 'clang', *flags, '-Drenameat=ohc_test_renameat',
+            '-Dfsync=ohc_test_fsync', '-c', str(owner / 'ScanRecoveryJournal.c'), '-o', str(d / 'migration-journal.o'))
+        run('xcrun', '--sdk', 'macosx', 'clang', *flags, '-I', str(ROOT / 'scripts'),
+            str(ROOT / 'scripts/scan-start-maintenance-security-tests.c'),
+            str(d / 'migration-open.c'), str(d / 'migration-policy.o'),
+            str(d / 'migration-journal.o'), str(owner / 'ScanRecoveryRecord.c'),
+            str(owner / 'ScanNativeRecoveryCandidate.c'), '-framework', 'CoreFoundation',
+            '-framework', 'Security', '-o', str(fixture))
+        recovery = d / 'recovery'
+        recovery.mkdir(mode=0o700)
+        run(str(fixture), 'init', str(recovery))
+        journal_hash = hashlib.sha256((recovery / 'active' / 'recovery.journal').read_bytes()).digest()
+        paths[3] = str(d / 'journal-old-ticket')
+        paths[4] = str(d / 'journal-new-ticket')
+        Path(paths[3]).write_bytes(ticket(old_body,100,220))
+        Path(paths[4]).write_bytes(ticket(new_body,220,340))
+        run(str(fixture), 'migrate', str(recovery), paths[0], paths[1], paths[3], paths[4])
         print('START_TRUST_POLICY_SECURITY_OK;SIGNED_PRESENTATION;SIGNED_RECEIVER_DIGEST;SIGNED_CONTROLLER_MATCH;EXACT_EPOCH;DISTINCT_ROLE_PINS;IPADOS_ARM64_OBJECT;NOT_DEPLOYED')
 
 

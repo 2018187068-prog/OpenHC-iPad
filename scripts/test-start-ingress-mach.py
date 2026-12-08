@@ -55,7 +55,12 @@ def maintenance_wiring():
     assert admin.index('geteuid()!=0') < admin.index('ohc_recovery_start_lock(')
     assert admin.index('ohc_recovery_start_lock(') < admin.index('ohc_recovery_maintenance_stage(')
     assert 'ohc_start_trust_maintenance_verify,&policy' in admin
-    assert 'ohc_start_observer_bind_guard(&s->observer,sealed,s->recovery_directory,s->legacy_lock>=0)' in entry
+    namespace = re.sub(r'\s+', '', entry)
+    assert ('constohc_device_stack_namespacespace=s->arm_retry?OHC_STACK_ARM_RETRY:'
+            's->legacy_lock>=0?OHC_STACK_MAINTENANCE:OHC_STACK_NORMAL;') in namespace
+    assert ('if(s->recovery_directory<0||'
+            '!ohc_start_observer_bind_guard(&s->observer,sealed,s->recovery_directory,space))'
+            'returnNULL;') in namespace
     for filename, pin in (('ScanDeviceGuardCustody.c', '&c->private_session'),
                           ('ScanStartObserverMain.c', '&binding->private_session'),
                           ('ScanDeviceOwnerCustody.c', 'pin'),

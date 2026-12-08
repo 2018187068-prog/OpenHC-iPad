@@ -70,7 +70,7 @@ def main():
         executable('records', ['scripts/receiver-recovery-record-tests.c'] + core)
         if os.name != 'nt':
             executable('posix', POSIX)
-            executable('maintenance', ['-Drenameat=ohc_test_renameat', 'scripts/scan-start-maintenance-posix-tests.c'] + CORE +
+            executable('maintenance', ['-Drenameat=ohc_test_renameat', '-Dfsync=ohc_test_fsync', '-Dwrite=ohc_test_write', 'scripts/scan-start-maintenance-posix-tests.c'] + CORE +
                        [OWNER + 'ScanRecoveryJournal.c'])
             if os.geteuid() == 0:
                 executable('maintenance-namespace', [f'-DOHC_DEVICE_STACK_PARENT="{Path(tmp).resolve()}/stack-parent"',

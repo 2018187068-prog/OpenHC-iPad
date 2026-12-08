@@ -175,6 +175,8 @@ static const char approval_pending[]="maintenance-v1.pending";
 static const char successor[]="maintenance-v1.active";
 static const char used[]="maintenance-v1.used";
 static const char cancelled[]="maintenance-v1.cancelled";
+static const char migrating[]="maintenance-v1.migrating";
+static const char original_approval[]="maintenance-v1.original-approval";
 
 static bool missing(int root,const char *name) {
     struct stat st;
@@ -291,7 +293,7 @@ static bool publish_approval(int root,int old,const uint8_t *ticket,size_t lengt
 bool ohc_recovery_maintenance_stage(int root,int lock,const uint8_t *ticket,size_t length,
     ohc_start_maintenance_verify verify,const void *context) {
     if(!start_locked(root,lock) || !missing(root,successor) || !missing(root,used) ||
-       !missing(root,cancelled))return false;
+       !missing(root,cancelled) || !missing(root,migrating))return false;
     const int old=maintenance_legacy_lock(root);
     if(old<0)return false;
     const bool ok=(missing(root,approval) || approval_status(root,old,verify,context)==OHC_MAINTENANCE_EXPIRED) &&
@@ -336,13 +338,32 @@ bool ohc_recovery_maintenance_migrate(int root,int lock,const uint8_t *ticket,si
        !missing(root,cancelled))return false;
     const int old=maintenance_legacy_lock(root);
     if(old<0)return false;
-    const int source=openat(root,approval,O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
-    const bool ok=source>=0 && regular(source) && same_named_inode(root,approval,source) &&
-        approval_status(root,old,verify,old_policy)==OHC_MAINTENANCE_EXPIRED &&
-        verify_legacy(root,old,verify,current_policy,ticket,length)==OHC_MAINTENANCE_VALID &&
-        preserve_approval(root,source) &&
-        approval_status(root,old,verify,old_policy)==OHC_MAINTENANCE_EXPIRED &&
-        publish_approval(root,old,ticket,length,verify,current_policy);
+    int source=openat(root,approval,O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
+    int archive=openat(root,original_approval,O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
+    uint8_t active_bytes[OHC_START_MAINTENANCE_MAX],original_bytes[OHC_START_MAINTENANCE_MAX];
+    const size_t active_n=source<0?0:read_exact_file(root,approval,source,active_bytes,sizeof(active_bytes));
+    const size_t original_n=archive<0?0:read_exact_file(root,original_approval,archive,original_bytes,sizeof(original_bytes));
+    const bool retry=!missing(root,migrating);
+    const uint8_t *previous=retry && original_n?original_bytes:active_bytes;
+    const size_t previous_n=retry && original_n?original_n:active_n;
+    bool ok=active_n && previous_n &&
+        verify_legacy(root,old,verify,old_policy,previous,previous_n)==OHC_MAINTENANCE_EXPIRED &&
+        verify_legacy(root,old,verify,current_policy,ticket,length)==OHC_MAINTENANCE_VALID;
+    if(ok && !retry && original_n)ok=active_n==original_n && !memcmp(active_bytes,original_bytes,active_n);
+    if(ok && retry && original_n && (active_n!=original_n || memcmp(active_bytes,original_bytes,active_n)))
+        ok=active_n==length && !memcmp(active_bytes,ticket,length);
+    if(ok && !retry)ok=!mkdirat(root,migrating,0700);
+    const int marker=ok?openat(root,migrating,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC):-1;
+    ok=ok && marker>=0 && recovery_directory(marker) && same_named_inode(root,migrating,marker) && !fsync(root);
+    if(ok && !original_n)ok=preserve_approval(root,source);
+    if(ok && active_n==previous_n && !memcmp(active_bytes,previous,active_n))
+        ok=publish_approval(root,old,ticket,length,verify,current_policy);
+    /* The archive, new approval and marker are durable before lifting the fence.
+     * A crash can resurrect the marker and require the same verified retry. */
+    if(ok)ok=!fsync(root) && same_named_inode(root,migrating,marker) &&
+        !unlinkat(root,migrating,AT_REMOVEDIR);
+    if(marker>=0)close(marker);
+    if(archive>=0)close(archive);
     if(source>=0)close(source);
     close(old);
     return ok;
@@ -354,6 +375,7 @@ int ohc_recovery_start_reserve_checked(int root,int lock,int *legacy_lock,
     *legacy_lock=-1;
     const char *reason=NULL;
     if(!start_locked(root,lock))reason="start_lock";
+    else if(!missing(root,migrating))reason="migration_pending";
     else if(!missing(root,successor))reason="successor";
     else if(!missing(root,used))reason="used";
     else if(!missing(root,cancelled))reason="cancelled";
@@ -392,7 +414,7 @@ int ohc_recovery_start_reserve_checked(int root,int lock,int *legacy_lock,
 bool ohc_recovery_maintenance_begin_offer(int root,int lock,int reservation,int legacy_lock,
     ohc_start_maintenance_verify verify,const void *context) {
     return start_locked(root,lock) && recovery_directory(reservation) &&
-        same_named_inode(root,successor,reservation) && missing(root,used) && missing(root,cancelled) &&
+        same_named_inode(root,successor,reservation) && missing(root,migrating) && missing(root,used) && missing(root,cancelled) &&
         approval_status(root,legacy_lock,verify,context)==OHC_MAINTENANCE_VALID && !mkdirat(root,used,0700) && !fsync(root);
 }
 

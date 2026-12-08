@@ -4,9 +4,12 @@
 /* The test runner redirects the journal object's renameat to this binary.
  * The fixture itself retains the real syscall. */
 #undef renameat
+#undef fsync
+#undef write
 #include "receiver-recovery-test-support.h"
 #include <assert.h>
 #include <fcntl.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/stat.h>
@@ -32,13 +35,39 @@ static ohc_start_maintenance_status verify(const void *clock,const uint8_t *body
 }
 
 static int interrupt_publication;
+static int fail_directory_sync;
+static int fault_phase, fault_root=-1;
+static bool fault_named(int fd,const char *name) {
+    struct stat a,b;
+    return fault_root>=0 && !fstat(fd,&a) && !fstatat(fault_root,name,&b,0) &&
+        a.st_dev==b.st_dev && a.st_ino==b.st_ino;
+}
+ssize_t ohc_test_write(int fd,const void *bytes,size_t length) {
+    if((fault_phase==6 && fault_named(fd,"maintenance-v1.original-pending")) ||
+       (fault_phase==9 && fault_named(fd,"maintenance-v1.pending"))) {
+        fault_phase=0;errno=EIO;return -1;
+    }
+    return write(fd,bytes,length);
+}
+int ohc_test_fsync(int fd) {
+    if(fail_directory_sync || (fault_phase==7 && fault_named(fd,"maintenance-v1.original-pending")) ||
+       (fault_phase==10 && fault_named(fd,"maintenance-v1.pending"))) {
+        fail_directory_sync=0;fault_phase=0;errno=EIO;return -1;
+    }
+    return fsync(fd);
+}
 int ohc_test_renameat(int from,const char *source,int to,const char *target) {
     const bool watched=!strcmp(source,"maintenance-v1.pending") && !strcmp(target,"maintenance-v1.approval");
     const bool archive=!strcmp(source,"maintenance-v1.original-pending") && !strcmp(target,"maintenance-v1.original-approval");
+    if((archive && fault_phase==8) || (watched && fault_phase==11)) {
+        fault_phase=0;errno=EIO;return -1;
+    }
     if(archive && interrupt_publication==3)_exit(53);
     if(watched && interrupt_publication==1)_exit(51);
     const int result=renameat(from,source,to,target);
     if(watched && !result && interrupt_publication==2)_exit(52);
+    if(watched && !result && interrupt_publication==5)fail_directory_sync=1;
+    if(archive && !result && fault_phase==12) {fault_phase=0;fail_directory_sync=1;}
     if(archive && !result && interrupt_publication==4)_exit(54);
     return result;
 }
@@ -228,7 +257,20 @@ static void migration_case(int phase) {
     assert(!ohc_recovery_maintenance_migrate(root,lock,replacement,sizeof(replacement),verify_policy,&current,&current));
     assert(!ohc_recovery_maintenance_migrate(root,lock,ticket,sizeof(ticket),verify_policy,&prior,&current));
     contender(root,lock);
-    if(phase) {
+    if(phase>=5) {
+        if(phase==5)interrupt_publication=5;
+        else {fault_root=root;fault_phase=phase;}
+        assert(!ohc_recovery_maintenance_migrate(root,lock,replacement,sizeof(replacement),verify_policy,&prior,&current));
+        interrupt_publication=0;fault_root=-1;
+        assert(!fault_phase);
+        if(phase==5)check_ticket(root,replacement,sizeof(replacement));
+        int blocked_lock=-1;
+        assert(ohc_recovery_start_reserve_checked(root,lock,&blocked_lock,verify_policy,&current)<0);
+        assert(!ohc_recovery_maintenance_migrate(root,lock,replacement,sizeof(replacement),verify_policy,&bad,&current));
+        close(lock);lock=ohc_recovery_start_lock(root);assert(lock>=0);
+        assert(ohc_recovery_maintenance_migrate(root,lock,replacement,sizeof(replacement),verify_policy,&prior,&current));
+        puts("MIGRATION_INJECTED_IO_FAILURE_FENCED_AND_RETRIED");
+    } else if(phase) {
         close(lock);
         const pid_t child=fork();assert(child>=0);
         if(!child) {
@@ -239,10 +281,8 @@ static void migration_case(int phase) {
         }
         child_done(child,50+phase);
         lock=ohc_recovery_start_lock(root);assert(lock>=0);
-        if(phase!=2) {
-            check_ticket(root,ticket,sizeof(ticket));
-            assert(ohc_recovery_maintenance_migrate(root,lock,replacement,sizeof(replacement),verify_policy,&prior,&current));
-        }
+        if(phase!=2)check_ticket(root,ticket,sizeof(ticket));
+        assert(ohc_recovery_maintenance_migrate(root,lock,replacement,sizeof(replacement),verify_policy,&prior,&current));
     } else assert(ohc_recovery_maintenance_migrate(root,lock,replacement,sizeof(replacement),verify_policy,&prior,&current));
     check_ticket(root,replacement,sizeof(replacement));
     const int archived=openat(root,"maintenance-v1.original-approval",O_RDONLY|O_NOFOLLOW);
@@ -267,6 +307,9 @@ int main(void) {
     migration_case(2);
     migration_case(3);
     migration_case(4);
+    migration_case(5);
+    migration_case(6);migration_case(7);migration_case(8);
+    migration_case(9);migration_case(10);migration_case(11);migration_case(12);
     puts("P1_MAINTENANCE_POLICY_MIGRATION_SYNTHETIC_OK");
     puts("P1_MAINTENANCE_POSIX_OK;LEGACY_DENIED;CONTENTION;PRE_OFFER_ROLLBACK;POST_OFFER_FENCED;SYNTHETIC_AUTHORITY");
     puts("P1_MAINTENANCE_RENEWAL_POSIX_OK;EXPIRY;LOCK_CONTENTION;EXIT_BEFORE_AND_AFTER_RENAME;NO_REOPEN");

@@ -40,7 +40,11 @@ def fixture(package, mutate=None, mutate_control=None, compression='gz'):
                 'ProcessType': 'Background',
             })
         elif name.endswith('Info.plist'):
-            content = plistlib.dumps({'CFBundleIdentifier': package, 'CFBundleExecutable': 'OpenHCScanProbe'})
+            executable = {
+                'com.gcbond.openhc-scan-probe': 'OpenHCScanProbe',
+                'com.gcbond.openhc-demo': 'OpenHCDemo',
+            }[package]
+            content = plistlib.dumps({'CFBundleIdentifier': package, 'CFBundleExecutable': executable})
         else:
             content = b'synthetic binary or README'
         info.size = len(content) if content else 0
@@ -124,10 +128,18 @@ class ArchiveTests(unittest.TestCase):
     def test_unexpected_payload_rejected(self):
         self.each_rejected(lambda entries: setattr(entries[-1][0], 'name', 'var/jb/unexpected'), 'PACKAGE_LAYOUT')
 
+    def test_demo_rejects_identity_asset(self):
+        def add_identity(entries):
+            info = tarfile.TarInfo(checker.APP_DEMO+'/openhc-identity.json')
+            info.mode = 0o644
+            entries.append((info, b''))
+        with self.assertRaisesRegex(checker.InvalidArchive, 'PACKAGE_LAYOUT'):
+            checker.check(fixture('com.gcbond.openhc-demo', add_identity))
+
     def test_executable_mode_required(self):
         def change(entries):
             for info, _ in entries:
-                if info.name in (checker.HELPER, checker.APP+'/OpenHCScanProbe'):
+                if info.name in (checker.HELPER, checker.APP_SCAN+'/OpenHCScanProbe', checker.APP_DEMO+'/OpenHCDemo'):
                     info.mode = 0o644
         self.each_rejected(change, 'PACKAGE_MODE')
 

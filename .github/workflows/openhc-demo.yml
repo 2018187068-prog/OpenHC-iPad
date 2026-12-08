@@ -1,0 +1,61 @@
+name: OpenHC Demo UI package
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'theos/scan-demo/**'
+      - 'scripts/check-scan-demo-archive.py'
+      - 'scripts/test-scan-demo-archive.py'
+      - 'scripts/scan-demo-dpkg-deb.sh'
+      - 'scripts/verify-device-binary.sh'
+      - '.github/workflows/openhc-demo.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Set up Theos and ad hoc signing
+        shell: bash
+        run: |
+          set -euo pipefail
+          brew install ldid dpkg
+          git clone --depth 1 --recursive https://github.com/theos/theos.git "$RUNNER_TEMP/theos"
+          echo "THEOS=$RUNNER_TEMP/theos" >> "$GITHUB_ENV"
+      - name: Validate archive checks and package writer
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/test-scan-demo-archive.py
+          python3 scripts/test-scan-demo-archive.py --native-writer scripts/scan-demo-dpkg-deb.sh
+      - name: Build standalone rootless UI package
+        shell: bash
+        run: make -C theos/scan-demo package FINALPACKAGE=1 TARGET_CODESIGN=ldid TARGET_CODESIGN_FLAGS=-S
+      - name: Check exact archive layout, deployment target, and signature
+        shell: bash
+        run: |
+          set -euo pipefail
+          deb=theos/scan-demo/packages/com.gcbond.openhc-demo_0.1.0_iphoneos-arm64.deb
+          python3 scripts/check-scan-demo-archive.py --require-xz "$deb"
+          dpkg-deb -x "$deb" "$RUNNER_TEMP/demo-audit"
+          binary="$RUNNER_TEMP/demo-audit/var/jb/Applications/OpenHCDemo.app/OpenHCDemo"
+          bash scripts/verify-device-binary.sh "$binary"
+          xcrun vtool -show-build "$binary" | grep -E '^[[:space:]]+platform IOS$'
+          ldid -h "$binary" 2>&1 | grep CodeDirectory
+          mkdir "$RUNNER_TEMP/demo-package"
+          cp "$deb" "$RUNNER_TEMP/demo-package/"
+          (cd "$RUNNER_TEMP/demo-package" && shasum -a 256 ./*.deb > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: openhc-demo-ui-${{ github.sha }}
+          path: ${{ runner.temp }}/demo-package/
+          if-no-files-found: error

@@ -45,9 +45,23 @@ def app_cleanup_wiring():
     print('START_APP_DISPOSAL_ORDER_OK;SOURCE_ONLY;NO_DEVICE')
 
 
+def maintenance_wiring():
+    entry = (OWNER / 'ScanDeviceStartIngress.c').read_text(encoding='utf-8')
+    reserve = entry.index('ohc_recovery_start_reserve_checked(')
+    offer = entry.index('ohc_recovery_maintenance_begin_offer(')
+    assert reserve < offer < entry.index('s->guard_offer_attempted=true;', offer)
+    main = (OWNER / 'ScanNativeLauncherCandidateMain.c').read_text(encoding='utf-8')
+    admin = main[main.index('static int run_maintenance('):main.index('int main(int argc,')]
+    assert admin.index('geteuid()!=0') < admin.index('ohc_recovery_start_lock(')
+    assert admin.index('ohc_recovery_start_lock(') < admin.index('ohc_recovery_maintenance_stage(')
+    assert 'ohc_start_trust_maintenance_verify,&policy' in admin
+    print('P1_MAINTENANCE_ENTRY_WIRING_OK;SOURCE_ONLY;NO_DEVICE')
+
+
 def main():
     app_failure_wiring()
     app_cleanup_wiring()
+    maintenance_wiring()
     if sys.platform != 'darwin':
         print('SKIP: authenticated Mach Start fixture requires Darwin')
         return

@@ -169,6 +169,146 @@ bool ohc_recovery_start_discard_empty(int root,int lock,int reservation) {
         same_named_inode(root,active_slot,reservation) &&
         !unlinkat(root,active_slot,AT_REMOVEDIR) && !fsync(root);
 }
+static const char approval[]="maintenance-v1.approval";
+static const char successor[]="maintenance-v1.active";
+static const char used[]="maintenance-v1.used";
+static const char cancelled[]="maintenance-v1.cancelled";
+
+static bool missing(int root,const char *name) {
+    struct stat st;
+    return fstatat(root,name,&st,AT_SYMLINK_NOFOLLOW)<0 && errno==ENOENT;
+}
+
+/* Keep the old slot named so prior Launchers still encounter UNRESOLVED.
+ * An exclusive lock also excludes old journal users that support the lock. */
+static int maintenance_legacy_lock(int root) {
+    const int old=openat(root,active_slot,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+    if(old<0)return -1;
+    int lock=-1;
+    if(recovery_directory(old) && same_named_inode(root,active_slot,old)) {
+        lock=openat(old,"recovery.lock",O_RDWR|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
+        if(lock>=0 && (!regular(lock) || !same_named_inode(old,"recovery.lock",lock) || flock(lock,LOCK_EX|LOCK_NB))) {
+            close(lock);lock=-1;
+        }
+    }
+    close(old);
+    return lock;
+}
+
+static size_t read_exact_file(int directory,const char *name,int fd,uint8_t *bytes,size_t capacity) {
+    struct stat st,after;
+    uint8_t extra;
+    if(fd<0 || !regular(fd) || fstat(fd,&st) || st.st_size<=0 || (uintmax_t)st.st_size>capacity ||
+       lseek(fd,0,SEEK_SET)!=0 || !transfer(fd,bytes,(size_t)st.st_size,false) || read(fd,&extra,1)!=0 ||
+       fstat(fd,&after) || after.st_size!=st.st_size || !same_named_inode(directory,name,fd))return 0;
+    return (size_t)st.st_size;
+}
+
+static bool verify_legacy(int root,int legacy_lock,ohc_start_maintenance_verify verify,const void *context,
+    const uint8_t *ticket,size_t length) {
+    if(!verify || !ticket || !length || length>OHC_START_MAINTENANCE_MAX || !regular(legacy_lock))return false;
+    const int old=openat(root,active_slot,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+    if(old<0)return false;
+    bool ok=false;
+    if(recovery_directory(old) && same_named_inode(root,active_slot,old) &&
+       same_named_inode(old,"recovery.lock",legacy_lock) && !flock(legacy_lock,LOCK_EX|LOCK_NB)) {
+        const int fd=open_existing(old);
+        if(fd>=0) {
+            ohc_recovery_record last;
+            uint8_t bytes[OHC_RECOVERY_MAX_RECORDS*OHC_RECOVERY_RECORD_SIZE];
+            const size_t n=read_exact_file(old,"recovery.journal",fd,bytes,sizeof(bytes));
+            ok=n && lseek(fd,0,SEEK_SET)==0 && read_existing(fd,&last) && last.state==OHC_N_UNRESOLVED &&
+                verify(context,ticket,length,bytes,n) && same_named_inode(root,active_slot,old);
+            close(fd);
+        }
+    }
+    close(old);
+    return ok;
+}
+
+bool ohc_recovery_maintenance_stage(int root,int lock,const uint8_t *ticket,size_t length,
+    ohc_start_maintenance_verify verify,const void *context) {
+    if(!start_locked(root,lock) || !missing(root,approval) || !missing(root,successor) ||
+       !missing(root,used) || !missing(root,cancelled))return false;
+    const int old=maintenance_legacy_lock(root);
+    if(old<0)return false;
+    bool ok=false;
+    if(verify_legacy(root,old,verify,context,ticket,length)) {
+        const int fd=openat(root,approval,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600);
+        if(fd>=0) {
+            /* Partial publication is a denial, including after process exit. */
+            ok=regular(fd);
+            for(size_t written=0;ok && written<length;) {
+                const ssize_t n=write(fd,ticket+written,length-written);
+                if(n<0 && errno==EINTR)continue;
+                if(n<=0)ok=false;
+                else written+=(size_t)n;
+            }
+            ok=ok && !fsync(fd) && !fsync(root);
+            close(fd);
+        }
+    }
+    close(old);
+    return ok;
+}
+
+static bool approved(int root,int old,ohc_start_maintenance_verify verify,const void *context) {
+    const int fd=openat(root,approval,O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
+    if(fd<0)return false;
+    uint8_t ticket[OHC_START_MAINTENANCE_MAX];
+    const size_t n=read_exact_file(root,approval,fd,ticket,sizeof(ticket));
+    const bool ok=verify_legacy(root,old,verify,context,ticket,n);
+    close(fd);
+    return ok;
+}
+
+int ohc_recovery_start_reserve_checked(int root,int lock,int *legacy_lock,
+    ohc_start_maintenance_verify verify,const void *context) {
+    if(!legacy_lock)return -1;
+    *legacy_lock=-1;
+    if(!start_locked(root,lock) || !missing(root,successor) || !missing(root,used) || !missing(root,cancelled))return -1;
+    if(missing(root,approval))return ohc_recovery_start_reserve(root,lock);
+    const int old=maintenance_legacy_lock(root);
+    if(old<0)return -1;
+    if(approved(root,old,verify,context) && !mkdirat(root,successor,0700) && !fsync(root)) {
+        const int fd=openat(root,successor,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+        if(fd>=0) {
+            if(recovery_directory(fd) && same_named_inode(root,successor,fd)) {
+                *legacy_lock=old;
+                return fd;
+            }
+            close(fd);
+        }
+    }
+    close(old);
+    return -1;
+}
+
+bool ohc_recovery_maintenance_begin_offer(int root,int lock,int reservation,int legacy_lock,
+    ohc_start_maintenance_verify verify,const void *context) {
+    return start_locked(root,lock) && recovery_directory(reservation) &&
+        same_named_inode(root,successor,reservation) && missing(root,used) && missing(root,cancelled) &&
+        approved(root,legacy_lock,verify,context) && !mkdirat(root,used,0700) && !fsync(root);
+}
+
+bool ohc_recovery_maintenance_rollback(int root,int lock) {
+    if(!start_locked(root,lock) || !missing(root,used) || missing(root,approval))return false;
+    /* Persist denial before removal so an interrupted rollback is retryable. */
+    if(mkdirat(root,cancelled,0700) && errno!=EEXIST)return false;
+    const int marker=openat(root,cancelled,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+    if(marker<0)return false;
+    const bool ok=recovery_directory(marker) && same_named_inode(root,cancelled,marker) && !fsync(root) &&
+        (missing(root,successor) || (!unlinkat(root,successor,AT_REMOVEDIR) && !fsync(root)));
+    close(marker);
+    return ok;
+}
+
+bool ohc_recovery_start_discard_checked(int root,int lock,int reservation,int legacy_lock) {
+    if(legacy_lock<0)return ohc_recovery_start_discard_empty(root,lock,reservation);
+    return start_locked(root,lock) && recovery_directory(reservation) &&
+        same_named_inode(root,successor,reservation) && ohc_recovery_maintenance_rollback(root,lock);
+}
+
 ohc_recovery_open_result ohc_recovery_journal_open(ohc_recovery_journal *j,int directory,
     const ohc_native_binding *binding,const uint8_t incarnation[16]) {
     if(!j)return OHC_R_STORAGE_ERROR;

@@ -37,7 +37,7 @@ def app_cleanup_wiring():
         's->sealed.guard_incarnation,&record) && record.state==OHC_N_RESTORED',
         'const bool stack_disposed=ohc_start_observer_close(&s->observer,clear_stack);',
         'if(clear_stack && stack_disposed)',
-        'ohc_recovery_start_discard_empty(s->recovery_root,s->recovery_lock,s->recovery_directory)',
+        'ohc_recovery_start_discard_checked(s->recovery_root,s->recovery_lock,s->recovery_directory,s->legacy_lock)',
         'close(s->recovery_lock)',
     ]
     offsets = [cleanup.index(marker) for marker in ordered]

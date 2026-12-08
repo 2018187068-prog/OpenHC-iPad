@@ -12,6 +12,8 @@
 #include <fcntl.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/sysctl.h>
+#include <time.h>
 #include <unistd.h>
 
 enum { verifier_epoch_offset = 8, verifier_public_key_offset = 16, verifier_public_key_size = 65 };
@@ -126,7 +128,8 @@ bool ohc_start_trust_policy_verify(const uint8_t *bytes,size_t size,ohc_start_tr
         if(!memcmp(candidate.receiver_controller_digest,empty,sizeof(empty)))return false;
         candidate.has_receiver_controller=true;
     }
-    if(!signature(bytes,body_size,size))return false;
+    if(!signature(bytes,body_size,size) ||
+       !CC_SHA256(bytes,(CC_LONG)body_size,candidate.signed_body_digest))return false;
     *out=candidate;
     return true;
 }
@@ -176,4 +179,39 @@ ohc_start_policy_load_result ohc_start_trust_policy_load_checked(ohc_start_trust
 
 bool ohc_start_trust_policy_load(ohc_start_trust_policy *out) {
     return ohc_start_trust_policy_load_checked(out)==OHC_START_POLICY_LOADED;
+}
+
+static uint64_t maintenance_be64(const uint8_t *bytes) {
+    uint64_t number=0;
+    for(size_t i=0;i<8;i++)number=number<<8 | bytes[i];
+    return number;
+}
+
+bool ohc_start_maintenance_clock(char boot[37],uint64_t *monotonic_ms) {
+    size_t boot_length=37;
+    struct timespec now;
+    if(!boot || !monotonic_ms || sysctlbyname("kern.bootsessionuuid",boot,&boot_length,NULL,0) ||
+       boot_length!=37 || boot[36]!='\0' || clock_gettime(CLOCK_MONOTONIC,&now) ||
+       now.tv_sec<0 || (uint64_t)now.tv_sec>=UINT64_MAX/1000)return false;
+    *monotonic_ms=(uint64_t)now.tv_sec*1000+(uint64_t)now.tv_nsec/1000000;
+    return true;
+}
+
+bool ohc_start_trust_maintenance_verify(const void *verified_policy,const uint8_t *ticket,size_t length,
+    const uint8_t *journal,size_t journal_length) {
+    enum { policy_at=8,journal_at=40,boot_at=72,boot_size=36,begin_at=108,end_at=116,body_size=124 };
+    const ohc_start_trust_policy *policy=verified_policy;
+    const uint8_t zero[32]={0};
+    if(!policy || !policy->has_receiver_controller || policy->epoch!=verifier_epoch() ||
+       !memcmp(policy->signed_body_digest,zero,sizeof(zero)) || !ticket || !journal ||
+       !journal_length || journal_length>UINT32_MAX || length<body_size+8 || length>body_size+72 ||
+       memcmp(ticket,"OHCMT001",8) || ticket[body_size]!=0x30 || ticket[body_size+1]!=length-body_size-2 ||
+       memcmp(ticket+policy_at,policy->signed_body_digest,32))return false;
+    uint8_t digest[32];
+    char boot[boot_size+1];uint64_t elapsed;
+    if(!CC_SHA256(journal,(CC_LONG)journal_length,digest) || memcmp(ticket+journal_at,digest,sizeof(digest)) ||
+       !signature(ticket,body_size,length) || !ohc_start_maintenance_clock(boot,&elapsed) ||
+       memcmp(ticket+boot_at,boot,boot_size))return false;
+    const uint64_t begin=maintenance_be64(ticket+begin_at),end=maintenance_be64(ticket+end_at);
+    return begin<end && end-begin<=120000 && elapsed>=begin && elapsed<end;
 }

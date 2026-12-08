@@ -35,6 +35,7 @@ typedef struct {
     bool has_media_parameters;
     uint8_t receiver_controller_digest[OHC_START_CONTROLLER_DIGEST_SIZE];
     bool has_receiver_controller;
+    uint8_t signed_body_digest[32];
 } ohc_start_trust_policy;
 
 /* P-256/SHA-256 detached signature covers the format tag, big-endian
@@ -60,3 +61,9 @@ typedef enum {
  * result grants no authority; only LOADED yields a policy. */
 ohc_start_policy_load_result ohc_start_trust_policy_load_checked(ohc_start_trust_policy *out);
 bool ohc_start_trust_policy_load(ohc_start_trust_policy *out);
+
+/* Fixed release-key authorization for a one-shot successor. Current boot and
+ * monotonic window are sampled locally at reservation and again at offer. */
+bool ohc_start_trust_maintenance_verify(const void *policy,const uint8_t *ticket,size_t length,
+    const uint8_t *journal,size_t journal_length);
+bool ohc_start_maintenance_clock(char boot[37],uint64_t *monotonic_ms);

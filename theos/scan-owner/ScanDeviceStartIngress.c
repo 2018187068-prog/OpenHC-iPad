@@ -32,7 +32,7 @@ struct ohc_device_start_ingress {
     uint64_t deadline_ns;
     uint32_t width,height;
     mach_port_t cancel;
-    int recovery_root,recovery_lock,recovery_directory;
+    int recovery_root,recovery_lock,recovery_directory,legacy_lock;
     bool bind_attempted,bound,guard_offer_attempted,offer_attempted,offered,cancelled;
 };
 static uint64_t read_ns(void) {
@@ -72,9 +72,10 @@ void ohc_device_start_ingress_close(ohc_device_start_ingress *s,bool guard_reape
         /* The Start slot is the last application-owned reservation to go.
          * Keep it on uncertain Observer cleanup, even before any journal. */
         if(clear_stack && stack_disposed)
-            (void)ohc_recovery_start_discard_empty(s->recovery_root,s->recovery_lock,s->recovery_directory);
+            (void)ohc_recovery_start_discard_checked(s->recovery_root,s->recovery_lock,s->recovery_directory,s->legacy_lock);
         close(s->recovery_directory);
     }
+    if(s->legacy_lock>=0)close(s->legacy_lock);
     if(s->recovery_lock>=0)close(s->recovery_lock);
     if(s->recovery_root>=0)close(s->recovery_root);
     free(s);
@@ -106,7 +107,7 @@ ohc_device_start_ingress *ohc_device_start_ingress_take(const ohc_start_trust_po
     if(!MACH_PORT_VALID(request.reply))return NULL;
     ohc_device_start_ingress *s=calloc(1,sizeof(*s));
     if(!s) {ohc_start_request_close(&request);return NULL;}
-    s->recovery_root=s->recovery_lock=s->recovery_directory=-1;
+    s->recovery_root=s->recovery_lock=s->recovery_directory=s->legacy_lock=-1;
     s->request=request;s->policy=*policy;s->caller=request.ui;
     if(now<begin || now-begin>=START_WAIT_NS)goto fail;
     s->deadline_ns=now+WORK_NS;
@@ -172,7 +173,8 @@ ohc_device_start_ingress *ohc_device_start_ingress_take(const ohc_start_trust_po
     if(checked<now || checked>=s->deadline_ns)goto fail;
     /* Refuse outstanding recovery before spawning a Guard. The lock and
      * fresh idle pin already exist. Until offer, close discards this slot. */
-    s->recovery_directory=ohc_recovery_start_reserve(s->recovery_root,s->recovery_lock);
+    s->recovery_directory=ohc_recovery_start_reserve_checked(s->recovery_root,s->recovery_lock,
+        &s->legacy_lock,ohc_start_trust_maintenance_verify,policy);
     const uint64_t reserved_at=read_ns();
     if(s->recovery_directory<0 || reserved_at<checked || reserved_at>=s->deadline_ns) {
         syslog(LOG_ERR,"OPENHC_START_RECOVERY_RESERVATION_DENIED");
@@ -236,6 +238,10 @@ int ohc_device_start_ingress_begin_guard_offer(ohc_device_start_ingress *s,ohc_p
     }
     const int directory=fcntl(s->recovery_directory,F_DUPFD_CLOEXEC,OHC_GUARD_PINS_FD+1);
     if(directory<0)return -1;
+    if(s->legacy_lock>=0 && !ohc_recovery_maintenance_begin_offer(s->recovery_root,s->recovery_lock,
+        s->recovery_directory,s->legacy_lock,ohc_start_trust_maintenance_verify,&s->policy)) {
+        close(directory);return -1;
+    }
     s->guard_offer_attempted=true;
     return directory;
 }

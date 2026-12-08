@@ -70,6 +70,8 @@ def main():
         executable('records', ['scripts/receiver-recovery-record-tests.c'] + core)
         if os.name != 'nt':
             executable('posix', POSIX)
+            executable('maintenance', ['scripts/scan-start-maintenance-posix-tests.c'] + CORE +
+                       [OWNER + 'ScanRecoveryJournal.c'])
         else:
             print('RECOVERY_POSIX_RUNTIME_NOT_RUN=Windows;NO_PLATFORM_ACCEPTANCE')
         if sys.platform == 'darwin':

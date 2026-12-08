@@ -82,6 +82,19 @@ int ohc_recovery_start_reserve(int root,int lock);
  * first reap the original Guard. A Guard cannot change platform state without
  * creating the journal, and rmdir preserves every nonempty reservation. */
 bool ohc_recovery_start_discard_empty(int root,int lock,int reservation);
+/* Optional one-shot maintenance admission. Production supplies only the fixed
+ * release verifier. The old journal lock stays held until Launcher cleanup. */
+enum { OHC_START_MAINTENANCE_MAX = 196 };
+typedef bool (*ohc_start_maintenance_verify)(const void *,const uint8_t *,size_t,
+    const uint8_t *,size_t);
+bool ohc_recovery_maintenance_stage(int root,int lock,const uint8_t *,size_t,
+    ohc_start_maintenance_verify,const void *);
+int ohc_recovery_start_reserve_checked(int root,int lock,int *legacy_lock,
+    ohc_start_maintenance_verify,const void *);
+bool ohc_recovery_maintenance_begin_offer(int root,int lock,int reservation,int legacy_lock,
+    ohc_start_maintenance_verify,const void *);
+bool ohc_recovery_maintenance_rollback(int root,int lock);
+bool ohc_recovery_start_discard_checked(int root,int lock,int reservation,int legacy_lock);
 bool ohc_recovery_journal_write(ohc_recovery_journal *,const ohc_recovery_record *);
 void ohc_recovery_journal_close(ohc_recovery_journal *);
 /* Native guard attaches its fresh locked journal before ARM. Every native

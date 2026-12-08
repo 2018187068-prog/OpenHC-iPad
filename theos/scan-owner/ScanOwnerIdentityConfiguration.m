@@ -6,7 +6,6 @@
 #include "ScanStartReceiverKeychain.h"
 #include "ScanLeaseChannel.h"
 #include "ScanPrivateStackPeerIdentity.h"
-#include <CommonCrypto/CommonDigest.h>
 #include <errno.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -69,29 +68,17 @@ static OHCBOwnerReceiverIdentity *parse_identity(const uint8_t *asset,size_t ass
     }
 }
 
-static NSString *local_controller_address(bool require_target_pin) {
+static NSString *local_controller_address(const ohc_start_trust_policy *policy) {
     uint8_t address[6];
     if(!ohc_owner_read_local_bd_addr(address))return nil;
-    if(require_target_pin) {
 #ifdef OHC_START_GUARD_RECEIVER_PREFLIGHT
-        static const char expected[65]=OHC_START_RECEIVER_TARGET_SHA256;
-        const char hex[]="0123456789abcdef";
-        uint8_t digest[CC_SHA256_DIGEST_LENGTH]={0};
-        unsigned difference=1;
-        if(strlen(expected)==2*sizeof(digest) && CC_SHA256(address,sizeof(address),digest)) {
-            difference=0;
-            for(size_t i=0;i<sizeof(digest);i++) {
-                difference|=(unsigned)(hex[digest[i]>>4]^expected[2*i]);
-                difference|=(unsigned)(hex[digest[i]&15]^expected[2*i+1]);
-            }
-        }
-        fe35_bridge_input_wipe(digest,sizeof(digest));
-        if(difference) {fe35_bridge_input_wipe(address,sizeof(address));return nil;}
-#else
+    if(policy && !ohc_start_trust_policy_matches_controller(policy,address,OHC_START_RECEIVER_TARGET_SHA256)) {
         fe35_bridge_input_wipe(address,sizeof(address));
         return nil;
-#endif
     }
+#else
+    (void)policy;
+#endif
     NSString *text=[NSString stringWithFormat:@"%02X:%02X:%02X:%02X:%02X:%02X",
         (unsigned)address[0],(unsigned)address[1],(unsigned)address[2],
         (unsigned)address[3],(unsigned)address[4],(unsigned)address[5]];
@@ -114,8 +101,7 @@ static BOOL validate_receiver(const uint8_t *asset,NSUInteger size,ohc_config_re
 }
 
 bool ohc_start_guard_admin_receiver_identity(bool rollback) {
-    if(getuid()!=0 || geteuid()!=0 || ![@OHC_START_KEYCHAIN_ACCESS_GROUP length] ||
-       sizeof(OHC_START_RECEIVER_TARGET_SHA256)!=65)return false;
+    if(getuid()!=0 || geteuid()!=0 || ![@OHC_START_KEYCHAIN_ACCESS_GROUP length])return false;
     ohc_start_trust_policy policy;
     ohc_private_stack_peer_identity self;
     if(!ohc_start_trust_policy_load(&policy) || !ohc_start_trust_policy_has_receiver_config(&policy) ||
@@ -123,7 +109,7 @@ bool ohc_start_guard_admin_receiver_identity(bool rollback) {
        memcmp(self.code_hash,policy.hash[OHC_START_GUARD],sizeof(self.code_hash)) ||
        !ohc_start_guard_media_matches(&policy))return false;
     @autoreleasepool {
-        NSString *address=local_controller_address(true);
+        NSString *address=local_controller_address(&policy);
         if(!address)return false;
         if(rollback)return ohc_start_receiver_keychain_rollback(&policy);
         struct stat info;
@@ -177,9 +163,11 @@ bool ohc_start_guard_receiver_identity_preflight(const ohc_start_trust_policy *p
     bool ready=false;
     @autoreleasepool {
         @try {
+            NSString *address=local_controller_address(policy);
+            if(!address)return false;
             const BOOL loaded=ohc_owner_with_keychain_identity(@OHC_START_KEYCHAIN_ACCESS_GROUP,
                 policy->receiver_config_digest, ^BOOL(const uint8_t *asset,NSUInteger size) {
-                    return validate_receiver(asset,size,record,local_controller_address(false));
+                    return validate_receiver(asset,size,record,address);
                 });
             const int64_t after=ohc_lease_now();
             ready=loaded && after>=before && after<deadline;
@@ -214,5 +202,5 @@ OHCScanOwnerConfiguration *ohc_owner_configuration_from_local_controller(
         int64_t lifetimeMillis,id<OHCBTrustStore> trust,id<OHCNearbyNetwork> network,
         OHCBHiSightConfig *profile,NSData *profileCommitment) {
     return ohc_owner_configuration_from_identity_asset(original,asset,assetSize,
-        local_controller_address(false),lifetimeMillis,trust,network,profile,profileCommitment);
+        local_controller_address(NULL),lifetimeMillis,trust,network,profile,profileCommitment);
 }

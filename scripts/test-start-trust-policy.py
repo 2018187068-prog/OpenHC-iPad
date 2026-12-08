@@ -36,16 +36,31 @@ int ohc_fixture_policy_open(const char *path,int flags) {
     return -1;
 }
 int main(int argc,char **argv) {
-    assert(argc>=7);
+    assert(argc>=8);
+    const uint8_t controller[6]={1,2,3,4,5,6}, other[6]={6,5,4,3,2,1};
+    const char fixed_pin[]="7192385c3c0605de55bb9476ce1d90748190ecb32a8eed7f5207b30cf6a1fe89";
     ohc_start_trust_policy loaded;
     memset(&loaded,255,sizeof(loaded));
     fixture_error=ENOENT;
     assert(ohc_start_trust_policy_load_checked(&loaded)==OHC_START_POLICY_MISSING && !loaded.epoch);
+    assert(!ohc_start_trust_policy_matches_controller(&loaded,controller,""));
+    assert(!ohc_start_trust_policy_matches_controller(&loaded,controller,fixed_pin));
     fixture_error=EACCES;
     assert(ohc_start_trust_policy_load_checked(&loaded)==OHC_START_POLICY_UNREADABLE && !loaded.epoch);
     fixture_policy=argv[5];
     assert(ohc_start_trust_policy_load_checked(&loaded)==OHC_START_POLICY_LOADED && loaded.epoch==42);
-    fixture_policy=argv[6]; /* well-formed signature for the wrong epoch */
+    assert(ohc_start_trust_policy_matches_controller(&loaded,controller,fixed_pin));
+    assert(!ohc_start_trust_policy_matches_controller(&loaded,other,fixed_pin));
+    assert(!ohc_start_trust_policy_matches_controller(&loaded,controller,""));
+    fixture_policy=argv[6];
+    assert(ohc_start_trust_policy_load(&loaded) && loaded.has_receiver_controller);
+    assert(ohc_start_trust_policy_matches_controller(&loaded,controller,""));
+    assert(!ohc_start_trust_policy_matches_controller(&loaded,other,""));
+    assert(ohc_start_trust_policy_matches_controller(&loaded,controller,fixed_pin));
+    assert(!ohc_start_trust_policy_matches_controller(&loaded,controller,"wrong"));
+    assert(!ohc_start_trust_policy_matches_controller(&loaded,controller,
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"));
+    fixture_policy=argv[7]; /* well-formed signature for the wrong epoch */
     assert(ohc_start_trust_policy_load_checked(&loaded)==OHC_START_POLICY_INVALID && !loaded.epoch);
     assert(!ohc_start_trust_policy_load(&loaded));
     for(int i=1;i<argc;i++) {
@@ -55,8 +70,9 @@ int main(int argc,char **argv) {
         assert(!ferror(fp) && !fclose(fp));
         ohc_start_trust_policy out;
         memset(&out,255,sizeof(out));
-        assert(ohc_start_trust_policy_verify(bytes,used,&out)==(i<=5));
-        if(i<=5) {
+        assert(ohc_start_trust_policy_verify(bytes,used,&out)==(i<=6));
+        if(i<=6) {
+            assert(out.has_receiver_controller==(i==6));
             assert(ohc_start_trust_policy_has_receiver_config(&out)==(i>=2));
             for(size_t b=0;b<OHC_START_CONFIG_DIGEST_SIZE;b++)
                 assert(out.receiver_config_digest[b]==(i>=2?0xA5:0));
@@ -65,8 +81,8 @@ int main(int argc,char **argv) {
                 assert(out.media_peer[b]==(i>=3?0x33:0));
                 if(i<5)assert(out.media_profile[b]==(i>=3?0x44:0));
             }
-            assert(out.epoch==42 && out.has_media_parameters==(i==5));
-            if(i==5) {
+            assert(out.epoch==42 && out.has_media_parameters==(i>=5));
+            if(i>=5) {
                 assert(out.media.screen_width==1920 && out.media.screen_height==1080);
                 assert(out.media.video_width==1280 && out.media.video_height==720);
                 assert(out.media.fps==30 && out.media.dpi==160 && out.media.gop==60);
@@ -75,7 +91,8 @@ int main(int argc,char **argv) {
             for(size_t role=0;role<OHC_START_ROLE_COUNT;role++)
                 for(size_t b=0;b<OHC_START_CDHASH_SIZE;b++)assert(out.hash[role][b]==(uint8_t)((i>=4 && role==OHC_START_ISSUER)?0:role+1));
         } else {
-            assert(!out.epoch && !out.has_media_parameters && !ohc_start_trust_policy_has_receiver_config(&out));
+            assert(!out.epoch && !out.has_media_parameters && !out.has_receiver_controller &&
+                !ohc_start_trust_policy_has_receiver_config(&out));
             for(size_t role=0;role<OHC_START_ROLE_COUNT;role++)
                 for(size_t b=0;b<OHC_START_CDHASH_SIZE;b++)assert(!out.hash[role][b]);
         }
@@ -145,6 +162,18 @@ def main():
                 pass
             else:
                 raise AssertionError('Malformed runtime media parameters encoded')
+        controller = hashlib.sha256(bytes(range(1, 7))).digest()
+        bound = policy_body(42, direct_pins, config_digest, signed_media, direct_start=True,
+                            media_values=media_values, controller_digest=controller)
+        assert bound == b'OHCST006' + runtime_media[8:] + controller
+        for invalid_controller in (bytes(32), bytes([1]) * 31):
+            try:
+                policy_body(42, direct_pins, config_digest, signed_media, direct_start=True,
+                            media_values=media_values, controller_digest=invalid_controller)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError('Malformed controller digest encoded')
         if sys.platform != 'darwin':
             print('START_TRUST_POLICY_SHAPE_OK;SECURITY_FRAMEWORK_NOT_RUN')
             return
@@ -202,13 +231,17 @@ def main():
                     signed(runtime_media[:-56] + bytes.fromhex('02cf') + record)]
         altered = record[:-1] + b'\x03'
         invalid += [signed(runtime_media[:-90] + hashlib.sha256(altered).digest() + runtime_media[-58:-54] + altered)]
+        bound_signed = signed(bound)
+        invalid += [signed(bound[:-32] + bytes(32)), signed(bound[:-32]), signed(bound, foreign),
+                    bound_signed[:len(runtime_media)] + bytes([controller[0] ^ 1]) +
+                    bound_signed[len(runtime_media)+1:]]
         inputs = []
-        for pos, payload in enumerate([valid, configured_signed, sealed, signed(direct), signed(runtime_media)] + invalid):
+        for pos, payload in enumerate([valid, configured_signed, sealed, signed(direct), signed(runtime_media), bound_signed] + invalid):
             path = d / str(pos)
             path.write_bytes(payload)
             inputs.append(str(path))
         run(str(d / 'probe'), *inputs)
-        print('START_TRUST_POLICY_SECURITY_OK;SIGNED_PRESENTATION;SIGNED_RECEIVER_DIGEST;EXACT_EPOCH;DISTINCT_ROLE_PINS;IPADOS_ARM64_OBJECT;NOT_DEPLOYED')
+        print('START_TRUST_POLICY_SECURITY_OK;SIGNED_PRESENTATION;SIGNED_RECEIVER_DIGEST;SIGNED_CONTROLLER_MATCH;EXACT_EPOCH;DISTINCT_ROLE_PINS;IPADOS_ARM64_OBJECT;NOT_DEPLOYED')
 
 
 if __name__ == '__main__':

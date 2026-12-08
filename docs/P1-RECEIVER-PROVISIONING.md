@@ -14,16 +14,18 @@ receiver group or target pin and cannot provision a device.
 - Provision in the approved existing receiver Keychain access group, granted
   identically to Launcher, Guard, and Owner. Do not assume a historical group
   is authorized or add entitlements to a new executable.
-- In the restricted Apple SDK build, set `OPENHC_START_RECEIVER_TARGET_SHA256`
-  to lowercase SHA-256 of the six raw bytes of the authorized iPad's local
-  controller address, in the byte order read by `ScanLocalControllerIdentity.c`.
-  The controller pin is identifying metadata, not a secret or an entitlement;
-  Field operators must derive it in the approved device inventory context,
-  never from a model number. Do not pass it, the group, or the asset to public CI.
-  Set the normal verifier public key/epoch and group. Use the project signing
-  policy flow for the final six image pins, receiver asset digest and approved
-  media binding. Review final entitlements and recompute all package and daemon
-  SHA-256 values before signature and deployment approval.
+- For a build without a fixed pin, prepare and seal an OHCST006 policy with
+  `--receiver-controller-sha256-file` in both commands. The file contains the
+  SHA-256 of the six raw bytes of the authorized iPad controller address in the
+  order read by `ScanLocalControllerIdentity.c`. Derive it in the approved
+  inventory context and keep it with the local signing inputs. The receiver
+  configuration digest still covers the exact asset bytes. The signed policy
+  also covers the six image CDHashes and media binding. Review the final
+  entitlements, package digests and policy body before authorizing signature.
+- Existing fixed-target builds may continue using OHCST005 with
+  `OPENHC_START_RECEIVER_TARGET_SHA256`. A Guard with a fixed pin enforces it
+  even when the signed policy also supplies a controller digest. A Guard with
+  neither source of binding denies import, rollback and Start.
 
 ## Approved installation and rollback only
 

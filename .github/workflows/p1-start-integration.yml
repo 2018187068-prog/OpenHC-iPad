@@ -11,7 +11,7 @@ on:
         type: string
         required: false
       synthetic_receiver_preflight:
-        description: Build with a synthetic Keychain group and controller pin; never use for devices
+        description: Build with a synthetic Keychain group; never use for devices
         type: boolean
         required: false
         default: false
@@ -210,7 +210,6 @@ jobs:
           if [[ "$OHC_SYNTHETIC_RECEIVER_PREFLIGHT" == true ]]; then
             test "$key_source" = offline-project
             OHC_START_KEYCHAIN_GROUP='com.example.openhc.synthetic'
-            OPENHC_START_RECEIVER_TARGET_SHA256='0000000000000000000000000000000000000000000000000000000000000000'
             python3 - "$OHC_START_KEYCHAIN_GROUP" "$RUNNER_TEMP/p1-policy/StartReceiverEntitlements.plist" <<'PY'
           import plistlib
           import sys
@@ -218,7 +217,6 @@ jobs:
               plistlib.dump({'keychain-access-groups': [sys.argv[1]]}, output)
           PY
             echo "OPENHC_START_KEYCHAIN_ACCESS_GROUP=$OHC_START_KEYCHAIN_GROUP" >> "$GITHUB_ENV"
-            echo "OPENHC_START_RECEIVER_TARGET_SHA256=$OPENHC_START_RECEIVER_TARGET_SHA256" >> "$GITHUB_ENV"
             echo "OHC_START_RECEIVER_ENTITLEMENTS=$RUNNER_TEMP/p1-policy/StartReceiverEntitlements.plist" >> "$GITHUB_ENV"
           fi
           echo OPENHC_P1_START_LINK=1 >> "$GITHUB_ENV"

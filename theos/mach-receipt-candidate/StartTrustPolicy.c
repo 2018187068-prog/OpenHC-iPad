@@ -80,12 +80,14 @@ bool ohc_start_trust_policy_verify(const uint8_t *bytes,size_t size,ohc_start_tr
     if(!out)return false;
     *out=(ohc_start_trust_policy){0};
     if(!bytes || size<OHC_START_POLICY_BODY_SIZE+8 || size>OHC_START_POLICY_MAX_SIZE)return false;
-    const bool media_parameters=!memcmp(bytes,"OHCST005",8);
+    const bool with_controller=!memcmp(bytes,"OHCST006",8);
+    const bool media_parameters=with_controller || !memcmp(bytes,"OHCST005",8);
     const bool direct_start=media_parameters || !memcmp(bytes,"OHCST004",8);
     const bool presentation=direct_start || !memcmp(bytes,"OHCST003",8);
     const bool with_config=presentation || !memcmp(bytes,"OHCST002",8);
     if(!with_config && memcmp(bytes,"OHCST001",8))return false;
-    const size_t body_size=media_parameters?OHC_START_POLICY_MEDIA_BODY_SIZE:
+    const size_t body_size=with_controller?OHC_START_POLICY_CONTROLLER_BODY_SIZE:
+        media_parameters?OHC_START_POLICY_MEDIA_BODY_SIZE:
         presentation?OHC_START_POLICY_PRESENTATION_BODY_SIZE:
         with_config?OHC_START_POLICY_CONFIG_BODY_SIZE:OHC_START_POLICY_BODY_SIZE;
     if(size<body_size+8 || size>body_size+72 || bytes[body_size]!=0x30 ||
@@ -117,6 +119,13 @@ bool ohc_start_trust_policy_verify(const uint8_t *bytes,size_t size,ohc_start_tr
            !candidate.video_height || candidate.video_height>4096)return false;
     }
     if(media_parameters && !decode_media(bytes+OHC_START_POLICY_PRESENTATION_BODY_SIZE,&candidate))return false;
+    if(with_controller) {
+        const uint8_t empty[OHC_START_CONTROLLER_DIGEST_SIZE]={0};
+        memcpy(candidate.receiver_controller_digest,bytes+OHC_START_POLICY_MEDIA_BODY_SIZE,
+            sizeof(candidate.receiver_controller_digest));
+        if(!memcmp(candidate.receiver_controller_digest,empty,sizeof(empty)))return false;
+        candidate.has_receiver_controller=true;
+    }
     if(!signature(bytes,body_size,size))return false;
     *out=candidate;
     return true;
@@ -125,6 +134,22 @@ bool ohc_start_trust_policy_verify(const uint8_t *bytes,size_t size,ohc_start_tr
 bool ohc_start_trust_policy_has_receiver_config(const ohc_start_trust_policy *policy) {
     const uint8_t zero[OHC_START_CONFIG_DIGEST_SIZE]={0};
     return policy && memcmp(policy->receiver_config_digest,zero,sizeof(zero))!=0;
+}
+
+bool ohc_start_trust_policy_matches_controller(const ohc_start_trust_policy *policy,
+    const uint8_t address[6],const char *fixed_pin) {
+    if(!ohc_start_trust_policy_has_receiver_config(policy) || !policy->epoch ||
+       !address || !fixed_pin || (!policy->has_receiver_controller && !*fixed_pin))return false;
+    uint8_t digest[OHC_START_CONTROLLER_DIGEST_SIZE];
+    if(!CC_SHA256(address,6,digest))return false;
+    if(policy->has_receiver_controller && memcmp(digest,policy->receiver_controller_digest,sizeof(digest)))
+        return false;
+    if(!*fixed_pin)return true;
+    if(strlen(fixed_pin)!=2*sizeof(digest))return false;
+    const char hex[]="0123456789abcdef";
+    for(size_t i=0;i<sizeof(digest);i++)
+        if(fixed_pin[2*i]!=hex[digest[i]>>4] || fixed_pin[2*i+1]!=hex[digest[i]&15])return false;
+    return true;
 }
 
 ohc_start_policy_load_result ohc_start_trust_policy_load_checked(ohc_start_trust_policy *out) {

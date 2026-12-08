@@ -18,7 +18,9 @@ enum { OHC_START_CDHASH_SIZE=20,
     OHC_START_POLICY_PRESENTATION_BODY_SIZE=OHC_START_POLICY_CONFIG_BODY_SIZE+OHC_START_PRESENTATION_SIZE,
     OHC_START_MEDIA_RECORD_SIZE=54,
     OHC_START_POLICY_MEDIA_BODY_SIZE=OHC_START_POLICY_PRESENTATION_BODY_SIZE+OHC_START_MEDIA_RECORD_SIZE,
-    OHC_START_POLICY_MAX_SIZE=OHC_START_POLICY_MEDIA_BODY_SIZE+72 };
+    OHC_START_CONTROLLER_DIGEST_SIZE=32,
+    OHC_START_POLICY_CONTROLLER_BODY_SIZE=OHC_START_POLICY_MEDIA_BODY_SIZE+OHC_START_CONTROLLER_DIGEST_SIZE,
+    OHC_START_POLICY_MAX_SIZE=OHC_START_POLICY_CONTROLLER_BODY_SIZE+72 };
 typedef struct {
     int32_t screen_width, screen_height, video_width, video_height, fps, dpi, gop, bitrate, device_type;
 } ohc_start_media_parameters;
@@ -28,20 +30,26 @@ typedef struct {
     uint8_t receiver_config_digest[OHC_START_CONFIG_DIGEST_SIZE];
     uint8_t media_peer[32],media_profile[32];
     uint16_t video_width,video_height;
-    /* Populated only by a verified OHCST005 policy with a canonical touch profile. */
+    /* Populated by OHCST005 and OHCST006 with a canonical touch profile. */
     ohc_start_media_parameters media;
     bool has_media_parameters;
+    uint8_t receiver_controller_digest[OHC_START_CONTROLLER_DIGEST_SIZE];
+    bool has_receiver_controller;
 } ohc_start_trust_policy;
 
 /* P-256/SHA-256 detached signature covers the format tag, big-endian
  * deployment epoch and the ordered, distinct nonzero CDHashes above. The
- * OHCST004 and OHCST005 reserve a zero slot for the legacy issuer. The
+ * OHCST004 through OHCST006 reserve a zero slot for the legacy issuer. The
  * OHCST002 body also includes the receiver configuration digest. The verification
  * key and exact epoch are compiled into the role executables, not provided
  * by the peer, IPC, or manifest. On denial out is zero, never stale. */
 bool ohc_start_trust_policy_verify(const uint8_t *,size_t,ohc_start_trust_policy *out);
 /* Image-only policies carry a zero digest and cannot authorize device Start. */
 bool ohc_start_trust_policy_has_receiver_config(const ohc_start_trust_policy *);
+/* Match the raw local address against a verified policy and any fixed build pin.
+ * Legacy policies require a fixed pin at device-binding entry points. */
+bool ohc_start_trust_policy_matches_controller(const ohc_start_trust_policy *,
+    const uint8_t address[6],const char *fixed_pin);
 typedef enum {
     OHC_START_POLICY_LOADED,
     OHC_START_POLICY_MISSING,

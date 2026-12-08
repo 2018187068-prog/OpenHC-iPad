@@ -22,8 +22,12 @@ def media_record(values):
     return b'OPENHC-HISIGHT-V1' + struct.pack('>9IB', *values, 1)
 
 
-def policy_body(epoch, hashes, config_digest=None, presentation=None, *, direct_start=False, media_values=None):
+def policy_body(epoch, hashes, config_digest=None, presentation=None, *, direct_start=False,
+                media_values=None, controller_digest=None):
     require(media_values is None or direct_start, 'Media parameters require Direct Start')
+    if controller_digest is not None:
+        require(media_values is not None and len(controller_digest) == 32 and any(controller_digest),
+                'Expected a nonzero controller SHA-256 with signed media parameters')
     require(0 < epoch < 2**64, 'Expected positive uint64 deployment epoch')
     if direct_start:
         require(len(hashes) == len(ROLES) and hashes[ROLES.index('issuer')] == bytes(20) and
@@ -48,6 +52,9 @@ def policy_body(epoch, hashes, config_digest=None, presentation=None, *, direct_
         require(tuple(media_values[2:4]) == (width, height) and hashlib.sha256(record).digest() == profile,
                 'Presentation dimensions or commitment differ from the touch profile')
         tag = b'OHCST005'
+    if controller_digest is not None:
+        tag = b'OHCST006'
+        record += controller_digest
     return tag + body + config_digest + peer + profile + width.to_bytes(2, 'big') + height.to_bytes(2, 'big') + record
 
 
@@ -88,6 +95,8 @@ def main():
         sub.add_argument('output', type=Path)
         if mode != 'header':
             sub.add_argument('--receiver-config-sha256', help='Approved receiver asset digest as 64 hexadecimal digits')
+            sub.add_argument('--receiver-controller-sha256-file', type=Path,
+                             help='Local file containing the SHA-256 of the six raw controller bytes')
             sub.add_argument('--presentation', nargs=4, metavar=('PEER_SHA256', 'PROFILE_SHA256', 'WIDTH', 'HEIGHT'),
                              help='Media binding selected for this deployment')
             sub.add_argument('--direct-start', action='store_true',
@@ -108,6 +117,11 @@ def main():
         if a.receiver_config_sha256 is not None:
             require(len(a.receiver_config_sha256) == 64, 'Expected 64 hexadecimal digits')
             config_digest = bytes.fromhex(a.receiver_config_sha256)
+        controller_digest = None
+        if a.receiver_controller_sha256_file is not None:
+            controller_hex = a.receiver_controller_sha256_file.read_bytes().strip()
+            require(re.fullmatch(rb'[0-9a-fA-F]{64}', controller_hex), 'Invalid controller digest file')
+            controller_digest = bytes.fromhex(controller_hex.decode('ascii'))
         presentation = None
         if a.presentation:
             peer, profile, width, height = a.presentation
@@ -130,7 +144,8 @@ def main():
                 continue
             audit_verifier_pin(a.public_key, a.epoch, binary)
             hashes.append(digest(a.public_key, binary))
-        data = policy_body(a.epoch, hashes, config_digest, presentation, direct_start=a.direct_start, media_values=a.media_values)
+        data = policy_body(a.epoch, hashes, config_digest, presentation, direct_start=a.direct_start,
+                           media_values=a.media_values, controller_digest=controller_digest)
         if a.mode == 'seal':
             # Take only a detached signature. Re-audit the exact ordered images
             # before publishing; the private release signing key never enters this tool.

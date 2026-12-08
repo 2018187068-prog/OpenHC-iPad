@@ -12,9 +12,9 @@ test -n "${OPENHC_BRIDGE_FRAMEWORK_DIR:-}" && test -f "$OPENHC_BRIDGE_FRAMEWORK_
 test -n "${OHC_START_PUBLIC_KEY_FILE:-}" && test -f "$OHC_START_PUBLIC_KEY_FILE" || { echo 'PROJECT_PUBLIC_VERIFIER_FILE_REQUIRED' >&2; exit 78; }
 test -n "${OHC_START_POLICY_EPOCH:-}" && [[ "$OHC_START_POLICY_EPOCH" =~ ^[1-9][0-9]{0,19}$ ]] || { echo 'PROJECT_POLICY_EPOCH_REQUIRED' >&2; exit 78; }
 test -n "${OHC_START_KEYCHAIN_GROUP:-}" && [[ "$OHC_START_KEYCHAIN_GROUP" =~ ^[A-Za-z0-9][A-Za-z0-9.-]{0,254}$ ]] || { echo 'AUTHORIZED_RECEIVER_GROUP_REQUIRED' >&2; exit 78; }
-test -n "${OPENHC_START_RECEIVER_TARGET_SHA256:-}" && [[ "$OPENHC_START_RECEIVER_TARGET_SHA256" =~ ^[0-9a-f]{64}$ ]] || {
-  echo 'APPROVED_TARGET_CONTROLLER_SHA256_REQUIRED' >&2; exit 78;
-}
+if [[ -n "${OPENHC_START_RECEIVER_TARGET_SHA256:-}" && ! "$OPENHC_START_RECEIVER_TARGET_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+  echo 'INVALID_FIXED_CONTROLLER_SHA256' >&2; exit 78
+fi
 test -z "$(git status --porcelain --untracked-files=no)" || { echo 'TRACKED_SOURCE_DRIFT' >&2; exit 78; }
 source_sha=$(git rev-parse HEAD)
 out=${OHC_P1_OUTPUT_DIR:-"$ROOT/artifacts/p1-private-$source_sha"}
@@ -35,7 +35,8 @@ export GITHUB_SHA="$source_sha" GITHUB_RUN_ID="local-$source_sha" GITHUB_RUN_ATT
 export OHC_START_KEY_SOURCE=offline-project OHC_START_BUILD_EPOCH="$OHC_START_POLICY_EPOCH"
 export OPENHC_START_POLICY_INCLUDE_DIR="$runner_temp/p1-private-policy"
 export OPENHC_START_KEYCHAIN_ACCESS_GROUP="$OHC_START_KEYCHAIN_GROUP"
-export OHC_START_RECEIVER_ENTITLEMENTS="$RUNNER_TEMP/p1-private-policy/StartReceiverEntitlements.plist"
+export OHC_START_RECEIVER_ENTITLEMENTS="$runner_temp/p1-private-policy/StartReceiverEntitlements.plist"
+export OPENHC_P1_START_LINK=1
 export OPENHC_START_RECEIVER_TARGET_SHA256
 test -f "$ROOT/artifacts/p1/OpenHC-BTdaemon-candidate" || { echo 'MATCHING_PRIVATE_BTDAEMON_BUILD_REQUIRED' >&2; exit 78; }
 cp "$ROOT/artifacts/p1/OpenHC-BTdaemon-candidate" "$out/OpenHC-BTdaemon-candidate"

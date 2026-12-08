@@ -11,17 +11,23 @@ param(
 $ErrorActionPreference = 'Stop'
 
 # Take a single snapshot. Never sign a different body from the one reviewed.
-$size = 16 + 7*20 + 32 + 68 + 54
+$legacySize = 16 + 7*20 + 32 + 68 + 54
+$boundSize = $legacySize + 32
 $inputFile = [IO.File]::OpenRead($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($PreparedBody))
 try {
-    if ($inputFile.Length -ne $size) { throw 'Expected the exact unsigned OHCST005 body length.' }
-    $body = [byte[]]::new($size)
+    $size = $inputFile.Length
+    if ($size -notin ($legacySize, $boundSize)) { throw 'Expected an unsigned OHCST005 or OHCST006 body.' }
+    $body = [byte[]]::new([int]$size)
     $inputFile.ReadExactly($body)
     if ($inputFile.ReadByte() -ne -1) { throw 'The prepared body changed size.' }
 } finally { $inputFile.Dispose() }
 $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($body))
 if ($hash -ne $ApprovedBodySha256) { throw 'Prepared body does not match the approved SHA-256.' }
-if ([Text.Encoding]::ASCII.GetString($body, 0, 8) -cne 'OHCST005' -or
+$tag = [Text.Encoding]::ASCII.GetString($body, 0, 8)
+$validFormat = ($tag -ceq 'OHCST005' -and $body.Length -eq $legacySize) -or
+    ($tag -ceq 'OHCST006' -and $body.Length -eq $boundSize -and
+        [Convert]::ToHexString($body, $legacySize, 32) -cne ('0' * 64))
+if (-not $validFormat -or
     [Convert]::ToHexString($body, 8, 8) -ne $Epoch.ToString('X16')) {
     throw 'Prepared body format or deployment epoch does not match.'
 }

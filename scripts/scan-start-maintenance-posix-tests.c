@@ -20,6 +20,7 @@ static uint8_t legacy[2*OHC_RECOVERY_RECORD_SIZE];
 static const uint8_t ticket[]="synthetic ticket; no release key";
 
 static const uint8_t replacement[]="different synthetic approval; no release key";
+static const uint8_t followup[]="third synthetic approval; no release key";
 static const uint64_t early=100,expired=220;
 
 static ohc_start_maintenance_status verify(const void *clock,const uint8_t *body,size_t n,
@@ -29,6 +30,7 @@ static ohc_start_maintenance_status verify(const void *clock,const uint8_t *body
     uint64_t begin,end;
     if(n==sizeof(ticket) && !memcmp(ticket,body,n)) {begin=100;end=220;}
     else if(n==sizeof(replacement) && !memcmp(replacement,body,n)) {begin=220;end=340;}
+    else if(n==sizeof(followup) && !memcmp(followup,body,n)) {begin=340;end=460;}
     else return OHC_MAINTENANCE_DENIED;
     if(now<begin)return OHC_MAINTENANCE_DENIED;
     return now<end?OHC_MAINTENANCE_VALID:OHC_MAINTENANCE_EXPIRED;
@@ -65,7 +67,7 @@ int ohc_test_fsync(int fd) {
 }
 int ohc_test_renameat(int from,const char *source,int to,const char *target) {
     const bool watched=!strcmp(source,"maintenance-v1.pending") && !strcmp(target,"maintenance-v1.approval");
-    const bool archive=!strcmp(source,"maintenance-v1.original-pending") && !strcmp(target,"maintenance-v1.original-approval");
+    const bool archive=!strcmp(source,"maintenance-v1.original-pending");
     if((archive && fault_phase==8) || (watched && fault_phase==11)) {
         fault_phase=0;errno=EIO;return -1;
     }
@@ -242,40 +244,58 @@ static void renewal_case(void) {
     close(root);assert(!rmdir(path));
 }
 
-typedef struct { uint64_t now; bool old; bool signature_ok; } policy_fixture;
+typedef struct { uint64_t now; unsigned generation; bool signature_ok; } policy_fixture;
 static ohc_start_maintenance_status verify_policy(const void *context,const uint8_t *body,size_t n,
     const uint8_t *journal,size_t size) {
     const policy_fixture *policy=context;
-    if(!policy || !policy->signature_ok ||
-       (policy->old ? n!=sizeof(ticket) || memcmp(body,ticket,n) :
-                      n!=sizeof(replacement) || memcmp(body,replacement,n)))return OHC_MAINTENANCE_DENIED;
+    if(!policy || !policy->signature_ok)return OHC_MAINTENANCE_DENIED;
+    const uint8_t *const tickets[]={ticket,replacement,followup};
+    const size_t sizes[]={sizeof(ticket),sizeof(replacement),sizeof(followup)};
+    if(policy->generation>=3 || n!=sizes[policy->generation] || memcmp(body,tickets[policy->generation],n))
+        return OHC_MAINTENANCE_DENIED;
     return verify(&policy->now,body,n,journal,size);
 }
 
-static void migration_case(int phase) {
+static void migration_case(int phase,bool second) {
     char path[]="/tmp/ohc-migrate-XXXXXX";
     assert(mkdtemp(path));
     const int root=open(path,O_RDONLY|O_DIRECTORY|O_CLOEXEC);
     assert(root>=0);
     int lock=ohc_recovery_start_lock(root);
     const int old=create_original(root,lock);
-    policy_fixture prior={220,true,true}, current={220,false,true}, bad={220,true,false};
-    assert(!ohc_recovery_maintenance_migrate(root,lock,replacement,sizeof(replacement),verify_policy,&bad,&current));
-    assert(!ohc_recovery_maintenance_migrate(root,lock,replacement,sizeof(replacement),verify_policy,&current,&current));
+    policy_fixture prior={220,0,true}, current={220,1,true};
+    if(second) {
+        assert(ohc_recovery_maintenance_migrate(root,lock,replacement,sizeof(replacement),verify_policy,&prior,&current));
+        prior=(policy_fixture){340,1,true};current=(policy_fixture){340,2,true};
+    }
+    policy_fixture bad=prior;bad.signature_ok=false;
+    const uint8_t *old_ticket=second?replacement:ticket, *next_ticket=second?followup:replacement;
+    const size_t old_size=second?sizeof(replacement):sizeof(ticket), next_size=second?sizeof(followup):sizeof(replacement);
+    assert(!ohc_recovery_maintenance_migrate(root,lock,next_ticket,next_size,verify_policy,&bad,&current));
+    assert(!ohc_recovery_maintenance_migrate(root,lock,next_ticket,next_size,verify_policy,&current,&current));
     assert(!ohc_recovery_maintenance_migrate(root,lock,ticket,sizeof(ticket),verify_policy,&prior,&current));
     contender(root,lock);
+    if(second && !phase) {
+        const char *const fences[]={"maintenance-v1.active","maintenance-v1.used","maintenance-v1.cancelled"};
+        for(size_t i=0;i<sizeof(fences)/sizeof(fences[0]);i++) {
+            assert(!mkdirat(root,fences[i],0700));
+            assert(!ohc_recovery_maintenance_migrate(root,lock,next_ticket,next_size,verify_policy,&prior,&current));
+            check_ticket(root,old_ticket,old_size);
+            assert(!unlinkat(root,fences[i],AT_REMOVEDIR));
+        }
+    }
     if(phase>=5) {
         if(phase==5)interrupt_publication=5;
         else {fault_root=root;fault_phase=phase;root_syncs=0;}
-        assert(!ohc_recovery_maintenance_migrate(root,lock,replacement,sizeof(replacement),verify_policy,&prior,&current));
+        assert(!ohc_recovery_maintenance_migrate(root,lock,next_ticket,next_size,verify_policy,&prior,&current));
         interrupt_publication=0;fault_root=-1;
         assert(!fault_phase);
-        if(phase==5)check_ticket(root,replacement,sizeof(replacement));
+        if(phase==5)check_ticket(root,next_ticket,next_size);
         int blocked_lock=-1;
         assert(ohc_recovery_start_reserve_checked(root,lock,&blocked_lock,verify_policy,&current)<0);
-        assert(!ohc_recovery_maintenance_migrate(root,lock,replacement,sizeof(replacement),verify_policy,&bad,&current));
+        assert(!ohc_recovery_maintenance_migrate(root,lock,next_ticket,next_size,verify_policy,&bad,&current));
         close(lock);lock=ohc_recovery_start_lock(root);assert(lock>=0);
-        assert(ohc_recovery_maintenance_migrate(root,lock,replacement,sizeof(replacement),verify_policy,&prior,&current));
+        assert(ohc_recovery_maintenance_migrate(root,lock,next_ticket,next_size,verify_policy,&prior,&current));
         puts("MIGRATION_INJECTED_IO_FAILURE_FENCED_AND_RETRIED");
     } else if(phase) {
         close(lock);
@@ -283,20 +303,28 @@ static void migration_case(int phase) {
         if(!child) {
             interrupt_publication=phase;
             lock=ohc_recovery_start_lock(root);assert(lock>=0);
-            (void)ohc_recovery_maintenance_migrate(root,lock,replacement,sizeof(replacement),verify_policy,&prior,&current);
+            (void)ohc_recovery_maintenance_migrate(root,lock,next_ticket,next_size,verify_policy,&prior,&current);
             _exit(99);
         }
         child_done(child,50+phase);
         lock=ohc_recovery_start_lock(root);assert(lock>=0);
-        if(phase!=2)check_ticket(root,ticket,sizeof(ticket));
-        assert(ohc_recovery_maintenance_migrate(root,lock,replacement,sizeof(replacement),verify_policy,&prior,&current));
-    } else assert(ohc_recovery_maintenance_migrate(root,lock,replacement,sizeof(replacement),verify_policy,&prior,&current));
-    check_ticket(root,replacement,sizeof(replacement));
+        if(phase!=2)check_ticket(root,old_ticket,old_size);
+        assert(ohc_recovery_maintenance_migrate(root,lock,next_ticket,next_size,verify_policy,&prior,&current));
+    } else assert(ohc_recovery_maintenance_migrate(root,lock,next_ticket,next_size,verify_policy,&prior,&current));
+    check_ticket(root,next_ticket,next_size);
     const int archived=openat(root,"maintenance-v1.original-approval",O_RDONLY|O_NOFOLLOW);
     uint8_t bytes[sizeof(ticket)];
     assert(archived>=0 && read(archived,bytes,sizeof(bytes))==(ssize_t)sizeof(bytes) && !memcmp(bytes,ticket,sizeof(bytes)));
     close(archived);
-    assert(!ohc_recovery_maintenance_migrate(root,lock,replacement,sizeof(replacement),verify_policy,&prior,&current));
+    if(second) {
+        const int previous=openat(root,"maintenance-v1.prior-approval.1",O_RDONLY|O_NOFOLLOW);
+        uint8_t prior_bytes[sizeof(replacement)+1];
+        assert(previous>=0 && read(previous,prior_bytes,sizeof(prior_bytes))==(ssize_t)sizeof(replacement));
+        assert(!memcmp(replacement,prior_bytes,sizeof(replacement)));
+        close(previous);
+        assert(!unlinkat(root,"maintenance-v1.prior-approval.1",0));
+    }
+    assert(!ohc_recovery_maintenance_migrate(root,lock,next_ticket,next_size,verify_policy,&prior,&current));
     check_old(root,lock,old);
     assert(!unlinkat(old,"recovery.journal",0) && !unlinkat(old,"recovery.lock",0));
     close(old);
@@ -338,15 +366,11 @@ int main(void) {
     crash_case(false);
     crash_case(true);
     renewal_case();
-    migration_case(0);
-    migration_case(1);
-    migration_case(2);
-    migration_case(3);
-    migration_case(4);
-    migration_case(5);
-    migration_case(6);migration_case(7);migration_case(8);
-    migration_case(9);migration_case(10);migration_case(11);migration_case(12);
-    migration_case(13);migration_case(14);
+    for(int phase=0;phase<=14;phase++) {
+        migration_case(phase,false);
+        migration_case(phase,true);
+    }
+    puts("P1_SECOND_MIGRATION_ARCHIVE_AND_RETRY_OK");
     puts("P1_MAINTENANCE_POLICY_MIGRATION_SYNTHETIC_OK");
     puts("P1_MAINTENANCE_POSIX_OK;LEGACY_DENIED;CONTENTION;PRE_OFFER_ROLLBACK;POST_OFFER_FENCED;SYNTHETIC_AUTHORITY");
     puts("P1_MAINTENANCE_RENEWAL_POSIX_OK;EXPIRY;LOCK_CONTENTION;EXIT_BEFORE_AND_AFTER_RENAME;NO_REOPEN");

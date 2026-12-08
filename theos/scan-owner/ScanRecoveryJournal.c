@@ -303,20 +303,31 @@ bool ohc_recovery_maintenance_stage(int root,int lock,const uint8_t *ticket,size
     return ok;
 }
 
-/* Keep a durable byte-for-byte copy before replacing the original approval. */
-static bool preserve_approval(int root,int source) {
-    static const char archive[]="maintenance-v1.original-approval";
-    static const char pending[]="maintenance-v1.original-pending";
-    uint8_t original[OHC_START_MAINTENANCE_MAX],copy[OHC_START_MAINTENANCE_MAX];
-    const size_t n=read_exact_file(root,approval,source,original,sizeof(original));
-    if(!n)return false;
-    int fd=openat(root,archive,O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
-    if(fd>=0) {
-        const size_t copied=read_exact_file(root,archive,fd,copy,sizeof(copy));
+/* Number later copies without changing the first-migration evidence path.
+ * Never reuse a committed archive name. A bounded history fails closed. */
+static bool approval_archive(int root,char name[64],uint8_t *previous,size_t *n) {
+    for(unsigned i=0;i<256;i++) {
+        char candidate[64];
+        if(i)snprintf(candidate,sizeof(candidate),"maintenance-v1.prior-approval.%u",i);
+        else snprintf(candidate,sizeof(candidate),"%s",original_approval);
+        const int fd=openat(root,candidate,O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
+        if(fd<0) {
+            if(errno!=ENOENT)return false;
+            snprintf(name,64,"%s",candidate);
+            return true;
+        }
+        *n=read_exact_file(root,candidate,fd,previous,OHC_START_MAINTENANCE_MAX);
         close(fd);
-        return copied==n && !memcmp(copy,original,n);
+        if(!*n)return false;
     }
-    if(errno!=ENOENT)return false;
+    return false;
+}
+
+/* Keep a durable byte-for-byte copy before replacing the active approval. */
+static bool preserve_approval(int root,int source,const char *archive,uint8_t *original,size_t n) {
+    static const char pending[]="maintenance-v1.original-pending";
+    if(!missing(root,archive))return false;
+    int fd;
     fd=openat(root,pending,O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
     if(fd>=0) {
         const bool safe=regular(fd) && same_named_inode(root,pending,fd);
@@ -338,32 +349,30 @@ bool ohc_recovery_maintenance_migrate(int root,int lock,const uint8_t *ticket,si
        !missing(root,cancelled))return false;
     const int old=maintenance_legacy_lock(root);
     if(old<0)return false;
-    int source=openat(root,approval,O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
-    int archive=openat(root,original_approval,O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
-    uint8_t active_bytes[OHC_START_MAINTENANCE_MAX],original_bytes[OHC_START_MAINTENANCE_MAX];
-    const size_t active_n=source<0?0:read_exact_file(root,approval,source,active_bytes,sizeof(active_bytes));
-    const size_t original_n=archive<0?0:read_exact_file(root,original_approval,archive,original_bytes,sizeof(original_bytes));
+    const int source=openat(root,approval,O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
+    uint8_t active[OHC_START_MAINTENANCE_MAX],previous[OHC_START_MAINTENANCE_MAX];
+    char archive[64];
+    size_t previous_n=0;
+    const size_t active_n=source<0?0:read_exact_file(root,approval,source,active,sizeof(active));
     const bool retry=!missing(root,migrating);
-    const uint8_t *previous=retry && original_n?original_bytes:active_bytes;
-    const size_t previous_n=retry && original_n?original_n:active_n;
-    bool ok=active_n && previous_n &&
-        verify_legacy(root,old,verify,old_policy,previous,previous_n)==OHC_MAINTENANCE_EXPIRED &&
+    bool ok=active_n && approval_archive(root,archive,previous,&previous_n) &&
         verify_legacy(root,old,verify,current_policy,ticket,length)==OHC_MAINTENANCE_VALID;
-    if(ok && !retry && original_n)ok=active_n==original_n && !memcmp(active_bytes,original_bytes,active_n);
-    if(ok && retry && original_n && (active_n!=original_n || memcmp(active_bytes,original_bytes,active_n)))
-        ok=active_n==length && !memcmp(active_bytes,ticket,length);
+    const bool replacing=ok && verify_legacy(root,old,verify,old_policy,active,active_n)==OHC_MAINTENANCE_EXPIRED;
+    if(ok && !replacing)ok=retry && active_n==length && !memcmp(active,ticket,length) && previous_n &&
+        verify_legacy(root,old,verify,old_policy,previous,previous_n)==OHC_MAINTENANCE_EXPIRED;
     if(ok && !retry)ok=!mkdirat(root,migrating,0700);
     const int marker=ok?openat(root,migrating,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC):-1;
     ok=ok && marker>=0 && recovery_directory(marker) && same_named_inode(root,migrating,marker) && !fsync(root);
-    if(ok && !original_n)ok=preserve_approval(root,source);
-    if(ok && active_n==previous_n && !memcmp(active_bytes,previous,active_n))
-        ok=publish_approval(root,old,ticket,length,verify,current_policy);
+    if(ok && replacing) {
+        const bool already_preserved=active_n==previous_n && !memcmp(active,previous,active_n);
+        ok=(already_preserved || preserve_approval(root,source,archive,active,active_n)) &&
+            publish_approval(root,old,ticket,length,verify,current_policy);
+    }
     /* The archive, new approval and marker are durable before lifting the fence.
      * A crash can resurrect the marker and require the same verified retry. */
     if(ok)ok=!fsync(root) && same_named_inode(root,migrating,marker) &&
         !unlinkat(root,migrating,AT_REMOVEDIR);
     if(marker>=0)close(marker);
-    if(archive>=0)close(archive);
     if(source>=0)close(source);
     close(old);
     return ok;

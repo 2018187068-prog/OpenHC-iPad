@@ -182,9 +182,9 @@ bool ohc_start_trust_policy_load(ohc_start_trust_policy *out) {
     return ohc_start_trust_policy_load_checked(out)==OHC_START_POLICY_LOADED;
 }
 
-static bool maintenance_denied(const char *reason) {
+static ohc_start_maintenance_status maintenance_denied(const char *reason) {
     ohc_start_diagnostic("maintenance_ticket",reason,0);
-    return false;
+    return OHC_MAINTENANCE_DENIED;
 }
 static uint64_t maintenance_be64(const uint8_t *bytes) {
     uint64_t number=0;
@@ -202,7 +202,7 @@ bool ohc_start_maintenance_clock(char boot[37],uint64_t *monotonic_ms) {
     return true;
 }
 
-bool ohc_start_trust_maintenance_verify(const void *verified_policy,const uint8_t *ticket,size_t length,
+ohc_start_maintenance_status ohc_start_trust_maintenance_verify(const void *verified_policy,const uint8_t *ticket,size_t length,
     const uint8_t *journal,size_t journal_length) {
     enum { policy_at=8,journal_at=40,boot_at=72,boot_size=36,begin_at=108,end_at=116,body_size=124 };
     const ohc_start_trust_policy *policy=verified_policy;
@@ -223,6 +223,9 @@ bool ohc_start_trust_maintenance_verify(const void *verified_policy,const uint8_
     const uint64_t begin=maintenance_be64(ticket+begin_at),end=maintenance_be64(ticket+end_at);
     if(begin>=end || end-begin>120000)return maintenance_denied("window_shape");
     if(elapsed<begin)return maintenance_denied("not_yet_valid");
-    if(elapsed>=end)return maintenance_denied("expired");
-    return true;
+    if(elapsed>=end) {
+        ohc_start_diagnostic("maintenance_ticket","expired",0);
+        return OHC_MAINTENANCE_EXPIRED;
+    }
+    return OHC_MAINTENANCE_VALID;
 }

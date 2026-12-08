@@ -63,7 +63,12 @@ int main(int argc,char **argv) {
         if(!(events[1].revents&POLLIN))continue;
         const int client=accept(endpoint.listener,NULL,NULL);
         assert(client>=0);
-        if(ohc_private_stack_client_role_for(client)==OHC_PRIVATE_STACK_OWNER) {
+        const ohc_private_stack_client_role role=ohc_private_stack_client_role_for(client);
+        if(role==OHC_PRIVATE_STACK_OBSERVER) {
+            /* Finish servicing this fixture-only connection before the next
+             * sample can consume another slot in the production listener. */
+            assert(ohc_stack_issuer_write(client,"S",1,ohc_private_stack_peer_now()+1000));
+        } else if(role==OHC_PRIVATE_STACK_OWNER) {
             const int64_t end=ohc_private_stack_peer_now()+1000;
             uint8_t frame[sizeof(register_rfcomm)];
             assert(ohc_stack_issuer_read(client,frame,sizeof(frame),end) && !memcmp(frame,register_rfcomm,sizeof(frame)));
@@ -153,10 +158,17 @@ static bool sample(void *opaque,uint64_t query,ohc_observer_phase phase,int64_t 
     memcpy(r.sample.guard_incarnation,pin->guard,16);
     struct stat listener;
     if(!fstatat(session->directory_fd,"stack.sock",&listener,AT_SYMLINK_NOFOLLOW)) {
-        const int fd=ohc_private_stack_endpoint_probe(session->directory_fd,session->path,daemon_peer,&state->offer.roles.guard);
+        int fd=-1;
+        /* Only retry while the original listener can still be pinned, never
+         * infer OFF or ownership from a queue-full or unauthenticated socket. */
+        for(unsigned tries=0;tries<20 && ohc_lease_now()<end;tries++) {
+            fd=ohc_private_stack_endpoint_connect_pinned(session->directory_fd,session->path,
+                listener.st_ino,daemon_peer,&state->offer.roles.guard);
+            if(fd>=0)break;
+            usleep(1000);
+        }
         r.sample.stack_process=OHC_N_PRESENT;
-        if(fd>=0) {
-            close(fd);
+        if(fd>=0 && ohc_stack_issuer_marker(fd,'S',end)) {
             r.endpoint=OHC_OD_ENDPOINT_OWNED;
             r.session_device=session->device;r.session_inode=session->inode;r.endpoint_inode=listener.st_ino;
             /* Owner start needs a positive OFF sample. The LOAD-only case instead
@@ -165,6 +177,7 @@ static bool sample(void *opaque,uint64_t query,ohc_observer_phase phase,int64_t 
             if(state->exercise_owner && state->off_sampled)r.sample.original=OHC_N_CHILD_EXITED;
             state->off_sampled=true;
         }
+        if(fd>=0)close(fd);
     }
     r.sampled_at=ohc_lease_now();
     *out=r;return r.sampled_at<end;

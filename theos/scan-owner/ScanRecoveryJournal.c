@@ -2,6 +2,7 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include "ScanRecoveryJournal.h"
+#include "ScanStartDiagnostic.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -208,22 +209,29 @@ static bool verify_legacy(int root,int legacy_lock,ohc_start_maintenance_verify 
     const uint8_t *ticket,size_t length) {
     if(!verify || !ticket || !length || length>OHC_START_MAINTENANCE_MAX || !regular(legacy_lock))return false;
     const int old=openat(root,active_slot,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
-    if(old<0)return false;
-    bool ok=false;
+    if(old<0) {
+        ohc_start_diagnostic("legacy_record","slot_open",errno);return false;
+    }
+    const char *reason="slot_or_lock_identity";
     if(recovery_directory(old) && same_named_inode(root,active_slot,old) &&
        same_named_inode(old,"recovery.lock",legacy_lock) && !flock(legacy_lock,LOCK_EX|LOCK_NB)) {
         const int fd=open_existing(old);
+        reason="journal_open";
         if(fd>=0) {
             ohc_recovery_record last;
             uint8_t bytes[OHC_RECOVERY_MAX_RECORDS*OHC_RECOVERY_RECORD_SIZE];
             const size_t n=read_exact_file(old,"recovery.journal",fd,bytes,sizeof(bytes));
-            ok=n && lseek(fd,0,SEEK_SET)==0 && read_existing(fd,&last) && last.state==OHC_N_UNRESOLVED &&
-                verify(context,ticket,length,bytes,n) && same_named_inode(root,active_slot,old);
+            if(!n || lseek(fd,0,SEEK_SET)!=0 || !read_existing(fd,&last))reason="journal_read_or_chain";
+            else if(last.state!=OHC_N_UNRESOLVED)reason="journal_state";
+            else if(!verify(context,ticket,length,bytes,n))reason="verification";
+            else if(!same_named_inode(root,active_slot,old))reason="slot_changed";
+            else reason=NULL;
             close(fd);
         }
     }
     close(old);
-    return ok;
+    if(reason)ohc_start_diagnostic("legacy_record",reason,0);
+    return !reason;
 }
 
 bool ohc_recovery_maintenance_stage(int root,int lock,const uint8_t *ticket,size_t length,
@@ -254,11 +262,14 @@ bool ohc_recovery_maintenance_stage(int root,int lock,const uint8_t *ticket,size
 
 static bool approved(int root,int old,ohc_start_maintenance_verify verify,const void *context) {
     const int fd=openat(root,approval,O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
-    if(fd<0)return false;
+    if(fd<0) {
+        ohc_start_diagnostic("reservation","approval_open",errno);return false;
+    }
     uint8_t ticket[OHC_START_MAINTENANCE_MAX];
     const size_t n=read_exact_file(root,approval,fd,ticket,sizeof(ticket));
     const bool ok=verify_legacy(root,old,verify,context,ticket,n);
     close(fd);
+    if(!n)ohc_start_diagnostic("reservation","approval_read_or_identity",0);
     return ok;
 }
 
@@ -266,21 +277,40 @@ int ohc_recovery_start_reserve_checked(int root,int lock,int *legacy_lock,
     ohc_start_maintenance_verify verify,const void *context) {
     if(!legacy_lock)return -1;
     *legacy_lock=-1;
-    if(!start_locked(root,lock) || !missing(root,successor) || !missing(root,used) || !missing(root,cancelled))return -1;
-    if(missing(root,approval))return ohc_recovery_start_reserve(root,lock);
+    const char *reason=NULL;
+    if(!start_locked(root,lock))reason="start_lock";
+    else if(!missing(root,successor))reason="successor";
+    else if(!missing(root,used))reason="used";
+    else if(!missing(root,cancelled))reason="cancelled";
+    if(reason) {
+        ohc_start_diagnostic("reservation",reason,0);return -1;
+    }
+    if(missing(root,approval)) {
+        const int normal=ohc_recovery_start_reserve(root,lock);
+        if(normal<0)ohc_start_diagnostic("reservation","legacy_path_denied",0);
+        return normal;
+    }
     const int old=maintenance_legacy_lock(root);
-    if(old<0)return -1;
-    if(approved(root,old,verify,context) && !mkdirat(root,successor,0700) && !fsync(root)) {
+    if(old<0) {
+        ohc_start_diagnostic("reservation","legacy_lock",0);return -1;
+    }
+    int status=0;
+    if(!approved(root,old,verify,context))reason="approval_or_legacy_record";
+    else if(mkdirat(root,successor,0700)) {reason="slot_create";status=errno;}
+    else if(fsync(root)) {reason="slot_sync";status=errno;}
+    else {
         const int fd=openat(root,successor,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
         if(fd>=0) {
             if(recovery_directory(fd) && same_named_inode(root,successor,fd)) {
                 *legacy_lock=old;
                 return fd;
             }
+            reason="slot_identity";
             close(fd);
-        }
+        } else {reason="slot_open";status=errno;}
     }
     close(old);
+    ohc_start_diagnostic("reservation",reason,status);
     return -1;
 }
 

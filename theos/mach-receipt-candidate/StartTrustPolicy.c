@@ -1,5 +1,6 @@
 #define _DARWIN_C_SOURCE 1
 #include "StartTrustPolicy.h"
+#include "../scan-owner/ScanStartDiagnostic.h"
 /* Packaging generates this header from the independent release public key
  * and the exact deployment epoch. Missing inputs are a build error for this
  * opt-in link; the shipping unavailable links have no fallback key. */
@@ -181,6 +182,10 @@ bool ohc_start_trust_policy_load(ohc_start_trust_policy *out) {
     return ohc_start_trust_policy_load_checked(out)==OHC_START_POLICY_LOADED;
 }
 
+static bool maintenance_denied(const char *reason) {
+    ohc_start_diagnostic("maintenance_ticket",reason,0);
+    return false;
+}
 static uint64_t maintenance_be64(const uint8_t *bytes) {
     uint64_t number=0;
     for(size_t i=0;i<8;i++)number=number<<8 | bytes[i];
@@ -205,13 +210,19 @@ bool ohc_start_trust_maintenance_verify(const void *verified_policy,const uint8_
     if(!policy || !policy->has_receiver_controller || policy->epoch!=verifier_epoch() ||
        !memcmp(policy->signed_body_digest,zero,sizeof(zero)) || !ticket || !journal ||
        !journal_length || journal_length>UINT32_MAX || length<body_size+8 || length>body_size+72 ||
-       memcmp(ticket,"OHCMT001",8) || ticket[body_size]!=0x30 || ticket[body_size+1]!=length-body_size-2 ||
-       memcmp(ticket+policy_at,policy->signed_body_digest,32))return false;
+       memcmp(ticket,"OHCMT001",8) || ticket[body_size]!=0x30 || ticket[body_size+1]!=length-body_size-2)
+        return maintenance_denied("policy_or_envelope");
+    if(memcmp(ticket+policy_at,policy->signed_body_digest,32))return maintenance_denied("policy_binding");
     uint8_t digest[32];
     char boot[boot_size+1];uint64_t elapsed;
-    if(!CC_SHA256(journal,(CC_LONG)journal_length,digest) || memcmp(ticket+journal_at,digest,sizeof(digest)) ||
-       !signature(ticket,body_size,length) || !ohc_start_maintenance_clock(boot,&elapsed) ||
-       memcmp(ticket+boot_at,boot,boot_size))return false;
+    if(!CC_SHA256(journal,(CC_LONG)journal_length,digest) || memcmp(ticket+journal_at,digest,sizeof(digest)))
+        return maintenance_denied("journal_binding");
+    if(!signature(ticket,body_size,length))return maintenance_denied("signature");
+    if(!ohc_start_maintenance_clock(boot,&elapsed))return maintenance_denied("clock");
+    if(memcmp(ticket+boot_at,boot,boot_size))return maintenance_denied("boot_binding");
     const uint64_t begin=maintenance_be64(ticket+begin_at),end=maintenance_be64(ticket+end_at);
-    return begin<end && end-begin<=120000 && elapsed>=begin && elapsed<end;
+    if(begin>=end || end-begin>120000)return maintenance_denied("window_shape");
+    if(elapsed<begin)return maintenance_denied("not_yet_valid");
+    if(elapsed>=end)return maintenance_denied("expired");
+    return true;
 }

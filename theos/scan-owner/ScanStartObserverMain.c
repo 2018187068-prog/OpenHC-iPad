@@ -11,6 +11,7 @@
 #include <limits.h>
 #include <stdlib.h>
 #include <syslog.h>
+#include "ScanStartDiagnostic.h"
 #include <fcntl.h>
 #include <poll.h>
 #include <sys/stat.h>
@@ -78,28 +79,34 @@ static int serve_private(ohc_observer_channel *channel,int directory,const ohc_s
     return finished?0:78;
 }
 
+static int handshake_denied(const char *reason) {
+    ohc_start_diagnostic("observer_handshake",reason,78);
+    return 78;
+}
 int main(void) {
     const int channel = 3;
     ohc_private_stack_peer_identity self, launcher;
     ohc_start_trust_policy policy;
-    if (!ohc_start_trust_policy_load(&policy) || !ohc_private_stack_identity_self(&self) ||
-        memcmp(self.code_hash, policy.hash[OHC_START_OBSERVER], sizeof(self.code_hash)) ||
-        !ohc_private_stack_peer_identity_read(channel, &launcher) ||
+    if (!ohc_start_trust_policy_load(&policy)) return handshake_denied("policy_load");
+    if (!ohc_private_stack_identity_self(&self) ||
+        memcmp(self.code_hash, policy.hash[OHC_START_OBSERVER], sizeof(self.code_hash))) return handshake_denied("self_identity");
+    if (!ohc_private_stack_peer_identity_read(channel, &launcher) ||
         launcher.token[5] != (uint32_t)getppid() ||
-        memcmp(launcher.code_hash, policy.hash[OHC_START_LAUNCHER], sizeof(launcher.code_hash))) return 78;
+        memcmp(launcher.code_hash, policy.hash[OHC_START_LAUNCHER], sizeof(launcher.code_hash))) return handshake_denied("launcher_identity");
     int one=1;
     struct timeval timeout = {.tv_sec=2};
-    if (setsockopt(channel, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one)) || setsockopt(channel, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout))) return 78;
+    if (setsockopt(channel, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one)) || setsockopt(channel, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)))
+        return handshake_denied("socket_options");
     int64_t deadline;
-    if (recv(channel, &deadline, sizeof(deadline), MSG_WAITALL) != sizeof(deadline)) return 78;
+    if (recv(channel, &deadline, sizeof(deadline), MSG_WAITALL) != sizeof(deadline)) return handshake_denied("deadline_receive");
     int64_t now = ohc_lease_now();
-    if (now < 0 || deadline <= now || deadline - now > 1500) return 78;
+    if (now < 0 || deadline <= now || deadline - now > 1500) return handshake_denied("deadline_invalid");
     uint8_t baseline = (uint8_t)ohc_target_bluetooth_baseline(deadline);
     if (baseline != OHC_N_ABSENT && baseline != OHC_N_PRESENT) return 78;
-    if (send(channel, &baseline, sizeof(baseline), 0) != 1) return 78;
+    if (send(channel, &baseline, sizeof(baseline), 0) != 1) return handshake_denied("baseline_send");
     /* Keep the original child alive while the Launcher authenticates the responder. */
     uint8_t ack = 0;
-    if (recv(channel, &ack, sizeof(ack), 0) != 1 || ack != 'A') return 78;
+    if (recv(channel, &ack, sizeof(ack), 0) != 1 || ack != 'A') return handshake_denied("launcher_ack");
     /* Receive the original transaction after the Guard has started. */
     timeout = (struct timeval){.tv_sec=OHC_LEASE_MAX_MS/1000+1};
     if (setsockopt(channel, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout))) return 78;

@@ -5,6 +5,7 @@
 #ifndef _WIN32
 #include "../theos/scan-owner/ScanOnDemandGuard.h"
 #include "../theos/scan-owner/ScanStartObserverReap.h"
+#include <signal.h>
 #include <unistd.h>
 #endif
 #include <assert.h>
@@ -37,7 +38,16 @@ static void observer_reap_cases(void) {
     assert(ohc_start_observer_reap_until(child,monotonic_ms,monotonic_ms()+2000)==OHC_OBSERVER_EXIT_UNCONFIRMED);
     const pid_t broken=fork();assert(broken>=0);
     if(broken==0)_exit(78);
-    assert(ohc_start_observer_reap_until(broken,monotonic_ms,monotonic_ms()+2000)==OHC_OBSERVER_EXIT_ABNORMAL);
+    int status=0;
+    assert(ohc_start_observer_reap_status(broken,monotonic_ms,monotonic_ms()+2000,&status)==OHC_OBSERVER_EXIT_ABNORMAL);
+    assert(WIFEXITED(status) && WEXITSTATUS(status)==78);
+    const pid_t signaled=fork();assert(signaled>=0);
+    if(signaled==0) {
+        raise(SIGTERM);
+        _exit(1);
+    }
+    assert(ohc_start_observer_reap_status(signaled,monotonic_ms,monotonic_ms()+2000,&status)==OHC_OBSERVER_EXIT_ABNORMAL);
+    assert(WIFSIGNALED(status) && WTERMSIG(status)==SIGTERM);
     assert(ohc_start_observer_reap_until(broken,monotonic_ms,monotonic_ms()+2000)==OHC_OBSERVER_EXIT_UNCONFIRMED);
     puts("OBSERVER_CLOSE_REAP_TIMEOUT_EOF_AND_ABNORMAL_OK;NO_DEVICE_EFFECTS");
 }

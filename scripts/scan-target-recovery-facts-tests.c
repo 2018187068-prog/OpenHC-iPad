@@ -797,7 +797,12 @@ static void check_recovery_control(control_fault fault) {
     }
     ohc_observer_channel_close(&channel);close(pair[1]);
 }
-int main(void) {
+int main(int argc,char **argv) {
+    if(argc==2 && !strcmp(argv[1],"--baseline-only")) {
+        run_bluetooth_baseline();
+        return 0;
+    }
+    assert(argc==1);
     binding.launch.generation=binding.video.generation=1;
     binding.launch.connection=2;binding.launch.policy_epoch=3;
     memset(binding.launch.instance,1,16);memcpy(binding.video.instance,binding.launch.instance,16);

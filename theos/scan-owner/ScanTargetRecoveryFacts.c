@@ -6,6 +6,7 @@
 #include "ScanPrivateStackObservation.h"
 #include "ScanLeaseChannel.h"
 #include "ScanRecoveryJournal.h"
+#include "ScanStartDiagnostic.h"
 #include <limits.h>
 #include <errno.h>
 #include <signal.h>
@@ -47,12 +48,13 @@ static bool digits(const char *s, uint32_t *value) {
     }
     *value=n;return true;
 }
-static job read_job(unsigned which,int64_t end) {
+static job read_job_checked(unsigned which,int64_t end,int *status) {
     const job unknown={0};
     ohc_t_job_output r={0};
     end=slice(end,120);
-    if(!within(end) || !ohc_t_os_job(which,end,&r) || !within(end) ||
-       !r.size || r.size>=sizeof(r.bytes) || memchr(r.bytes,'\0',r.size) || r.bytes[r.size-1]!='\n')return unknown;
+    if(!within(end) || !ohc_t_os_job(which,end,&r) || !within(end))return unknown;
+    if(status)*status=r.status;
+    if(!r.size || r.size>=sizeof(r.bytes) || memchr(r.bytes,'\0',r.size) || r.bytes[r.size-1]!='\n')return unknown;
     for(size_t i=0;i<r.size;i++) {
         unsigned char c=(unsigned char)r.bytes[i];
         if(c!='\n' && c!='\t' && (c<' ' || c==127))return unknown;
@@ -111,6 +113,8 @@ static job read_job(unsigned which,int64_t end) {
     return unknown;
 }
 
+static job read_job(unsigned which,int64_t end) { return read_job_checked(which,end,NULL); }
+
 typedef struct {
     ohc_native_presence apple,stack,helpers;
     uint32_t sole_stack, daemon_pid;
@@ -126,15 +130,15 @@ static bool list(uint32_t pids[OHC_T_PID_LIMIT],size_t *n,int64_t end) {
     for(size_t i=0;i<*n;i++)if(!pids[i] || (i && pids[i]==pids[i-1]))return false;
     return pids[0]==1 && within(end);
 }
-static inventory read_inventory(const char *private_program,int64_t end) {
+static inventory read_inventory_checked(const char *private_program,int64_t end,const char **reason) {
     uint32_t pids[OHC_T_PID_LIMIT],after[OHC_T_PID_LIMIT],stack_pid=0;
     size_t n=0,m=0,stacks=0,daemons=0;
     uint32_t daemon_pid=0;
     bool apple=false,helper=false,mutator=false,complete=list(pids,&n,end);
-    if(!complete)return (inventory){0};
+    if(!complete) {if(reason)*reason="pid_list_before";return (inventory){0};}
     for(size_t i=0;i<n;i++) {
         char path[OHC_T_PATH_BYTES]={0};
-        if(!within(end))return (inventory){0};
+        if(!within(end)) {if(reason)*reason="pid_path_deadline";return (inventory){0};}
         if(!ohc_t_os_path(pids[i],path,end) || path[0]!='/' || !memchr(path,0,sizeof(path))) {
             complete=false;continue;
         }
@@ -150,8 +154,14 @@ static inventory read_inventory(const char *private_program,int64_t end) {
     }
     /* Re-enumerate after resolving paths; churn/missing rows cannot establish
      * either absence or a unique daemon. Exact positives still block release. */
-    complete=complete && list(after,&m,end) && n==m && !memcmp(after,pids,n*sizeof(*pids));
-    if(!complete)return (inventory){.helpers=helper?OHC_N_PRESENT:OHC_N_UNKNOWN};
+    const char *incomplete=NULL;
+    if(!complete)incomplete="pid_path_incomplete";
+    else if(!list(after,&m,end))incomplete="pid_list_after";
+    else if(n!=m || memcmp(after,pids,n*sizeof(*pids)))incomplete="pid_list_changed";
+    if(incomplete) {
+        if(reason)*reason=incomplete;
+        return (inventory){.helpers=helper?OHC_N_PRESENT:OHC_N_UNKNOWN};
+    }
     /* Apple restoration requires the launch-observed bluetoothd process;
      * BlueTool may be idle. Either basename precludes an Apple release, even
      * at an unexpected path; BTServer.le registration is a separate fact. */
@@ -159,24 +169,43 @@ static inventory read_inventory(const char *private_program,int64_t end) {
         stacks?OHC_N_PRESENT:OHC_N_ABSENT,helper?OHC_N_PRESENT:OHC_N_ABSENT,
         stacks==1?stack_pid:0,daemons==1?daemon_pid:0,mutator};
 }
+static inventory read_inventory(const char *private_program,int64_t end) {
+    return read_inventory_checked(private_program,end,NULL);
+}
+static ohc_native_presence baseline_denied(const char *phase,const char *reason,int status) {
+    ohc_start_diagnostic(phase,reason,status);
+    return OHC_N_UNKNOWN;
+}
 ohc_native_presence ohc_target_bluetooth_baseline(int64_t end) {
-    if(!within(end))return OHC_N_UNKNOWN;
+    static const char *const job_label[OHC_T_JOB_COUNT]={"bluetoothd","bluetool","btserver_le","legacy_stack","legacy_recovery"};
+    if(!within(end))return baseline_denied("observer_baseline","entry_deadline",0);
     job before[OHC_T_JOB_COUNT];
-    for(unsigned i=0;i<OHC_T_JOB_COUNT;i++)before[i]=read_job(i,end);
-    const ohc_native_presence apple=before[OHC_T_JOB_DAEMON].registration;
-    if(apple==OHC_N_UNKNOWN || before[OHC_T_JOB_TOOL].registration!=apple ||
-       before[OHC_T_JOB_LE].registration!=apple || before[OHC_T_JOB_STACK].registration!=OHC_N_ABSENT ||
-       before[OHC_T_JOB_LEGACY_RECOVERY].registration!=OHC_N_ABSENT)
-        return OHC_N_UNKNOWN;
-    const inventory inv=read_inventory(NULL,end);
-    if(inv.apple!=apple || inv.stack!=OHC_N_ABSENT || inv.helpers!=OHC_N_ABSENT ||
-       before[OHC_T_JOB_DAEMON].running_pid!=inv.daemon_pid)return OHC_N_UNKNOWN;
+    int status[OHC_T_JOB_COUNT];
     for(unsigned i=0;i<OHC_T_JOB_COUNT;i++) {
-        const job after=read_job(i,end);
-        if(after.registration!=before[i].registration || after.running_pid!=before[i].running_pid ||
-           after.activation!=before[i].activation)return OHC_N_UNKNOWN;
+        status[i]=-1;
+        before[i]=read_job_checked(i,end,&status[i]);
     }
-    return within(end)?apple:OHC_N_UNKNOWN;
+    const ohc_native_presence apple=before[OHC_T_JOB_DAEMON].registration;
+    if(apple==OHC_N_UNKNOWN)return baseline_denied("observer_job_before",job_label[OHC_T_JOB_DAEMON],status[OHC_T_JOB_DAEMON]);
+    for(unsigned i=OHC_T_JOB_TOOL;i<OHC_T_JOB_COUNT;i++) {
+        const ohc_native_presence expected=i==OHC_T_JOB_TOOL || i==OHC_T_JOB_LE?apple:OHC_N_ABSENT;
+        if(before[i].registration!=expected)return baseline_denied("observer_job_before",job_label[i],status[i]);
+    }
+    const char *incomplete=NULL;
+    const inventory inv=read_inventory_checked(NULL,end,&incomplete);
+    if(inv.apple!=apple || inv.stack!=OHC_N_ABSENT || inv.helpers!=OHC_N_ABSENT ||
+       before[OHC_T_JOB_DAEMON].running_pid!=inv.daemon_pid) {
+        const char *reason=incomplete?incomplete:inv.apple!=apple?"apple_inventory":
+            inv.stack!=OHC_N_ABSENT?"private_stack":inv.helpers!=OHC_N_ABSENT?"parallel_helper":"daemon_pid";
+        return baseline_denied("observer_inventory",reason,0);
+    }
+    for(unsigned i=0;i<OHC_T_JOB_COUNT;i++) {
+        int exit_code=-1;
+        const job after=read_job_checked(i,end,&exit_code);
+        if(after.registration!=before[i].registration || after.running_pid!=before[i].running_pid ||
+           after.activation!=before[i].activation)return baseline_denied("observer_job_after",job_label[i],exit_code);
+    }
+    return within(end)?apple:baseline_denied("observer_baseline","final_deadline",0);
 }
 static bool exact_path(const char *path,const char *canonical) {
     return memchr(path,0,OHC_T_PATH_BYTES) && (!strcmp(path,OHC_T_STACK_PROGRAM) || !strcmp(path,canonical));

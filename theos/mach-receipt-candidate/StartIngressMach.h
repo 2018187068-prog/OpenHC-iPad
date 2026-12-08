@@ -31,6 +31,9 @@ void ohc_start_offer_close(ohc_start_offer *);
 
 /* `receive` and the policy are independently held by the sealed launcher.
  * Nonblocking. Empty queue and denied input transfer no rights. */
+typedef struct { const char *reason; int status; } ohc_start_mach_diagnostic;
+bool ohc_start_mach_take_checked(mach_port_t receive,const ohc_start_trust_policy *,ohc_start_request *,
+    ohc_start_mach_diagnostic *);
 bool ohc_start_mach_take(mach_port_t receive,const ohc_start_trust_policy *,ohc_start_request *);
 void ohc_start_request_close(ohc_start_request *);
 /* The caller may abandon its receive right before Guard custody is sent. */

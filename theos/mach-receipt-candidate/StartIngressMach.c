@@ -112,20 +112,36 @@ void ohc_start_request_close(ohc_start_request *r) {
     if(!r)return;
     deallocate(r->reply);*r=(ohc_start_request){0};
 }
-bool ohc_start_mach_take(mach_port_t service,const ohc_start_trust_policy *policy,ohc_start_request *out) {
-    if(!out || out->reply || !policy || !right(service,MACH_PORT_TYPE_RECEIVE))return false;
+bool ohc_start_mach_take_checked(mach_port_t service,const ohc_start_trust_policy *policy,
+    ohc_start_request *out,ohc_start_mach_diagnostic *diag) {
+    if(!out || out->reply || !policy || !right(service,MACH_PORT_TYPE_RECEIVE)) {
+        if(diag)*diag=(ohc_start_mach_diagnostic){"receive_right",0};
+        return false;
+    }
     message m={0};
-    if(receive(service,&m)!=MACH_MSG_SUCCESS)return false;
+    const mach_msg_return_t status=receive(service,&m);
+    if(status!=MACH_MSG_SUCCESS) {
+        if(diag && (status!=MACH_RCV_TIMED_OUT || !diag->reason))
+            *diag=(ohc_start_mach_diagnostic){status==MACH_RCV_TIMED_OUT?"receive_timeout":"receive_error",status};
+        return false;
+    }
+    const char *reason=NULL;
     if(!framed(&m.header,service,request_id,sizeof(m.r.frame),
-            MACH_MSGH_BITS(MACH_MSG_TYPE_PORT_SEND_ONCE,MACH_MSG_TYPE_PORT_SEND)) ||
-       !right(m.header.msgh_remote_port,MACH_PORT_TYPE_SEND_ONCE) || !audit(&m.r.audit) ||
-       !authenticated(&m.r.audit.msgh_audit,policy,OHC_START_UI)) {
+            MACH_MSGH_BITS(MACH_MSG_TYPE_PORT_SEND_ONCE,MACH_MSG_TYPE_PORT_SEND)))reason="frame";
+    else if(!right(m.header.msgh_remote_port,MACH_PORT_TYPE_SEND_ONCE))reason="reply_right";
+    else if(!audit(&m.r.audit))reason="audit_trailer";
+    else if(!authenticated(&m.r.audit.msgh_audit,policy,OHC_START_UI))reason="ui_identity";
+    if(reason) {
+        if(diag)*diag=(ohc_start_mach_diagnostic){reason,0};
         mach_msg_destroy(&m.header);return false;
     }
     *out=(ohc_start_request){.reply=m.header.msgh_remote_port,.ui=m.r.audit.msgh_audit};
     m.header.msgh_remote_port=MACH_PORT_NULL;
     mach_msg_destroy(&m.header);
     return true;
+}
+bool ohc_start_mach_take(mach_port_t service,const ohc_start_trust_policy *policy,ohc_start_request *out) {
+    return ohc_start_mach_take_checked(service,policy,out,NULL);
 }
 bool ohc_start_request_can_reply(const ohc_start_request *r) {
     return r && right(r->reply,MACH_PORT_TYPE_SEND_ONCE);

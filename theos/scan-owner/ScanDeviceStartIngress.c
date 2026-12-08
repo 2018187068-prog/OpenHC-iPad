@@ -6,6 +6,7 @@
 #include "ScanLeaseChannel.h"
 #include "ScanRecoveryJournal.h"
 #include "ScanStartObserver.h"
+#include "ScanStartDiagnostic.h"
 #include <fcntl.h>
 #include <errno.h>
 #include <stdint.h>
@@ -89,22 +90,33 @@ ohc_device_start_ingress *ohc_device_start_ingress_take(const ohc_start_trust_po
     ohc_private_stack_peer_identity self={0};
     if(!policy->epoch || !ohc_start_trust_policy_has_receiver_config(policy) ||
        !ohc_private_stack_identity_self(&self) ||
-       memcmp(policy->hash[OHC_START_LAUNCHER],self.code_hash,sizeof(self.code_hash)))return NULL;
+       memcmp(policy->hash[OHC_START_LAUNCHER],self.code_hash,sizeof(self.code_hash))) {
+        ohc_start_diagnostic("ingress","launcher_policy_or_identity",0);return NULL;
+    }
     const uint64_t begin=read_ns();
-    if(!begin || begin>UINT64_MAX-WORK_NS-START_WAIT_NS)return NULL;
+    if(!begin || begin>UINT64_MAX-WORK_NS-START_WAIT_NS) {
+        ohc_start_diagnostic("ingress","clock",0);return NULL;
+    }
     mach_port_t service=MACH_PORT_NULL;
-    if(bootstrap_check_in(bootstrap_port,OHC_START_SERVICE,&service)!=KERN_SUCCESS)return NULL;
+    const kern_return_t check_in=bootstrap_check_in(bootstrap_port,OHC_START_SERVICE,&service);
+    if(check_in!=KERN_SUCCESS) {
+        ohc_start_diagnostic("ingress","check_in",check_in);return NULL;
+    }
     ohc_start_request request={0};
+    ohc_start_mach_diagnostic diagnostic={0};
     const struct timespec turn={.tv_nsec=10000000};
     uint64_t now;
     while((now=read_ns())>=begin && now-begin<START_WAIT_NS) {
-        if(ohc_start_mach_take(service,policy,&request))break;
+        if(ohc_start_mach_take_checked(service,policy,&request,&diagnostic))break;
         (void)nanosleep(&turn,NULL);
     }
     /* Transaction launcher handles only one original request. A new endpoint
      * is not a retry or renewal for a half-open transaction. */
     drop_receive(service);
-    if(!MACH_PORT_VALID(request.reply))return NULL;
+    if(!MACH_PORT_VALID(request.reply)) {
+        ohc_start_diagnostic("mach_ingress",diagnostic.reason?diagnostic.reason:"no_request",diagnostic.status);
+        return NULL;
+    }
     ohc_device_start_ingress *s=calloc(1,sizeof(*s));
     if(!s) {ohc_start_request_close(&request);return NULL;}
     s->recovery_root=s->recovery_lock=s->recovery_directory=s->legacy_lock=-1;
@@ -120,15 +132,18 @@ ohc_device_start_ingress *ohc_device_start_ingress_take(const ohc_start_trust_po
     }
     if(s->recovery_root<0) {
         syslog(LOG_ERR,"OPENHC_START_RECOVERY_ROOT_DENIED");
+        ohc_start_diagnostic("ingress","recovery_root",0);
         goto fail;
     }
     s->recovery_lock=ohc_recovery_start_lock(s->recovery_root);
     if(s->recovery_lock<0) {
         syslog(LOG_ERR,"OPENHC_START_RECOVERY_LOCK_DENIED");
+        ohc_start_diagnostic("ingress","recovery_lock",0);
         goto fail;
     }
     if (!ohc_start_receiver_keychain_matches(policy)) {
         syslog(LOG_ERR,"OPENHC_START_RECEIVER_KEYCHAIN_DENIED");
+        ohc_start_diagnostic("ingress","receiver_keychain",0);
         (void)ohc_start_mach_refuse(&s->request,policy,OHC_START_ERROR_CONFIGURATION_REJECTED);
         goto fail;
     }
@@ -136,6 +151,7 @@ ohc_device_start_ingress *ohc_device_start_ingress_take(const ohc_start_trust_po
      * deployment. The platform still independently checks live custody. */
     if (!policy->video_width || !policy->video_height) {
         syslog(LOG_ERR,"OPENHC_START_SIGNED_PRESENTATION_MISSING");
+        ohc_start_diagnostic("ingress","signed_presentation",0);
         goto fail;
     }
     ohc_start_device_profile profile={0};
@@ -143,6 +159,7 @@ ohc_device_start_ingress *ohc_device_start_ingress_take(const ohc_start_trust_po
     if(!s->platform || !profile.width || !profile.height || profile.width>4096 || profile.height>4096 ||
        !not_empty(profile.peer,sizeof(profile.peer)) || !not_empty(profile.profile,sizeof(profile.profile))) {
         syslog(LOG_ERR,"OPENHC_START_DEVICE_PROFILE_DENIED");
+        ohc_start_diagnostic("ingress","device_profile",0);
         goto fail;
     }
     /* Observe the actual service baseline under Start custody. Guard must
@@ -155,6 +172,7 @@ ohc_device_start_ingress *ohc_device_start_ingress_take(const ohc_start_trust_po
     const ohc_native_presence baseline=ohc_start_observer_baseline(policy,baseline_end,&s->observer);
     if(baseline!=OHC_N_PRESENT && baseline!=OHC_N_ABSENT) {
         syslog(LOG_ERR,"OPENHC_START_BLUETOOTH_BASELINE_UNKNOWN");
+        ohc_start_diagnostic("ingress","baseline_unknown",0);
         goto fail;
     }
     s->width=profile.width;s->height=profile.height;
@@ -178,6 +196,7 @@ ohc_device_start_ingress *ohc_device_start_ingress_take(const ohc_start_trust_po
     const uint64_t reserved_at=read_ns();
     if(s->recovery_directory<0 || reserved_at<checked || reserved_at>=s->deadline_ns) {
         syslog(LOG_ERR,"OPENHC_START_RECOVERY_RESERVATION_DENIED");
+        ohc_start_diagnostic("ingress","reservation_denied",0);
         goto fail;
     }
     *draft=s->draft;memcpy(caller_trailer,s->caller.val,sizeof(s->caller.val));*original_ns=s->deadline_ns;

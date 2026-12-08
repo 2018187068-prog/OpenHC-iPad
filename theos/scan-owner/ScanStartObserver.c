@@ -3,6 +3,7 @@
 #include "ScanStartObserverReap.h"
 #include "ScanDevicePrivateStackRoot.h"
 #include <syslog.h>
+#include "ScanStartDiagnostic.h"
 #include "ScanPrivateStackPeerIdentity.h"
 #include "ScanLeaseChannel.h"
 #include <errno.h>
@@ -50,13 +51,22 @@ ohc_native_presence ohc_start_observer_baseline(const ohc_start_trust_policy *po
     uint8_t value=OHC_N_UNKNOWN;
     bool accepted=false;
     ohc_private_stack_peer_identity peer={0};
-    if(child>0 && send(pair[0],&deadline,sizeof(deadline),MSG_DONTWAIT)==sizeof(deadline)) {
-        struct pollfd response={.fd=pair[0],.events=POLLIN};
-        int64_t now=ohc_lease_now();
-        accepted=now>=0 && deadline>now && deadline-now<=1500 && poll(&response,1,(int)(deadline-now))==1 &&
-            recv(pair[0],&value,1,MSG_DONTWAIT)==1 && ohc_private_stack_peer_identity_read(pair[0],&peer) &&
-            peer.token[5]==(uint32_t)child && !memcmp(peer.code_hash,policy->hash[OHC_START_OBSERVER],sizeof(peer.code_hash)) &&
-            (value==OHC_N_ABSENT || value==OHC_N_PRESENT) && ohc_lease_now()<deadline && send(pair[0],"A",1,MSG_DONTWAIT)==1;
+    const char *reason="spawn_or_socket";
+    if(child>0) {
+        if(send(pair[0],&deadline,sizeof(deadline),MSG_DONTWAIT)!=sizeof(deadline))reason="deadline_send";
+        else {
+            struct pollfd response={.fd=pair[0],.events=POLLIN};
+            const int64_t now=ohc_lease_now();
+            if(now<0 || deadline<=now || deadline-now>1500)reason="deadline_invalid";
+            else if(poll(&response,1,(int)(deadline-now))!=1)reason="response_wait";
+            else if(recv(pair[0],&value,1,MSG_DONTWAIT)!=1)reason="response_receive";
+            else if(!ohc_private_stack_peer_identity_read(pair[0],&peer) || peer.token[5]!=(uint32_t)child ||
+                    memcmp(peer.code_hash,policy->hash[OHC_START_OBSERVER],sizeof(peer.code_hash)))reason="observer_identity";
+            else if(value!=OHC_N_ABSENT && value!=OHC_N_PRESENT)reason="response_value";
+            else if(ohc_lease_now()>=deadline)reason="ack_deadline";
+            else if(send(pair[0],"A",1,MSG_DONTWAIT)!=1)reason="ack_send";
+            else accepted=true;
+        }
     }
     if(accepted) {
         *out=(ohc_start_observer){.child=child,.control=pair[0],.identity=peer};
@@ -69,13 +79,19 @@ ohc_native_presence ohc_start_observer_baseline(const ohc_start_trust_policy *po
          * PID or block Start indefinitely when the handshake was rejected. */
         const int64_t now=ohc_lease_now();
         const int64_t end=now>=0 && now<=INT64_MAX-2000?now+2000:now;
-        const ohc_observer_exit exit_result=ohc_start_observer_reap_until(child,ohc_lease_now,end);
+        int status=0;
+        const ohc_observer_exit exit_result=ohc_start_observer_reap_status(child,ohc_lease_now,end,&status);
+        if(exit_result==OHC_OBSERVER_EXIT_UNCONFIRMED)ohc_start_diagnostic("observer_wait","unconfirmed",0);
+        else if(WIFEXITED(status))ohc_start_diagnostic("observer_wait","exit",WEXITSTATUS(status));
+        else if(WIFSIGNALED(status))ohc_start_diagnostic("observer_wait","signal",WTERMSIG(status));
+        else ohc_start_diagnostic("observer_wait","other",0);
         if(exit_result==OHC_OBSERVER_EXIT_UNCONFIRMED)
             syslog(LOG_NOTICE,"OPENHC_START_OBSERVER_BASELINE_EXIT_UNCONFIRMED");
         else if(exit_result==OHC_OBSERVER_EXIT_ABNORMAL)
             syslog(LOG_NOTICE,"OPENHC_START_OBSERVER_BASELINE_REJECTED");
 
     }
+    ohc_start_diagnostic("observer_parent",reason,0);
     return OHC_N_UNKNOWN;
 }
 

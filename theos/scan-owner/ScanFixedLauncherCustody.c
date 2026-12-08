@@ -1,5 +1,6 @@
 #define _DARWIN_C_SOURCE 1
 #include "ScanFixedLauncherCustody.h"
+#include "ScanStartDiagnostic.h"
 #include "ScanFixedLauncherForeground.h"
 #include "ScanGuardExecCustody.h"
 #include "ScanLeaseChannel.h"
@@ -100,6 +101,7 @@ bool ohc_fixed_launcher_run_exec_custody(void) {
     ohc_start_trust_policy policy;
     if(!ohc_start_trust_policy_load(&policy)) {
         syslog(LOG_NOTICE,"OPENHC_START_LAUNCHER_POLICY_DENIED");
+        ohc_start_diagnostic("launcher","policy_load",0);
         return false;
     }
     ohc_guard_provision_pins draft={0},sealed={0};

@@ -9,7 +9,7 @@
 #include <time.h>
 #include <unistd.h>
 static uint64_t now_ms=100;
-static int fault_phase, fault_root=-1, fail_sync;
+static int fault_phase, fault_root=-1, fail_sync, root_syncs;
 static bool named(int fd,const char *name) {
     struct stat a,b;
     return !fstat(fd,&a) && !fstatat(fault_root,name,&b,0) &&
@@ -35,6 +35,13 @@ int ohc_test_renameat(int from,const char *source,int to,const char *target) {
     return rc;
 }
 int ohc_test_fsync(int fd) {
+    struct stat a,b;
+    if(fault_root>=0 && !fstat(fd,&a) && !fstat(fault_root,&b) && a.st_ino==b.st_ino && a.st_dev==b.st_dev) {
+        root_syncs++;
+        if((fault_phase==13 && root_syncs==1) || (fault_phase==14 && root_syncs==4)) {
+            fault_phase=0;errno=EIO;return -1;
+        }
+    }
     if(fail_sync || (fault_phase==7 && named(fd,"maintenance-v1.original-pending")) ||
        (fault_phase==10 && named(fd,"maintenance-v1.pending"))) {
         fail_sync=0;fault_phase=0;errno=EIO;return -1;

@@ -36,7 +36,7 @@ static ohc_start_maintenance_status verify(const void *clock,const uint8_t *body
 
 static int interrupt_publication;
 static int fail_directory_sync;
-static int fault_phase, fault_root=-1;
+static int fault_phase, fault_root=-1, root_syncs;
 static bool fault_named(int fd,const char *name) {
     struct stat a,b;
     return fault_root>=0 && !fstat(fd,&a) && !fstatat(fault_root,name,&b,0) &&
@@ -50,6 +50,13 @@ ssize_t ohc_test_write(int fd,const void *bytes,size_t length) {
     return write(fd,bytes,length);
 }
 int ohc_test_fsync(int fd) {
+    struct stat a,b;
+    if(fault_root>=0 && !fstat(fd,&a) && !fstat(fault_root,&b) && a.st_ino==b.st_ino && a.st_dev==b.st_dev) {
+        root_syncs++;
+        if((fault_phase==13 && root_syncs==1) || (fault_phase==14 && root_syncs==4)) {
+            fault_phase=0;errno=EIO;return -1;
+        }
+    }
     if(fail_directory_sync || (fault_phase==7 && fault_named(fd,"maintenance-v1.original-pending")) ||
        (fault_phase==10 && fault_named(fd,"maintenance-v1.pending"))) {
         fail_directory_sync=0;fault_phase=0;errno=EIO;return -1;
@@ -259,7 +266,7 @@ static void migration_case(int phase) {
     contender(root,lock);
     if(phase>=5) {
         if(phase==5)interrupt_publication=5;
-        else {fault_root=root;fault_phase=phase;}
+        else {fault_root=root;fault_phase=phase;root_syncs=0;}
         assert(!ohc_recovery_maintenance_migrate(root,lock,replacement,sizeof(replacement),verify_policy,&prior,&current));
         interrupt_publication=0;fault_root=-1;
         assert(!fault_phase);
@@ -310,6 +317,7 @@ int main(void) {
     migration_case(5);
     migration_case(6);migration_case(7);migration_case(8);
     migration_case(9);migration_case(10);migration_case(11);migration_case(12);
+    migration_case(13);migration_case(14);
     puts("P1_MAINTENANCE_POLICY_MIGRATION_SYNTHETIC_OK");
     puts("P1_MAINTENANCE_POSIX_OK;LEGACY_DENIED;CONTENTION;PRE_OFFER_ROLLBACK;POST_OFFER_FENCED;SYNTHETIC_AUTHORITY");
     puts("P1_MAINTENANCE_RENEWAL_POSIX_OK;EXPIRY;LOCK_CONTENTION;EXIT_BEFORE_AND_AFTER_RENAME;NO_REOPEN");

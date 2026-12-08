@@ -327,7 +327,7 @@ int main(int argc,char **argv) {
             str(d / 'migration-journal.o'), str(owner / 'ScanRecoveryRecord.c'),
             str(owner / 'ScanNativeRecoveryCandidate.c'), '-framework', 'CoreFoundation',
             '-framework', 'Security', '-o', str(fixture))
-        for phase in range(5,13):
+        for phase in range(5,15):
             recovery = d / ('recovery-' + str(phase))
             recovery.mkdir(mode=0o700)
             run(str(fixture), 'init', str(recovery))

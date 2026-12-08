@@ -41,6 +41,11 @@ static bool reservation_idle(void) {
     return now>=0 && now<=INT64_MAX-3000 && ohc_target_reservation_idle(now+3000);
 }
 
+static bool arm_retry_idle(ohc_native_presence baseline) {
+    const int64_t now=ohc_lease_now();
+    return now>=0 && now<=INT64_MAX-12000 && ohc_target_reservation_idle_with_baseline(now+12000,baseline);
+}
+
 static uint64_t read_u64(const uint8_t *bytes) {
     uint64_t value=0;
     for(size_t i=0;i<8;i++)value=(value<<8)|bytes[i];
@@ -59,9 +64,10 @@ static int run_maintenance(const char *action) {
     const bool stage=!strcmp(action,"--maintenance-stage");
     const bool migrate=!strcmp(action,"--maintenance-migrate");
     const bool preserve=!strcmp(action,"--maintenance-preserve-empty");
+    const bool arm_retry=!strcmp(action,"--maintenance-retry-arm");
     const bool rollback=!strcmp(action,"--maintenance-rollback");
     if(geteuid()!=0)return 78;
-    if(!stage && !migrate && !rollback && !preserve) {
+    if(!stage && !migrate && !rollback && !preserve && !arm_retry) {
         ohc_start_trust_policy policy;
         char boot[37];uint64_t now;
         if(strcmp(action,"--maintenance-clock") || !ohc_start_trust_policy_load(&policy) ||
@@ -75,7 +81,7 @@ static int run_maintenance(const char *action) {
     const uint8_t *ticket=input_bytes;
     size_t length=0;
     ohc_start_trust_policy policy,old_policy;
-    if(stage || migrate || preserve) {
+    if(stage || migrate || preserve || arm_retry) {
         struct stat input;
         if(fstat(STDIN_FILENO,&input) || !S_ISREG(input.st_mode) || input.st_size<=0 ||
            input.st_size>=(off_t)sizeof(input_bytes) || !ohc_start_trust_policy_load(&policy))return 78;
@@ -104,11 +110,13 @@ static int run_maintenance(const char *action) {
             ohc_start_trust_maintenance_verify,&policy);
         else if(migrate)ok=ohc_recovery_maintenance_migrate(root,lock,ticket,length,
             ohc_start_trust_maintenance_verify,&old_policy,&policy);
+        else if(arm_retry)ok=ohc_recovery_arm_retry_stage(root,lock,ticket,length,
+            ohc_start_trust_arm_retry_verify,&policy,arm_retry_idle);
         else if(preserve) {
             preservation_context context={old_policy,ticket,length};
             ohc_empty_reservation_pins pins;
             decode_preservation_pins(ticket,&pins);
-            const int stack=ohc_device_stack_open_root(false,true);
+            const int stack=ohc_device_stack_open_root(false,OHC_STACK_MAINTENANCE);
             const int archive=stack>=0?ohc_device_stack_open_preservation_archive():-1;
             if(archive>=0)ok=ohc_recovery_maintenance_preserve_empty(root,lock,stack,archive,&pins,
                 verify_prior,authorize_preservation,&context,reservation_idle);

@@ -45,13 +45,16 @@ static unsigned effects;
 enum {
     FIRST_WITH_ROOM=5, FIRST_OLD_EXACT_RESERVE, FIRST_OLD_SHORT_RESERVE,
     FIRST_SHARED_SKEW, FIRST_EXACT_RESERVE, FIRST_SHORT_RESERVE,
-    FIRST_LEASE_CAP, FIRST_LATE_ACK, FIRST_LOST_ACK, FIRST_UNREAPED, SERVICE_CASES,
+    FIRST_LEASE_CAP, FIRST_LATE_ACK, FIRST_LOST_ACK, FIRST_UNREAPED, SERVICE_CASES, ARM_PID_CHURN, ARM_LOST_ACK,
 };
 static _Atomic(int64_t) *fixture_time;
 static unsigned timing_case, release_jobs, release_lists;
 static bool timing_release;
 static int64_t delay_ack_to;
 static int timing_socket;
+static unsigned arm_fault;
+static unsigned arm_peer_checks;
+static bool arm_ack_lost;
 
 /* Only ScanLeaseChannel's fixture object uses this clock. Both sides of
  * the Unix socket share it, so scheduler latency cannot move a boundary. */
@@ -596,6 +599,17 @@ static bool verified_service_peer(int fd,void *context) {
         atomic_store(fixture_time,delay_ack_to);
         delay_ack_to=0;
     }
+    if(arm_fault && !arm_ack_lost) {
+        ohc_recovery_record record;
+        if(ohc_recovery_journal_read_bound(peer->directory,peer->pins,guard,&record) &&
+           record.state==OHC_N_NEW && record.intent==OHC_N_ARM+1) {
+            if(arm_fault==ARM_PID_CHURN)mode=PID_CHURN;
+            if(++arm_peer_checks==4 && arm_fault==ARM_LOST_ACK) {
+                assert(!shutdown(fd,SHUT_WR));
+                arm_ack_lost=true;
+            }
+        }
+    }
     if(timing_case && !timing_release && !effects && !release_lists) {
         ohc_recovery_record record;
         if(ohc_recovery_journal_read_bound(peer->directory,peer->pins,guard,&record) &&
@@ -627,13 +641,20 @@ static void service_driver(int directory,int fd,const ohc_native_binding *pins,c
         _exit(92);
     }
     recovery_intent(&j,OHC_N_ARM);
-    assert(ohc_observer_recovery_request(&channel,OHC_RECOVERY_ARM,ohc_lease_now()+2000));
+    const bool armed=ohc_observer_recovery_request(&channel,OHC_RECOVERY_ARM,ohc_lease_now()+2000);
+    if(fault==ARM_PID_CHURN || fault==ARM_LOST_ACK) {
+        assert(!armed && !channel.active);
+        next=j.last;next.state=OHC_N_UNRESOLVED;next.sequence++;
+        assert(ohc_recovery_journal_write(&j,&next));
+        ohc_recovery_journal_close(&j);
+        _exit(90+(int)fault);
+    }
+    assert(armed);
     next=j.last;next.intent=0;next.sequence++;
     assert(ohc_recovery_journal_write(&j,&next));
     next.state=OHC_N_RELEASE_APPLE;next.sequence++;
     assert(ohc_recovery_journal_write(&j,&next));
     assert(source.collect(source.context,2,OHC_OBSERVE_RUNNING,ohc_lease_now()+1000,&reply));
-    if(fault==FIRST_LEASE_CAP)atomic_store(fixture_time,pins->launch.deadline-11999);
     recovery_intent(&j,OHC_N_UNLOAD_DAEMON);
     const int64_t caller_end=ohc_observer_recovery_deadline(&channel,OHC_RECOVERY_UNLOAD_DAEMON);
     const bool acknowledged=ohc_observer_recovery_request(&channel,OHC_RECOVERY_UNLOAD_DAEMON,caller_end);
@@ -702,7 +723,7 @@ static void run_service(unsigned fault) {
     int stack_fd=open(stack_path,O_RDONLY|O_DIRECTORY|O_CLOEXEC);
     struct stat st;assert(directory>=0 && stack_fd>=0 && !fstat(stack_fd,&st));
     int pair[2];assert(!socketpair(AF_UNIX,SOCK_STREAM,0,pair));
-    if(fault>=FIRST_WITH_ROOM) {
+    if(fault>=FIRST_WITH_ROOM && fault<SERVICE_CASES) {
         void *shared=mmap(NULL,sizeof(*fixture_time),PROT_READ|PROT_WRITE,MAP_SHARED|MAP_ANON,-1,0);
         assert(shared!=MAP_FAILED);
         const int64_t now=ohc_lease_now();
@@ -711,7 +732,10 @@ static void run_service(unsigned fault) {
         assert(atomic_is_lock_free(fixture_time));
     }
     ohc_native_binding pins=binding;
-    pins.launch.deadline=pins.video.deadline=ohc_lease_now()+25000;
+    /* Set the short lease before either peer starts. Jumping the shared
+     * clock after the RUNNING reply arrives can expire the Observer's
+     * still-returning send instead of testing the release command budget. */
+    pins.launch.deadline=pins.video.deadline=ohc_lease_now()+(fault==FIRST_LEASE_CAP?11999:25000);
     pid_t driver=fork();assert(driver>=0);
     if(!driver) {
         close(pair[1]);close(stack_fd);
@@ -723,7 +747,8 @@ static void run_service(unsigned fault) {
     if(!service) {
         service_test=true;mode=GOOD;private_mode=0;
         ohc_observer_channel channel={0};
-        timing_case=fault>=FIRST_WITH_ROOM?fault:0;
+        timing_case=fault>=FIRST_WITH_ROOM && fault<SERVICE_CASES?fault:0;
+        arm_fault=fault>=ARM_PID_CHURN?fault:0;
         timing_socket=pair[1];
         service_peer peer={.socket=pair[1],.directory=directory,.pins=&pins};
         assert(ohc_observer_channel_adopt_verified_on_demand(&channel,pair[1],&pins,guard,verified_service_peer,&peer));
@@ -731,14 +756,18 @@ static void run_service(unsigned fault) {
             .device=(uint64_t)st.st_dev,.inode=(uint64_t)st.st_ino,.authenticated_program=OHC_T_STACK_PROGRAM,
             .verify_peer=no_probe,.context=&pins,.namespace_clean=service_namespace};
         const bool restored=ohc_target_recovery_service(&channel,directory,&stack,OHC_N_PRESENT,(uint32_t)driver);
-        assert(restored==(fault!=2 && fault!=3 && fault!=FIRST_UNREAPED));
+        assert(restored==(fault!=2 && fault!=3 && fault!=FIRST_UNREAPED && fault!=ARM_PID_CHURN));
+        if(arm_fault)assert(arm_peer_checks && arm_ack_lost==(fault==ARM_LOST_ACK) && !connects && !sends && !reads);
         assert(daemon_off==(fault==3 || fault==FIRST_UNREAPED) && tool_off==(fault==3));
         unsigned expected=4;
-        if(fault==2 || fault==FIRST_SHORT_RESERVE || fault==FIRST_LEASE_CAP)expected=0;
+        if(fault==2 || fault==FIRST_SHORT_RESERVE || fault==FIRST_LEASE_CAP || arm_fault)expected=0;
         if(fault==3 || fault==FIRST_LATE_ACK || fault==FIRST_LOST_ACK)expected=2;
         if(fault==FIRST_UNREAPED)expected=1;
         assert(effects==expected);
-        if(timing_case)assert(release_jobs==12 && release_lists==4);
+        if(timing_case && (release_jobs!=12 || release_lists!=4)) {
+            fprintf(stderr,"First release fixture case=%u jobs=%u lists=%u\n",fault,release_jobs,release_lists);
+            assert(release_jobs==12 && release_lists==4);
+        }
         ohc_observer_channel_close(&channel);_exit(0);
     }
     close(pair[1]);
@@ -751,7 +780,9 @@ static void run_service(unsigned fault) {
     ohc_recovery_record r;
     const bool finalized=!fault || (fault>=FIRST_WITH_ROOM && fault<FIRST_SHORT_RESERVE);
     assert(ohc_recovery_journal_inspect(directory,&r)==(finalized?OHC_R_FINALIZED:OHC_R_OUTSTANDING));
-    if(fault>=FIRST_SHORT_RESERVE)assert(r.intent==OHC_N_UNLOAD_DAEMON+1 && r.state==OHC_N_RELEASE_APPLE);
+    if(fault>=ARM_PID_CHURN)assert(r.sequence==4 && r.state==OHC_N_UNRESOLVED && r.intent==OHC_N_ARM+1 &&
+        !r.revoked && r.child==OHC_R_NOT_STARTED && r.stack_child==OHC_R_NOT_STARTED);
+    if(fault>=FIRST_SHORT_RESERVE && fault<SERVICE_CASES)assert(r.intent==OHC_N_UNLOAD_DAEMON+1 && r.state==OHC_N_RELEASE_APPLE);
     if(fixture_time) {
         assert(!munmap(fixture_time,sizeof(*fixture_time)));
         fixture_time=NULL;
@@ -806,12 +837,19 @@ int main(int argc,char **argv) {
         run_bluetooth_baseline();
         return 0;
     }
-    assert(argc==1);
+    const bool arm_only=argc==2 && !strcmp(argv[1],"--arm-only");
+    assert(argc==1 || arm_only);
     binding.launch.generation=binding.video.generation=1;
     binding.launch.connection=2;binding.launch.policy_epoch=3;
     memset(binding.launch.instance,1,16);memcpy(binding.video.instance,binding.launch.instance,16);
     memset(binding.launch.caller_token,2,32);memset(binding.launch.guard_token,3,32);
     memset(binding.video.peer,4,32);memset(binding.video.profile,5,32);
+    if(arm_only) {
+        run_service(ARM_PID_CHURN);
+        run_service(ARM_LOST_ACK);
+        puts("P1_ARM_ONLY_OBSERVER_OK=2;PERSISTENT_PID_CHURN_AND_LOST_ACK;FOUR_RECORDS;ZERO_COMMANDS_OR_SOCKET_PROBES");
+        return 0;
+    }
     for(scenario s=GOOD;s<=BAD_METADATA;s++) {
         binding.launch.deadline=binding.video.deadline=ohc_lease_now()+2000;
         run(s);
@@ -836,6 +874,9 @@ int main(int argc,char **argv) {
     run_bluetooth_baseline();
     for(control_fault fault=CONTROL_OLD_REQUEST;fault<=CONTROL_WRONG_ACK_DEADLINE;fault++)check_recovery_control(fault);
     for(unsigned fault=0;fault<SERVICE_CASES;fault++)run_service(fault);
+    run_service(ARM_PID_CHURN);
+    run_service(ARM_LOST_ACK);
+    puts("P1_ARM_ONLY_OBSERVER_OK=2;PERSISTENT_PID_CHURN_AND_LOST_ACK;FOUR_RECORDS;ZERO_COMMANDS_OR_SOCKET_PROBES");
     puts("P1_FIRST_APPLE_RELEASE_TIMING_OK;2001_AND_SHARED_SKEW_ACK;5001_AND_LEASE_CAP_NO_COMMAND;LATE_LOST_ACK_AND_UNREAPED_RETAIN_INTENT");
     puts("P1_RECOVERY_SERVICE_OK;REAL_UNIX_AND_GUARD_EXIT;ARM_FINALIZE_AND_TAKEOVER;DURABLE_PREGRANT_TAKEOVER;UNWITNESSED_PRIVATE_OFF_DENIED;INERT_APPLE_OS");
     return 0;

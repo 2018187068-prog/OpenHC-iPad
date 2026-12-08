@@ -95,7 +95,7 @@ ohc_native_presence ohc_start_observer_baseline(const ohc_start_trust_policy *po
     return OHC_N_UNKNOWN;
 }
 
-bool ohc_start_observer_bind_guard(ohc_start_observer *observer, const ohc_guard_provision_pins *pins, int recovery_directory,bool maintenance) {
+bool ohc_start_observer_bind_guard(ohc_start_observer *observer, const ohc_guard_provision_pins *pins, int recovery_directory,ohc_device_stack_namespace space) {
     int64_t now = ohc_lease_now();
     if (!observer || observer->child <= 0 || !ohc_guard_provision_pins_valid(pins, now) ||
         !ohc_private_stack_peer_identity_matches(observer->control, &observer->identity)) return false;
@@ -103,9 +103,9 @@ bool ohc_start_observer_bind_guard(ohc_start_observer *observer, const ohc_guard
     if (fstat(recovery_directory, &directory) || !S_ISDIR(directory.st_mode)) return false;
     ohc_start_observer_binding binding = {.pins=*pins, .directory_device=(uint64_t)directory.st_dev,
         .directory_inode=(uint64_t)directory.st_ino};
-    const int root=ohc_device_stack_open_root(true,maintenance);
+    const int root=ohc_device_stack_open_root(true,space);
     if(root<0) {syslog(LOG_NOTICE,"OPENHC_START_PRIVATE_STACK_NAMESPACE_DENIED");return false;}
-    const char *path=maintenance?OHC_DEVICE_STACK_MAINTENANCE_ROOT:OHC_DEVICE_STACK_ROOT;
+    const char *path=ohc_device_stack_root_path(space);
     const bool reserved=ohc_private_stack_parent_exclusive(root,NULL) &&
         ohc_private_stack_session_create(&observer->private_session,root,path) &&
         ohc_private_stack_session_export(&observer->private_session,&binding.private_session) &&

@@ -265,8 +265,8 @@ static size_t read_file(const char *path,uint8_t *bytes,size_t cap) {
     FILE *f=fopen(path,"rb");assert(f);size_t n=fread(bytes,1,cap,f);assert(!ferror(f));fclose(f);return n;
 }
 int main(int argc,char **argv) {
-    assert(argc==9);
-    uint8_t bytes[512],oldticket[256],newticket[256];
+    assert(argc==14);
+    uint8_t bytes[512],oldticket[256],newticket[256],arm_ticket[256],evidence[2048];
     ohc_start_trust_policy old,current,wrong;
     size_t n=read_file(argv[1],bytes,sizeof(bytes));assert(ohc_start_trust_policy_verify(bytes,n,&old));
     n=read_file(argv[2],bytes,sizeof(bytes));assert(ohc_start_trust_policy_verify(bytes,n,&current));
@@ -290,7 +290,26 @@ int main(int argc,char **argv) {
     assert(ohc_start_trust_maintenance_verify(&old,oldticket,a,journal,sizeof(journal)-1)==OHC_MAINTENANCE_DENIED);
     a=read_file(argv[6],oldticket,sizeof(oldticket));
     assert(ohc_start_trust_maintenance_verify(&old,oldticket,a,journal,sizeof(journal)-1)==OHC_MAINTENANCE_DENIED);
-    puts("MAINTENANCE_REAL_SIGNATURES_OK");return 0;
+    size_t arm_n=read_file(argv[9],arm_ticket,sizeof(arm_ticket));
+    size_t evidence_n=read_file(argv[10],evidence,sizeof(evidence));
+    now_ms=220;
+    assert(ohc_start_trust_arm_retry_verify(&current,arm_ticket,arm_n,evidence,evidence_n)==OHC_MAINTENANCE_VALID);
+    assert(ohc_start_trust_arm_retry_verify(&old,arm_ticket,arm_n,evidence,evidence_n)==OHC_MAINTENANCE_DENIED);
+    assert(ohc_start_trust_arm_retry_verify(&current,newticket,b,evidence,evidence_n)==OHC_MAINTENANCE_DENIED);
+    assert(ohc_start_trust_arm_retry_verify(&current,arm_ticket,arm_n,evidence,evidence_n-1)==OHC_MAINTENANCE_DENIED);
+    evidence[evidence_n-1]^=1;
+    assert(ohc_start_trust_arm_retry_verify(&current,arm_ticket,arm_n,evidence,evidence_n)==OHC_MAINTENANCE_DENIED);
+    evidence[evidence_n-1]^=1;
+    now_ms=340;
+    assert(ohc_start_trust_arm_retry_verify(&current,arm_ticket,arm_n,evidence,evidence_n)==OHC_MAINTENANCE_EXPIRED);
+    now_ms=220;
+    arm_n=read_file(argv[11],arm_ticket,sizeof(arm_ticket));
+    evidence_n=read_file(argv[12],evidence,sizeof(evidence));
+    assert(ohc_start_trust_arm_retry_verify(&current,arm_ticket,arm_n,evidence,evidence_n)==OHC_MAINTENANCE_DENIED);
+    arm_n=read_file(argv[13],arm_ticket,sizeof(arm_ticket));
+    evidence_n=read_file(argv[10],evidence,sizeof(evidence));
+    assert(ohc_start_trust_arm_retry_verify(&current,arm_ticket,arm_n,evidence,evidence_n)==OHC_MAINTENANCE_DENIED);
+    puts("MAINTENANCE_REAL_SIGNATURES_OK;ARM_RETRY_POLICY_BOOT_HISTORY_AND_BOTH_SIGNATURES");return 0;
 }
 '''
         (d / 'migration-probe.c').write_text(migration_probe)
@@ -313,14 +332,25 @@ int main(int argc,char **argv) {
                                media_values=media_values, controller_digest=controller)
         journal_hash = hashlib.sha256(b'synthetic journal').digest()
         boot = b'00000000-0000-0000-0000-000000000001'
-        def ticket(policy, begin, end, signer=primary):
-            return signed(b'OHCMT001' + hashlib.sha256(policy).digest() + journal_hash + boot +
+        def ticket(policy, begin, end, signer=primary, evidence_hash=None, boot_id=boot):
+            digest = journal_hash if evidence_hash is None else evidence_hash
+            return signed(b'OHCMT001' + hashlib.sha256(policy).digest() + digest + boot_id +
                           begin.to_bytes(8, 'big') + end.to_bytes(8, 'big'), signer)
         payloads = [signed(old_body), signed(new_body), signed(old_body, foreign),
                     ticket(old_body,100,220), ticket(new_body,220,340), ticket(old_body,100,220,foreign)]
         preserve_body = (b'OHCMPS01' + hashlib.sha256(payloads[3]).digest() +
                          bytes(range(32)) + b'ohc-000000000000000000000001\0')
         payloads += [signed(preserve_body), signed(preserve_body, foreign)]
+        def arm_evidence(consumed):
+            original = b'synthetic journal'
+            failed = bytes(4 * 256)  # The storage fixture separately exercises decoding and lineage.
+            return (b'OHCARM01' + len(consumed).to_bytes(2, 'big') + len(original).to_bytes(2, 'big') +
+                    consumed + original + failed)
+        arm = arm_evidence(payloads[3])
+        bad_consumed = arm_evidence(payloads[5])
+        payloads += [ticket(new_body, 220, 340, evidence_hash=hashlib.sha256(arm).digest()), arm,
+                     ticket(new_body, 220, 340, evidence_hash=hashlib.sha256(bad_consumed).digest()), bad_consumed,
+                     ticket(new_body, 220, 340, evidence_hash=hashlib.sha256(arm).digest(), boot_id=boot[:-1] + b'2')]
         paths = []
         for index, payload in enumerate(payloads):
             path = d / ('migration-' + str(index))

@@ -68,6 +68,8 @@ int ohc_test_fsync(int fd) {
 }
 int ohc_test_renameat(int from,const char *source,int to,const char *target) {
     const bool watched=!strcmp(source,"maintenance-v1.pending") && !strcmp(target,"maintenance-v1.approval");
+    const bool arm_publish=!strcmp(source,"arm-retry-v1.pending") && !strcmp(target,"arm-retry-v1.approval");
+    if(arm_publish && interrupt_publication==17)_exit(67);
     const bool archive=!strcmp(source,"maintenance-v1.original-pending");
     if((archive && fault_phase==8) || (watched && fault_phase==11)) {
         fault_phase=0;errno=EIO;return -1;
@@ -78,6 +80,8 @@ int ohc_test_renameat(int from,const char *source,int to,const char *target) {
     if(preserve_slot && interrupt_publication==15)_exit(65);
     const int result=renameat(from,source,to,target);
     if(preserve_slot && !result && interrupt_publication==16)_exit(66);
+    if(arm_publish && !result && interrupt_publication==18)_exit(68);
+    if(arm_publish && !result && fault_phase==19) {fault_phase=0;fail_directory_sync=1;}
     if(watched && !result && interrupt_publication==2)_exit(52);
     if(watched && !result && interrupt_publication==5)fail_directory_sync=1;
     if(archive && !result && fault_phase==12) {fault_phase=0;fail_directory_sync=1;}
@@ -445,7 +449,173 @@ static void preservation_case(int phase) {
 #undef PRESERVE
 }
 
+static const uint8_t retry_ticket[]="new synthetic ARM-only approval";
+static const uint8_t renewed_retry_ticket[]="renewed synthetic ARM-only approval";
+static uint8_t failed_journal[4*OHC_RECOVERY_RECORD_SIZE];
+static bool arm_idle;
+static bool check_arm_idle(ohc_native_presence baseline) {
+    return arm_idle && baseline==OHC_N_PRESENT;
+}
+static ohc_start_maintenance_status verify_arm(const void *clock,const uint8_t *body,size_t n,
+    const uint8_t *evidence,size_t size) {
+    enum { header=12 };
+    const uint8_t expected_header[header]={'O','H','C','A','R','M','0','1',0,sizeof(ticket),2,0};
+    const bool initial=n==sizeof(retry_ticket) && !memcmp(body,retry_ticket,n);
+    const bool renewed=n==sizeof(renewed_retry_ticket) && !memcmp(body,renewed_retry_ticket,n);
+    if(!clock || (!initial && !renewed) || size!=header+sizeof(ticket)+sizeof(legacy)+sizeof(failed_journal) ||
+       memcmp(evidence,expected_header,header) || memcmp(evidence+header,ticket,sizeof(ticket)) ||
+       memcmp(evidence+header+sizeof(ticket),legacy,sizeof(legacy)) ||
+       memcmp(evidence+header+sizeof(ticket)+sizeof(legacy),failed_journal,sizeof(failed_journal)))
+        return OHC_MAINTENANCE_DENIED;
+    const uint64_t now=*(const uint64_t *)clock;
+    if(renewed)return now==expired?OHC_MAINTENANCE_VALID:OHC_MAINTENANCE_DENIED;
+    return now==early?OHC_MAINTENANCE_VALID:OHC_MAINTENANCE_EXPIRED;
+}
+static void assert_bytes(int directory,const char *name,const uint8_t *expected,size_t n) {
+    uint8_t bytes[sizeof(failed_journal)+1];
+    const int fd=openat(directory,name,O_RDONLY|O_NOFOLLOW);
+    assert(fd>=0 && n<sizeof(bytes) && read(fd,bytes,sizeof(bytes))==(ssize_t)n && !memcmp(bytes,expected,n));
+    close(fd);
+}
+
+static void arm_retry_case(int phase) {
+    char path[]="/tmp/ohc-arm-retry-XXXXXX";
+    assert(mkdtemp(path));
+    const int db=open(path,O_RDONLY|O_DIRECTORY|O_CLOEXEC);assert(db>=0);
+    const int root=ohc_recovery_open_start_root(db);assert(root>=0);
+    int lock=ohc_recovery_start_lock(root);assert(lock>=0);
+    const int old=create_original(root,lock);
+    int old_lock=-1;
+    const int failed=ohc_recovery_start_reserve_checked(root,lock,&old_lock,verify,&early);
+    assert(failed>=0 && old_lock>=0 && ohc_recovery_maintenance_begin_offer(root,lock,failed,old_lock,verify,&early));
+    ohc_recovery_record current=test_record();
+    current.guard_incarnation[0]++;
+    current.binding.launch.connection++;
+    ohc_recovery_journal j;
+    assert(ohc_recovery_journal_open(&j,failed,&current.binding,current.guard_incarnation)==OHC_R_FRESH);
+    assert(ohc_recovery_record_encode(&j.last,failed_journal));
+    ohc_recovery_record record=j.last;
+    record.sequence++;record.absent_baseline_query=1;
+    assert(ohc_recovery_journal_write(&j,&record));
+    assert(ohc_recovery_record_encode(&record,failed_journal+OHC_RECOVERY_RECORD_SIZE));
+    record.sequence++;record.intent=OHC_N_ARM+1;
+    assert(ohc_recovery_journal_write(&j,&record));
+    assert(ohc_recovery_record_encode(&record,failed_journal+2*OHC_RECOVERY_RECORD_SIZE));
+    record.sequence++;record.state=OHC_N_UNRESOLVED;
+    assert(ohc_recovery_journal_write(&j,&record));
+    assert(ohc_recovery_record_encode(&record,failed_journal+3*OHC_RECOVERY_RECORD_SIZE));
+#define ARM_STAGE(bytes,length,clock) ohc_recovery_arm_retry_stage(root,lock,bytes,length,verify_arm,clock,check_arm_idle)
+    arm_idle=true;
+    assert(!ARM_STAGE(retry_ticket,sizeof(retry_ticket),&early)); /* both histories locked */
+    close(old_lock);
+    assert(!ARM_STAGE(retry_ticket,sizeof(retry_ticket),&early)); /* failed history still locked */
+    ohc_recovery_journal_close(&j);
+    assert(!ARM_STAGE(ticket,sizeof(ticket),&early));
+    assert(!ARM_STAGE(retry_ticket,sizeof(retry_ticket),&expired));
+    arm_idle=false;assert(!ARM_STAGE(retry_ticket,sizeof(retry_ticket),&early));arm_idle=true;
+    assert(!renameat(root,"maintenance-v1.used",root,"held-used"));
+    assert(!ARM_STAGE(retry_ticket,sizeof(retry_ticket),&early));
+    assert(!renameat(root,"held-used",root,"maintenance-v1.used"));
+    uint8_t other[sizeof(failed_journal)];
+    memcpy(other,failed_journal,sizeof(other));
+    record.intent=0;assert(ohc_recovery_record_encode(&record,other+3*OHC_RECOVERY_RECORD_SIZE));
+    const int history=openat(failed,"recovery.journal",O_RDWR|O_NOFOLLOW);assert(history>=0);
+    assert(pwrite(history,other,sizeof(other),0)==(ssize_t)sizeof(other));
+    assert(!ARM_STAGE(retry_ticket,sizeof(retry_ticket),&early));
+    assert(pwrite(history,failed_journal,sizeof(failed_journal),0)==(ssize_t)sizeof(failed_journal));
+    assert(pwrite(history,failed_journal,OHC_RECOVERY_RECORD_SIZE,sizeof(failed_journal))==OHC_RECOVERY_RECORD_SIZE);
+    assert(!ARM_STAGE(retry_ticket,sizeof(retry_ticket),&early));
+    assert(!ftruncate(history,sizeof(failed_journal)));
+
+    int locks[2]={-1,-1};
+    if(phase==17 || phase==18) {
+        close(lock);
+        const pid_t child=fork();assert(child>=0);
+        if(!child) {
+            lock=ohc_recovery_start_lock(root);assert(lock>=0);
+            interrupt_publication=phase;
+            (void)ARM_STAGE(retry_ticket,sizeof(retry_ticket),&early);
+            _exit(99);
+        }
+        child_done(child,phase+50);
+        lock=ohc_recovery_start_lock(root);assert(lock>=0);
+        assert(ohc_recovery_arm_retry_selected(root));
+        assert(ohc_recovery_arm_retry_reserve(root,lock,locks,OHC_N_PRESENT,verify_arm,&early)<0);
+    }
+    if(phase==19) {
+        fault_phase=phase;
+        assert(!ARM_STAGE(retry_ticket,sizeof(retry_ticket),&early));
+        assert(!fault_phase && !fail_directory_sync);
+        assert(ohc_recovery_arm_retry_reserve(root,lock,locks,OHC_N_PRESENT,verify_arm,&early)<0);
+    }
+    assert(ARM_STAGE(retry_ticket,sizeof(retry_ticket),&early));
+    assert(ARM_STAGE(retry_ticket,sizeof(retry_ticket),&early));
+    const uint8_t *active_ticket=retry_ticket;
+    size_t active_length=sizeof(retry_ticket);
+    const uint64_t *current_clock=&early,*wrong_clock=&expired;
+    if(phase==21) {
+        assert(!ARM_STAGE(renewed_retry_ticket,sizeof(renewed_retry_ticket),&early));
+        fault_phase=19;
+        assert(!ARM_STAGE(renewed_retry_ticket,sizeof(renewed_retry_ticket),&expired));
+        assert(!fault_phase && !fail_directory_sync);
+        assert(ohc_recovery_arm_retry_reserve(root,lock,locks,OHC_N_PRESENT,verify_arm,&expired)<0);
+        assert(ARM_STAGE(renewed_retry_ticket,sizeof(renewed_retry_ticket),&expired));
+        assert(!ARM_STAGE(retry_ticket,sizeof(retry_ticket),&early));
+        assert_bytes(root,"arm-retry-v1.prior-approval.0",retry_ticket,sizeof(retry_ticket));
+        assert(!unlinkat(root,"arm-retry-v1.prior-approval.0",0));
+        active_ticket=renewed_retry_ticket;active_length=sizeof(renewed_retry_ticket);
+        current_clock=&expired;wrong_clock=&early;
+    }
+    check_old(root,lock,old);check_ticket(root,ticket,sizeof(ticket));
+    assert_bytes(failed,"recovery.journal",failed_journal,sizeof(failed_journal));
+    assert(ohc_recovery_start_reserve_checked(root,lock,&old_lock,verify,&early)<0);
+    assert(ohc_recovery_arm_retry_reserve(root,lock,locks,OHC_N_ABSENT,verify_arm,current_clock)<0);
+    assert(ohc_recovery_arm_retry_reserve(root,lock,locks,OHC_N_PRESENT,verify_arm,wrong_clock)<0);
+    assert(locks[0]<0 && locks[1]<0);
+    const int next=ohc_recovery_arm_retry_reserve(root,lock,locks,OHC_N_PRESENT,verify_arm,current_clock);
+    assert(next>=0 && locks[0]>=0 && locks[1]>=0);
+    struct stat pinned;
+    assert(!fstat(next,&pinned));
+    const int opened=ohc_recovery_open_pinned_slot(db,pinned.st_dev,pinned.st_ino);
+    assert(opened>=0 && !fstat(opened,&pinned));
+    close(opened);
+    assert(ohc_recovery_journal_open(&j,failed,&current.binding,current.guard_incarnation)==OHC_R_STORAGE_ERROR);
+    assert(!ohc_recovery_arm_retry_begin_offer(root,lock,failed,locks,OHC_N_PRESENT,verify_arm,current_clock));
+    assert(!ohc_recovery_arm_retry_begin_offer(root,lock,next,locks,OHC_N_PRESENT,verify_arm,wrong_clock));
+    failed_journal[22]^=1;
+    assert(!ohc_recovery_arm_retry_begin_offer(root,lock,next,locks,OHC_N_PRESENT,verify_arm,current_clock));
+    failed_journal[22]^=1;
+    close(history);
+    if(phase==20)fail_directory_sync=1;
+    assert(ohc_recovery_arm_retry_begin_offer(root,lock,next,locks,OHC_N_PRESENT,verify_arm,current_clock)==(phase!=20));
+    assert(!ohc_recovery_arm_retry_begin_offer(root,lock,next,locks,OHC_N_PRESENT,verify_arm,current_clock));
+    ohc_recovery_arm_retry_unlock(locks);
+    assert(!ARM_STAGE(active_ticket,active_length,current_clock));
+    assert(ohc_recovery_arm_retry_reserve(root,lock,locks,OHC_N_PRESENT,verify_arm,current_clock)<0);
+    check_old(root,lock,old);check_ticket(root,ticket,sizeof(ticket));
+    assert_bytes(failed,"recovery.journal",failed_journal,sizeof(failed_journal));
+    assert_bytes(root,"arm-retry-v1.approval",active_ticket,active_length);
+    struct stat marker;
+    assert(!fstatat(root,"maintenance-v1.used",&marker,AT_SYMLINK_NOFOLLOW) && S_ISDIR(marker.st_mode));
+    assert(!fstatat(root,"arm-retry-v1.used",&marker,AT_SYMLINK_NOFOLLOW) && S_ISDIR(marker.st_mode));
+    close(next);
+    const int histories[]={old,failed};
+    for(size_t i=0;i<2;i++) {
+        assert(!unlinkat(histories[i],"recovery.journal",0) && !unlinkat(histories[i],"recovery.lock",0));
+        close(histories[i]);
+    }
+    const char *const dirs[]={"active","maintenance-v1.active","maintenance-v1.used","arm-retry-v1.active","arm-retry-v1.used"};
+    for(size_t i=0;i<sizeof(dirs)/sizeof(dirs[0]);i++)assert(!unlinkat(root,dirs[i],AT_REMOVEDIR));
+    assert(!unlinkat(root,"maintenance-v1.approval",0) && !unlinkat(root,"arm-retry-v1.approval",0));
+    close(lock);assert(!unlinkat(root,"start.lock",0));close(root);
+    assert(!unlinkat(db,"openhc-owner-candidate",AT_REMOVEDIR));close(db);assert(!rmdir(path));
+#undef ARM_STAGE
+}
+
 int main(void) {
+    arm_retry_case(0);
+    for(int phase=17;phase<=21;phase++)arm_retry_case(phase);
+    puts("P1_ARM_ONLY_RETRY_POSIX_OK=6;LOCKS_AND_AUTHORIZATION;PRE_AND_POST_RENAME_EXIT;PUBLICATION_AND_CONSUMPTION_IO_FAILURE;HISTORY_BYTES_RETAINED");
     preservation_case(0);preservation_case(15);preservation_case(16);
     puts("P1_EMPTY_RESERVATION_PRESERVATION_OK");
     pinned_recovery_slots();

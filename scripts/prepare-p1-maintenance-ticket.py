@@ -15,7 +15,7 @@ DIGEST = re.compile('[0-9a-fA-F]{64}')
 def make_body(clock, journal_digest, window_ms):
     match = CLOCK.fullmatch(clock.strip())
     if not match or not DIGEST.fullmatch(journal_digest):
-        raise ValueError('Expected one Launcher clock line and the approved original journal SHA-256')
+        raise ValueError('Expected one Launcher clock line and the approved evidence SHA-256')
     boot, tick, policy_digest = match.groups()
     tick = int(tick)
     policy = bytes.fromhex(policy_digest)
@@ -29,12 +29,16 @@ def make_body(clock, journal_digest, window_ms):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--clock', type=Path, required=True, help='Launcher --maintenance-clock output file')
-    parser.add_argument('--original-journal-sha256', required=True)
+    evidence = parser.add_mutually_exclusive_group(required=True)
+    evidence.add_argument('--original-journal-sha256')
+    evidence.add_argument('--arm-retry-evidence-sha256', help='SHA-256 of the OHCARM01 evidence bundle')
     parser.add_argument('--window-ms', type=int, default=120_000)
     parser.add_argument('--output', type=Path, required=True, help='New unsigned binary body')
     args = parser.parse_args()
     try:
-        body = make_body(args.clock.read_text(encoding='ascii'), args.original_journal_sha256, args.window_ms)
+        digest = (args.arm_retry_evidence_sha256 if args.arm_retry_evidence_sha256 is not None
+                  else args.original_journal_sha256)
+        body = make_body(args.clock.read_text(encoding='ascii'), digest, args.window_ms)
         with args.output.open('xb') as output:
             output.write(body)
     except (OSError, ValueError) as error:

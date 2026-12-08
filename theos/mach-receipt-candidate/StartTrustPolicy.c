@@ -211,9 +211,10 @@ bool ohc_start_maintenance_clock(char boot[37],uint64_t *monotonic_ms) {
     return true;
 }
 
+enum { policy_at=8,journal_at=40,boot_at=72,boot_size=36,begin_at=108,end_at=116,body_size=124 };
+
 ohc_start_maintenance_status ohc_start_trust_maintenance_verify(const void *verified_policy,const uint8_t *ticket,size_t length,
     const uint8_t *journal,size_t journal_length) {
-    enum { policy_at=8,journal_at=40,boot_at=72,boot_size=36,begin_at=108,end_at=116,body_size=124 };
     const ohc_start_trust_policy *policy=verified_policy;
     const uint8_t zero[32]={0};
     if(!policy || !policy->has_receiver_controller || policy->epoch!=verifier_epoch() ||
@@ -237,4 +238,22 @@ ohc_start_maintenance_status ohc_start_trust_maintenance_verify(const void *veri
         return OHC_MAINTENANCE_EXPIRED;
     }
     return OHC_MAINTENANCE_VALID;
+}
+
+ohc_start_maintenance_status ohc_start_trust_arm_retry_verify(const void *policy,const uint8_t *ticket,size_t length,
+    const uint8_t *evidence,size_t size) {
+    enum { header=12,failed_size=4*256 };
+    if(!evidence || size<header || memcmp(evidence,"OHCARM01",8))return maintenance_denied("arm_evidence");
+    const size_t old_length=(size_t)evidence[8]*256+evidence[9];
+    const size_t original_length=(size_t)evidence[10]*256+evidence[11];
+    if(old_length<body_size+8 || old_length>body_size+72 || !original_length ||
+       size!=header+old_length+original_length+failed_size || !ticket || length<body_size+8)
+        return maintenance_denied("arm_evidence_size");
+    const uint8_t *old=evidence+header;
+    uint8_t digest[32];
+    if(memcmp(old,"OHCMT001",8) || old[body_size]!=0x30 || old[body_size+1]!=old_length-body_size-2 ||
+       memcmp(old+boot_at,ticket+boot_at,boot_size) ||
+       !CC_SHA256(old+old_length,(CC_LONG)original_length,digest) || memcmp(old+journal_at,digest,sizeof(digest)) ||
+       !signature(old,body_size,old_length))return maintenance_denied("arm_consumed_ticket");
+    return ohc_start_trust_maintenance_verify(policy,ticket,length,evidence,size);
 }

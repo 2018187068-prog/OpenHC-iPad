@@ -18,6 +18,7 @@ typedef struct {
  * separately establish hotspot/network state and check durable recovery. */
 ohc_native_presence ohc_target_bluetooth_baseline(int64_t not_after);
 bool ohc_target_reservation_idle(int64_t not_after);
+bool ohc_target_reservation_idle_with_baseline(int64_t not_after,ohc_native_presence expected);
 
 /* Independent observer entry. An exclusive already-adopted and pinned channel
  * is required. Does not provision the channel, authorize an effect, or install

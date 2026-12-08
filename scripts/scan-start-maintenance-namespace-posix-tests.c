@@ -38,6 +38,26 @@ int main(void) {
     assert(!ohc_device_stack_reopen_session(&reopened,&wrong));
     wrong=maintenance_pin;wrong.name[28]='x';
     assert(!ohc_device_stack_reopen_session(&reopened,&wrong));
+    const int arm=ohc_device_stack_open_root(true,OHC_STACK_ARM_RETRY);
+    const char *arm_path=ohc_device_stack_root_path(OHC_STACK_ARM_RETRY);
+    ohc_private_stack_session retry={0};
+    ohc_private_stack_session_pin retry_pin;
+    assert(arm>=0 && ohc_private_stack_parent_exclusive(arm,NULL));
+    assert(ohc_private_stack_session_create(&retry,arm,arm_path));
+    assert(ohc_private_stack_session_export(&retry,&retry_pin));
+    assert(!mkdirat(next,retry_pin.name,0700));
+    assert(ohc_device_stack_reopen_session(&reopened,&retry_pin));
+    assert(!strcmp(reopened.path,retry.path) && reopened.inode==retry.inode);
+    ohc_private_stack_session_release(&reopened);
+    assert(!ohc_device_stack_reopen_session(&reopened,&maintenance_pin));
+    assert(!unlinkat(next,retry_pin.name,AT_REMOVEDIR));
+    assert(ohc_device_stack_reopen_session(&reopened,&maintenance_pin));
+    ohc_private_stack_session_release(&reopened);
+    assert(ohc_private_stack_session_close_empty(&retry));
+    assert(!close(arm) && !rmdir(arm_path));
+    assert(!symlink(OHC_DEVICE_STACK_MAINTENANCE_ROOT,arm_path));
+    assert(ohc_device_stack_open_root(true,OHC_STACK_ARM_RETRY)<0);
+    assert(!unlink(arm_path));
     assert(!mkdirat(next,"unexpected",0700));
     assert(!ohc_device_stack_reopen_session(&reopened,&maintenance_pin));
     assert(!unlinkat(next,"unexpected",AT_REMOVEDIR));
@@ -57,5 +77,5 @@ int main(void) {
     assert(!unlink(OHC_DEVICE_STACK_MAINTENANCE_ROOT));
     assert(ohc_private_stack_session_close_empty(&legacy));
     assert(!close(old) && !rmdir(OHC_DEVICE_STACK_ROOT) && !rmdir(OHC_DEVICE_STACK_PARENT));
-    puts("P1_MAINTENANCE_NAMESPACE_POSIX_OK;PINNED_BOTH_ROOTS;LEGACY_RETAINED;COLLISIONS_AND_SYMLINK_DENIED");
+    puts("P1_MAINTENANCE_NAMESPACE_POSIX_OK;PINNED_THREE_ROOTS;LEGACY_RETAINED;COLLISIONS_AND_SYMLINK_DENIED");
 }

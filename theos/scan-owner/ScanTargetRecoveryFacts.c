@@ -221,12 +221,16 @@ ohc_native_presence ohc_target_bluetooth_baseline(int64_t end) {
         baseline=read_bluetooth_baseline(end,&pid_churn);
     return baseline;
 }
-bool ohc_target_reservation_idle(int64_t end) {
-    if(read_job(OHC_T_JOB_START,end).registration!=OHC_N_ABSENT ||
-       ohc_target_bluetooth_baseline(end)==OHC_N_UNKNOWN)return false;
+bool ohc_target_reservation_idle_with_baseline(int64_t end,ohc_native_presence expected) {
+    if(read_job(OHC_T_JOB_START,end).registration!=OHC_N_ABSENT)return false;
+    const ohc_native_presence baseline=ohc_target_bluetooth_baseline(end);
+    if(baseline==OHC_N_UNKNOWN || (expected!=OHC_N_UNKNOWN && baseline!=expected))return false;
     const inventory inv=read_inventory(NULL,end);
-    return inv.stack==OHC_N_ABSENT && inv.helpers==OHC_N_ABSENT && !inv.mutator &&
+    return (expected==OHC_N_UNKNOWN || inv.apple==expected) && inv.stack==OHC_N_ABSENT && inv.helpers==OHC_N_ABSENT && !inv.mutator &&
         !inv.reservation_users && read_job(OHC_T_JOB_START,end).registration==OHC_N_ABSENT;
+}
+bool ohc_target_reservation_idle(int64_t end) {
+    return ohc_target_reservation_idle_with_baseline(end,OHC_N_UNKNOWN);
 }
 static bool exact_path(const char *path,const char *canonical) {
     return memchr(path,0,OHC_T_PATH_BYTES) && (!strcmp(path,OHC_T_STACK_PROGRAM) || !strcmp(path,canonical));

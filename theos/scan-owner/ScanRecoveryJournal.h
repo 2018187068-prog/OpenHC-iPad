@@ -107,6 +107,17 @@ typedef bool (*ohc_preservation_idle)(void);
 bool ohc_recovery_maintenance_preserve_empty(int root,int lock,int stack,int stack_archive,
     const ohc_empty_reservation_pins *,ohc_start_maintenance_verify,ohc_preservation_authorize,
     const void *,ohc_preservation_idle);
+/* One new Start, with separate records and private namespace. Both previous
+ * journal locks are held from reservation until ingress teardown. */
+typedef bool (*ohc_arm_retry_idle)(ohc_native_presence baseline);
+bool ohc_recovery_arm_retry_stage(int root,int lock,const uint8_t *,size_t,
+    ohc_start_maintenance_verify,const void *,ohc_arm_retry_idle);
+bool ohc_recovery_arm_retry_selected(int root);
+int ohc_recovery_arm_retry_reserve(int root,int lock,int locks[2],ohc_native_presence,
+    ohc_start_maintenance_verify,const void *);
+bool ohc_recovery_arm_retry_begin_offer(int root,int lock,int reservation,const int locks[2],
+    ohc_native_presence,ohc_start_maintenance_verify,const void *);
+void ohc_recovery_arm_retry_unlock(int locks[2]);
 bool ohc_recovery_maintenance_rollback(int root,int lock);
 bool ohc_recovery_start_discard_checked(int root,int lock,int reservation,int legacy_lock);
 bool ohc_recovery_journal_write(ohc_recovery_journal *,const ohc_recovery_record *);

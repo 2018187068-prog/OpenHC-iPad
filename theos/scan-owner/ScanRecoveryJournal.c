@@ -175,6 +175,12 @@ bool ohc_recovery_start_discard_empty(int root,int lock,int reservation) {
 static const char approval[]="maintenance-v1.approval";
 static const char approval_pending[]="maintenance-v1.pending";
 static const char successor[]="maintenance-v1.active";
+static const char arm_slot[]="arm-retry-v1.active";
+static const char arm_approval[]="arm-retry-v1.approval";
+static const char arm_pending[]="arm-retry-v1.pending";
+static const char arm_used[]="arm-retry-v1.used";
+static const char arm_publishing[]="arm-retry-v1.publishing";
+static const char arm_archive_pending[]="arm-retry-v1.archive-pending";
 static const char used[]="maintenance-v1.used";
 static const char cancelled[]="maintenance-v1.cancelled";
 static const char preserving[]="maintenance-v1.preserving";
@@ -188,11 +194,11 @@ static bool missing(int root,const char *name) {
 
 /* Keep the old slot named so prior Launchers still encounter UNRESOLVED.
  * An exclusive lock also excludes old journal users that support the lock. */
-static int maintenance_legacy_lock(int root) {
-    const int old=openat(root,active_slot,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+static int lock_history(int root,const char *slot) {
+    const int old=openat(root,slot,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
     if(old<0)return -1;
     int lock=-1;
-    if(recovery_directory(old) && same_named_inode(root,active_slot,old)) {
+    if(recovery_directory(old) && same_named_inode(root,slot,old)) {
         lock=openat(old,"recovery.lock",O_RDWR|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
         if(lock>=0 && (!regular(lock) || !same_named_inode(old,"recovery.lock",lock) || flock(lock,LOCK_EX|LOCK_NB))) {
             close(lock);lock=-1;
@@ -200,6 +206,10 @@ static int maintenance_legacy_lock(int root) {
     }
     close(old);
     return lock;
+}
+
+static int maintenance_legacy_lock(int root) {
+    return lock_history(root,active_slot);
 }
 
 static size_t read_exact_file(int directory,const char *name,int fd,uint8_t *bytes,size_t capacity) {
@@ -264,13 +274,17 @@ static ohc_start_maintenance_status approval_status(int root,int old,ohc_start_m
 
 /* A previously interrupted publisher can leave only this temporary inode.
  * It is never a source of Start authority. Reuse it only under start.lock. */
-static bool clear_pending_approval(int root) {
-    const int fd=openat(root,approval_pending,O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
+static bool clear_pending(int root,const char *name) {
+    const int fd=openat(root,name,O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
     if(fd<0)return errno==ENOENT;
-    const bool cleared=regular(fd) && same_named_inode(root,approval_pending,fd) &&
-        !unlinkat(root,approval_pending,0);
+    const bool cleared=regular(fd) && same_named_inode(root,name,fd) &&
+        !unlinkat(root,name,0);
     close(fd);
     return cleared;
+}
+
+static bool clear_pending_approval(int root) {
+    return clear_pending(root,approval_pending);
 }
 
 static bool publish_approval(int root,int old,const uint8_t *ticket,size_t length,
@@ -308,11 +322,12 @@ bool ohc_recovery_maintenance_stage(int root,int lock,const uint8_t *ticket,size
 
 /* Number later copies without changing the first-migration evidence path.
  * Never reuse a committed archive name. A bounded history fails closed. */
-static bool approval_archive(int root,char name[64],uint8_t *previous,size_t *n) {
+static bool approval_archive(int root,const char *prefix,const char *first,char name[64],
+    uint8_t *previous,size_t *n) {
     for(unsigned i=0;i<256;i++) {
         char candidate[64];
-        if(i)snprintf(candidate,sizeof(candidate),"maintenance-v1.prior-approval.%u",i);
-        else snprintf(candidate,sizeof(candidate),"%s",original_approval);
+        if(i || !first)snprintf(candidate,sizeof(candidate),"%s.prior-approval.%u",prefix,i);
+        else snprintf(candidate,sizeof(candidate),"%s",first);
         const int fd=openat(root,candidate,O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
         if(fd<0) {
             if(errno!=ENOENT)return false;
@@ -327,20 +342,13 @@ static bool approval_archive(int root,char name[64],uint8_t *previous,size_t *n)
 }
 
 /* Keep a durable byte-for-byte copy before replacing the active approval. */
-static bool preserve_approval(int root,int source,const char *archive,uint8_t *original,size_t n) {
-    static const char pending[]="maintenance-v1.original-pending";
-    if(!missing(root,archive))return false;
-    int fd;
-    fd=openat(root,pending,O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
-    if(fd>=0) {
-        const bool safe=regular(fd) && same_named_inode(root,pending,fd);
-        close(fd);
-        if(!safe || unlinkat(root,pending,0))return false;
-    } else if(errno!=ENOENT)return false;
-    fd=openat(root,pending,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600);
+static bool preserve_approval(int root,int source,const char *active,const char *pending,
+    const char *archive,uint8_t *original,size_t n) {
+    if(!missing(root,archive) || !clear_pending(root,pending))return false;
+    const int fd=openat(root,pending,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600);
     if(fd<0)return false;
     bool ok=regular(fd) && transfer(fd,original,n,true) && !fsync(fd) &&
-        same_named_inode(root,pending,fd) && same_named_inode(root,approval,source) &&
+        same_named_inode(root,pending,fd) && same_named_inode(root,active,source) &&
         !renameat(root,pending,root,archive) && !fsync(root);
     close(fd);
     return ok;
@@ -358,7 +366,7 @@ bool ohc_recovery_maintenance_migrate(int root,int lock,const uint8_t *ticket,si
     size_t previous_n=0;
     const size_t active_n=source<0?0:read_exact_file(root,approval,source,active,sizeof(active));
     const bool retry=!missing(root,migrating);
-    bool ok=active_n && approval_archive(root,archive,previous,&previous_n) &&
+    bool ok=active_n && approval_archive(root,"maintenance-v1",original_approval,archive,previous,&previous_n) &&
         verify_legacy(root,old,verify,current_policy,ticket,length)==OHC_MAINTENANCE_VALID;
     const bool replacing=ok && verify_legacy(root,old,verify,old_policy,active,active_n)==OHC_MAINTENANCE_EXPIRED;
     if(ok && !replacing)ok=retry && active_n==length && !memcmp(active,ticket,length) && previous_n &&
@@ -368,7 +376,7 @@ bool ohc_recovery_maintenance_migrate(int root,int lock,const uint8_t *ticket,si
     ok=ok && marker>=0 && recovery_directory(marker) && same_named_inode(root,migrating,marker) && !fsync(root);
     if(ok && replacing) {
         const bool already_preserved=active_n==previous_n && !memcmp(active,previous,active_n);
-        ok=(already_preserved || preserve_approval(root,source,archive,active,active_n)) &&
+        ok=(already_preserved || preserve_approval(root,source,approval,"maintenance-v1.original-pending",archive,active,active_n)) &&
             publish_approval(root,old,ticket,length,verify,current_policy);
     }
     /* The archive, new approval and marker are durable before lifting the fence.
@@ -424,7 +432,7 @@ int ohc_recovery_start_reserve_checked(int root,int lock,int *legacy_lock,
 }
 
 int ohc_recovery_open_pinned_slot(int database,uint64_t device,uint64_t inode) {
-    const char *const slots[]={active_slot,successor};
+    const char *const slots[]={active_slot,successor,arm_slot};
     struct stat parent;
     if(!inode || fstat(database,&parent) || !S_ISDIR(parent.st_mode) ||
        parent.st_uid!=geteuid() || (parent.st_mode&0022))return -1;
@@ -448,6 +456,200 @@ int ohc_recovery_open_pinned_slot(int database,uint64_t device,uint64_t inode) {
     }
     close(root);
     return match;
+}
+
+/* ARM is journaled before the Observer checks the baseline. A lost ACK can
+ * leave the Observer armed in memory. Its load paths require a previous
+ * unload attempt, which cannot precede record 5 or fit in this prefix. */
+static bool arm_only(const uint8_t *bytes,size_t length,ohc_recovery_record *last) {
+    if(length!=4*OHC_RECOVERY_RECORD_SIZE)return false;
+    const unsigned states[]={OHC_N_NEW,OHC_N_NEW,OHC_N_NEW,OHC_N_UNRESOLVED};
+    ohc_recovery_record record={0};
+    for(size_t i=0;i<4;i++) {
+        ohc_recovery_record next;
+        if(!ohc_recovery_record_decode(&next,bytes+i*OHC_RECOVERY_RECORD_SIZE) ||
+           next.sequence!=i+1 || next.state!=states[i] || next.revoked ||
+           next.child!=OHC_R_NOT_STARTED || next.stack_child!=OHC_R_NOT_STARTED ||
+           next.legacy_stack_unknown || next.legacy_endpoint_unknown || next.stack_transport_blocked ||
+           next.intent!=(i>=2 ? OHC_N_ARM+1 : 0) || (!!next.absent_baseline_query)!=(i>0) ||
+           (i && !ohc_recovery_record_follows(&record,&next)))return false;
+        record=next;
+    }
+    *last=record;
+    return true;
+}
+
+static size_t read_named(int root,const char *name,uint8_t *bytes,size_t capacity) {
+    const int fd=openat(root,name,O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
+    if(fd<0)return 0;
+    const size_t n=read_exact_file(root,name,fd,bytes,capacity);
+    close(fd);
+    return n;
+}
+
+static size_t read_history(int root,const char *slot,int lock,uint8_t *bytes,size_t capacity,
+    ohc_recovery_record *last,bool arm_prefix) {
+    const int directory=openat(root,slot,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+    if(directory<0)return 0;
+    size_t n=0;
+    if(recovery_directory(directory) && regular(lock) && same_named_inode(directory,"recovery.lock",lock) &&
+       !flock(lock,LOCK_EX|LOCK_NB)) {
+        const int fd=open_existing(directory);
+        n=read_exact_file(directory,"recovery.journal",fd,bytes,capacity);
+        if(!n || (arm_prefix ? !arm_only(bytes,n,last) :
+            (lseek(fd,0,SEEK_SET)!=0 || !read_existing(fd,last))) ||
+           !same_named_inode(root,slot,directory))n=0;
+        if(fd>=0)close(fd);
+    }
+    close(directory);
+    return n;
+}
+
+static bool arm_retry_eligible(int root) {
+    const int marker=openat(root,used,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+    if(marker<0)return false;
+    const bool ok=recovery_directory(marker) && same_named_inode(root,used,marker) &&
+        missing(root,cancelled) && missing(root,preserving) && missing(root,migrating) &&
+        missing(root,approval_pending) && missing(root,arm_used);
+    close(marker);
+    return ok;
+}
+
+static ohc_start_maintenance_status verify_arm_retry(int root,const int locks[2],const uint8_t *ticket,size_t length,
+    ohc_start_maintenance_verify verify,const void *context,ohc_native_presence *baseline) {
+    enum { header=12,max_prior=OHC_RECOVERY_MAX_RECORDS*OHC_RECOVERY_RECORD_SIZE,
+        failed_size=4*OHC_RECOVERY_RECORD_SIZE };
+    uint8_t evidence[header+OHC_START_MAINTENANCE_MAX+max_prior+failed_size]="OHCARM01";
+    if(!verify || !length || length>OHC_START_MAINTENANCE_MAX || !arm_retry_eligible(root))return OHC_MAINTENANCE_DENIED;
+    const size_t consumed=read_named(root,approval,evidence+header,OHC_START_MAINTENANCE_MAX);
+    ohc_recovery_record original,failed;
+    const size_t prior=read_history(root,active_slot,locks[0],evidence+header+consumed,max_prior,&original,false);
+    const size_t retry=read_history(root,successor,locks[1],evidence+header+consumed+prior,failed_size,&failed,true);
+    if(!consumed || !prior || !retry || original.state!=OHC_N_UNRESOLVED ||
+       !memcmp(original.guard_incarnation,failed.guard_incarnation,sizeof(original.guard_incarnation))) {
+        ohc_start_diagnostic("arm_retry","history_or_arm_prefix",0);
+        return OHC_MAINTENANCE_DENIED;
+    }
+    evidence[8]=(uint8_t)(consumed>>8);evidence[9]=(uint8_t)consumed;
+    evidence[10]=(uint8_t)(prior>>8);evidence[11]=(uint8_t)prior;
+    *baseline=failed.apple_baseline_absent?OHC_N_ABSENT:OHC_N_PRESENT;
+    return verify(context,ticket,length,evidence,header+consumed+prior+retry);
+}
+
+void ohc_recovery_arm_retry_unlock(int locks[2]) {
+    for(size_t i=0;i<2;i++) {
+        if(locks[i]>=0)close(locks[i]);
+        locks[i]=-1;
+    }
+}
+
+static bool lock_arm_history(int root,int locks[2]) {
+    locks[0]=lock_history(root,active_slot);
+    if(locks[0]<0)return false;
+    locks[1]=lock_history(root,successor);
+    if(locks[1]>=0)return true;
+    ohc_recovery_arm_retry_unlock(locks);
+    return false;
+}
+
+/* Publish/renew can be recovered only by root staging. Ordinary Start
+ * cannot complete a failed publication, even after the signed file appears. */
+static bool arm_publication_fence(int root,bool lift) {
+    if(!lift && mkdirat(root,arm_publishing,0700) && errno!=EEXIST)return false;
+    const int marker=openat(root,arm_publishing,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+    if(marker<0)return false;
+    const bool ok=recovery_directory(marker) && same_named_inode(root,arm_publishing,marker) && !fsync(root) &&
+        (!lift || (!unlinkat(root,arm_publishing,AT_REMOVEDIR) && !fsync(root)));
+    close(marker);
+    return ok;
+}
+
+static bool publish_arm_approval(int root,const int locks[2],const uint8_t *ticket,size_t length,
+    ohc_start_maintenance_verify verify,const void *context) {
+    if(!arm_publication_fence(root,false) || !clear_pending(root,arm_pending))return false;
+    const int fd=openat(root,arm_pending,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600);
+    if(fd<0)return false;
+    ohc_native_presence baseline;
+    const bool ok=regular(fd) && transfer(fd,(uint8_t *)ticket,length,true) && !fsync(fd) &&
+        same_named_inode(root,arm_pending,fd) &&
+        verify_arm_retry(root,locks,ticket,length,verify,context,&baseline)==OHC_MAINTENANCE_VALID &&
+        !renameat(root,arm_pending,root,arm_approval) && !fsync(root);
+    close(fd);
+    return ok;
+}
+
+static bool replace_expired_arm_approval(int root,const int locks[2],const uint8_t *ticket,size_t length,
+    ohc_start_maintenance_verify verify,const void *context) {
+    const int source=openat(root,arm_approval,O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
+    if(source<0)return false;
+    uint8_t active[OHC_START_MAINTENANCE_MAX],previous[OHC_START_MAINTENANCE_MAX];
+    const size_t active_n=read_exact_file(root,arm_approval,source,active,sizeof(active));
+    ohc_native_presence baseline;
+    bool ok=false;
+    if(active_n==length && !memcmp(active,ticket,length)) {
+        ok=missing(root,arm_pending) && missing(root,arm_archive_pending) && !fsync(root);
+    } else if(verify_arm_retry(root,locks,active,active_n,verify,context,&baseline)==OHC_MAINTENANCE_EXPIRED) {
+        char archive[64];size_t previous_n=0;
+        if(approval_archive(root,"arm-retry-v1",NULL,archive,previous,&previous_n) && arm_publication_fence(root,false)) {
+            const bool retained=active_n==previous_n && !memcmp(active,previous,active_n);
+            ok=(retained || preserve_approval(root,source,arm_approval,arm_archive_pending,
+                archive,active,active_n)) && !fsync(root) && publish_arm_approval(root,locks,ticket,length,verify,context);
+        }
+    }
+    close(source);
+    return ok;
+}
+
+bool ohc_recovery_arm_retry_stage(int root,int lock,const uint8_t *ticket,size_t length,
+    ohc_start_maintenance_verify verify,const void *context,ohc_arm_retry_idle idle) {
+    int locks[2]={-1,-1};
+    if(!ticket || !idle || !start_locked(root,lock) || !missing(root,arm_slot) ||
+       !lock_arm_history(root,locks))return false;
+    ohc_native_presence baseline;
+    bool ok=verify_arm_retry(root,locks,ticket,length,verify,context,&baseline)==OHC_MAINTENANCE_VALID;
+    if(ok && !idle(baseline)) {
+        ohc_start_diagnostic("arm_retry","idle_baseline_unconfirmed",0);
+        ok=false;
+    }
+    if(ok)ok=missing(root,arm_approval)?publish_arm_approval(root,locks,ticket,length,verify,context):
+        replace_expired_arm_approval(root,locks,ticket,length,verify,context);
+    if(ok && !missing(root,arm_publishing))ok=arm_publication_fence(root,true);
+    ohc_recovery_arm_retry_unlock(locks);
+    return ok;
+}
+
+bool ohc_recovery_arm_retry_selected(int root) {
+    return !missing(root,arm_approval) || !missing(root,arm_slot) || !missing(root,arm_used) ||
+        !missing(root,arm_pending) || !missing(root,arm_archive_pending) || !missing(root,arm_publishing);
+}
+
+static bool arm_approval_valid(int root,const int locks[2],ohc_native_presence baseline,
+    ohc_start_maintenance_verify verify,const void *context) {
+    uint8_t ticket[OHC_START_MAINTENANCE_MAX];
+    ohc_native_presence pinned;
+    const size_t n=read_named(root,arm_approval,ticket,sizeof(ticket));
+    return missing(root,arm_pending) && missing(root,arm_archive_pending) && missing(root,arm_publishing) &&
+        verify_arm_retry(root,locks,ticket,n,verify,context,&pinned)==OHC_MAINTENANCE_VALID && pinned==baseline;
+}
+
+int ohc_recovery_arm_retry_reserve(int root,int lock,int locks[2],ohc_native_presence baseline,
+    ohc_start_maintenance_verify verify,const void *context) {
+    if(!start_locked(root,lock) || !missing(root,arm_slot) || !lock_arm_history(root,locks))return -1;
+    int reservation=-1;
+    if(arm_approval_valid(root,locks,baseline,verify,context) && !fsync(root) &&
+       !mkdirat(root,arm_slot,0700) && !fsync(root)) {
+        reservation=openat(root,arm_slot,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+        if(recovery_directory(reservation) && same_named_inode(root,arm_slot,reservation))return reservation;
+        if(reservation>=0)close(reservation);
+    }
+    ohc_recovery_arm_retry_unlock(locks);
+    return -1;
+}
+
+bool ohc_recovery_arm_retry_begin_offer(int root,int lock,int reservation,const int locks[2],
+    ohc_native_presence baseline,ohc_start_maintenance_verify verify,const void *context) {
+    return start_locked(root,lock) && recovery_directory(reservation) && same_named_inode(root,arm_slot,reservation) &&
+        arm_approval_valid(root,locks,baseline,verify,context) && !mkdirat(root,arm_used,0700) && !fsync(root);
 }
 
 bool ohc_recovery_maintenance_begin_offer(int root,int lock,int reservation,int legacy_lock,

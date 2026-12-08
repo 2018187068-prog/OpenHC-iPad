@@ -1,9 +1,9 @@
 #pragma once
+#include "ScanDevicePrivateStackRoot.h"
 #include "ScanNativeGuardProvision.h"
 #include "../mach-receipt-candidate/StartTrustPolicy.h"
 
 #include "ScanPrivateStackPeerIdentity.h"
-#include "ScanPrivateStackSessionCreate.h"
 #include <sys/types.h>
 /* Sent only by the original Guard after authenticated descriptor transfer;
  * never a replacement for checking the pinned Darwin peer identity. */
@@ -19,7 +19,7 @@ typedef struct {
     uint64_t directory_device, directory_inode;
     ohc_private_stack_session_pin private_session;
 } ohc_start_observer_binding;
-bool ohc_start_observer_bind_guard(ohc_start_observer *, const ohc_guard_provision_pins *, int recovery_directory,bool maintenance);
+bool ohc_start_observer_bind_guard(ohc_start_observer *, const ohc_guard_provision_pins *, int recovery_directory,ohc_device_stack_namespace space);
 /* Close the original Observer. True means no private session was held, or
  * its pinned empty directory was removed after a clean direct reap. */
 bool ohc_start_observer_close(ohc_start_observer *,bool clear_reserved_session);

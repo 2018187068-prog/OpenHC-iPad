@@ -20,6 +20,7 @@ required = [
     root / "scripts/demo-v1-audit-summary.py",
     root / "scripts/demo-v1-ui-tests.sh",
     root / ".github/workflows/demo-v1.yml",
+    root / ".github/openhc-demo-v1-recipient.agepub",
     root / "docs/DEMO-V1-BUILD.md",
 ]
 missing = [str(p) for p in required if not p.is_file()]
@@ -69,18 +70,32 @@ for command in ("git fetch", "git archive", "demo-local-derive-tests.py", "bash 
         raise SystemExit("link-only must exit before " + command)
 if apple_verify.index("demo-local-derive-tests.py") < apple_verify.index("pinned vendor tree mismatch"):
     raise SystemExit("vendor fixtures must run after pinned tree verification")
-if "upload-artifact" in workflow:
-    raise SystemExit("workflow must not upload build artifacts")
 if "permissions:\n  contents: read\n  actions: read\n" not in workflow:
     raise SystemExit("workflow must keep read-only token permissions")
 public = workflow.split("public-apple-link:", 1)[1].split("private-full-build:", 1)[0]
+upload = """      - name: Upload the encrypted device candidate
+        if: success() && steps.public-mode.outputs.mode == 'device-candidate' && steps.full-audit.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: demo-v1-device-candidate-encrypted
+          path: ${{ runner.temp }}/demo-v1-delivery/demo-v1-device-candidate.tar.age
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+"""
+if upload not in public or workflow.count("upload-artifact") != 1:
+    raise SystemExit("workflow must only upload the fixed device ciphertext after a successful audit")
 for needle in (
     "github.event_name == 'push'", "github.repository == '2018187068-prog/OpenHC-iPad'",
     "github.event.repository.private == false", "github.ref == 'refs/heads/2018187068-prog/demo-v1-build'",
     "github.run_attempt == '1'", "git interpret-trailers --parse", "OpenHC-Demo-V1-Full-Audit: yes",
-    "if: steps.public-audit.outputs.enabled != 'true'", "if: steps.public-audit.outputs.enabled == 'true'",
-    "cache-disabled: ${{ steps.public-audit.outputs.enabled == 'true' }}",
+    "OpenHC-Demo-V1-Device-Candidate: yes", "test \"$(git rev-parse HEAD)\" = \"$GITHUB_SHA\"",
+    "if: steps.public-mode.outputs.mode != 'audit' && steps.public-mode.outputs.mode != 'device-candidate'",
+    "if: steps.public-mode.outputs.mode == 'audit' || steps.public-mode.outputs.mode == 'device-candidate'",
+    "cache-disabled: ${{ (steps.public-mode.outputs.mode == 'audit' || steps.public-mode.outputs.mode == 'device-candidate') }}",
+    "BUILD_MODE: ${{ steps.public-mode.outputs.mode }}",
     "org.openhc.demo-v1.package-audit", "demo-v1-audit-summary.py",
+    "--encrypt-to .github/openhc-demo-v1-recipient.agepub",
 ):
     if needle not in public: raise SystemExit("public audit guard or evidence missing " + needle)
 linux = workflow.split("lifecycle-linux:", 1)[1].split("public-apple-link:", 1)[0]
@@ -88,9 +103,9 @@ for job, step in ((linux, "Linux"), (public, "macOS")):
     ui_fixture = job.split(f"- name: Run Demo UI session fixture on {step}", 1)[1].split("- ", 1)[0]
     if "run: bash scripts/demo-v1-ui-tests.sh" not in ui_fixture or "if:" in ui_fixture:
         raise SystemExit(f"Demo UI fixture must run in all {step} build modes")
-link_step = public.split("- name: Run Darwin lifecycle", 1)[1].split("- name: Run full iPhoneOS", 1)[0]
-full_step = public.split("- name: Run full iPhoneOS", 1)[1].split("- name: Write public full audit", 1)[0]
-if "--link-only" not in link_step or "--link-only" in full_step or '2>&1' not in full_step or 'tee ' in full_step:
+link_step = public.split("- name: Run Darwin lifecycle", 1)[1].split("- name: Prepare the pinned age", 1)[0]
+full_step = public.split("- name: Run full iPhoneOS", 1)[1].split("- name: Write public audit summary", 1)[0]
+if "--link-only" not in link_step or "--link-only" in full_step or "--device-candidate" not in full_step or '2>&1' not in full_step or 'tee ' in full_step:
     raise SystemExit("public link-only or runner-local full-build logging changed")
 if "secrets." in public or "DEMO_V1_BTDAEMON_BINARY" in public or "demo-v1-build.sh" in public:
     raise SystemExit("public audit must use the fixed Apple entry without secrets")

@@ -80,6 +80,28 @@ def deb_bytes(control, payload):
     return result
 
 
+def check_encrypted_delivery(out, package, manifest_path, summarize):
+    identity = out / "fixture.agekey"
+    recipient = out / "fixture.agepub"
+    subprocess.run(["age-keygen", "-o", str(identity)], check=True, stderr=subprocess.DEVNULL)
+    recipient.write_bytes(subprocess.check_output(["age-keygen", "-y", str(identity)]))
+    notice = out / "BTstack-LICENSE-AND-SCOPE.md"
+    notice.write_bytes(b"Synthetic license notice")
+    ciphertext = out / "delivery.tar.age"
+    report = summarize(out, device_candidate=True, recipient=recipient, ciphertext=ciphertext)
+    encrypted = ciphertext.read_bytes()
+    assert hashlib.sha256(encrypted).hexdigest() in report
+    command = ["age", "--decrypt", "-i", str(identity), str(ciphertext)]
+    with tarfile.open(fileobj=io.BytesIO(subprocess.check_output(command)), mode="r:") as tar:
+        assert tar.getnames() == ["package.deb", "manifest/demo-v1-manifest.json", notice.name]
+        assert tar.extractfile("package.deb").read() == package.read_bytes()
+        assert tar.extractfile("manifest/demo-v1-manifest.json").read() == manifest_path.read_bytes()
+        assert tar.extractfile(notice.name).read() == notice.read_bytes()
+    ciphertext.write_bytes(encrypted[:-1] + bytes([encrypted[-1] ^ 1]))
+    assert subprocess.run(command, capture_output=True).returncode != 0
+    print("PASS age delivery round trip and ciphertext tamper rejection")
+
+
 def fixture(root, name, change, expected_error=None, *, ldid_result=(0, b""),
             device_candidate=False, owner_stdout=OWNER_XML, owner_der_present=False,
             package_id="org.openhc.demo-v1"):
@@ -168,6 +190,24 @@ def fixture(root, name, change, expected_error=None, *, ldid_result=(0, b""),
                 assert "unexpected signing input" in str(exc)
             else:
                 raise AssertionError("public summary accepted a device candidate")
+            manifest_path = out / "manifest/demo-v1-manifest.json"
+            report = summarize(out, device_candidate=True)
+            assert all(f"`/var/jb/{path}`" in report for path in BINARIES)
+            assert report.count("None (XML and DER slots absent)") == len(BINARIES) - 1
+            assert GROUP in report and ("DER verified" if owner_der_present else "DER absent") in report
+            assert manifest["package_sha256"] in report and hashlib.sha256(manifest_path.read_bytes()).hexdigest() in report
+            assert "private fixture" not in report and str(package) not in report
+            if name == "device-owner-xml" and "--require-age" in sys.argv:
+                check_encrypted_delivery(out, delivered, manifest_path, summarize)
+
+            manifest["signing"]["permissions"][OWNER]["keychain_access_groups"].append("private fixture group")
+            manifest_path.write_text(json.dumps(manifest))
+            try:
+                summarize(out, device_candidate=True)
+            except ValueError as exc:
+                assert "invalid signing evidence" in str(exc)
+            else:
+                raise AssertionError("device summary accepted an out-of-policy access group")
             print(f"PASS {name}")
             return
         report = summarize(out)

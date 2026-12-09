@@ -26,7 +26,7 @@ The launchd activation socket is the only launcher entry point. Launcher resolve
 
 Guard uses fd 3 for the private request, cancellation and OFF-receipt channel. It creates one socketpair and passes the daemon endpoint as fd 4 and Owner endpoint as fd 6. The same exclusive lock descriptors are inherited as fd 7 and fd 8. Descriptor validation and cleanup remain part of the backend role sources.
 
-The workflow runs on pushes to exactly `2018187068-prog/demo-v1-build`. Both public build modes run the Demo UI session fixture on Linux and macOS. Ordinary pushes also run Linux and Darwin lifecycle/IPC fixtures, test the DEB auditor against synthetic packages on Linux, rebuild the bridge, and stage iPhoneOS arm64 links for App, Launcher, Guard, Observer, and Owner.
+The workflow runs on pushes to exactly `2018187068-prog/demo-v1-build`. All public build modes run the Demo UI session fixture on Linux and macOS. Ordinary pushes also run Linux and Darwin lifecycle/IPC fixtures, test the DEB auditor against synthetic packages on Linux, rebuild the bridge, and stage iPhoneOS arm64 links for App, Launcher, Guard, Observer, and Owner.
 
 In `2018187068-prog/OpenHC-iPad`, the first workflow attempt for a push to that branch runs the full iPhoneOS build and DEB audit when the pushed head commit has exactly one `OpenHC-Demo-V1-Full-Audit: yes` Git trailer. Put it in the trailer block at the end of the coordinator-approved commit message. A trailer on an earlier commit or a workflow rerun leaves the build in link-only mode. The full path uses the pinned vendor tree and same-repository Native crypto artifact. It uses `org.openhc.demo-v1.package-audit` as the build/audit access-group marker. Device builds require the configured access group for the existing Owner Keychain item and trust integration.
 
@@ -74,11 +74,45 @@ package to a device or establish access to a particular Keychain item.
 Keep the candidate source SHA and build run ID with the DEB and its
 `manifest/demo-v1-manifest.json`. Match the manifest's DEB SHA-256, installed
 paths and six executable digests against the exact package being delivered.
-The Stage A public workflow still runs the no-entitlement profile, and its
-summary rejects device-candidate manifests. A later public macOS runner build
-needs an approved, access-controlled destination reachable from the runner and a
-private recipient-side hash check before delivery. The device profile has no
-upload step.
+The Stage A public workflow keeps the no-entitlement profile and requires its
+own summary policy. The device candidate uses a separate head trailer,
+`OpenHC-Demo-V1-Device-Candidate: yes`. On attempt 1 of a push to the existing
+public candidate branch, give HEAD exactly one Demo V1 build trailer. If both
+trailers are present, or a trailer is duplicated or malformed, the mode check
+fails. An ordinary push or rerun uses the link-only path. The device path calls
+the local Apple entry point with `--device-candidate` and records the candidate
+SHA, mode, six executable signing checks, DEB, manifest and allowlisted role
+hashes. Full-mode build logs stay on the runner and the Gradle cache is disabled.
+
+The device path pins `age` v1.4.0 and checks the Intel macOS archive digest.
+The runner encrypts a tar stream to the sole public recipient recorded in
+`.github/openhc-demo-v1-recipient.agepub`. The archive carries `package.deb`,
+`manifest/demo-v1-manifest.json` and the fixed vendor
+`BTstack-LICENSE-AND-SCOPE.md` required for binary delivery. The upload step
+uses the single `demo-v1-device-candidate.tar.age` file and one-day retention.
+Signed-in readers of the public repository can download the ciphertext.
+The identity stays in a user-only local directory. Review delivery under
+`vendor/btstack-personal/LICENSE-AND-SCOPE.md` at vendor commit
+`40e17e07aac2fd46901d2a700d4b6cdb5277a3c6` before pushing a device trailer.
+The scope records personal, non-commercial use and excludes public
+redistribution.
+
+On the recipient's machine, perform the following in a directory restricted to
+that user.
+
+1. Check that the successful run summary names the approved SHA and
+   `device-candidate` mode. Download `demo-v1-device-candidate-encrypted` using
+   `gh run download RUN_ID -R 2018187068-prog/OpenHC-iPad -n demo-v1-device-candidate-encrypted`.
+2. Compare the downloaded `demo-v1-device-candidate.tar.age` SHA-256 with the
+   ciphertext digest in that run's summary. On Windows, use
+   `Get-FileHash demo-v1-device-candidate.tar.age -Algorithm SHA256`.
+3. With `age` v1.4.0, decrypt using the local identity:
+   `age --decrypt -i <local-identity> -o delivery.tar demo-v1-device-candidate.tar.age`.
+   After decryption succeeds, extract with `tar -xf delivery.tar`.
+4. Compare `package.deb` and `manifest/demo-v1-manifest.json` to the DEB and
+   manifest digests from the summary. An encrypted copy can be produced by
+   anyone with the public recipient. Comparing with the trusted run summary
+   ties these bytes to the audited run.
 
 The installed P1 Owner, Guard and Launcher digests from the USB preflight match
 the binaries in `com.gcbond.openhc-owner-candidate_0.1.0_iphoneos-arm64.deb`
@@ -110,7 +144,7 @@ python -m py_compile scripts/demo-v1-audit.py scripts/demo-v1-static-check.py
 python scripts/demo-v1-audit.py --help
 ```
 
-The checks validate file presence, the fixed identities and paths, Makefile role inputs, launchd socket settings, the DemoClient API, the pinned vendor build commands and Python syntax. `scripts/demo-local-derive-tests.py` also checks the BTdaemon source transformation against the pinned vendor input without building an Apple binary. The DEB fixture uses real `dpkg-deb` when available and Python tar extraction otherwise. Use `--require-dpkg` to require the real tool. The fixture covers rejected signature layouts, `ldid` extraction failures, and public summary filtering with synthetic Mach-O records and an `ldid` stub. Actual iPhoneOS builds and signature inspection require the Apple toolchain.
+The checks validate file presence, the fixed identities and paths, Makefile role inputs, launchd socket settings, the DemoClient API, the pinned vendor build commands and Python syntax. `scripts/demo-local-derive-tests.py` also checks the BTdaemon source transformation against the pinned vendor input without building an Apple binary. The DEB fixture uses real `dpkg-deb` when available and Python tar extraction otherwise. Use `--require-dpkg` to require the real tool. The fixture covers rejected signature layouts, `ldid` extraction failures, and public summary filtering with synthetic Mach-O records and an `ldid` stub. Use `--require-age` with `age` v1.4.0 and `age-keygen` on `PATH` to also exercise encrypted delivery, round-trip equality and ciphertext tamper rejection. Actual iPhoneOS builds and signature inspection require the Apple toolchain.
 
 Run `bash scripts/demo-v1-ui-tests.sh` on a host with a C compiler. The fixture exercises the UI session guards and uses real descriptors to check delayed Owner delivery after Stop and restart. It also checks that a delayed pairing publication is rejected and that the current generation can publish. UIKit callback execution requires an Apple runtime.
 

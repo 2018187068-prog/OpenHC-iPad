@@ -41,8 +41,8 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Check the candidate head for the full audit trailer
-        id: public-audit
+      - name: Select the candidate mode from the head trailer
+        id: public-mode
         if: >-
           github.event_name == 'push' &&
           github.repository == '2018187068-prog/OpenHC-iPad' &&
@@ -54,9 +54,19 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           trailers=$(git log -1 --format=%B "$GITHUB_SHA" | git interpret-trailers --parse)
-          mode=$(awk '/^OpenHC-Demo-V1-Full-Audit:/ { count++; value=$0 }
-            END { print (count == 1 && value == "OpenHC-Demo-V1-Full-Audit: yes") ? "true" : "false" }' <<< "$trailers")
-          echo "enabled=$mode" >> "$GITHUB_OUTPUT"
+          if ! mode=$(awk '
+            tolower($0) ~ /^openhc-demo-v1-(full-audit|device-candidate):/ { count++; trailer=$0 }
+            END {
+              if (!count) print "link-only"
+              else if (count == 1 && trailer == "OpenHC-Demo-V1-Full-Audit: yes") print "audit"
+              else if (count == 1 && trailer == "OpenHC-Demo-V1-Device-Candidate: yes") print "device-candidate"
+              else exit 1
+            }
+          ' <<< "$trailers"); then
+            echo "::error::Expected at most one canonical Demo V1 build trailer with value yes"
+            exit 1
+          fi
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
       - name: Run Demo UI session fixture on macOS
         id: ui-fixture
         run: bash scripts/demo-v1-ui-tests.sh
@@ -70,8 +80,8 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.13'
-          cache-disabled: ${{ steps.public-audit.outputs.enabled == 'true' }}
-          add-job-summary: ${{ steps.public-audit.outputs.enabled == 'true' && 'never' || 'always' }}
+          cache-disabled: ${{ (steps.public-mode.outputs.mode == 'audit' || steps.public-mode.outputs.mode == 'device-candidate') }}
+          add-job-summary: ${{ (steps.public-mode.outputs.mode == 'audit' || steps.public-mode.outputs.mode == 'device-candidate') && 'never' || 'always' }}
       - name: Fetch the pinned Native crypto build input
         env:
           GH_TOKEN: ${{ github.token }}
@@ -82,7 +92,7 @@ jobs:
           gh api repos/2018187068-prog/OpenHC-iPad/actions/artifacts/15145905964/zip > "$RUNNER_TEMP/demo-v1-native/crypto.zip"
       - name: Prepare Theos signing and packaging tools
         env:
-          FULL_AUDIT: ${{ steps.public-audit.outputs.enabled }}
+          BUILD_MODE: ${{ steps.public-mode.outputs.mode }}
         shell: bash
         run: |
           set -euo pipefail
@@ -95,7 +105,7 @@ jobs:
               */openssl@1.1/bin/openssl|*/openssl@1.1/*/bin/openssl) brew unlink openssl@1.1 ;;
             esac
           fi
-          if [ "$FULL_AUDIT" = true ]; then
+          if [ "$BUILD_MODE" = audit ] || [ "$BUILD_MODE" = device-candidate ]; then
             brew install ldid dpkg
           else
             brew install ldid
@@ -103,7 +113,7 @@ jobs:
           git clone --depth 1 --recursive https://github.com/theos/theos.git "$RUNNER_TEMP/theos"
           echo "THEOS=$RUNNER_TEMP/theos" >> "$GITHUB_ENV"
       - name: Run Darwin lifecycle and IPC fixtures, then link all five roles
-        if: steps.public-audit.outputs.enabled != 'true'
+        if: steps.public-mode.outputs.mode != 'audit' && steps.public-mode.outputs.mode != 'device-candidate'
         env:
           THEOS: ${{ runner.temp }}/theos
           OHC_DEMO_KEYCHAIN_ACCESS_GROUP: ${{ vars.OHC_DEMO_KEYCHAIN_ACCESS_GROUP }}
@@ -113,40 +123,84 @@ jobs:
           set -euo pipefail
           bash scripts/demo-local-run-tests.sh 2>&1 | tee "$RUNNER_TEMP/demo-v1-darwin-fixtures.log"
           bash scripts/demo-v1-apple-verify.sh --link-only "$RUNNER_TEMP/demo-v1-native/crypto.zip" 2>&1 | tee "$RUNNER_TEMP/demo-v1-apple-link.log"
-      - name: Run full iPhoneOS build and audit without uploading files
+      - name: Prepare the pinned age encryptor
+        if: steps.public-mode.outputs.mode == 'device-candidate'
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir "$RUNNER_TEMP/demo-v1-age"
+          archive="$RUNNER_TEMP/demo-v1-age/age.tar.gz"
+          curl --fail --silent --show-error --location --output "$archive" \
+            https://github.com/FiloSottile/age/releases/download/v1.4.0/age-v1.4.0-darwin-amd64.tar.gz
+          printf '%s  %s\n' 1e85787809b37cd1917f67029f47f47ee9c9940545beb1f60e08ee5feac3fade "$archive" | shasum -a 256 -c -
+          tar -xzf "$archive" -C "$RUNNER_TEMP/demo-v1-age" age/age
+          "$RUNNER_TEMP/demo-v1-age/age/age" --version
+      - name: Run full iPhoneOS build and audit with runner-local plaintext
         id: full-audit
-        if: steps.public-audit.outputs.enabled == 'true'
+        if: steps.public-mode.outputs.mode == 'audit' || steps.public-mode.outputs.mode == 'device-candidate'
         env:
           THEOS: ${{ runner.temp }}/theos
-          OHC_DEMO_KEYCHAIN_ACCESS_GROUP: org.openhc.demo-v1.package-audit
+          BUILD_MODE: ${{ steps.public-mode.outputs.mode }}
           DEMO_V1_VENDOR_REMOTE: https://github.com/2018187068-prog/OpenHC-iPad.git
           DEMO_V1_OUTPUT_DIR: ${{ runner.temp }}/demo-v1-public-audit
         shell: bash
         run: |
           set -euo pipefail
-          bash scripts/demo-v1-apple-verify.sh "$RUNNER_TEMP/demo-v1-native/crypto.zip" \
-            > "$RUNNER_TEMP/demo-v1-public-full.log" 2>&1
-      - name: Write public full audit summary
-        if: always() && steps.public-audit.outputs.enabled == 'true'
+          umask 077
+          {
+            crypto_zip="$RUNNER_TEMP/demo-v1-native/crypto.zip"
+            if [ "$BUILD_MODE" = device-candidate ]; then
+              bash scripts/demo-v1-apple-verify.sh --device-candidate "$crypto_zip"
+            else
+              export OHC_DEMO_KEYCHAIN_ACCESS_GROUP=org.openhc.demo-v1.package-audit
+              bash scripts/demo-v1-apple-verify.sh "$crypto_zip"
+            fi
+          } > "$RUNNER_TEMP/demo-v1-public-full.log" 2>&1
+      - name: Write public audit summary and encrypt device candidate
+        if: always() && (steps.public-mode.outputs.mode == 'audit' || steps.public-mode.outputs.mode == 'device-candidate')
         env:
+          BUILD_MODE: ${{ steps.public-mode.outputs.mode }}
           AUDIT_OUTCOME: ${{ steps.full-audit.outcome }}
           UI_FIXTURE_OUTCOME: ${{ steps.ui-fixture.outcome }}
         shell: bash
         run: |
           set -euo pipefail
+          umask 077
           {
             echo '## Demo V1 public full build and DEB audit'
             echo "Candidate: $GITHUB_SHA"
+            echo "Build mode: $BUILD_MODE"
             echo "Job status: ${{ job.status }}"
             echo "Build and audit: $AUDIT_OUTCOME"
             echo "Darwin UI session fixture: $UI_FIXTURE_OUTCOME"
-            echo 'Keychain access group: org.openhc.demo-v1.package-audit (build/audit marker)'
+            if [ "$BUILD_MODE" = audit ]; then
+              echo 'Keychain access group: org.openhc.demo-v1.package-audit (build/audit marker)'
+            fi
             if [ "$AUDIT_OUTCOME" = success ]; then
-              python3 scripts/demo-v1-audit-summary.py "$RUNNER_TEMP/demo-v1-public-audit"
+              args=("$RUNNER_TEMP/demo-v1-public-audit")
+              if [ "$BUILD_MODE" = device-candidate ]; then
+                export PATH="$RUNNER_TEMP/demo-v1-age/age:$PATH"
+                mkdir "$RUNNER_TEMP/demo-v1-delivery"
+                git show 40e17e07aac2fd46901d2a700d4b6cdb5277a3c6:vendor/btstack-personal/LICENSE-AND-SCOPE.md \
+                  > "$RUNNER_TEMP/demo-v1-public-audit/BTstack-LICENSE-AND-SCOPE.md"
+                args+=(--device-candidate --encrypt-to .github/openhc-demo-v1-recipient.agepub
+                  --ciphertext "$RUNNER_TEMP/demo-v1-delivery/demo-v1-device-candidate.tar.age")
+              fi
+              python3 scripts/demo-v1-audit-summary.py "${args[@]}"
             fi
           } | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Upload the encrypted device candidate
+        if: success() && steps.public-mode.outputs.mode == 'device-candidate' && steps.full-audit.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: demo-v1-device-candidate-encrypted
+          path: ${{ runner.temp }}/demo-v1-delivery/demo-v1-device-candidate.tar.age
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
       - name: Write public link validation summary
-        if: always() && steps.public-audit.outputs.enabled != 'true'
+        if: always() && steps.public-mode.outputs.mode != 'audit' && steps.public-mode.outputs.mode != 'device-candidate'
         shell: bash
         run: |
           set -euo pipefail

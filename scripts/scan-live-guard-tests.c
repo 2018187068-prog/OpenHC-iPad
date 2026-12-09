@@ -64,7 +64,17 @@ int main(void) {
     if(preconfigured>=0)assert(!close(preconfigured) && config.mode==FOREGROUND_MACH);
     assert(fcntl(OHC_GUARD_OBSERVER_FD,F_GETFD)<0 && fcntl(OHC_GUARD_LEASE_FD,F_GETFD)<0);
     ohc_lease_channel lease={.fd=5,.generation=config.generation,.deadline=config.deadline};
-    assert(ohc_lease_exchange(&lease,OHC_L_ARM,0,0));
+    if(config.mode==FOREGROUND_CANCEL_DURING_SAMPLE) {
+        /* Tell the observer that ARM is queued before it lets Guard advance
+         * from its first post-spawn sample to the foreground sample. */
+        ohc_lease_frame request={.op=OHC_L_ARM,.sequence=1,.generation=config.generation,
+            .deadline=config.deadline},reply;
+        assert(ohc_lease_write(lease.fd,&request,1000));
+        assert(write(4,"R",1)==1);
+        assert(ohc_lease_read(lease.fd,&reply,1000) && reply.op==OHC_L_OK &&
+               reply.sequence==request.sequence && reply.generation==request.generation &&
+               reply.deadline==request.deadline && !reply.flags && !reply.status);
+    } else assert(ohc_lease_exchange(&lease,OHC_L_ARM,0,0));
     int flags=fcntl(4,F_GETFL);
     assert(flags>=0 && fcntl(4,F_SETFL,flags&~O_NONBLOCK)==0);
     assert(write(4,"A",1)==1);
@@ -239,7 +249,7 @@ typedef struct {
     trust_record trust;
     int log, media, directory;
     unsigned prearm, running, final;
-    bool active, stop_denied, stop_sent;
+    bool arm_queued, active, stop_denied, stop_sent;
     ohc_guard_foreground_receiver foreground;
     uint64_t last_query;
     int64_t baseline_at, stop_requested_at, revoked_at;
@@ -301,11 +311,24 @@ static bool collect(void *context,uint64_t q,ohc_observer_phase phase,int64_t en
         case OHC_N_REVOKE:revoked=true;break;
         default:break;
     }
-    bool cancel_during_sample=c->trust.mode==FOREGROUND_CANCEL_DURING_SAMPLE && !c->stop_sent &&
-        started && !revoked && phase==OHC_OBSERVE_RUNNING && end==c->baseline_at+OHC_OBSERVER_WINDOW_MS;
+    const bool cancel_case=c->trust.mode==FOREGROUND_CANCEL_DURING_SAMPLE;
+    const bool cancel_during_sample=cancel_case && !c->stop_sent && started && !revoked &&
+        phase==OHC_OBSERVE_RUNNING && end==c->baseline_at+OHC_OBSERVER_WINDOW_MS;
+    if(cancel_case && started && !revoked && !c->arm_queued) {
+        assert(phase==OHC_OBSERVE_RUNNING);
+        struct pollfd owner_ready={.fd=c->media,.events=POLLIN};
+        const int64_t remaining=c->baseline_at+OHC_OBSERVER_WINDOW_MS-ohc_lease_now();
+        assert(remaining>0 && remaining<=OHC_OBSERVER_WINDOW_MS);
+        assert(poll(&owner_ready,1,(int)remaining)==1);
+        char ready;
+        assert(recv(c->media,&ready,1,MSG_DONTWAIT)==1 && ready=='R');
+        c->arm_queued=true;
+    }
     if(cancel_during_sample && !c->active) {
         struct pollfd owner_ready={.fd=c->media,.events=POLLIN};
-        assert(poll(&owner_ready,1,100)==1);
+        const int64_t remaining=end-ohc_lease_now();
+        assert(remaining>0 && remaining<=OHC_OBSERVER_WINDOW_MS);
+        assert(poll(&owner_ready,1,(int)remaining)==1);
     }
     if(started) {
         char m;
@@ -339,6 +362,7 @@ static bool collect(void *context,uint64_t q,ohc_observer_phase phase,int64_t en
                c->revoked_at-c->stop_requested_at<OHC_LEASE_HEARTBEAT_MS/2);
     }
     if(phase==OHC_OBSERVE_FINAL) {
+        if(cancel_case)assert(c->arm_queued && c->stop_sent);
         assert(c->active && revoked && r->sample.original==OHC_N_CHILD_EXITED);
         if(c->trust.mode==NO_FINAL)return false;
         r->sample.fence=OHC_N_FENCE_FINALIZED;
@@ -512,7 +536,7 @@ int main(int argc,char **argv) {
             continue;
         }
 #endif
-        if(c.foreground.fd<0 || c.stop_sent || c.foreground.attempted ||
+        if(mode==FOREGROUND_CANCEL_DURING_SAMPLE || c.foreground.fd<0 || c.stop_sent || c.foreground.attempted ||
            (!c.active && mode!=FOREGROUND_MACH))continue;
         struct pollfd input={.fd=c.foreground.fd,.events=POLLIN};
         if(poll(&input,1,0)!=1)continue;

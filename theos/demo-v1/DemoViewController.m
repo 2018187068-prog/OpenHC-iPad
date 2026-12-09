@@ -2,8 +2,8 @@
 #import "../scan-owner/ScanOwnerForeground.h"
 #import "ScanQRCode.h"
 #include "DemoClient.h"
+#include "DemoUISession.h"
 #include <errno.h>
-#include <unistd.h>
 
 @interface OHCdemoAppDelegate : UIResponder <UIApplicationDelegate>
 @property(nonatomic, strong) UIWindow *window;
@@ -20,14 +20,14 @@
 @property(nonatomic, strong) UIButton *startButton;
 @property(nonatomic, strong) UIButton *stopButton;
 @property(nonatomic, strong) UIView *videoView;
-@property(nonatomic) int session;
-@property(nonatomic) BOOL running;
-@property(nonatomic) BOOL stopping;
-@property(nonatomic) uint64_t generation;
+@property(nonatomic, strong) dispatch_queue_t sessionIO;
+@property(nonatomic) int session; // Accessed only on sessionIO.
 @property(nonatomic, strong) OHCScanOwnerForeground *owner;
 @end
 
-@implementation DemoViewController
+@implementation DemoViewController {
+    ohc_demo_ui_session _ui;
+}
 
 - (void)viewDidLoad {
     [super viewDidLoad];
@@ -93,10 +93,8 @@
 }
 
 - (void)updatePhase:(uint32_t)stage error:(int32_t)error child:(int32_t)child {
-    dispatch_async(dispatch_get_main_queue(), ^{
-        self.phaseLabel.text = [NSString stringWithFormat:@"阶段：%u", stage];
-        self.errorLabel.text = [NSString stringWithFormat:@"errno：%d  child_status：%d", error, child];
-    });
+    self.phaseLabel.text = [NSString stringWithFormat:@"阶段：%u", stage];
+    self.errorLabel.text = [NSString stringWithFormat:@"errno：%d  child_status：%d", error, child];
 }
 
 - (void)clearPairing {
@@ -105,17 +103,19 @@
     self.pairingLabel.text = @"二维码：未就绪\nPIN：未就绪";
 }
 
-- (void)adoptOwnerForEvent:(ohc_demo_event)event control:(int)control media:(int)media {
-    if (control < 0 || media < 0) return;
+- (void)adoptOwnerForEvent:(ohc_demo_event)event control:(int)control media:(int)media
+        generation:(uint64_t)generation {
+    if (!demo_ui_deliver_owner(&_ui, generation, event.video.generation, control, media)) return;
     OHCScanOwnerForeground *owner = [OHCScanOwnerForeground adoptOriginalControlDescriptor:control
         mediaDescriptor:media binding:event.video maximumWidth:4096 maximumHeight:4096];
     if (!owner) return;
+    _ui.owner_generation = event.video.generation;
     self.owner = owner;
     __weak DemoViewController *weakSelf = self;
-    owner.publication = ^(NSString *kind, uint64_t generation, NSString *qr, NSString *pin) {
+    owner.publication = ^(NSString *kind, uint64_t ownerGeneration, NSString *qr, NSString *pin) {
         dispatch_async(dispatch_get_main_queue(), ^{
             DemoViewController *strongSelf = weakSelf;
-            if (!strongSelf || !strongSelf.running || (strongSelf.generation && generation != strongSelf.generation)) return;
+            if (!strongSelf || !demo_ui_can_publish(&strongSelf->_ui, generation, ownerGeneration)) return;
             if ([kind isEqualToString:@"PAIRING_READY"] && qr.length && pin.length) {
                 UIImage *image = OHCScanQRCode(qr, 3, NULL);
                 if (!image) return;
@@ -130,77 +130,8 @@
     [owner start];
 }
 
-- (void)readLoop {
-    int session = self.session;
-    while (self.running) {
-        ohc_demo_event event = {0};
-        int ownerFds[2] = {-1, -1};
-        int result = ohc_demo_client_read(session, &event, ownerFds, 250);
-        if (result < 0) {
-            int error = errno;
-            if (error == ETIMEDOUT) continue;
-            if (ownerFds[0] >= 0) close(ownerFds[0]);
-            if (ownerFds[1] >= 0) close(ownerFds[1]);
-            close(session);
-            dispatch_async(dispatch_get_main_queue(), ^{
-                if (self.running) {
-                    [self updatePhase:event.stage error:error child:event.child_status];
-                    [self finishSessionWithStatus:@"阶段：读取失败"];
-                }
-            });
-            return;
-        }
-        if (result == 0) {
-            close(session);
-            dispatch_async(dispatch_get_main_queue(), ^{
-                if (self.running) [self finishSessionWithStatus:@"阶段：连接已结束"];
-            });
-            return;
-        }
-        [self updatePhase:event.stage error:event.error child:event.child_status];
-        if (event.stage == OHC_DEMO_STAGE_OWNER_CONNECTED && ownerFds[0] >= 0 && ownerFds[1] >= 0) {
-            int controlFD = ownerFds[0];
-            int mediaFD = ownerFds[1];
-            dispatch_async(dispatch_get_main_queue(), ^{
-                if (self.running && !self.stopping) {
-                    [self adoptOwnerForEvent:event control:controlFD media:mediaFD];
-                } else {
-                    close(controlFD);
-                    close(mediaFD);
-                }
-            });
-        }
-        if (event.stage == OHC_DEMO_STAGE_IDLE || event.stage == OHC_DEMO_STAGE_RECOVERY_REQUIRED) {
-            dispatch_async(dispatch_get_main_queue(), ^{
-                if (self.running) [self finishSessionWithStatus:event.stage == OHC_DEMO_STAGE_IDLE ? @"阶段：IDLE" : @"阶段：RECOVERY_REQUIRED"];
-            });
-            return;
-        }
-    }
-}
-
-- (void)startPressed:(id)sender {
-    (void)sender;
-    if (self.running) return;
-    [self clearPairing];
-    int session = ohc_demo_client_start();
-    if (session < 0) {
-        self.phaseLabel.text = @"阶段：START_FAILED";
-        self.errorLabel.text = [NSString stringWithFormat:@"errno：%d", errno];
-        return;
-    }
-    self.session = session;
-    self.running = YES;
-    self.stopping = NO;
-    self.startButton.enabled = NO;
-    self.stopButton.enabled = YES;
-    self.phaseLabel.text = @"阶段：STARTING";
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ [self readLoop]; });
-}
-
-- (void)finishSessionWithStatus:(NSString *)status {
-    self.running = NO;
-    self.stopping = NO;
+- (void)finishSessionWithStatus:(NSString *)status generation:(uint64_t)generation {
+    if (!demo_ui_finish(&_ui, generation)) return;
     if (self.owner) [self.owner stop];
     self.owner = nil;
     self.startButton.enabled = YES;
@@ -209,18 +140,102 @@
     [self clearPairing];
 }
 
-- (void)stopPressed:(id)sender {
-    (void)sender;
-    if (!self.running) return;
-    if (self.stopping) return;
-    self.stopping = YES;
-    if (self.owner) [self.owner stop];
-    (void)ohc_demo_client_stop(self.session);
-    self.phaseLabel.text = @"阶段：STOPPING";
+- (void)closeSessionOnIOQueue {
+    close(self.session);
+    self.session = -1;
 }
 
-- (void)dealloc {
-    if (self.running) (void)ohc_demo_client_stop(self.session);
+- (void)scheduleReadForGeneration:(uint64_t)generation {
+    // Read one bounded frame at a time so a queued Stop can use the same socket.
+    dispatch_async(self.sessionIO, ^{
+        if (self.session < 0) return;
+        ohc_demo_event event = {0};
+        int ownerFds[2] = {-1, -1};
+        int result = ohc_demo_client_read(self.session, &event, ownerFds, 250);
+        int error = result < 0 ? errno : 0;
+        if (error == ETIMEDOUT) {
+            demo_ui_close_owner_fds(ownerFds[0], ownerFds[1]);
+            [self scheduleReadForGeneration:generation];
+            return;
+        }
+        BOOL terminal = result <= 0 || event.stage == OHC_DEMO_STAGE_IDLE ||
+            event.stage == OHC_DEMO_STAGE_RECOVERY_REQUIRED;
+        if (terminal) [self closeSessionOnIOQueue];
+        int control = ownerFds[0];
+        int media = ownerFds[1];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (!demo_ui_matches(&self->_ui, generation)) {
+                demo_ui_close_owner_fds(control, media);
+                return;
+            }
+            if (result < 0) {
+                [self updatePhase:event.stage error:error child:event.child_status];
+            } else if (result > 0 && (!self->_ui.stopping || event.stage >= OHC_DEMO_STAGE_STOPPING)) {
+                [self updatePhase:event.stage error:event.error child:event.child_status];
+            }
+            if (result > 0 && event.stage == OHC_DEMO_STAGE_OWNER_CONNECTED) {
+                [self adoptOwnerForEvent:event control:control media:media generation:generation];
+            } else {
+                demo_ui_close_owner_fds(control, media);
+            }
+            if (terminal) {
+                NSString *status;
+                if (result < 0) status = @"阶段：读取失败";
+                else if (result == 0) status = @"阶段：连接已结束";
+                else if (event.stage == OHC_DEMO_STAGE_IDLE) status = @"阶段：IDLE";
+                else status = @"阶段：RECOVERY_REQUIRED";
+                [self finishSessionWithStatus:status generation:generation];
+            }
+        });
+        if (!terminal) [self scheduleReadForGeneration:generation];
+    });
+}
+
+- (void)startPressed:(id)sender {
+    (void)sender;
+    uint64_t generation = demo_ui_begin(&_ui);
+    if (!generation) return;
+    [self clearPairing];
+    self.startButton.enabled = NO;
+    self.stopButton.enabled = YES;
+    self.phaseLabel.text = @"阶段：STARTING";
+    self.errorLabel.text = @"errno：0";
+    if (!self.sessionIO) self.sessionIO = dispatch_queue_create("org.openhc.demo-v1.session", DISPATCH_QUEUE_SERIAL);
+    dispatch_async(self.sessionIO, ^{
+        int session = ohc_demo_client_start();
+        int error = session < 0 ? errno : 0;
+        self.session = session;
+        if (session < 0) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (!demo_ui_matches(&self->_ui, generation)) return;
+                self.errorLabel.text = [NSString stringWithFormat:@"errno：%d", error];
+                [self finishSessionWithStatus:@"阶段：START_FAILED" generation:generation];
+            });
+            return;
+        }
+        [self scheduleReadForGeneration:generation];
+    });
+}
+
+- (void)stopPressed:(id)sender {
+    (void)sender;
+    if (!demo_ui_stop(&_ui)) return;
+    [self clearPairing];
+    self.stopButton.enabled = NO;
+    self.phaseLabel.text = @"阶段：STOPPING";
+    if (self.owner) [self.owner stop];
+    uint64_t generation = _ui.generation;
+    dispatch_async(self.sessionIO, ^{
+        if (self.session < 0 || ohc_demo_client_stop(self.session) == 0) return;
+        // Closing cancels even when the Stop byte cannot be sent.
+        int error = errno;
+        [self closeSessionOnIOQueue];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (!demo_ui_matches(&self->_ui, generation)) return;
+            self.errorLabel.text = [NSString stringWithFormat:@"errno：%d", error];
+            [self finishSessionWithStatus:@"阶段：STOP_FAILED" generation:generation];
+        });
+    });
 }
 @end
 

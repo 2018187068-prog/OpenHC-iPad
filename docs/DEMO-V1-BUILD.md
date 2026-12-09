@@ -64,6 +64,8 @@ python scripts/demo-v1-audit.py --help
 
 The checks validate file presence, the fixed identities and paths, Makefile role inputs, launchd socket settings, the DemoClient API, the pinned vendor build commands and Python syntax. `scripts/demo-local-derive-tests.py` also checks the BTdaemon source transformation against the pinned vendor input without building an Apple binary. The DEB fixture uses real `dpkg-deb` when available and Python tar extraction otherwise. Use `--require-dpkg` to require the real tool. The fixture exercises `ldid` path selection with a stub. Actual iPhoneOS builds and signature inspection require the Apple toolchain.
 
+Run `bash scripts/demo-v1-ui-tests.sh` on a host with a C compiler. The fixture exercises the UI session guards and uses real descriptors to check delayed Owner delivery after Stop and restart. It also checks that a delayed pairing publication is rejected and that the current generation can publish. UIKit callback execution requires an Apple runtime.
+
 ## Required macOS verification
 
 The public macOS job links `OpenHCBridge.framework` with `:bridge:linkReleaseFrameworkIosArm64`, builds the five Demo roles, signs them with `ldid -S`, and runs the Darwin lifecycle/IPC fixtures. The full mode also links the pinned BTdaemon, checks its arm64 architecture, builds the rootless DEB, and audits the extracted payload. Device Start, real RFCOMM and SDP readiness, HiCar authentication, first-frame display, Stop and Apple Bluetooth restoration require separate device verification.

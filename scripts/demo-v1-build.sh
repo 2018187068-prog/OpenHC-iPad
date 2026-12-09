@@ -1,5 +1,5 @@
-#!/usr/bin/env sh
-set -eu
+#!/usr/bin/env bash
+set -euo pipefail
 repo_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 demo_dir="$repo_root/theos/demo-v1"
 out_dir="${DEMO_V1_OUTPUT_DIR:-$repo_root/artifacts/demo-v1}"

@@ -14,6 +14,7 @@ required = [
     root / "theos/demo-local/DemoClient.h",
     root / "theos/scan-owner/ScanOwnerForegroundStartUnavailable.m",
     root / "scripts/demo-v1-build.sh",
+    root / "scripts/demo-v1-apple-verify.sh",
     root / "scripts/demo-v1-audit.py",
     root / ".github/workflows/demo-v1.yml",
     root / "docs/DEMO-V1-BUILD.md",
@@ -47,10 +48,22 @@ audit_script = (root / "scripts/demo-v1-audit.py").read_text()
 for needle in ["--fsys-tarfile", "archive owner must be 0:0", "duplicate payload entry"]:
     if needle not in audit_script: raise SystemExit("audit script missing " + needle)
 workflow = (root / ".github/workflows/demo-v1.yml").read_text()
-for needle in ["40e17e07aac2fd46901d2a700d4b6cdb5277a3c6", "fde9029b73cb4336c34ae5b7847289d147a2eda7", "demo-local-derive-btdaemon.py", "build_demo_candidate.sh", "zsh \"$vendor_dir/build_demo_candidate.sh\"", "brew install ldid dpkg", "git clone --depth 1 --recursive https://github.com/theos/theos.git", "if: always()", "build.log"]:
+for needle in ["workflow_dispatch:", "authorize_private_vendor_build:", "default: false", "fetch-depth: 0", "gradle-version: '8.13'", "demo-local-run-tests.sh", "Fetch the pinned Native crypto build input", "public-apple-link:", "private-full-build:", "runs-on: macos-15-intel", "github.event.repository.private == true", "--link-only"]:
     if needle not in workflow: raise SystemExit("workflow missing " + needle)
-if "test -x scripts/demo-local-derive-btdaemon.py || true" in workflow:
-    raise SystemExit("workflow contains a no-op BTdaemon check")
+apple_verify = (root / "scripts/demo-v1-apple-verify.sh").read_text()
+for needle in ["40e17e07aac2fd46901d2a700d4b6cdb5277a3c6", "fde9029b73cb4336c34ae5b7847289d147a2eda7", "git fetch --no-tags \"$vendor_remote\"", "demo-local-derive-btdaemon.py", "build_demo_candidate.sh", "zsh \"$vendor_dir/build_demo_candidate.sh\"", "if [ \"$mode\" = link-only ]; then", "make -C \"$repo_root/theos/demo-v1\" stage"]:
+    if needle not in apple_verify: raise SystemExit("Apple verification entry missing " + needle)
+if "  push:" in workflow or "upload-artifact" in workflow:
+    raise SystemExit("workflow must remain manual and must not upload build artifacts")
+if "DEMO_V1_BTDAEMON_BINARY" in workflow or "demo-v1-build.sh" in workflow.split("private-full-build:", 1)[0]:
+    raise SystemExit("public workflow path must not build or package the vendor-derived BTdaemon")
+for script_path in [root / "scripts/demo-v1-build.sh", root / "scripts/demo-v1-apple-verify.sh"]:
+    script = script_path.read_text()
+    for needle in ["#!/usr/bin/env bash", "set -euo pipefail"]:
+        if needle not in script: raise SystemExit(f"{script_path.name} missing {needle}")
+    if script_path.name.endswith("apple-verify.sh"):
+        for needle in ["Gradle 8\\.13", "prepare-scan-owner-crypto.py", "build-dmsdp-adapter.sh", "resolve-owner-dependencies.py", "linkReleaseFrameworkIosArm64", "demo-local-run-tests.sh", "demo-local-derive-tests.py"]:
+            if needle not in script: raise SystemExit(f"Apple verification entry missing {needle}")
 client_header = (root / "theos/demo-local/DemoClient.h").read_text()
 for needle in ["ohc_demo_client_start", "ohc_demo_client_stop", "ohc_demo_client_read"]:
     if needle not in client_header: raise SystemExit("DemoClient.h missing " + needle)

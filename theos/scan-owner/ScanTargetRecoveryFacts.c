@@ -7,6 +7,9 @@
 #include "ScanLeaseChannel.h"
 #include "ScanRecoveryJournal.h"
 #include "ScanStartDiagnostic.h"
+#ifdef OHC_DEMO_LOCAL_OBSERVER
+#include "../demo-local/DemoDarwin.h"
+#endif
 #include <limits.h>
 #include <errno.h>
 #include <signal.h>
@@ -147,6 +150,9 @@ static inventory read_inventory_checked(const char *private_program,int64_t end,
         if(!strcmp(name,"bluetoothd") || !strcmp(name,"BlueTool") || !strcmp(name,"BTLEServer"))apple=true;
         if(!strcmp(path,programs[OHC_T_JOB_DAEMON])){daemons++;daemon_pid=pids[i];}
         if(!strcmp(name,"BTdaemon") || !strcmp(name,"OpenHC-BTdaemon-candidate") ||
+#ifdef OHC_DEMO_LOCAL_OBSERVER
+           !strcmp(name,"OpenHC-BTdaemon") ||
+#endif
            (private_program && !strcmp(path,private_program)))
             {stacks++;stack_pid=pids[i];}
         if(!strcmp(name,"openhc-scan-owner") || !strcmp(name,"launchctl"))mutator=true;
@@ -233,6 +239,48 @@ bool ohc_target_reservation_idle_with_baseline(int64_t end,ohc_native_presence e
 bool ohc_target_reservation_idle(int64_t end) {
     return ohc_target_reservation_idle_with_baseline(end,OHC_N_UNKNOWN);
 }
+#ifdef OHC_DEMO_LOCAL_OBSERVER
+int ohc_target_demo_sample(ohc_demo_bluetooth_sample *result, int64_t end) {
+    *result = (ohc_demo_bluetooth_sample){0};
+    if(!within(end))return ETIMEDOUT;
+    const unsigned observed[]={OHC_T_JOB_DAEMON,OHC_T_JOB_TOOL,OHC_T_JOB_LE,
+        OHC_T_JOB_STACK,OHC_T_JOB_LEGACY_RECOVERY,OHC_T_JOB_START};
+    job before[sizeof(observed)/sizeof(observed[0])];
+    for(unsigned i=0;i<sizeof(observed)/sizeof(observed[0]);i++) {
+        int status=-1;
+        before[i]=read_job_checked(observed[i],end,&status);
+        result->job=i+1;
+        result->launch_status=status;
+        if(before[i].registration==OHC_N_UNKNOWN)return EAGAIN;
+        if(i>=3 && before[i].registration!=OHC_N_ABSENT)return EBUSY;
+    }
+    const inventory inv=read_inventory(NULL,end);
+    result->job=0;
+    if(inv.helpers==OHC_N_PRESENT || inv.reservation_users || inv.mutator)return EBUSY;
+    if(inv.stack==OHC_N_UNKNOWN || inv.helpers==OHC_N_UNKNOWN ||
+       (inv.apple==OHC_N_PRESENT && before[0].running_pid!=inv.daemon_pid))return EAGAIN;
+    for(unsigned i=0;i<sizeof(observed)/sizeof(observed[0]);i++) {
+        int status=-1;
+        const job after=read_job_checked(observed[i],end,&status);
+        result->job=i+1;
+        result->launch_status=status;
+        if(after.registration!=before[i].registration || after.running_pid!=before[i].running_pid ||
+           after.activation!=before[i].activation)return EAGAIN;
+    }
+    if(!within(end))return ETIMEDOUT;
+    result->job=0;
+    result->launch_status=0;
+    result->daemon_job=before[0].registration;
+    result->tool_job=before[1].registration;
+    result->le_job=before[2].registration;
+    result->apple_processes=inv.apple;
+    result->private_processes=inv.stack;
+    return 0;
+}
+
+/* Both executables use the same read-only parser and process collector. The
+ * Demo Observer has no legacy effect/recovery or session-admission entry. */
+#else
 static bool exact_path(const char *path,const char *canonical) {
     return memchr(path,0,OHC_T_PATH_BYTES) && (!strcmp(path,OHC_T_STACK_PROGRAM) || !strcmp(path,canonical));
 }
@@ -842,6 +890,8 @@ bool ohc_target_recovery_serve_on_demand(ohc_observer_channel *channel,int64_t i
     memcpy(ctx.guard,channel->guard,sizeof(ctx.guard));
     return ohc_observer_channel_serve(channel,idle_limit,collect,&ctx);
 }
+
+#endif /* !OHC_DEMO_LOCAL_OBSERVER */
 
 #if defined(__APPLE__) && !defined(OHC_TARGET_RECOVERY_TEST_LINK)
 #include <errno.h>

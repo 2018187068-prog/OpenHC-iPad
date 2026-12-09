@@ -99,6 +99,12 @@ typedef void (^OHCScanOwnerVideoResult)(uint64_t generation, uint64_t sequence,
  * request is needed or admitted; original generation/deadline are retained. */
 - (BOOL)startOriginalAuthority:(ohc_native_authority *)authority binding:(ohc_native_binding)binding
     control:(int)control media:(int)media lease:(int)lease;
+#ifdef OHC_DEMO_LOCAL_OWNER
+/* Internal Demo entry after fixed Guard exec. Consumes control and stack on
+ * success or failure. Guard remains borrowed for the process lifetime. */
+- (BOOL)startDemoGuardDescriptor:(int)guard control:(int)control
+    stack:(int)stack binding:(ohc_video_binding)binding;
+#endif
 - (void)stopOriginal;
 - (BOOL)originalCanExit;
 /* Trusted recovery actor only; never exposed through endpoint grammar. */

@@ -1,0 +1,41 @@
+# Demo v1 本机启动与恢复
+
+本切片只连接软件启动链，不安装、不启动 launchd job，也不操作设备蓝牙。它不使用项目 P‑256 策略、OHCST005/006、组合 CDHash 或 Start 票据；设备代码签名、必要 entitlement、真实 FE35/FE36 与 HiCar 认证仍在原处。
+
+## 构建和接入
+
+- `theos/demo-local/Sources.mk` 是 Theos 的源清单。四个本机入口分别为 `DemoLauncher.c`、`DemoGuard.c`、`DemoObserver.c`、`DemoOwner.m`。Owner 使用 `OHC_DEMO_LOCAL_OWNER`、ARC、OpenHCBridge framework 搜索路径、清单中的 frameworks 与 `-Wl,-dead_strip`。Observer 用 `OHC_DEMO_LOCAL_OBSERVER`；未定义这些宏时 P1 不启用 Demo 接入。Owner 中遗留接口只链接拒绝实现，不能为 Demo 产生授权。
+- App 路径 `/var/jb/Applications/OpenHCDemo.app/OpenHCDemo`，签名标识 `org.openhc.demo-v1`。固定工具路径前缀为 `/var/jb/usr/libexec/openhc-demo-v1/`，文件名为 `openhc-demo-launcher`、`openhc-demo-guard`、`openhc-demo-observer`、`openhc-demo-owner`、`OpenHC-BTdaemon`。
+- Launcher job `org.openhc.demo-v1.launcher` 需要 `RunAtLoad`、`KeepAlive` 及 `Sockets/Control`：`SockType=stream`、`SockPathName=/var/run/openhc-demo-v1.sock`、`SockPathMode=438`（十进制）。Launcher 按仓库 `theos/scan-no-radio-once/JobProbe.c` 的 ABI 解析 `launch_activate_socket`，校验唯一返回的 AF_UNIX stream listener、地址和 root 所有的 socket 节点。不自行 bind，也没有继承任意 listener 的回退。
+- App 编译 `DemoClient.c`、`DemoDarwin.c`。`ohc_demo_client_start()` 返回单次会话 fd，失败为 `-1/errno`；`ohc_demo_client_stop(fd)` 发送取消，不代表已恢复。App 持有该 fd 并在主线程之外用 `ohc_demo_client_read(fd, &event, fds, timeout_ms)` 读取，返回 `1`（事件）、`0`（EOF）或 `-1/errno`；仅帧首前的 `ETIMEDOUT` 可以重试。Stop 后继续读至 `IDLE` 或 `RECOVERY_REQUIRED`；未见最终状态的 EOF 不表示恢复成功。
+- `OWNER_CONNECTED` 通过同一帧的 `SCM_RIGHTS` 一次交付 `[control, media]` 和 `ohc_video_binding`。帧首用 `recvmsg` 读取，后续定长内容容许短读，描述符数量、阶段不符或帧内意外 EOF 会关闭接收的副本并废弃连接。主线程用 `+[OHCScanOwnerForeground adoptOriginalControlDescriptor:mediaDescriptor:binding:maximumWidth:maximumHeight:]` 消费这两个 fd（上限 1920×1080），然后启动其观察泵。**这个事件不是出码。** 只有 Owner 的原有 `PAIRING`（实际 RFCOMM/SDP 双就绪之后）能显示二维码/PIN。App Stop/退出时立即撤下自己的旧界面；迟到 UI 回调须按当前会话解绑，不接到新 Start。
+- Owner 编译时的字符串宏 `OHC_DEMO_KEYCHAIN_ACCESS_GROUP` 选择现有本机 Keychain access group，须与设备 entitlement 一致。空组或缺失资料明确失败，不读取环境或 App 输入、不引入配置签发方。运行时重用已有 receiver 记录、保护信任存储、控制器 BD_ADDR 来源、Kotlin 解析和实际手机认证。Keychain 失败的 OSStatus 出现在 Owner 阶段的详情位，不输出材料。
+
+## 固定 BTdaemon 派生
+
+从固定 vendor tree `fde9029b73cb4336c34ae5b7847289d147a2eda7`（历史提交 `40e17e07aac2fd46901d2a700d4b6cdb5277a3c6`）的隔离副本执行：
+
+```sh
+python3 scripts/demo-local-derive-btdaemon.py \
+  path/to/build_openhc_candidate.sh path/to/build_demo_candidate.sh
+OPENHC_ROOT="$PWD" SDK="$(xcrun --sdk iphoneos --show-sdk-path)" OUT=/absolute/output/OpenHC-BTdaemon \
+  zsh path/to/build_demo_candidate.sh
+```
+
+派生器要求锚点单次匹配，创建新的 recipe 和 C 文件，不修改原源文件。复用 vendor 的 iOS 控制器/传输和 scan Owner 的既有 BTstack 命令白名单；不编译 P1 启动签发或 daemon admission。Guard 在同一次 Start 创建匿名 socketpair，daemon fd4 和 Owner fd6 是其两端；没有命名 BTstack socket，也不接收重连。daemon fd3 是 Guard 私有通道：`R` 是启动 ACK，输入/EOF 请求停机，`O` 仅在观察到 BTstack 的 `HCI_STATE_OFF` 事件、当前仍为 OFF 且关闭了 HCI 后返回。`R`、停止命令成功、进程退出都不是 OFF 证据。固定 `stack/` 目录只存原 BTstack 受限本机状态，不提供连接入口。
+
+## 状态与恢复边界
+
+1. Launcher 从实际 accepted socket 的 Darwin peer audit token、有效签名标识和固定进程路径校验 App。Guard 在接受 Start、读取 Stop、交付 fd 前复验。公开 socket mode 只是连接权限。一个 Launcher 只保有一个直接 Guard，重复 Start 返回忙；App EOF、子进程退出、父进程失联或 240 秒到期都进入停止。
+2. Guard 持有 root 0700 Demo 状态目录中的 `guard.lock` 和同一 P1 `start.lock`，拒绝已存在的 P1 活动槽、legacy job/进程或待恢复状态。直接的私有子进程继承相关锁，Guard 崩溃不会在子进程仍活动时释放互斥。独立 Observer 先确认 Apple job 和进程原基线且无竞争；没有确认就不改变蓝牙。
+3. 第一条 effect 前通过 `pending.next`、文件 fsync、原子 rename、目录 fsync 持久化 `pending`。Guard 只执行 P1 `ScanNativeFixedCandidate.c` 中同样的固定 `launchctl unload/load` argv：卸载 `com.apple.bluetoothd.plist`，再卸载 `com.apple.BlueTool.plist`，恢复时反序。命令启动 errno、原始 wait status 与 Observer 的 `launchctl print`/双取样完整进程清单分开。Observer 复用 `ScanTargetRecoveryFacts.c` 原解析/采样；三个 Apple jobs（含 BTServer.le）和 Apple/私有进程均确认不在，才允许私有 daemon 启动。成功 exit 不替代观察。
+4. Guard 记录 daemon spawn intent 后才启动私有 BTdaemon/Owner。Owner 收到绑定后使用既有会话状态机、受限控制通道和既有 `openhc_btstack_scan_wifi_authenticated_fd()`，不会退回公共端点。一次 generation/deadline 覆盖启动、出码、连接和撤销，进程不复用。
+5. Stop 先撤销 Owner 的 Guard 通道并回收直接子进程，再要求 daemon OFF 并收集独立私有进程不存在证据。仅在私有栈已不存在时恢复 Apple jobs，并再次独立确认原基线。缺少 OFF、独立状态不确定、退出或持久化失败时不报告 `IDLE`，保留 `pending` 并拒绝新 Start。Launcher 重启或 Guard 退出后启动固定 `--recover`，其只处理 Demo 记录、重试独立采样及必要的 Apple 恢复；未持久化 OFF 的中断会话即使恢复到 Apple 原基线也仍为未决。它不会从磁盘 PID 发信号，不提供 App 可调用的清除记录入口。
+
+`DEMO_STAGE` 日志保留具体阶段、errno、子进程 wait status（或 Owner 的 Keychain OSStatus）；`DEMO_OBSERVATION` 的 job 序号及 launchctl 退出值另记。不存在、状态变动、权限问题和命令退出不能相互等价。日志不记录二维码、PIN、密码、密钥或身份资产。
+
+## 软件检查与尚未验证项
+
+- `sh scripts/demo-local-run-tests.sh` 在 POSIX 主机执行生命周期和分段帧/描述符夹具；`python3 scripts/demo-local-derive-tests.py` 核实固定 vendor 派生与 BlueTool 固定 effect 路径。
+- Windows 本地执行了生命周期测试、派生测试，并交叉编译/链接 Darwin arm64 的 C 入口；POSIX IPC 夹具只交叉编译。完整 iPhoneOS Objective-C/BTdaemon 链接及包审计由整合 CI 执行。`launch_activate_socket` 在目标 iPadOS 的可用性、有效签名 audit-token 校验、真实控制器独占和 BlueTool OFF/基线均未在本机软件测试证明；阶段 B 在获准设备上验证。
+- 当前复用的 `ScanDeviceNearbyNetworkPlatformUnavailable.m` 在真实 FE36 后拒绝网络平台接续。此切片不宣称设备已出码、实际 Wi‑Fi/TCP 关联或首帧；网络具体平台仍是后续整合点，不能用模拟成功替代。

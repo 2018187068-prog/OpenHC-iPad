@@ -2,6 +2,15 @@
 #define OHC_SCAN_TARGET_RECOVERY_FACTS_H
 #include "ScanRecoveryObserverChannel.h"
 
+#ifdef OHC_DEMO_LOCAL_OBSERVER
+typedef struct {
+    uint32_t daemon_job, tool_job, le_job, apple_processes, private_processes;
+    uint32_t job;
+    int32_t launch_status;
+} ohc_demo_bluetooth_sample;
+int ohc_target_demo_sample(ohc_demo_bluetooth_sample *, int64_t not_after);
+#endif
+
 /* Supplied locally by the authenticated transaction owner, NOT by the request
  * wire frame, launchctl, BTdaemon, an Owner ACK, or this collector. The caller
  * must keep the metadata valid for this one serialized serve call. */

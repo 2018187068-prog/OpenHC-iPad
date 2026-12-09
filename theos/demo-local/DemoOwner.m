@@ -1,0 +1,150 @@
+#import <Foundation/Foundation.h>
+#import <Security/Security.h>
+#import <LocalAuthentication/LocalAuthentication.h>
+#import "../scan-owner/ScanOwnerConfiguration.h"
+#import "../scan-owner/ScanOwnerProtectedTrust.h"
+#import "../scan-owner/ScanDeviceNearbyNetwork.h"
+#import "../scan-owner/OHCForegroundVideoPipe.h"
+#import "../OHCAppleSpeakerSink.h"
+#include "DemoDarwin.h"
+#include "DemoOwnerBoot.h"
+#include <errno.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#ifndef OHC_DEMO_KEYCHAIN_ACCESS_GROUP
+#define OHC_DEMO_KEYCHAIN_ACCESS_GROUP ""
+#endif
+
+/* Guard already owns Bluetooth. These acknowledgements advance only the
+ * Owner worker. Restoration stays with the independent Guard after exit. */
+@interface OHCDemoLease : NSObject <OHCScanLeaseAdapter>
+@property(nonatomic) int guardFD;
+@end
+@implementation OHCDemoLease
+- (NSString *)privateRunDirectory {return nil;}
+- (BOOL)live {
+    struct pollfd p={self.guardFD,POLLIN,0};
+    return demo_parent_is(OHC_DEMO_GUARD) && poll(&p,1,0)==0;
+}
+- (void)arm:(uint64_t)g deadline:(int64_t)d result:(void (^)(BOOL))result {
+    (void)g;result([self live] && demo_now()<d);
+}
+- (void)takeover:(uint64_t)g result:(void (^)(BOOL))result {(void)g;result([self live]);}
+- (void)heartbeat:(uint64_t)g {(void)g;}
+- (void)stopHeartbeat:(uint64_t)g {(void)g;}
+- (void)requestRestore:(uint64_t)g result:(void (^)(BOOL))result {(void)g;result(NO);}
+- (void)delegateOnce:(uint64_t)g {(void)g;}
+@end
+
+static NSData *receiverAsset(NSString *group,int32_t *detail) {
+    if(!group.length) {*detail=errSecMissingEntitlement;return nil;}
+    LAContext *context=[LAContext new];context.interactionNotAllowed=YES;
+    NSDictionary *query=@{(__bridge id)kSecClass:(__bridge id)kSecClassGenericPassword,
+        (__bridge id)kSecAttrService:@"io.github.gcbond.openhc.fe36",
+        (__bridge id)kSecAttrAccount:@"receiver-identity-v1",
+        (__bridge id)kSecAttrAccessGroup:group,
+        (__bridge id)kSecReturnData:@YES,
+        (__bridge id)kSecUseAuthenticationContext:context};
+    CFTypeRef raw=NULL;
+    OSStatus status=SecItemCopyMatching((__bridge CFDictionaryRef)query,&raw);
+    *detail=status;
+    id value=CFBridgingRelease(raw);
+    if(status!=errSecSuccess || ![value isKindOfClass:NSData.class] ||
+        [value length]==0 || [value length]>65536)return nil;
+    return value;
+}
+
+static OHCScanOwnerConfiguration *configuration(ohc_video_binding *video,int32_t *detail) {
+    NSString *group=@OHC_DEMO_KEYCHAIN_ACCESS_GROUP;
+    NSMutableData *asset=[receiverAsset(group,detail) mutableCopy];
+    if(!asset)return nil;
+    @try {
+        OHCBHiSightConfig *profile=[[OHCBHiSightConfig alloc] initWithScreenWidth:1920 screenHeight:1080
+            videoWidth:1920 videoHeight:1080 fps:30 dpi:160 gop:nil bitrate:nil
+            touchInput:YES keyInput:NO mediaKeyInput:NO textInput:NO deviceType:0];
+        OHCBKotlinByteArray *hash=[OHCBOwnerMediaProfile.shared commitmentProfile:profile];
+        if(hash.size!=32)return nil;
+        for(int32_t i=0;i<hash.size;i++)video->profile[i]=(uint8_t)[hash getIndex:i];
+        ohc_native_binding binding={.video=*video};
+        binding.launch.generation=video->generation;binding.launch.deadline=video->deadline;
+        id<OHCNearbyNetwork> network=ohc_device_nearby_network(&binding);
+        int dir=demo_state_directory();
+        if(dir<0)return nil;
+        id<OHCBTrustStore> trust=ohc_owner_open_protected_trust(dir,group);
+        close(dir);
+        if(!trust || !network)return nil;
+        return ohc_owner_configuration_from_local_controller(binding,asset.bytes,asset.length,
+            OHC_DEMO_TIMEOUT_MS,trust,network,profile,[NSData dataWithBytes:video->profile length:32]);
+    } @finally {
+        volatile unsigned char *bytes=asset.mutableBytes;
+        for(NSUInteger i=0;i<asset.length;i++)bytes[i]=0;
+    }
+}
+
+int main(int argc,char **argv) {
+    (void)argv;
+    @autoreleasepool {
+        if(argc!=1 || !demo_parent_is(OHC_DEMO_GUARD))return 78;
+        if(demo_configure_fd(3))return 78;
+        demo_owner_boot boot={0};
+        size_t used=0;
+        int64_t deadline=demo_now()+3000;
+        while(used<sizeof(boot.video)) {
+            if(demo_poll(3,POLLIN,deadline)<=0)return 74;
+            ssize_t n=read(3,(char *)&boot.video+used,sizeof(boot.video)-used);
+            if(n<0 && (errno==EAGAIN || errno==EINTR))continue;
+            if(n<=0)return 74;
+            used+=(size_t)n;
+        }
+        OHCScanOwnerConfiguration *config=nil;
+        @try {config=configuration(&boot.video,&boot.detail);}
+        @catch(__unused NSException *e) {boot.error=EPROTO;}
+        if(!config) {
+            if(!boot.error)boot.error=ENXIO;
+            (void)demo_write(3,&boot,sizeof(boot),demo_now()+1000);
+            fputs("DEMO_OWNER_CONFIGURATION_FAILED receiver_or_trust_or_controller_unavailable\n",stderr);
+            return 78;
+        }
+        OHCDemoLease *lease=[OHCDemoLease new];lease.guardFD=3;
+        fe35_bridge_input input=config.input;
+        OHCScanOwnerRuntime *runtime=[[OHCScanOwnerRuntime alloc] initWithConfig:config.receiver bridgeInput:&input lease:lease];
+        fe35_bridge_input_wipe(&input,sizeof(input));
+        __weak OHCScanOwnerRuntime *weak=runtime;
+        OHCForegroundVideoPipe *pipe=[[OHCForegroundVideoPipe alloc] initWithDescriptor:5 binding:boot.video
+            writer:YES sink:nil authorize:^BOOL(uint64_t g,int64_t d) {
+                return g==boot.video.generation && d==boot.video.deadline && [lease live] && demo_now()<d;
+            } revoke:^(uint64_t g) {(void)g;[weak stopOriginal];}
+            ownerQueue:dispatch_get_main_queue()
+            result:^(uint64_t g,uint64_t u,uint64_t d,uint64_t e,BOOL terminal) {
+                (void)g;(void)u;(void)d;(void)e;if(terminal)[weak stopOriginal];
+            }];
+        OHCAppleSpeakerSink *speaker=[[OHCAppleSpeakerSink alloc] initWithGeneration:boot.video.generation];
+        BOOL ready=runtime && pipe && speaker &&
+            [runtime configureForegroundVideoAuthentication:config.authentication trust:config.trust
+                network:config.network profile:config.profile profileCommitment:config.profileCommitment
+                consumer:(id<OHCScanOwnerVideoConsumer>)pipe] &&
+            [runtime configureSpeakerPlayback:speaker] &&
+            [runtime startDemoGuardDescriptor:3 control:4 stack:6 binding:boot.video];
+        boot.error=ready?0:EIO;
+        if(demo_write(3,&boot,sizeof(boot),demo_now()+1000) || !ready)return 74;
+        signal(SIGTERM,SIG_IGN);
+        dispatch_source_t term=dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL,SIGTERM,0,dispatch_get_main_queue());
+        dispatch_source_set_event_handler(term,^{[runtime stopOriginal];});dispatch_resume(term);
+        runtime.finished=^(fe35_scan_completion completion,BOOL delegated) {
+            (void)delegated;
+            fprintf(stderr,"DEMO_OWNER_FINISHED returned=%d status=%d\n",completion.returned,completion.status);
+        };
+        dispatch_source_t timer=dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER,0,0,dispatch_get_main_queue());
+        dispatch_source_set_timer(timer,dispatch_time(DISPATCH_TIME_NOW,0),20*NSEC_PER_MSEC,NSEC_PER_MSEC);
+        dispatch_source_set_event_handler(timer,^{
+            if(![lease live] || demo_now()>=boot.video.deadline)[runtime stopOriginal];
+            if([runtime originalCanExit]) {[pipe close];exit(0);}
+        });dispatch_resume(timer);
+        dispatch_main();
+    }
+}

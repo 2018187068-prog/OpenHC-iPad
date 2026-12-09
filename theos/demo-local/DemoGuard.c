@@ -1,0 +1,449 @@
+#include "DemoDarwin.h"
+#include "DemoLifecycle.h"
+#include "DemoOwnerBoot.h"
+/* Only the observer API is enabled here. Its implementation is a separate
+ * executable with independent process/launchd observation. */
+#define OHC_DEMO_LOCAL_OBSERVER 1
+#include "../scan-owner/ScanTargetRecoveryFacts.h"
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/file.h>
+#include <sys/stat.h>
+#include <sys/socket.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#define SERVICE "/var/jb/usr/bin/launchctl"
+#define APPLE_DAEMON "/System/Library/LaunchDaemons/com.apple.bluetoothd.plist"
+#define APPLE_TOOL "/System/Library/LaunchDaemons/com.apple.BlueTool.plist"
+#define P1_ROOT "/var/jb/var/db/openhc-owner-candidate"
+
+typedef struct {
+    uint32_t magic, version, daemon_intent, private_off;
+    uint64_t generation;
+} demo_journal;
+
+typedef struct {
+    int app, directory, lock, p1_directory, p1_lock, daemon_channel, owner_channel;
+    pid_t daemon, owner;
+    int error, status, daemon_status;
+    bool cancelled, recovering, daemon_ready, daemon_reaped;
+    int64_t deadline;
+    demo_journal journal;
+} demo_guard;
+
+static volatile sig_atomic_t interrupted;
+static void on_signal(int sig) {(void)sig;interrupted=1;}
+static void close_fd(int *fd) {if(*fd>=0)close(*fd);*fd=-1;}
+
+static bool event(demo_guard *g,ohc_demo_stage stage,int error,int status) {
+    if(error) {g->error=error;g->status=status;}
+    fprintf(stderr,"DEMO_STAGE stage=%u errno=%d child_status=%d\n",stage,error,status);
+    if(g->app<0)return true;
+    ohc_demo_event e={.stage=stage,.error=error,.child_status=status};
+    if(!demo_send_event(g->app,&e,NULL,demo_now()+1000))return true;
+    g->cancelled=true;
+    return false;
+}
+
+/* Cancellation is observed during every bounded startup wait. Identity is
+ * checked again for each command, including Stop on an established session. */
+static bool cancelled(demo_guard *g) {
+    if(g->recovering)return false;
+    if(interrupted || !demo_parent_is(OHC_DEMO_LAUNCHER) || demo_now()>=g->deadline)
+        g->cancelled=true;
+    struct pollfd item={g->app,POLLIN,0};
+    if(g->app>=0 && poll(&item,1,0)>0) {
+        char command;
+        ssize_t n=recv(g->app,&command,1,0);
+        if(n==0)g->error=ECANCELED;
+        else if(n<0 && (errno==EAGAIN || errno==EINTR))return g->cancelled;
+        else if(n<0 || command!=OHC_DEMO_STOP_BYTE || !demo_app_peer(g->app))g->error=EPERM;
+        else g->error=ECANCELED;
+        g->cancelled=true;
+    }
+    if(g->cancelled && !g->error)g->error=ECANCELED;
+    return g->cancelled;
+}
+
+static int read_exact(demo_guard *g,int fd,void *bytes,size_t count,int64_t end,bool startup) {
+    size_t used=0;
+    while(used<count) {
+        if(startup && cancelled(g))return ECANCELED;
+        if(demo_now()>=end)return ETIMEDOUT;
+        int ready=demo_poll(fd,POLLIN,demo_now()+50<end?demo_now()+50:end);
+        if(ready==0)continue;
+        if(ready<=0)return errno;
+        ssize_t n=read(fd,(char *)bytes+used,count-used);
+        if(n<0 && (errno==EINTR || errno==EAGAIN))continue;
+        if(n<=0)return n==0?EPIPE:errno;
+        used+=(size_t)n;
+    }
+    return 0;
+}
+
+static int secure_lock(int directory,const char *name) {
+    int fd=openat(directory,name,O_CREAT|O_RDWR|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK,0600);
+    if(fd<0)return -1;
+    struct stat st,named;
+    if(!fstat(fd,&st) && S_ISREG(st.st_mode) && st.st_uid==0 &&
+       (st.st_mode&07777)==0600 && st.st_nlink==1 &&
+       !flock(fd,LOCK_EX|LOCK_NB) && !fstatat(directory,name,&named,AT_SYMLINK_NOFOLLOW) &&
+       st.st_dev==named.st_dev && st.st_ino==named.st_ino)return fd;
+    int error=errno?errno:EPERM;close(fd);errno=error;return -1;
+}
+
+static bool take(void *context) {
+    demo_guard *g=context;
+    g->lock=secure_lock(g->directory,"guard.lock");
+    if(g->lock<0) {g->error=errno;return false;}
+    if(mkdir(P1_ROOT,0700) && errno!=EEXIST)goto failed;
+    g->p1_directory=open(P1_ROOT,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+    struct stat st;
+    if(g->p1_directory<0 || fstat(g->p1_directory,&st))goto failed;
+    if(!S_ISDIR(st.st_mode) || st.st_uid!=0 || (st.st_mode&07777)!=0700) {errno=EPERM;goto failed;}
+    g->p1_lock=secure_lock(g->p1_directory,"start.lock");
+    if(g->p1_lock<0)goto failed;
+    return true;
+failed:
+    g->error=errno?errno:EPERM;
+    close_fd(&g->p1_lock);close_fd(&g->p1_directory);close_fd(&g->lock);
+    return false;
+}
+static void release(void *context) {
+    demo_guard *g=context;
+    close_fd(&g->p1_lock);close_fd(&g->p1_directory);close_fd(&g->lock);
+}
+
+/* Existence itself is a recovery fence. Atomic rename and directory fsync
+ * preserve it across short writes or crashes at any journal transition. */
+static bool persist(demo_guard *g) {
+    int fd=openat(g->directory,"pending.next",O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600);
+    if(fd<0) {g->error=errno;return false;}
+    struct stat st;
+    bool ok=!fstat(fd,&st) && S_ISREG(st.st_mode) && st.st_uid==0 && st.st_nlink==1 &&
+        (st.st_mode&07777)==0600 && write(fd,&g->journal,sizeof(g->journal))==sizeof(g->journal) && !fsync(fd);
+    int error=errno;
+    close(fd);
+    if(ok)ok=!renameat(g->directory,"pending.next",g->directory,"pending") && !fsync(g->directory);
+    if(!ok)g->error=errno?errno:(error?error:EIO);
+    return ok;
+}
+
+static int journal_read(demo_guard *g) {
+    struct stat pending;
+    /* A temp file without the rename cannot have granted an effect. If an
+     * older committed record exists it remains the precise conservative floor. */
+    if(!fstatat(g->directory,"pending.next",&pending,AT_SYMLINK_NOFOLLOW)) {
+        if(!g->recovering || !S_ISREG(pending.st_mode) || pending.st_uid!=0 ||
+           pending.st_nlink!=1 || (pending.st_mode&07777)!=0600)return EIO;
+        if(unlinkat(g->directory,"pending.next",0) || fsync(g->directory))return errno;
+    }else if(errno!=ENOENT)return errno;
+    int fd=openat(g->directory,"pending",O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
+    if(fd<0)return errno;
+    bool ok=!fstat(fd,&pending) && S_ISREG(pending.st_mode) && pending.st_uid==0 &&
+        (pending.st_mode&07777)==0600 && pending.st_nlink==1 && pending.st_size==sizeof(g->journal) &&
+        read(fd,&g->journal,sizeof(g->journal))==sizeof(g->journal) &&
+        g->journal.magic==0x4f484344 && g->journal.version==1 && g->journal.generation &&
+        g->journal.daemon_intent<=1 && g->journal.private_off<=1;
+    close(fd);
+    return ok?0:EIO;
+}
+
+static int sample(demo_guard *g,ohc_demo_bluetooth_sample *out,bool startup) {
+    int pair[2];
+    if(demo_socketpair(pair))return errno;
+    pid_t observer=0;
+    const char *const argv[]={OHC_DEMO_OBSERVER,NULL};
+    demo_fd_map map={pair[1],3};
+    int error=demo_spawn(OHC_DEMO_OBSERVER,argv,&map,1,&observer);
+    close(pair[1]);
+    int result=0,status=0;
+    int64_t end=demo_now()+6000;
+    if(!error)error=read_exact(g,pair[0],&result,sizeof(result),end,startup);
+    if(!error)error=read_exact(g,pair[0],out,sizeof(*out),end,startup);
+    close(pair[0]);
+    if(!error)error=demo_wait(&observer,&status,end);
+    if(observer>0)(void)demo_terminate(&observer,demo_now()+1000);
+    if(error)return error;
+    if(result) {
+        fprintf(stderr,"DEMO_OBSERVATION errno=%d job=%u launch_exit=%d\n",
+            result,out->job,out->launch_status);
+        return result;
+    }
+    return WIFEXITED(status) && !WEXITSTATUS(status)?0:EIO;
+}
+
+static bool baseline(const ohc_demo_bluetooth_sample *s) {
+    return s->daemon_job==OHC_N_PRESENT && s->tool_job==OHC_N_PRESENT &&
+        s->le_job==OHC_N_PRESENT && s->apple_processes==OHC_N_PRESENT &&
+        s->private_processes==OHC_N_ABSENT;
+}
+static bool released(const ohc_demo_bluetooth_sample *s) {
+    return s->daemon_job==OHC_N_ABSENT && s->tool_job==OHC_N_ABSENT &&
+        s->le_job==OHC_N_ABSENT && s->apple_processes==OHC_N_ABSENT &&
+        s->private_processes==OHC_N_ABSENT;
+}
+
+static bool ready(void *context) {
+    demo_guard *g=context;
+    event(g,OHC_DEMO_STAGE_CHECKING,0,0);
+    int pending=journal_read(g);
+    if(pending!=ENOENT) {g->error=pending?pending:EOWNERDEAD;return false;}
+    struct stat active;
+    const char *const conflicts[]={"active","maintenance-v1.active","arm-retry-v1.active","post-release-v1.active"};
+    for(size_t i=0;i<sizeof(conflicts)/sizeof(conflicts[0]);i++) {
+        if(!fstatat(g->p1_directory,conflicts[i],&active,AT_SYMLINK_NOFOLLOW) || errno!=ENOENT) {
+            g->error=EBUSY;return false;
+        }
+    }
+    ohc_demo_bluetooth_sample s={0};
+    int error=sample(g,&s,true);
+    if(error || !baseline(&s) || cancelled(g)) {g->error=error?error:(g->error?g->error:EAGAIN);return false;}
+    return true;
+}
+static bool intent(void *context) {
+    demo_guard *g=context;
+    g->journal=(demo_journal){.magic=0x4f484344,.version=1};
+    do {arc4random_buf(&g->journal.generation,sizeof(g->journal.generation));
+        g->journal.generation&=INT64_MAX;}while(!g->journal.generation);
+    bool ok=persist(g);
+    event(g,OHC_DEMO_STAGE_JOURNAL,ok?0:g->error,0);
+    return ok;
+}
+
+/* Same fixed BlueTool/bluetoothd argv as ScanNativeFixedCandidate.c.
+ * Tests assert parity against that P1 effect map. No App paths/argv enter it. */
+static bool command(demo_guard *g,bool load,bool tool,bool startup) {
+    ohc_demo_stage stage=load?(tool?OHC_DEMO_STAGE_LOAD_TOOL:OHC_DEMO_STAGE_LOAD_DAEMON):
+        (tool?OHC_DEMO_STAGE_UNLOAD_TOOL:OHC_DEMO_STAGE_UNLOAD_DAEMON);
+    if(startup && cancelled(g))return false;
+    const char *const argv[]={SERVICE,load?"load":"unload",tool?APPLE_TOOL:APPLE_DAEMON,NULL};
+    pid_t child=0;int status=0;
+    demo_fd_map retained[]={{g->lock,7},{g->p1_lock,8}};
+    int error=demo_spawn(SERVICE,argv,retained,2,&child);
+    int64_t end=demo_now()+5000;
+    while(!error && child>0) {
+        error=demo_wait(&child,&status,demo_now()+50);
+        if(error==ETIMEDOUT && demo_now()<end && !(startup && cancelled(g)))error=0;
+    }
+    if(child>0)(void)demo_terminate(&child,demo_now()+1000);
+    bool ok=!error && WIFEXITED(status) && !WEXITSTATUS(status);
+    event(g,stage,ok?0:(error?error:EIO),status);
+    return ok;
+}
+static bool handoff(void *context) {
+    demo_guard *g=context;
+    if(!command(g,false,false,true))return false;
+    if(!command(g,false,true,true))return false;
+    int64_t end=demo_now()+5000;
+    do {
+        ohc_demo_bluetooth_sample s={0};
+        int error=sample(g,&s,true);
+        if(!error && released(&s))return event(g,OHC_DEMO_STAGE_RELEASE_CHECK,0,0);
+        if(error && error!=EAGAIN) {g->error=error;break;}
+    }while(demo_now()<end && !cancelled(g));
+    event(g,OHC_DEMO_STAGE_RELEASE_CHECK,g->error?g->error:EAGAIN,0);
+    return false;
+}
+
+static bool receiver(void *context) {
+    demo_guard *g=context;
+    int daemon[2]={-1,-1},stack[2]={-1,-1},owner[2]={-1,-1},ui[2]={-1,-1},media[2]={-1,-1};
+    int error=0;
+    if(cancelled(g))return false;
+    if(demo_socketpair(daemon) || demo_socketpair(stack) || demo_socketpair(owner) ||
+       demo_socketpair(ui) || demo_socketpair(media)) {error=errno;goto done;}
+    /* A fixed private storage directory is never an admission endpoint. */
+    if(mkdirat(g->directory,"stack",0700) && errno!=EEXIST) {error=errno;goto done;}
+    char storage[4096];
+    if(!realpath(OHC_DEMO_STATE "/stack",storage)) {error=errno;goto done;}
+    g->journal.daemon_intent=1;
+    if(!persist(g)) {error=g->error;goto done;}
+    const char *const daemon_argv[]={OHC_DEMO_DAEMON,"--session-dir",storage,"--guard-fd","3",NULL};
+    demo_fd_map daemon_map[]={{daemon[1],3},{stack[0],4},{g->lock,7},{g->p1_lock,8}};
+    error=demo_spawn(OHC_DEMO_DAEMON,daemon_argv,daemon_map,4,&g->daemon);
+    close_fd(&daemon[1]);close_fd(&stack[0]);
+    if(error) {
+        event(g,OHC_DEMO_STAGE_DAEMON,error,0);
+        g->journal.daemon_intent=0;(void)persist(g);goto done;
+    }
+    g->daemon_channel=daemon[0];daemon[0]=-1;
+    char mark=0;
+    error=read_exact(g,g->daemon_channel,&mark,1,demo_now()+5000,true);
+    if(!error && mark!=OHC_DEMO_READY_BYTE)error=EPROTO;
+    g->daemon_ready=!error;
+    event(g,OHC_DEMO_STAGE_DAEMON,error,0);
+    if(error)goto done;
+    const char *const owner_argv[]={OHC_DEMO_OWNER,NULL};
+    demo_fd_map owner_map[]={{owner[1],3},{ui[1],4},{media[1],5},{stack[1],6},{g->lock,7},{g->p1_lock,8}};
+    error=demo_spawn(OHC_DEMO_OWNER,owner_argv,owner_map,6,&g->owner);
+    close_fd(&owner[1]);close_fd(&ui[1]);close_fd(&media[1]);close_fd(&stack[1]);
+    if(error)goto done;
+    g->owner_channel=owner[0];owner[0]=-1;
+    ohc_video_binding binding={.generation=g->journal.generation,.deadline=g->deadline};
+    arc4random_buf(binding.instance,sizeof(binding.instance));
+    arc4random_buf(binding.peer,sizeof(binding.peer));
+    error=demo_write(g->owner_channel,&binding,sizeof(binding),demo_now()+2000)?errno:0;
+    demo_owner_boot boot={0};
+    if(!error)error=read_exact(g,g->owner_channel,&boot,sizeof(boot),demo_now()+10000,true);
+    if(!error && boot.error)error=boot.error;
+    if(!error && (boot.detail || boot.video.generation!=binding.generation ||
+        boot.video.deadline!=binding.deadline ||
+        memcmp(boot.video.instance,binding.instance,sizeof(binding.instance)) ||
+        memcmp(boot.video.peer,binding.peer,sizeof(binding.peer))))error=EPROTO;
+    event(g,OHC_DEMO_STAGE_OWNER,error,boot.detail);
+    if(error)goto done;
+    if(cancelled(g) || !demo_app_peer(g->app)) {error=g->error?g->error:EPERM;goto done;}
+    ohc_demo_event e={.stage=OHC_DEMO_STAGE_OWNER_CONNECTED,.video=boot.video};
+    int descriptors[]={ui[0],media[0]};
+    if(demo_send_event(g->app,&e,descriptors,demo_now()+1000))error=errno;
+done:
+    for(unsigned i=0;i<2;i++) {
+        close_fd(&daemon[i]);close_fd(&stack[i]);close_fd(&owner[i]);close_fd(&ui[i]);close_fd(&media[i]);
+    }
+    if(error) {event(g,OHC_DEMO_STAGE_OWNER,error,g->status);return false;}
+    return true;
+}
+
+static bool restore(void *context) {
+    demo_guard *g=context;
+    event(g,OHC_DEMO_STAGE_STOPPING,0,0);
+    close_fd(&g->owner_channel);
+    int owner_status=0;
+    int owner_error=g->owner>0?demo_wait(&g->owner,&owner_status,demo_now()+2500):0;
+    if(owner_error)owner_error=demo_terminate(&g->owner,demo_now()+2000);
+    bool clean=!owner_error;
+    if(g->daemon_channel>=0) {
+        char stop=OHC_DEMO_STOP_BYTE,off=0;
+        int error=demo_write(g->daemon_channel,&stop,1,demo_now()+1000)?errno:0;
+        if(!error || error==EPIPE || error==ECONNRESET) {
+            int64_t off_deadline=demo_now()+8000;
+            error=read_exact(g,g->daemon_channel,&off,1,off_deadline,false);
+            /* Stop may have interrupted the startup read before it consumed
+             * the daemon's ACK. Read past that one ACK, never count it as OFF. */
+            if(!error && !g->daemon_ready && off==OHC_DEMO_READY_BYTE)
+                error=read_exact(g,g->daemon_channel,&off,1,off_deadline,false);
+        }
+        if(!error && off!=OHC_DEMO_OFF_BYTE)error=EPROTO;
+        if(!error) {g->journal.private_off=1;if(!persist(g))error=g->error;}
+        event(g,OHC_DEMO_STAGE_PRIVATE_OFF,error,0);
+        close_fd(&g->daemon_channel);
+        int status=g->daemon_status;
+        int waited=g->daemon_reaped?0:demo_wait(&g->daemon,&status,demo_now()+2000);
+        if(waited || !WIFEXITED(status) || WEXITSTATUS(status)) {
+            event(g,OHC_DEMO_STAGE_PRIVATE_OFF,waited?waited:EIO,status);
+            if(waited)(void)demo_terminate(&g->daemon,demo_now()+1000);
+            clean=false;
+        }
+        if(error)clean=false;
+    }
+    ohc_demo_bluetooth_sample s={0};
+    int error;
+    int64_t absent_deadline=demo_now()+9000;
+    do {
+        error=sample(g,&s,false);
+        if(!error && s.private_processes==OHC_N_ABSENT)break;
+        if(!g->recovering || (error && error!=EAGAIN))break;
+        (void)poll(NULL,0,100);
+    }while(demo_now()<absent_deadline);
+    /* Never load Apple while an independent sample sees a live private stack,
+     * including an orphan. No persisted PID is ever signalled. */
+    if(error || s.private_processes!=OHC_N_ABSENT) {
+        event(g,OHC_DEMO_STAGE_RECOVERY_REQUIRED,error?error:EBUSY,0);return false;
+    }
+    if(s.tool_job!=OHC_N_PRESENT)(void)command(g,true,true,false);
+    if(s.daemon_job!=OHC_N_PRESENT)(void)command(g,true,false,false);
+    int64_t end=demo_now()+6000;
+    do {
+        error=sample(g,&s,false);
+        if(!error && baseline(&s))break;
+    }while(demo_now()<end && (!error || error==EAGAIN));
+    bool confirmed=!error && baseline(&s);
+    event(g,OHC_DEMO_STAGE_BASELINE_CHECK,confirmed?0:(error?error:EAGAIN),0);
+    if(!confirmed || !clean || (g->journal.daemon_intent && !g->journal.private_off)) {
+        if(!g->error || g->error==ECANCELED)g->error=EOWNERDEAD;
+        return false;
+    }
+    if(unlinkat(g->directory,"pending",0)) {g->error=errno;return false;}
+    if(fsync(g->directory)) {
+        int saved=errno;
+        (void)persist(g);g->error=saved;return false;
+    }
+    return true;
+}
+
+static bool startup_pending(demo_guard *g,ohc_demo_result r) {
+    if(r==OHC_DEMO_RECORD_FAILED || r==OHC_DEMO_BASELINE_UNCONFIRMED) {
+        struct stat st;
+        if(!fstatat(g->directory,"pending",&st,AT_SYMLINK_NOFOLLOW) || errno!=ENOENT)return true;
+        if(!fstatat(g->directory,"pending.next",&st,AT_SYMLINK_NOFOLLOW) || errno!=ENOENT)return true;
+    }
+    return false;
+}
+
+int main(int argc,char **argv) {
+    bool recovery=argc==2 && !strcmp(argv[1],"--recover");
+    if((argc!=1 && !recovery) || !demo_parent_is(OHC_DEMO_LAUNCHER))return 78;
+    signal(SIGPIPE,SIG_IGN);signal(SIGTERM,on_signal);signal(SIGINT,on_signal);
+    demo_guard g={.app=recovery?-1:3,.directory=-1,.lock=-1,.p1_directory=-1,.p1_lock=-1,
+        .daemon_channel=-1,.owner_channel=-1,.recovering=recovery,.deadline=demo_now()+OHC_DEMO_TIMEOUT_MS};
+    g.directory=demo_state_directory();
+    if(g.directory<0)return 74;
+    ohc_demo_backend backend={&g,take,release,ready,intent,handoff,receiver,restore};
+    ohc_demo_lifecycle lifecycle={0};
+    int result=0;
+    if(recovery) {
+        int64_t lock_deadline=demo_now()+10000;
+        while(!take(&g)) {
+            if((g.error!=EWOULDBLOCK && g.error!=EAGAIN) || demo_now()>=lock_deadline) {
+                event(&g,OHC_DEMO_STAGE_RECOVERY_REQUIRED,g.error,0);return 75;
+            }
+            (void)poll(NULL,0,100);
+        }
+        int error=journal_read(&g);
+        if(!error) {
+            if(!restore(&g)) {event(&g,OHC_DEMO_STAGE_RECOVERY_REQUIRED,g.error?g.error:EOWNERDEAD,g.status);result=74;}
+        }else if(error!=ENOENT) {event(&g,OHC_DEMO_STAGE_RECOVERY_REQUIRED,error,0);result=74;}
+        release(&g);
+    }else {
+        char start=0;
+        int error=read_exact(&g,3,&start,1,demo_now()+2000,false);
+        if(error || start!=OHC_DEMO_START_BYTE || !demo_app_peer(3)) {
+            event(&g,OHC_DEMO_STAGE_REJECTED,error?error:EPERM,0);return 77;
+        }
+        ohc_demo_result started=ohc_demo_start(&lifecycle,&backend);
+        if(started==OHC_DEMO_OK) {
+            while(!cancelled(&g)) {
+                int status;
+                pid_t owner=waitpid(g.owner,&status,WNOHANG);
+                if(owner==g.owner) {g.owner=0;event(&g,OHC_DEMO_STAGE_OWNER,EPIPE,status);break;}
+                pid_t daemon=waitpid(g.daemon,&status,WNOHANG);
+                if(daemon==g.daemon) {
+                    g.daemon=0;g.daemon_reaped=true;g.daemon_status=status;
+                    event(&g,OHC_DEMO_STAGE_DAEMON,EPIPE,status);break;
+                }
+                (void)demo_poll(3,POLLIN,demo_now()+50);
+            }
+            (void)ohc_demo_stop(&lifecycle,&backend);
+        }
+        const bool unresolved=startup_pending(&g,started);
+        if(lifecycle.phase==OHC_DEMO_RECOVERY_REQUIRED || unresolved) {
+            event(&g,OHC_DEMO_STAGE_RECOVERY_REQUIRED,g.error?g.error:EOWNERDEAD,g.status);result=74;
+        }else if(started!=OHC_DEMO_OK && g.cancelled &&
+            (started==OHC_DEMO_BASELINE_UNCONFIRMED || started==OHC_DEMO_BLUETOOTH_HANDOFF_FAILED ||
+             started==OHC_DEMO_RECEIVER_FAILED)) {
+            event(&g,OHC_DEMO_STAGE_IDLE,0,0);
+        }else if(started!=OHC_DEMO_OK) {
+            event(&g,OHC_DEMO_STAGE_REJECTED,g.error?g.error:EIO,g.status);result=75;
+        }else event(&g,OHC_DEMO_STAGE_IDLE,0,0);
+        if(lifecycle.owns_lease)release(&g);
+    }
+    close_fd(&g.app);close_fd(&g.directory);
+    return result;
+}

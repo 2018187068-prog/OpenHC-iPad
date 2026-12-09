@@ -10,6 +10,11 @@
 #include <stdio.h>
 #include <unistd.h>
 #include <netinet/in.h>
+#ifdef OHC_DEMO_LOCAL_OWNER
+#include "../demo-local/DemoDarwin.h"
+#include <sys/stat.h>
+#include <poll.h>
+#endif
 #ifdef OPENHC_RECEIVER_OWNER_SIM_FIXTURE
 #include <poll.h>
 #endif
@@ -81,6 +86,11 @@ typedef struct {
     int64_t _publicationDeadline;
     BOOL _authPublished, _networkPublished, _framePublished, _touchPublished, _foregroundTouchInFlight;
     ohc_native_authority *_originalAuthority;
+#ifdef OHC_DEMO_LOCAL_OWNER
+    BOOL _demoSession;
+    int _demoGuard, _demoStack;
+    ohc_owner_peer _demoPeer;
+#endif
     ohc_native_binding _originalBinding;
     int _originalMedia, _originalLease;
 }
@@ -192,9 +202,55 @@ static bool testAdmission(const ohc_owner_peer *p) { return p->policy_epoch == 0
     });
     if(!started && control>=0)close(control);return started;
 }
+#ifdef OHC_DEMO_LOCAL_OWNER
+- (BOOL)demoGuardCurrent {
+    struct pollfd p={_demoGuard,POLLIN,0};
+    return _demoSession && demo_parent_is(OHC_DEMO_GUARD) &&
+        poll(&p,1,0)==0 && ownerNow()<_originalBinding.video.deadline;
+}
+- (BOOL)startDemoGuardDescriptor:(int)guard control:(int)control
+    stack:(int)stack binding:(ohc_video_binding)binding {
+    __block BOOL started=NO;
+    dispatch_sync(_executor,^{
+        struct stat endpoint;
+        uid_t uid;gid_t gid;
+        if(self->_client>=0 || self->_originalAuthority || self->_demoSession ||
+           !self->_authConfig || !self->_authTrust || !self->_network ||
+           !self->_videoConfig || !self->_videoConsumer || !binding.generation ||
+           binding.generation>INT64_MAX || binding.deadline<=ownerNow() ||
+           binding.deadline-ownerNow()>240000 || self->_videoProfileCommitment.length!=32 ||
+           memcmp(self->_videoProfileCommitment.bytes,binding.profile,32) ||
+           control<0 || stack<0 || guard<0 || control==stack || control==guard || stack==guard ||
+           !demo_parent_is(OHC_DEMO_GUARD) || demo_configure_fd(control) ||
+           fstat(control,&endpoint) || getpeereid(control,&uid,&gid) || uid!=0)return;
+        self->_originalBinding.video=binding;
+        self->_demoGuard=guard;self->_demoStack=stack;self->_demoSession=YES;
+        if(![self demoGuardCurrent]) {self->_demoSession=NO;return;}
+        ohc_owner_peer peer={.connection=binding.generation,.policy_epoch=1,
+            .endpoint_device=endpoint.st_dev,.endpoint_inode=endpoint.st_ino,
+            .kernel_verified=true,.endpoint_verified=true};
+        if(!ohc_owner_open(&self->_connection,&peer)) {self->_demoSession=NO;return;}
+        self->_demoPeer=peer;
+        self->_client=control;
+        self->_owner.peer=peer;self->_owner.generation=binding.generation;
+        self->_owner.deadline=binding.deadline;self->_owner.last_now=ownerNow();
+        self->_owner.phase_deadline=ownerNow()+3000;self->_owner.state=OHC_ARMING;
+        self->_connection.started=true;self->_connection.clock_set=true;
+        self->_connection.opened_at=ownerNow();self->_connection.touch_allowed=YES;
+        started=YES;
+        [self effect:OHC_ARM_GUARD generation:binding.generation];
+    });
+    if(!started) {if(control>=0)close(control);if(stack>=0 && stack!=control)close(stack);}
+    return started;
+}
+#endif
 - (void)stopOriginal {
     dispatch_async(_executor,^{
-        if(self->_originalAuthority) {
+        if(self->_originalAuthority
+#ifdef OHC_DEMO_LOCAL_OWNER
+           || self->_demoSession
+#endif
+        ) {
             ohc_owner_cancel_original(&self->_owner,&self->_connection,self->_owner.generation,ownerNow());
             [self revokeForegroundVideo];
         }
@@ -202,7 +258,11 @@ static bool testAdmission(const ohc_owner_peer *p) { return p->policy_epoch == 0
 }
 - (BOOL)originalCanExit {
     __block BOOL ready=NO;
-    dispatch_sync(_executor,^{ready=self->_originalAuthority && self->_owner.state>=OHC_STOPPING &&
+    dispatch_sync(_executor,^{ready=(self->_originalAuthority
+#ifdef OHC_DEMO_LOCAL_OWNER
+        || self->_demoSession
+#endif
+        ) && self->_owner.state>=OHC_STOPPING &&
         (!self->_owner.worker_started || self->_owner.worker_returned);
         /* Process entry is handing execution back to its wait-owning guard.
          * Drop process-local retention, without releasing any recovery fence. */
@@ -364,6 +424,10 @@ static bool testAdmission(const ohc_owner_peer *p) { return p->policy_epoch == 0
 #ifdef OPENHC_SCAN_OWNER_TEST
         if (_testEvidence) { p=_injectedEvidence; valid=YES; }
 #endif
+#ifdef OHC_DEMO_LOCAL_OWNER
+        if(_demoSession) {valid=[self demoGuardCurrent];p=_demoPeer;}
+        else
+#endif
         if (!valid) valid=_originalAuthority ?
             ohc_owner_original_peer(_originalAuthority,&_originalBinding,_client,
                 _originalMedia,_originalLease,now,&p) :
@@ -497,7 +561,11 @@ disconnect:
     }
     _session=[[OHCBScanReceiverSession alloc] initWithConfig:_config];
     int64_t commonStartNow=ownerNow();
-    NSArray *start=_originalAuthority ?
+    BOOL sameSession=_originalAuthority!=NULL;
+#ifdef OHC_DEMO_LOCAL_OWNER
+    sameSession=sameSession || _demoSession;
+#endif
+    NSArray *start=sameSession ?
         [_session startOriginalGeneration:(int64_t)_owner.generation absoluteDeadline:_owner.deadline nowMillis:commonStartNow] :
         [_session startNowMillis:commonStartNow];
     _commonGeneration=_session.generation;
@@ -535,7 +603,7 @@ disconnect:
                         }
                     });return accepted;
                 }];
-            if(!_wifiTransport || (_originalAuthority && ![_wifiTransport requireOriginalNetworkAssociation])) {
+            if(!_wifiTransport || (sameSession && ![_wifiTransport requireOriginalNetworkAssociation])) {
                 [self failedLaunch:93];return;
             }
             if(_liveControl && ![_wifiTransport enableLiveControl:&_input receiverConfig:_config]) {[self failedLaunch:93];return;}
@@ -627,8 +695,19 @@ disconnect:
      * transaction-bound connected daemon stream. The non-original route below
      * is reserved for the existing isolated Simulator fixture. */
     int authenticatedBTstackFD=-1;
-    const BOOL originalSession=_originalAuthority!=NULL;
-    if(originalSession) {
+    BOOL originalSession=_originalAuthority!=NULL;
+#ifdef OHC_DEMO_LOCAL_OWNER
+    if(_demoSession) {
+        originalSession=YES;
+        authenticatedBTstackFD=_demoStack;
+        _demoStack=-1;
+        if(![self demoGuardCurrent] || authenticatedBTstackFD<0) {
+            if(authenticatedBTstackFD>=0)close(authenticatedBTstackFD);
+            fe35_bridge_close(bridge);[self failedLaunch:96];return;
+        }
+    }
+#endif
+    if(_originalAuthority) {
         const BOOL hasAuthenticatedStream=ohc_native_authority_owner_btstack_descriptor(
             _originalAuthority,&_originalBinding,ownerNow(),&authenticatedBTstackFD);
         if(!hasAuthenticatedStream || authenticatedBTstackFD<0) {
@@ -701,7 +780,11 @@ disconnect:
 }
 - (void)revokeForegroundVideo {
     if(_videoConsumer) {
-        uint64_t generation=_originalAuthority ? _originalBinding.video.generation : _workerGeneration;
+        BOOL sameSession=_originalAuthority!=NULL;
+#ifdef OHC_DEMO_LOCAL_OWNER
+        sameSession=sameSession || _demoSession;
+#endif
+        uint64_t generation=sameSession ? _originalBinding.video.generation : _workerGeneration;
         @try {[_videoConsumer revokeOwnerGeneration:generation];}
         @catch(__unused NSException *e) { }
     }

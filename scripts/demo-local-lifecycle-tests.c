@@ -46,6 +46,16 @@ int main(void) {
     assert(ohc_demo_start(&s,&b)==OHC_DEMO_RECORD_FAILED && f.pending && !f.locked);
     assert(f.handoff_attempts==4);
     assert(ohc_demo_start(&other,&b)==OHC_DEMO_BASELINE_UNCONFIRMED && !f.locked);
+    /* A new supervisor after a crash does not inherit an in-memory success
+     * or the old lease. The durable fence still blocks all new effects. */
+    f=(struct fake){.pending=true,.baseline=true,.handoff=true,.receiver=true,.restored=true,.persist=true};
+    s=(ohc_demo_lifecycle){0};
+    assert(ohc_demo_start(&s,&b)==OHC_DEMO_BASELINE_UNCONFIRMED);
+    assert(!f.handoff_attempts && !f.receiver_attempts && !f.restore_attempts);
+    /* Model the independent recovery actor completing before the next Start. */
+    f.pending=false;
+    assert(ohc_demo_start(&s,&b)==OHC_DEMO_OK);
+    assert(ohc_demo_stop(&s,&b)==OHC_DEMO_OK && !f.pending && !f.locked);
     puts("Demo lifecycle fixtures passed");
     return 0;
 }

@@ -12,9 +12,19 @@ SOURCE = '6d1731813d95e8e60f7628a7a06f95848668c6f2'
 DIGEST = 'aef52fb49f3d3737e190703b195a9ce5b39ec0ca7dbb2a898d1077a4fb86a60c'
 INPUTS = ['native/crypto', 'scripts/build-crypto-backend.sh']
 
+def ensure_source_commit(root=ROOT):
+    commit = f'{SOURCE}^{{commit}}'
+    check = subprocess.run(['git', 'cat-file', '-e', commit], cwd=root,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if check.returncode != 0:
+        subprocess.run(['git', 'fetch', '--no-tags', '--depth=1', 'origin', SOURCE],
+                       cwd=root, check=True)
+    subprocess.run(['git', 'cat-file', '-e', commit], cwd=root, check=True)
+
 def prepare(path, destination=None):
     if hashlib.sha256(Path(path).read_bytes()).hexdigest() != DIGEST:
         raise ValueError('CRYPTO_ZIP_DIGEST_MISMATCH')
+    ensure_source_commit()
     if subprocess.check_output(['git', 'diff', '--name-only', SOURCE, '--', *INPUTS], cwd=ROOT).strip():
         raise ValueError('CRYPTO_INPUT_CHANGED_REBUILD_REQUIRED')
     if subprocess.check_output(['git', 'ls-files', '--others', '--exclude-standard', '--', *INPUTS], cwd=ROOT).strip():

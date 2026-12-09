@@ -50,6 +50,11 @@ for needle in ["--fsys-tarfile", "archive owner must be 0:0", "duplicate payload
 workflow = (root / ".github/workflows/demo-v1.yml").read_text()
 for needle in ["push:\n    branches:\n      - '2018187068-prog/demo-v1-build'", "workflow_dispatch:", "authorize_private_vendor_build:", "default: false", "fetch-depth: 0", "gradle-version: '8.13'", "demo-local-run-tests.sh", "Fetch the pinned Native crypto build input", "public-apple-link:", "private-full-build:", "runs-on: macos-15-intel", "github.event_name == 'workflow_dispatch' && github.event.repository.private == true && inputs.authorize_private_vendor_build == true", "--link-only"]:
     if needle not in workflow: raise SystemExit("workflow missing " + needle)
+crypto_prepare = (root / "scripts/prepare-scan-owner-crypto.py").read_text()
+for needle in ["SOURCE = '6d1731813d95e8e60f7628a7a06f95848668c6f2'", "git', 'cat-file', '-e'", "git', 'fetch', '--no-tags', '--depth=1', 'origin', SOURCE", "ensure_source_commit()", "git', 'diff', '--name-only', SOURCE"]:
+    if needle not in crypto_prepare: raise SystemExit("crypto preparation missing " + needle)
+if crypto_prepare.index("ensure_source_commit()\n    if subprocess.check_output") > crypto_prepare.index("git', 'diff', '--name-only', SOURCE"):
+    raise SystemExit("pinned crypto source must be fetched before input diff")
 apple_verify = (root / "scripts/demo-v1-apple-verify.sh").read_text()
 for needle in ["40e17e07aac2fd46901d2a700d4b6cdb5277a3c6", "fde9029b73cb4336c34ae5b7847289d147a2eda7", "git fetch --no-tags \"$vendor_remote\"", "demo-local-derive-btdaemon.py", "build_demo_candidate.sh", "zsh \"$vendor_dir/build_demo_candidate.sh\"", "if [ \"$mode\" = link-only ]; then", "org.openhc.demo-v1.link-validation", "set the non-secret OHC_DEMO_KEYCHAIN_ACCESS_GROUP build value", "make -C \"$repo_root/theos/demo-v1\" stage"]:
     if needle not in apple_verify: raise SystemExit("Apple verification entry missing " + needle)

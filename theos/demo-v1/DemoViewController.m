@@ -159,12 +159,14 @@
         }
         [self updatePhase:event.stage error:event.error child:event.child_status];
         if (event.stage == OHC_DEMO_STAGE_OWNER_CONNECTED && ownerFds[0] >= 0 && ownerFds[1] >= 0) {
+            int controlFD = ownerFds[0];
+            int mediaFD = ownerFds[1];
             dispatch_async(dispatch_get_main_queue(), ^{
                 if (self.running && !self.stopping) {
-                    [self adoptOwnerForEvent:event control:ownerFds[0] media:ownerFds[1]];
+                    [self adoptOwnerForEvent:event control:controlFD media:mediaFD];
                 } else {
-                    close(ownerFds[0]);
-                    close(ownerFds[1]);
+                    close(controlFD);
+                    close(mediaFD);
                 }
             });
         }

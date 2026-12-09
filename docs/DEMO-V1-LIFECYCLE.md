@@ -6,7 +6,7 @@
 
 - `theos/demo-local/Sources.mk` 是 Theos 的源清单。四个本机入口分别为 `DemoLauncher.c`、`DemoGuard.c`、`DemoObserver.c`、`DemoOwner.m`。Owner 使用 `OHC_DEMO_LOCAL_OWNER`、ARC、OpenHCBridge framework 搜索路径、清单中的 frameworks 与 `-Wl,-dead_strip`。Observer 用 `OHC_DEMO_LOCAL_OBSERVER`；未定义这些宏时 P1 不启用 Demo 接入。Owner 中遗留接口只链接拒绝实现，不能为 Demo 产生授权。
 - App 路径 `/var/jb/Applications/OpenHCDemo.app/OpenHCDemo`，签名标识 `org.openhc.demo-v1`。固定工具路径前缀为 `/var/jb/usr/libexec/openhc-demo-v1/`，文件名为 `openhc-demo-launcher`、`openhc-demo-guard`、`openhc-demo-observer`、`openhc-demo-owner`、`OpenHC-BTdaemon`。
-- Launcher job `org.openhc.demo-v1.launcher` 需要 `RunAtLoad`、`KeepAlive` 及 `Sockets/Control`：`SockType=stream`、`SockPathName=/var/run/openhc-demo-v1.sock`、`SockPathMode=438`（十进制）。Launcher 按仓库 `theos/scan-no-radio-once/JobProbe.c` 的 ABI 解析 `launch_activate_socket`，校验唯一返回的 AF_UNIX stream listener、地址和 root 所有的 socket 节点。不自行 bind，也没有继承任意 listener 的回退。
+- Launcher job `org.openhc.demo-v1.launcher` 需要 `RunAtLoad`、`KeepAlive` 及 `Sockets/Control`：`SockType=stream`、`SockPathName=/var/run/openhc-demo-v1.sock`、`SockPathMode=438`（十进制）。Launcher 按仓库 `theos/scan-no-radio-once/JobProbe.c` 的 ABI 解析 `launch_activate_socket`，校验唯一返回的 AF_UNIX stream listener、地址和 root 所有的 socket 节点。不自行 bind，也没有继承任意 listener 的回退。 Darwin 通过 `proc_pidfdinfo(getpid(), fd, PROC_PIDFDSOCKETINFO, ...)` 只读核对同一描述符的 `SO_ACCEPTCONN` 内核标志。XNU `xnu-8020.140.41` 的 `sogetoptlock` 对该选项返回 `ENOPROTOOPT`，旧 Launcher 将校验失败统一记为 `EPROTO`（100）。JobProbe 使用同一 `launch_activate_socket` 调用 ABI，也有旧的 `getsockopt` 检查。
 - App 编译 `DemoClient.c`、`DemoDarwin.c`。`ohc_demo_client_start()` 返回单次会话 fd，失败为 `-1/errno`；`ohc_demo_client_stop(fd)` 发送取消，不代表已恢复。App 持有该 fd 并在主线程之外用 `ohc_demo_client_read(fd, &event, fds, timeout_ms)` 读取，返回 `1`（事件）、`0`（EOF）或 `-1/errno`；仅帧首前的 `ETIMEDOUT` 可以重试。Stop 后继续读至 `IDLE` 或 `RECOVERY_REQUIRED`；未见最终状态的 EOF 不表示恢复成功。
 - `OWNER_CONNECTED` 通过同一帧的 `SCM_RIGHTS` 一次交付 `[control, media]` 和 `ohc_video_binding`。帧首用 `recvmsg` 读取，后续定长内容容许短读，描述符数量、阶段不符或帧内意外 EOF 会关闭接收的副本并废弃连接。主线程用 `+[OHCScanOwnerForeground adoptOriginalControlDescriptor:mediaDescriptor:binding:maximumWidth:maximumHeight:]` 消费这两个 fd（上限 1920×1080），然后启动其观察泵。**这个事件不是出码。** 只有 Owner 的原有 `PAIRING`（实际 RFCOMM/SDP 双就绪之后）能显示二维码/PIN。App Stop/退出时立即撤下自己的旧界面；迟到 UI 回调须按当前会话解绑，不接到新 Start。
 - Owner 编译时的字符串宏 `OHC_DEMO_KEYCHAIN_ACCESS_GROUP` 选择现有本机 Keychain access group，须与设备 entitlement 一致。空组或缺失资料明确失败，不读取环境或 App 输入、不引入配置签发方。运行时重用已有 receiver 记录、保护信任存储、控制器 BD_ADDR 来源、Kotlin 解析和实际手机认证。Keychain 失败的 OSStatus 出现在 Owner 阶段的详情位，不输出材料。
@@ -32,11 +32,14 @@ OPENHC_ROOT="$PWD" SDK="$(xcrun --sdk iphoneos --show-sdk-path)" OUT=/absolute/o
 4. Guard 记录 daemon spawn intent 后才启动私有 BTdaemon/Owner。Owner 收到绑定后使用既有会话状态机、受限控制通道和既有 `openhc_btstack_scan_wifi_authenticated_fd()`，不会退回公共端点。一次 generation/deadline 覆盖启动、出码、连接和撤销，进程不复用。
 5. Stop 先撤销 Owner 的 Guard 通道并回收直接子进程，再要求 daemon OFF 并收集独立私有进程不存在证据。仅在私有栈已不存在时恢复 Apple jobs，并再次独立确认原基线。缺少 OFF、独立状态不确定、退出或持久化失败时不报告 `IDLE`，保留 `pending` 并拒绝新 Start。Launcher 重启或 Guard 退出后启动固定 `--recover`，其只处理 Demo 记录、重试独立采样及必要的 Apple 恢复；未持久化 OFF 的中断会话即使恢复到 Apple 原基线也仍为未决。它不会从磁盘 PID 发信号，不提供 App 可调用的清除记录入口。
 
+`DEMO_CHECKIN stage=<阶段> errno=<数字>` 区分 launchd 符号、激活调用、描述符数量、地址、节点所有者及模式、socket 类型、监听查询和 FD 配置错误。`listen-symbol` 表示查询符号缺失，`listen-probe` 表示调用错误或返回长度不符，`not-listening` 表示查询成功但监听标志未置位。
+
 `DEMO_STAGE` 日志保留具体阶段、errno、子进程 wait status（或 Owner 的 Keychain OSStatus）；`DEMO_OBSERVATION` 的 job 序号及 launchctl 退出值另记。不存在、状态变动、权限问题和命令退出不能相互等价。日志不记录二维码、PIN、密码、密钥或身份资产。
 
 ## 软件检查与尚未验证项
 
 - `sh scripts/demo-local-run-tests.sh` 在 Linux 或 macOS 运行生命周期、分段帧/描述符及 Guard 进程夹具。可用 `sh scripts/demo-local-run-tests.sh stop` 或 `sh scripts/demo-local-run-tests.sh restart` 单独选择 Guard 场景。`python3 scripts/demo-local-derive-tests.py` 核实固定 vendor 派生与 BlueTool 固定 effect 路径。
+- Launcher 夹具向生产校验交付临时 Unix socket，覆盖监听前后的状态、拒绝阶段及失败时关闭返回的描述符。macOS 夹具使用真实 `proc_pidfdinfo`，Linux 夹具使用本机 `SO_ACCEPTCONN` 查询。夹具替代 launchd 调用和节点所有者字段。
 - `stop` 分别在私有 daemon 尚未回复启动 ACK 时发送 Stop 和关闭请求写端。生产 Guard 必须取消启动，独立收到 OFF、确认恢复后才发布 `IDLE`，且删除实际 `pending` 文件。
 - `restart` 在 `OWNER_CONNECTED` 后让 daemon 子进程以状态 42 退出且不返回 OFF。生产 Guard 记录子进程退出，在临时文件系统保留实际 `pending`。从干净进程执行生产 `--recover` 入口后，即使 Apple 基线样本已确认，仍要求恢复，并拒绝下一次 Start。断言重试未启动任何子进程，且保留原记录及 inode。
 - 进程夹具只替换固定安装路径、签名身份与 Observer、launchctl、Owner、BTdaemon 可执行文件。Guard 入口、socket/描述符传递、子进程退出码、持久化和重启判定走生产代码。夹具不执行真实 Launcher 的 launchd check-in、Apple 观察与蓝牙操作，也不模拟断电后的存储持久性。

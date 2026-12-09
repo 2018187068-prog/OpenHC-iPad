@@ -96,13 +96,20 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # The Intel image can link OpenSSL 1.1 into the Homebrew prefix.
-          # ldid's OpenSSL 3 dependency cannot link over that executable.
+          # Some Intel images leave an OpenSSL 1.1 link outside brew's keg links.
+          # Remove only the known runner link if brew unlink leaves it in place.
           brew_prefix=$(brew --prefix)
-          if [ -L "$brew_prefix/bin/openssl" ]; then
-            openssl_target=$(readlink "$brew_prefix/bin/openssl")
+          openssl_link="$brew_prefix/bin/openssl"
+          if [ -L "$openssl_link" ]; then
+            openssl_target=$(readlink "$openssl_link")
             case "$openssl_target" in
-              */openssl@1.1/bin/openssl|*/openssl@1.1/*/bin/openssl) brew unlink openssl@1.1 ;;
+              "$brew_prefix"/opt/openssl@1.1/bin/openssl|../opt/openssl@1.1/bin/openssl|\
+              "$brew_prefix"/Cellar/openssl@1.1/*/bin/openssl|../Cellar/openssl@1.1/*/bin/openssl)
+                brew unlink openssl@1.1
+                if [ -L "$openssl_link" ] && [ "$(readlink "$openssl_link")" = "$openssl_target" ]; then
+                  rm -- "$openssl_link"
+                fi
+                ;;
             esac
           fi
           if [ "$BUILD_MODE" = audit ] || [ "$BUILD_MODE" = device-candidate ]; then

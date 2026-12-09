@@ -34,8 +34,10 @@ OPENHC_ROOT="$PWD" SDK="$(xcrun --sdk iphoneos --show-sdk-path)" OUT=/absolute/o
 
 `DEMO_STAGE` 日志保留具体阶段、errno、子进程 wait status（或 Owner 的 Keychain OSStatus）；`DEMO_OBSERVATION` 的 job 序号及 launchctl 退出值另记。不存在、状态变动、权限问题和命令退出不能相互等价。日志不记录二维码、PIN、密码、密钥或身份资产。
 
+当前测试工作树基于 `1d184e736b3a95a6db83caf15dd71bbde6c4cc67`，未包含 `docs/DEMO-V1-STAGE-REVIEW.md` 或后续整合候选；本轮测试针对该基线的本机启动实现，候选整合后需重跑。
+
 ## 软件检查与尚未验证项
 
-- `sh scripts/demo-local-run-tests.sh` 在 POSIX 主机执行生命周期和分段帧/描述符夹具；`python3 scripts/demo-local-derive-tests.py` 核实固定 vendor 派生与 BlueTool 固定 effect 路径。
-- Windows 本地执行了生命周期测试、派生测试，并交叉编译/链接 Darwin arm64 的 C 入口；POSIX IPC 夹具只交叉编译。完整 iPhoneOS Objective-C/BTdaemon 链接及包审计由整合 CI 执行。`launch_activate_socket` 在目标 iPadOS 的可用性、有效签名 audit-token 校验、真实控制器独占和 BlueTool OFF/基线均未在本机软件测试证明；阶段 B 在获准设备上验证。
+- `sh scripts/demo-local-run-tests.sh` 在 POSIX 主机执行生产 `DemoLifecycle.c` 状态入口和 `DemoLocal.h` 命令检查与分段帧/描述符夹具；`python3 scripts/demo-local-derive-tests.py` 核实固定 vendor 派生与 BlueTool 固定 effect 路径。生命周期夹具覆盖竞争 Start、启动 effect 失败、恢复未确认、模拟重启后的 pending 栅栏与恢复完成后重试。它使用测试 backend，未运行 `DemoLauncher.main`/`DemoGuard.main`，也未执行 Apple launchd、审计令牌、文件系统崩溃注入、实际子进程异常退出或真实 Bluetooth 恢复。
+- Windows 本地执行生命周期测试和派生测试，并交叉编译/链接 Darwin arm64 的 C 入口；POSIX IPC 夹具只交叉编译。完整 iPhoneOS Objective-C/BTdaemon 链接及包审计由整合 CI 执行。`launch_activate_socket` 在目标 iPadOS 的可用性、有效签名 audit-token 校验、真实控制器独占和 BlueTool OFF/基线均未在本机软件测试证明；阶段 B 在获准设备上验证。
 - 当前复用的 `ScanDeviceNearbyNetworkPlatformUnavailable.m` 在真实 FE36 后拒绝网络平台接续。此切片不宣称设备已出码、实际 Wi‑Fi/TCP 关联或首帧；网络具体平台仍是后续整合点，不能用模拟成功替代。

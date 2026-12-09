@@ -63,7 +63,7 @@ static bool cancelled(demo_guard *g) {
         ssize_t n=recv(g->app,&command,1,0);
         if(n==0)g->error=ECANCELED;
         else if(n<0 && (errno==EAGAIN || errno==EINTR))return g->cancelled;
-        else if(n<0 || command!=OHC_DEMO_STOP_BYTE || !demo_app_peer(g->app))g->error=EPERM;
+        else if(n<0 || !demo_command_allowed(demo_app_peer(g->app),OHC_DEMO_STOP_BYTE,command))g->error=EPERM;
         else g->error=ECANCELED;
         g->cancelled=true;
     }
@@ -414,7 +414,7 @@ int main(int argc,char **argv) {
     }else {
         char start=0;
         int error=read_exact(&g,3,&start,1,demo_now()+2000,false);
-        if(error || start!=OHC_DEMO_START_BYTE || !demo_app_peer(3)) {
+        if(error || !demo_command_allowed(demo_app_peer(3),OHC_DEMO_START_BYTE,start)) {
             event(&g,OHC_DEMO_STAGE_REJECTED,error?error:EPERM,0);return 77;
         }
         ohc_demo_result started=ohc_demo_start(&lifecycle,&backend);

@@ -1,5 +1,6 @@
 #ifndef OHC_DEMO_LOCAL_H
 #define OHC_DEMO_LOCAL_H
+#include <stdbool.h>
 #include <stdint.h>
 #include "../scan-owner/ScanVideoChannel.h"
 
@@ -14,6 +15,11 @@
 #define OHC_DEMO_SOCKET "/var/run/openhc-demo-v1.sock"
 #define OHC_DEMO_SOCKET_NAME "Control"
 #define OHC_DEMO_STATE "/var/jb/var/db/openhc-demo-v1"
+
+/* Shared by the production Guard and platform-independent request fixtures. */
+static inline bool demo_command_allowed(bool authenticated_peer,char expected,char received) {
+    return authenticated_peer && received==expected;
+}
 
 /* Local IPC only. Desktop/phone protocols are not routed through this channel. */
 typedef enum {

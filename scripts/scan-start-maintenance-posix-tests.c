@@ -14,6 +14,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/stat.h>
+#include <sys/file.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -70,6 +71,8 @@ int ohc_test_renameat(int from,const char *source,int to,const char *target) {
     const bool watched=!strcmp(source,"maintenance-v1.pending") && !strcmp(target,"maintenance-v1.approval");
     const bool arm_publish=!strcmp(source,"arm-retry-v1.pending") && !strcmp(target,"arm-retry-v1.approval");
     if(arm_publish && interrupt_publication==17)_exit(67);
+    const bool post_publish=!strcmp(source,"post-release-v1.pending") && !strcmp(target,"post-release-v1.approval");
+    if(post_publish && interrupt_publication==22)_exit(72);
     const bool archive=!strcmp(source,"maintenance-v1.original-pending");
     if((archive && fault_phase==8) || (watched && fault_phase==11)) {
         fault_phase=0;errno=EIO;return -1;
@@ -81,6 +84,7 @@ int ohc_test_renameat(int from,const char *source,int to,const char *target) {
     const int result=renameat(from,source,to,target);
     if(preserve_slot && !result && interrupt_publication==16)_exit(66);
     if(arm_publish && !result && interrupt_publication==18)_exit(68);
+    if(post_publish && !result && interrupt_publication==23)_exit(73);
     if(arm_publish && !result && fault_phase==19) {fault_phase=0;fail_directory_sync=1;}
     if(watched && !result && interrupt_publication==2)_exit(52);
     if(watched && !result && interrupt_publication==5)fail_directory_sync=1;
@@ -478,6 +482,140 @@ static void assert_bytes(int directory,const char *name,const uint8_t *expected,
     close(fd);
 }
 
+static uint8_t post_journal[20*OHC_RECOVERY_RECORD_SIZE];
+static const uint8_t post_ticket[]="synthetic post-release approval";
+static unsigned post_verifications;
+
+static ohc_start_maintenance_status verify_post(const void *context,const uint8_t *body,size_t n,
+    const uint8_t *evidence,size_t size) {
+    post_verifications++;
+    const uint8_t header[]={'O','H','C','P','O','S','T','1',0,sizeof(ticket),0,sizeof(retry_ticket),2,0,4,0};
+    if(n!=sizeof(post_ticket) || memcmp(body,post_ticket,n) || *(const uint64_t *)context!=early ||
+       size!=sizeof(header)+sizeof(ticket)+sizeof(retry_ticket)+sizeof(legacy)+sizeof(failed_journal)+sizeof(post_journal) ||
+       memcmp(evidence,header,sizeof(header)))return OHC_MAINTENANCE_DENIED;
+    const uint8_t *at=evidence+sizeof(header);
+    if(memcmp(at,ticket,sizeof(ticket)))return OHC_MAINTENANCE_DENIED;
+    at+=sizeof(ticket);
+    if(memcmp(at,retry_ticket,sizeof(retry_ticket)))return OHC_MAINTENANCE_DENIED;
+    at+=sizeof(retry_ticket);
+    if(memcmp(at,legacy,sizeof(legacy)))return OHC_MAINTENANCE_DENIED;
+    at+=sizeof(legacy);
+    if(memcmp(at,failed_journal,sizeof(failed_journal)))return OHC_MAINTENANCE_DENIED;
+    return !memcmp(at+sizeof(failed_journal),post_journal,sizeof(post_journal))?
+        OHC_MAINTENANCE_VALID:OHC_MAINTENANCE_DENIED;
+}
+
+static void post_release_case(int db,int root,int *lock,int current,int phase) {
+    ohc_recovery_record seed=test_record();
+    seed.guard_incarnation[0]+=2;seed.binding.launch.connection+=2;
+    ohc_recovery_journal journal;
+    assert(ohc_recovery_journal_open(&journal,current,&seed.binding,seed.guard_incarnation)==OHC_R_FRESH);
+    assert(ohc_recovery_record_encode(&journal.last,post_journal));
+    const ohc_native_state states[]={OHC_N_NEW,OHC_N_NEW,OHC_N_NEW,OHC_N_RELEASE_APPLE,
+        OHC_N_RELEASE_APPLE,OHC_N_RELEASE_APPLE,OHC_N_RELEASE_APPLE,OHC_N_RELEASE_APPLE,
+        OHC_N_RELEASE_STACK,OHC_N_RELEASE_STACK,OHC_N_RELEASE_STACK,OHC_N_WAIT_EXIT,
+        OHC_N_RESTORE_STACK_ABSENT,OHC_N_RESTORE_STACK_ABSENT,OHC_N_RESTORE_STACK_ABSENT,
+        OHC_N_RESTORE_STACK_ABSENT,OHC_N_RESTORE_STACK_ABSENT,OHC_N_RESTORE_APPLE,OHC_N_UNRESOLVED};
+    const unsigned intents[]={0,1,0,0,2,0,3,0,0,7,0,0,0,8,0,9,0,0,0};
+    ohc_recovery_record record=journal.last;
+    record.absent_baseline_query=1;
+    for(size_t i=0;i<sizeof(intents)/sizeof(intents[0]);i++) {
+        record.sequence++;record.state=states[i];record.intent=intents[i];record.revoked=i>=9;
+        assert(ohc_recovery_journal_write(&journal,&record));
+        assert(ohc_recovery_record_encode(&record,post_journal+(i+1)*OHC_RECOVERY_RECORD_SIZE));
+    }
+#define POST_STAGE() ohc_recovery_post_release_stage(root,*lock,post_ticket,sizeof(post_ticket),verify_post,&early,check_arm_idle)
+    assert(!POST_STAGE()); /* third old journal remains locked */
+    ohc_recovery_journal_close(&journal);
+    arm_idle=false;assert(!POST_STAGE());arm_idle=true;
+    assert(!fchmodat(current,"recovery.journal",0644,0));
+    assert(!POST_STAGE());
+    assert(!fchmodat(current,"recovery.journal",0600,0));
+    const int history=openat(current,"recovery.journal",O_RDWR|O_NOFOLLOW);assert(history>=0);
+    assert(!ftruncate(history,sizeof(post_journal)-OHC_RECOVERY_RECORD_SIZE));
+    assert(!POST_STAGE());
+    uint8_t forged[OHC_RECOVERY_RECORD_SIZE];record.state=OHC_N_VERIFY_BASELINE;
+    assert(ohc_recovery_record_encode(&record,forged));
+    const off_t tail=sizeof(post_journal)-sizeof(forged);
+    assert(pwrite(history,forged,sizeof(forged),tail)==(ssize_t)sizeof(forged));
+    const unsigned before=post_verifications;
+    assert(!POST_STAGE() && post_verifications==before); /* recomputed CRC, false terminal state */
+    assert(pwrite(history,post_journal+tail,sizeof(forged),tail)==(ssize_t)sizeof(forged));
+    assert(!renameat(root,"arm-retry-v1.used",root,"held-arm-used"));
+    assert(!POST_STAGE());
+    assert(!renameat(root,"held-arm-used",root,"arm-retry-v1.used"));
+    int locks[3]={-1,-1,-1};
+    if(phase==22 || phase==23) {
+        close(*lock);
+        const pid_t child=fork();assert(child>=0);
+        if(!child) {
+            *lock=ohc_recovery_start_lock(root);assert(*lock>=0);
+            interrupt_publication=phase;
+            (void)POST_STAGE();_exit(99);
+        }
+        child_done(child,phase+50);
+        *lock=ohc_recovery_start_lock(root);assert(*lock>=0);
+        assert(ohc_recovery_post_release_selected(root));
+        assert(ohc_recovery_post_release_reserve(root,*lock,locks,OHC_N_PRESENT,verify_post,&early)<0);
+    }
+    assert(POST_STAGE());
+    assert(POST_STAGE());
+    int legacy_lock=-1;
+    assert(ohc_recovery_start_reserve_checked(root,*lock,&legacy_lock,verify,&early)<0 && legacy_lock<0);
+    assert(!ohc_recovery_maintenance_rollback(root,*lock));
+    const char *const retained_names[]={"active","active/recovery.lock","active/recovery.journal",
+        "maintenance-v1.active","maintenance-v1.active/recovery.lock","maintenance-v1.active/recovery.journal",
+        "arm-retry-v1.active","arm-retry-v1.active/recovery.lock","arm-retry-v1.active/recovery.journal",
+        "maintenance-v1.used","arm-retry-v1.used","maintenance-v1.approval","arm-retry-v1.approval","start.lock"};
+    struct stat retained[sizeof(retained_names)/sizeof(retained_names[0])];
+    for(size_t i=0;i<sizeof(retained)/sizeof(retained[0]);i++)
+        assert(!fstatat(root,retained_names[i],&retained[i],AT_SYMLINK_NOFOLLOW));
+    assert(ohc_recovery_post_release_reserve(root,*lock,locks,OHC_N_ABSENT,verify_post,&early)<0);
+    assert(ohc_recovery_post_release_reserve(root,*lock,locks,OHC_N_PRESENT,verify_post,&expired)<0);
+    const int next=ohc_recovery_post_release_reserve(root,*lock,locks,OHC_N_PRESENT,verify_post,&early);
+    assert(next>=0 && locks[0]>=0 && locks[1]>=0 && locks[2]>=0);
+    const pid_t child=fork();assert(child>=0);
+    if(!child) {
+        ohc_recovery_post_release_unlock(locks);
+        for(size_t i=0;i<3;i++) {
+            const char *const names[]={"active/recovery.lock","maintenance-v1.active/recovery.lock","arm-retry-v1.active/recovery.lock"};
+            const int fd=openat(root,names[i],O_RDONLY|O_NOFOLLOW);
+            assert(fd>=0 && flock(fd,LOCK_EX|LOCK_NB)<0);close(fd);
+        }
+        _exit(0);
+    }
+    child_done(child,0);
+    assert(ohc_recovery_journal_open(&journal,current,&seed.binding,seed.guard_incarnation)==OHC_R_STORAGE_ERROR);
+    struct stat pin;
+    assert(!fstat(next,&pin));
+    const int reopened=ohc_recovery_open_pinned_slot(db,pin.st_dev,pin.st_ino);
+    assert(reopened>=0);close(reopened);
+    assert(!ohc_recovery_post_release_begin_offer(root,*lock,current,locks,OHC_N_PRESENT,verify_post,&early));
+    assert(!ohc_recovery_post_release_begin_offer(root,*lock,next,locks,OHC_N_PRESENT,verify_post,&expired));
+    assert(!fchmod(history,0644));
+    assert(!ohc_recovery_post_release_begin_offer(root,*lock,next,locks,OHC_N_PRESENT,verify_post,&early));
+    assert(!fchmod(history,0600));
+    if(phase==24)fail_directory_sync=1;
+    assert(ohc_recovery_post_release_begin_offer(root,*lock,next,locks,OHC_N_PRESENT,verify_post,&early)==(phase!=24));
+    assert(!ohc_recovery_post_release_begin_offer(root,*lock,next,locks,OHC_N_PRESENT,verify_post,&early));
+    ohc_recovery_post_release_unlock(locks);
+    assert(!POST_STAGE());
+    assert(ohc_recovery_post_release_reserve(root,*lock,locks,OHC_N_PRESENT,verify_post,&early)<0);
+    uint8_t bytes[sizeof(post_journal)];
+    assert(pread(history,bytes,sizeof(bytes),0)==(ssize_t)sizeof(bytes) && !memcmp(bytes,post_journal,sizeof(bytes)));
+    close(history);close(next);
+    for(size_t i=0;i<sizeof(retained)/sizeof(retained[0]);i++) {
+        struct stat after;
+        assert(!fstatat(root,retained_names[i],&after,AT_SYMLINK_NOFOLLOW) && after.st_dev==retained[i].st_dev &&
+            after.st_ino==retained[i].st_ino && after.st_mode==retained[i].st_mode && after.st_size==retained[i].st_size);
+    }
+    assert(!unlinkat(root,"post-release-v1.approval",0));
+    assert(!unlinkat(root,"post-release-v1.used",AT_REMOVEDIR));
+    assert(!unlinkat(root,"post-release-v1.active",AT_REMOVEDIR));
+    assert(!unlinkat(current,"recovery.journal",0) && !unlinkat(current,"recovery.lock",0));
+#undef POST_STAGE
+}
+
 static void arm_retry_case(int phase) {
     char path[]="/tmp/ohc-arm-retry-XXXXXX";
     assert(mkdtemp(path));
@@ -598,6 +736,7 @@ static void arm_retry_case(int phase) {
     struct stat marker;
     assert(!fstatat(root,"maintenance-v1.used",&marker,AT_SYMLINK_NOFOLLOW) && S_ISDIR(marker.st_mode));
     assert(!fstatat(root,"arm-retry-v1.used",&marker,AT_SYMLINK_NOFOLLOW) && S_ISDIR(marker.st_mode));
+    if(phase>=22)post_release_case(db,root,&lock,next,phase);
     close(next);
     const int histories[]={old,failed};
     for(size_t i=0;i<2;i++) {
@@ -616,6 +755,8 @@ int main(void) {
     arm_retry_case(0);
     for(int phase=17;phase<=21;phase++)arm_retry_case(phase);
     puts("P1_ARM_ONLY_RETRY_POSIX_OK=6;LOCKS_AND_AUTHORIZATION;PRE_AND_POST_RENAME_EXIT;PUBLICATION_AND_CONSUMPTION_IO_FAILURE;HISTORY_BYTES_RETAINED");
+    for(int phase=22;phase<=24;phase++)arm_retry_case(phase);
+    puts("P1_POST_RELEASE_POSIX_OK=3;EXACT_TRACE;THREE_LOCKS;BEFORE_AND_AFTER_RENAME_EXIT;PERMISSION;CLOSED_AFTER_OFFER_FAILURE");
     preservation_case(0);preservation_case(15);preservation_case(16);
     puts("P1_EMPTY_RESERVATION_PRESERVATION_OK");
     pinned_recovery_slots();

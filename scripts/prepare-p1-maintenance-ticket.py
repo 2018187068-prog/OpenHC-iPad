@@ -32,12 +32,13 @@ def main():
     evidence = parser.add_mutually_exclusive_group(required=True)
     evidence.add_argument('--original-journal-sha256')
     evidence.add_argument('--arm-retry-evidence-sha256', help='SHA-256 of the OHCARM01 evidence bundle')
+    evidence.add_argument('--post-release-evidence-sha256', help='SHA-256 of the OHCPOST1 evidence bundle')
     parser.add_argument('--window-ms', type=int, default=120_000)
     parser.add_argument('--output', type=Path, required=True, help='New unsigned binary body')
     args = parser.parse_args()
     try:
-        digest = (args.arm_retry_evidence_sha256 if args.arm_retry_evidence_sha256 is not None
-                  else args.original_journal_sha256)
+        digest = next(value for value in (args.original_journal_sha256, args.arm_retry_evidence_sha256,
+                                         args.post_release_evidence_sha256) if value is not None)
         body = make_body(args.clock.read_text(encoding='ascii'), digest, args.window_ms)
         with args.output.open('xb') as output:
             output.write(body)

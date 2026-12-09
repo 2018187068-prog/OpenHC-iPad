@@ -46,6 +46,11 @@ static bool arm_retry_idle(ohc_native_presence baseline) {
     return now>=0 && now<=INT64_MAX-12000 && ohc_target_reservation_idle_with_baseline(now+12000,baseline);
 }
 
+static bool post_release_idle(ohc_native_presence baseline) {
+    return baseline==OHC_N_PRESENT && ohc_device_stack_post_release_ready() &&
+        arm_retry_idle(baseline) && ohc_device_stack_post_release_ready();
+}
+
 static uint64_t read_u64(const uint8_t *bytes) {
     uint64_t value=0;
     for(size_t i=0;i<8;i++)value=(value<<8)|bytes[i];
@@ -65,9 +70,10 @@ static int run_maintenance(const char *action) {
     const bool migrate=!strcmp(action,"--maintenance-migrate");
     const bool preserve=!strcmp(action,"--maintenance-preserve-empty");
     const bool arm_retry=!strcmp(action,"--maintenance-retry-arm");
+    const bool post_release=!strcmp(action,"--maintenance-retry-post-release");
     const bool rollback=!strcmp(action,"--maintenance-rollback");
     if(geteuid()!=0)return 78;
-    if(!stage && !migrate && !rollback && !preserve && !arm_retry) {
+    if(!stage && !migrate && !rollback && !preserve && !arm_retry && !post_release) {
         ohc_start_trust_policy policy;
         char boot[37];uint64_t now;
         if(strcmp(action,"--maintenance-clock") || !ohc_start_trust_policy_load(&policy) ||
@@ -81,7 +87,7 @@ static int run_maintenance(const char *action) {
     const uint8_t *ticket=input_bytes;
     size_t length=0;
     ohc_start_trust_policy policy,old_policy;
-    if(stage || migrate || preserve || arm_retry) {
+    if(stage || migrate || preserve || arm_retry || post_release) {
         struct stat input;
         if(fstat(STDIN_FILENO,&input) || !S_ISREG(input.st_mode) || input.st_size<=0 ||
            input.st_size>=(off_t)sizeof(input_bytes) || !ohc_start_trust_policy_load(&policy))return 78;
@@ -110,6 +116,8 @@ static int run_maintenance(const char *action) {
             ohc_start_trust_maintenance_verify,&policy);
         else if(migrate)ok=ohc_recovery_maintenance_migrate(root,lock,ticket,length,
             ohc_start_trust_maintenance_verify,&old_policy,&policy);
+        else if(post_release)ok=ohc_recovery_post_release_stage(root,lock,ticket,length,
+            ohc_start_trust_post_release_verify,&policy,post_release_idle);
         else if(arm_retry)ok=ohc_recovery_arm_retry_stage(root,lock,ticket,length,
             ohc_start_trust_arm_retry_verify,&policy,arm_retry_idle);
         else if(preserve) {

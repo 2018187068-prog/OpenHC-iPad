@@ -71,6 +71,8 @@ ohc_start_maintenance_status ohc_start_trust_maintenance_verify(const void *poli
     const uint8_t *journal,size_t journal_length);
 ohc_start_maintenance_status ohc_start_trust_arm_retry_verify(const void *policy,const uint8_t *ticket,size_t length,
     const uint8_t *evidence,size_t evidence_length);
+ohc_start_maintenance_status ohc_start_trust_post_release_verify(const void *policy,const uint8_t *ticket,size_t length,
+    const uint8_t *evidence,size_t evidence_length);
 bool ohc_start_maintenance_clock(char boot[37],uint64_t *monotonic_ms);
 
 /* Detached preservation authorization over the old ticket and exact directory pins. */

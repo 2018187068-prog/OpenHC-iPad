@@ -130,7 +130,7 @@ static bool list(uint32_t pids[OHC_T_PID_LIMIT],size_t *n,int64_t end) {
     for(size_t i=0;i<*n;i++)if(!pids[i] || (i && pids[i]==pids[i-1]))return false;
     return pids[0]==1 && within(end);
 }
-static inventory read_inventory_checked(const char *private_program,int64_t end,const char **reason) {
+static inventory read_inventory_checked(const char *private_program,int64_t end,const char **reason,bool *stack_seen) {
     uint32_t pids[OHC_T_PID_LIMIT],after[OHC_T_PID_LIMIT],stack_pid=0;
     size_t n=0,m=0,stacks=0,daemons=0;
     uint32_t daemon_pid=0;
@@ -163,6 +163,7 @@ static inventory read_inventory_checked(const char *private_program,int64_t end,
     else if(n!=m || memcmp(after,pids,n*sizeof(*pids)))incomplete="pid_list_changed";
     if(incomplete) {
         if(reason)*reason=incomplete;
+        if(stack_seen)*stack_seen=stacks!=0;
         return (inventory){.helpers=helper?OHC_N_PRESENT:OHC_N_UNKNOWN};
     }
     /* Apple restoration requires the launch-observed bluetoothd process;
@@ -173,7 +174,7 @@ static inventory read_inventory_checked(const char *private_program,int64_t end,
         stacks==1?stack_pid:0,daemons==1?daemon_pid:0,mutator,reservation_users};
 }
 static inventory read_inventory(const char *private_program,int64_t end) {
-    return read_inventory_checked(private_program,end,NULL);
+    return read_inventory_checked(private_program,end,NULL,NULL);
 }
 static ohc_native_presence baseline_denied(const char *phase,const char *reason,int status) {
     ohc_start_diagnostic(phase,reason,status);
@@ -196,7 +197,7 @@ static ohc_native_presence read_bluetooth_baseline(int64_t end,bool *pid_churn) 
         if(before[i].registration!=expected)return baseline_denied("observer_job_before",job_label[i],status[i]);
     }
     const char *incomplete=NULL;
-    const inventory inv=read_inventory_checked(NULL,end,&incomplete);
+    const inventory inv=read_inventory_checked(NULL,end,&incomplete,NULL);
     if(inv.apple!=apple || inv.stack!=OHC_N_ABSENT || inv.helpers!=OHC_N_ABSENT ||
        before[OHC_T_JOB_DAEMON].running_pid!=inv.daemon_pid) {
         *pid_churn=incomplete && !strcmp(incomplete,"pid_list_changed");
@@ -283,7 +284,7 @@ typedef struct {
     ohc_native_binding binding;
     uint8_t guard[16];
     ohc_target_recovery_transaction transaction;
-    bool unprovisioned_prearm, preparation_only;
+    bool unprovisioned_prearm, preparation_only, retry_restore_inventory;
     const ohc_target_private_stack *private_stack;
     ohc_target_recovery_transaction_source transaction_source;
     void *source_context;
@@ -350,10 +351,26 @@ static bool collect(void *p,uint64_t query,ohc_observer_phase phase,int64_t end,
     /* Reserve time for the authenticated reply even after an OS timeout.
      * The channel still refuses a reply if an OS call overruns the hard end. */
     int64_t work_end=end-before>25?end-25:0;
-    if(read_job(OHC_T_JOB_LEGACY_RECOVERY,work_end).registration!=OHC_N_ABSENT)return false;
-    job daemon=read_job(OHC_T_JOB_DAEMON,work_end),tool=read_job(OHC_T_JOB_TOOL,work_end);
-    job le=read_job(OHC_T_JOB_LE,work_end),stack=read_job(OHC_T_JOB_STACK,work_end);
-    inventory inv=read_inventory(ctx->private_stack?ctx->private_stack->authenticated_program:NULL,work_end);
+    job daemon,tool,le,stack;
+    inventory inv;
+    for(unsigned attempt=0;;attempt++) {
+        if(read_job(OHC_T_JOB_LEGACY_RECOVERY,work_end).registration!=OHC_N_ABSENT)return false;
+        daemon=read_job(OHC_T_JOB_DAEMON,work_end);
+        tool=read_job(OHC_T_JOB_TOOL,work_end);
+        le=read_job(OHC_T_JOB_LE,work_end);
+        stack=read_job(OHC_T_JOB_STACK,work_end);
+        const char *incomplete=NULL;
+        bool stack_seen=false;
+        inv=read_inventory_checked(ctx->private_stack?ctx->private_stack->authenticated_program:NULL,
+            work_end,&incomplete,&stack_seen);
+        /* Re-take job and process observations once after transient churn.
+         * Never retry a positive competing process, invalid metadata or an
+         * expired window. Journal and namespace are checked after the sample. */
+        if(!ctx->retry_restore_inventory || attempt || !incomplete || strcmp(incomplete,"pid_list_changed") ||
+           stack_seen || inv.helpers==OHC_N_PRESENT || stack.registration!=OHC_N_ABSENT ||
+           daemon.registration==OHC_N_UNKNOWN || tool.registration==OHC_N_UNKNOWN ||
+           le.registration==OHC_N_UNKNOWN || !within(work_end))break;
+    }
     ohc_on_demand_facts private_facts={0};
     bool off;
     if(ctx->preparation_only) {
@@ -554,7 +571,8 @@ static bool collect_live_journal(void *context,uint64_t query,ohc_observer_phase
     if(final && (!state->independently_clean_at || state->last_sequence+3!=r.sequence ||
        query!=state->last_query+1 || now<state->independently_clean_at ||
        now-state->independently_clean_at>=OHC_OBSERVER_WINDOW_MS))return live_sample_denied("final_window");
-    target_context target={.binding=channel->binding,.private_stack=stack};
+    target_context target={.binding=channel->binding,.private_stack=stack,
+        .retry_restore_inventory=r.state==OHC_N_RESTORE_APPLE && !r.intent};
     memcpy(target.guard,channel->guard,sizeof(target.guard));
     uint8_t before_bytes[OHC_RECOVERY_RECORD_SIZE],after_bytes[OHC_RECOVERY_RECORD_SIZE];
     if(!transaction_from_record(r,final?state->independently_clean_at:0,&target.transaction) ||

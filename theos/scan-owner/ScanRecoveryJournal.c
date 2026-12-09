@@ -139,6 +139,7 @@ int ohc_recovery_start_lock(int root) {
     return -1;
 }
 int ohc_recovery_start_reserve(int root,int lock) {
+    if(ohc_recovery_post_release_selected(root))return -1;
     if(!start_locked(root,lock))return -1;
     const int active=openat(root,active_slot,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
     if(active<0 && errno!=ENOENT)return -1;
@@ -181,6 +182,12 @@ static const char arm_pending[]="arm-retry-v1.pending";
 static const char arm_used[]="arm-retry-v1.used";
 static const char arm_publishing[]="arm-retry-v1.publishing";
 static const char arm_archive_pending[]="arm-retry-v1.archive-pending";
+static const char post_slot[]="post-release-v1.active";
+static const char post_approval[]="post-release-v1.approval";
+static const char post_pending[]="post-release-v1.pending";
+static const char post_used[]="post-release-v1.used";
+static const char post_publishing[]="post-release-v1.publishing";
+static const char post_archive_pending[]="post-release-v1.archive-pending";
 static const char used[]="maintenance-v1.used";
 static const char cancelled[]="maintenance-v1.cancelled";
 static const char preserving[]="maintenance-v1.preserving";
@@ -309,6 +316,7 @@ static bool publish_approval(int root,int old,const uint8_t *ticket,size_t lengt
 
 bool ohc_recovery_maintenance_stage(int root,int lock,const uint8_t *ticket,size_t length,
     ohc_start_maintenance_verify verify,const void *context) {
+    if(ohc_recovery_post_release_selected(root))return false;
     if(!start_locked(root,lock) || !missing(root,successor) || !missing(root,used) ||
        !missing(root,cancelled) || !missing(root,migrating) || !missing(root,preserving))return false;
     const int old=maintenance_legacy_lock(root);
@@ -356,6 +364,7 @@ static bool preserve_approval(int root,int source,const char *active,const char 
 
 bool ohc_recovery_maintenance_migrate(int root,int lock,const uint8_t *ticket,size_t length,
     ohc_start_maintenance_verify verify,const void *old_policy,const void *current_policy) {
+    if(ohc_recovery_post_release_selected(root))return false;
     if(!start_locked(root,lock) || !missing(root,successor) || !missing(root,used) ||
        !missing(root,cancelled) || !missing(root,preserving))return false;
     const int old=maintenance_legacy_lock(root);
@@ -393,6 +402,7 @@ int ohc_recovery_start_reserve_checked(int root,int lock,int *legacy_lock,
     ohc_start_maintenance_verify verify,const void *context) {
     if(!legacy_lock)return -1;
     *legacy_lock=-1;
+    if(ohc_recovery_post_release_selected(root))return -1;
     const char *reason=NULL;
     if(!start_locked(root,lock))reason="start_lock";
     else if(!missing(root,migrating) || !missing(root,preserving))reason="migration_pending";
@@ -432,7 +442,7 @@ int ohc_recovery_start_reserve_checked(int root,int lock,int *legacy_lock,
 }
 
 int ohc_recovery_open_pinned_slot(int database,uint64_t device,uint64_t inode) {
-    const char *const slots[]={active_slot,successor,arm_slot};
+    const char *const slots[]={active_slot,successor,arm_slot,post_slot};
     struct stat parent;
     if(!inode || fstat(database,&parent) || !S_ISDIR(parent.st_mode) ||
        parent.st_uid!=geteuid() || (parent.st_mode&0022))return -1;
@@ -488,7 +498,7 @@ static size_t read_named(int root,const char *name,uint8_t *bytes,size_t capacit
 }
 
 static size_t read_history(int root,const char *slot,int lock,uint8_t *bytes,size_t capacity,
-    ohc_recovery_record *last,bool arm_prefix) {
+    ohc_recovery_record *last,bool (*prefix)(const uint8_t *,size_t,ohc_recovery_record *)) {
     const int directory=openat(root,slot,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
     if(directory<0)return 0;
     size_t n=0;
@@ -496,7 +506,7 @@ static size_t read_history(int root,const char *slot,int lock,uint8_t *bytes,siz
        !flock(lock,LOCK_EX|LOCK_NB)) {
         const int fd=open_existing(directory);
         n=read_exact_file(directory,"recovery.journal",fd,bytes,capacity);
-        if(!n || (arm_prefix ? !arm_only(bytes,n,last) :
+        if(!n || (prefix ? !prefix(bytes,n,last) :
             (lseek(fd,0,SEEK_SET)!=0 || !read_existing(fd,last))) ||
            !same_named_inode(root,slot,directory))n=0;
         if(fd>=0)close(fd);
@@ -515,7 +525,7 @@ static bool arm_retry_eligible(int root) {
     return ok;
 }
 
-static ohc_start_maintenance_status verify_arm_retry(int root,const int locks[2],const uint8_t *ticket,size_t length,
+static ohc_start_maintenance_status verify_arm_retry(int root,const int *locks,const uint8_t *ticket,size_t length,
     ohc_start_maintenance_verify verify,const void *context,ohc_native_presence *baseline) {
     enum { header=12,max_prior=OHC_RECOVERY_MAX_RECORDS*OHC_RECOVERY_RECORD_SIZE,
         failed_size=4*OHC_RECOVERY_RECORD_SIZE };
@@ -523,8 +533,8 @@ static ohc_start_maintenance_status verify_arm_retry(int root,const int locks[2]
     if(!verify || !length || length>OHC_START_MAINTENANCE_MAX || !arm_retry_eligible(root))return OHC_MAINTENANCE_DENIED;
     const size_t consumed=read_named(root,approval,evidence+header,OHC_START_MAINTENANCE_MAX);
     ohc_recovery_record original,failed;
-    const size_t prior=read_history(root,active_slot,locks[0],evidence+header+consumed,max_prior,&original,false);
-    const size_t retry=read_history(root,successor,locks[1],evidence+header+consumed+prior,failed_size,&failed,true);
+    const size_t prior=read_history(root,active_slot,locks[0],evidence+header+consumed,max_prior,&original,NULL);
+    const size_t retry=read_history(root,successor,locks[1],evidence+header+consumed+prior,failed_size,&failed,arm_only);
     if(!consumed || !prior || !retry || original.state!=OHC_N_UNRESOLVED ||
        !memcmp(original.guard_incarnation,failed.guard_incarnation,sizeof(original.guard_incarnation))) {
         ohc_start_diagnostic("arm_retry","history_or_arm_prefix",0);
@@ -536,124 +546,265 @@ static ohc_start_maintenance_status verify_arm_retry(int root,const int locks[2]
     return verify(context,ticket,length,evidence,header+consumed+prior+retry);
 }
 
-void ohc_recovery_arm_retry_unlock(int locks[2]) {
-    for(size_t i=0;i<2;i++) {
+/* ARM completed, both Apple jobs unloaded and reloaded, and no private
+ * stack or Owner start intent was ever written. */
+static bool post_release_trace(const uint8_t *bytes,size_t length,ohc_recovery_record *last) {
+    static const ohc_native_state states[]={OHC_N_NEW,OHC_N_NEW,OHC_N_NEW,OHC_N_NEW,
+        OHC_N_RELEASE_APPLE,OHC_N_RELEASE_APPLE,OHC_N_RELEASE_APPLE,OHC_N_RELEASE_APPLE,OHC_N_RELEASE_APPLE,
+        OHC_N_RELEASE_STACK,OHC_N_RELEASE_STACK,OHC_N_RELEASE_STACK,OHC_N_WAIT_EXIT,
+        OHC_N_RESTORE_STACK_ABSENT,OHC_N_RESTORE_STACK_ABSENT,OHC_N_RESTORE_STACK_ABSENT,
+        OHC_N_RESTORE_STACK_ABSENT,OHC_N_RESTORE_STACK_ABSENT,OHC_N_RESTORE_APPLE,OHC_N_UNRESOLVED};
+    static const unsigned intents[]={0,0,OHC_N_ARM+1,0,0,OHC_N_UNLOAD_DAEMON+1,0,OHC_N_UNLOAD_TOOL+1,0,0,
+        OHC_N_REVOKE+1,0,0,0,OHC_N_LOAD_TOOL+1,0,OHC_N_LOAD_DAEMON+1,0,0,0};
+    if(length!=sizeof(states)/sizeof(states[0])*OHC_RECOVERY_RECORD_SIZE)return false;
+    ohc_recovery_record record={0};
+    for(size_t i=0;i<sizeof(states)/sizeof(states[0]);i++) {
+        ohc_recovery_record next;
+        uint8_t canonical[OHC_RECOVERY_RECORD_SIZE];
+        const uint8_t *entry=bytes+i*OHC_RECOVERY_RECORD_SIZE;
+        if(!ohc_recovery_record_decode(&next,entry) || !ohc_recovery_record_encode(&next,canonical) ||
+           memcmp(entry,canonical,sizeof(canonical)) || next.sequence!=i+1 || next.state!=states[i] ||
+           next.intent!=intents[i] || next.revoked!=(i>=10) || (!!next.absent_baseline_query)!=(i>0) ||
+           next.apple_baseline_absent || next.child!=OHC_R_NOT_STARTED || next.stack_child!=OHC_R_NOT_STARTED ||
+           next.stack_session_device || next.stack_session_inode || next.stack_endpoint_inode ||
+           next.stack_transport_blocked || (i && !ohc_recovery_record_follows(&record,&next)))return false;
+        record=next;
+    }
+    *last=record;
+    return true;
+}
+
+static bool directory_entries(int parent,const char *only);
+
+static bool consumed_marker(int root,const char *name) {
+    const int fd=openat(root,name,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+    if(fd<0)return false;
+    const bool ok=recovery_directory(fd) && directory_entries(fd,NULL) && same_named_inode(root,name,fd);
+    close(fd);
+    return ok;
+}
+
+static ohc_start_maintenance_status verify_post_release(int root,const int *locks,const uint8_t *ticket,size_t length,
+    ohc_start_maintenance_verify verify,const void *context,ohc_native_presence *baseline) {
+    enum { header=16,max_prior=OHC_RECOVERY_MAX_RECORDS*OHC_RECOVERY_RECORD_SIZE,
+        arm_size=4*OHC_RECOVERY_RECORD_SIZE,failed_size=20*OHC_RECOVERY_RECORD_SIZE };
+    uint8_t evidence[header+2*OHC_START_MAINTENANCE_MAX+max_prior+arm_size+failed_size]="OHCPOST1";
+    if(!verify || !length || length>OHC_START_MAINTENANCE_MAX || !consumed_marker(root,used) ||
+       !consumed_marker(root,arm_used) || !missing(root,cancelled) || !missing(root,preserving) ||
+       !missing(root,migrating) || !missing(root,approval_pending) ||
+       !missing(root,"maintenance-v1.original-pending") || !missing(root,arm_pending) ||
+       !missing(root,arm_publishing) || !missing(root,arm_archive_pending) || !missing(root,post_used))
+        return OHC_MAINTENANCE_DENIED;
+    const char *const slots[]={active_slot,successor,arm_slot};
+    const size_t caps[]={max_prior,arm_size,failed_size};
+    bool (*const predicates[])(const uint8_t *,size_t,ohc_recovery_record *)={NULL,arm_only,post_release_trace};
+    const size_t old=read_named(root,approval,evidence+header,OHC_START_MAINTENANCE_MAX);
+    const size_t arm=read_named(root,arm_approval,evidence+header+old,OHC_START_MAINTENANCE_MAX);
+    if(!old || !arm)return OHC_MAINTENANCE_DENIED;
+    size_t at=header+old+arm;
+    ohc_recovery_record records[3];
+    size_t sizes[4]={old,arm,0,0};
+    for(size_t i=0;i<3;i++) {
+        const size_t n=read_history(root,slots[i],locks[i],evidence+at,caps[i],&records[i],predicates[i]);
+        if(!n || records[i].state!=OHC_N_UNRESOLVED)return OHC_MAINTENANCE_DENIED;
+        for(size_t k=0;k<i;k++)
+            if(!memcmp(records[k].guard_incarnation,records[i].guard_incarnation,16))return OHC_MAINTENANCE_DENIED;
+        if(i<2)sizes[i+2]=n;
+        at+=n;
+    }
+    if(records[1].apple_baseline_absent)return OHC_MAINTENANCE_DENIED;
+    for(size_t i=0;i<4;i++) {
+        evidence[8+2*i]=(uint8_t)(sizes[i]>>8);
+        evidence[9+2*i]=(uint8_t)sizes[i];
+    }
+    *baseline=OHC_N_PRESENT;
+    return verify(context,ticket,length,evidence,at);
+}
+
+typedef struct {
+    const char *name,*slot,*approval,*pending,*used,*publishing,*archive_pending;
+    size_t histories;
+    ohc_start_maintenance_status (*verify_history)(int,const int *,const uint8_t *,size_t,
+        ohc_start_maintenance_verify,const void *,ohc_native_presence *);
+} retry_lane;
+
+static const retry_lane arm_lane={"arm-retry-v1",arm_slot,arm_approval,arm_pending,arm_used,
+    arm_publishing,arm_archive_pending,2,verify_arm_retry};
+static const retry_lane post_lane={"post-release-v1",post_slot,post_approval,post_pending,post_used,
+    post_publishing,post_archive_pending,3,verify_post_release};
+
+static void unlock_retry_history(const retry_lane *lane,int *locks) {
+    for(size_t i=0;i<lane->histories;i++) {
         if(locks[i]>=0)close(locks[i]);
         locks[i]=-1;
     }
 }
 
-static bool lock_arm_history(int root,int locks[2]) {
-    locks[0]=lock_history(root,active_slot);
-    if(locks[0]<0)return false;
-    locks[1]=lock_history(root,successor);
-    if(locks[1]>=0)return true;
-    ohc_recovery_arm_retry_unlock(locks);
-    return false;
+static bool lock_retry_history(int root,const retry_lane *lane,int *locks) {
+    const char *const slots[]={active_slot,successor,arm_slot};
+    for(size_t i=0;i<lane->histories;i++)locks[i]=-1;
+    for(size_t i=0;i<lane->histories;i++) {
+        locks[i]=lock_history(root,slots[i]);
+        if(locks[i]<0) {
+            unlock_retry_history(lane,locks);
+            return false;
+        }
+    }
+    return true;
 }
 
 /* Publish/renew can be recovered only by root staging. Ordinary Start
  * cannot complete a failed publication, even after the signed file appears. */
-static bool arm_publication_fence(int root,bool lift) {
-    if(!lift && mkdirat(root,arm_publishing,0700) && errno!=EEXIST)return false;
-    const int marker=openat(root,arm_publishing,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+static bool retry_publication_fence(const retry_lane *lane,int root,bool lift) {
+    if(!lift && mkdirat(root,lane->publishing,0700) && errno!=EEXIST)return false;
+    const int marker=openat(root,lane->publishing,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
     if(marker<0)return false;
-    const bool ok=recovery_directory(marker) && same_named_inode(root,arm_publishing,marker) && !fsync(root) &&
-        (!lift || (!unlinkat(root,arm_publishing,AT_REMOVEDIR) && !fsync(root)));
+    const bool ok=recovery_directory(marker) && same_named_inode(root,lane->publishing,marker) && !fsync(root) &&
+        (!lift || (!unlinkat(root,lane->publishing,AT_REMOVEDIR) && !fsync(root)));
     close(marker);
     return ok;
 }
 
-static bool publish_arm_approval(int root,const int locks[2],const uint8_t *ticket,size_t length,
+static bool publish_retry_approval(const retry_lane *lane,int root,const int *locks,const uint8_t *ticket,size_t length,
     ohc_start_maintenance_verify verify,const void *context) {
-    if(!arm_publication_fence(root,false) || !clear_pending(root,arm_pending))return false;
-    const int fd=openat(root,arm_pending,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600);
+    if(!retry_publication_fence(lane,root,false) || !clear_pending(root,lane->pending))return false;
+    const int fd=openat(root,lane->pending,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600);
     if(fd<0)return false;
     ohc_native_presence baseline;
     const bool ok=regular(fd) && transfer(fd,(uint8_t *)ticket,length,true) && !fsync(fd) &&
-        same_named_inode(root,arm_pending,fd) &&
-        verify_arm_retry(root,locks,ticket,length,verify,context,&baseline)==OHC_MAINTENANCE_VALID &&
-        !renameat(root,arm_pending,root,arm_approval) && !fsync(root);
+        same_named_inode(root,lane->pending,fd) &&
+        lane->verify_history(root,locks,ticket,length,verify,context,&baseline)==OHC_MAINTENANCE_VALID &&
+        !renameat(root,lane->pending,root,lane->approval) && !fsync(root);
     close(fd);
     return ok;
 }
 
-static bool replace_expired_arm_approval(int root,const int locks[2],const uint8_t *ticket,size_t length,
+static bool replace_expired_retry_approval(const retry_lane *lane,int root,const int *locks,const uint8_t *ticket,size_t length,
     ohc_start_maintenance_verify verify,const void *context) {
-    const int source=openat(root,arm_approval,O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
+    const int source=openat(root,lane->approval,O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
     if(source<0)return false;
     uint8_t active[OHC_START_MAINTENANCE_MAX],previous[OHC_START_MAINTENANCE_MAX];
-    const size_t active_n=read_exact_file(root,arm_approval,source,active,sizeof(active));
+    const size_t active_n=read_exact_file(root,lane->approval,source,active,sizeof(active));
     ohc_native_presence baseline;
     bool ok=false;
     if(active_n==length && !memcmp(active,ticket,length)) {
-        ok=missing(root,arm_pending) && missing(root,arm_archive_pending) && !fsync(root);
-    } else if(verify_arm_retry(root,locks,active,active_n,verify,context,&baseline)==OHC_MAINTENANCE_EXPIRED) {
+        ok=missing(root,lane->pending) && missing(root,lane->archive_pending) && !fsync(root);
+    } else if(lane->verify_history(root,locks,active,active_n,verify,context,&baseline)==OHC_MAINTENANCE_EXPIRED) {
         char archive[64];size_t previous_n=0;
-        if(approval_archive(root,"arm-retry-v1",NULL,archive,previous,&previous_n) && arm_publication_fence(root,false)) {
+        if(approval_archive(root,lane->name,NULL,archive,previous,&previous_n) && retry_publication_fence(lane,root,false)) {
             const bool retained=active_n==previous_n && !memcmp(active,previous,active_n);
-            ok=(retained || preserve_approval(root,source,arm_approval,arm_archive_pending,
-                archive,active,active_n)) && !fsync(root) && publish_arm_approval(root,locks,ticket,length,verify,context);
+            ok=(retained || preserve_approval(root,source,lane->approval,lane->archive_pending,
+                archive,active,active_n)) && !fsync(root) && publish_retry_approval(lane,root,locks,ticket,length,verify,context);
         }
     }
     close(source);
     return ok;
 }
 
-bool ohc_recovery_arm_retry_stage(int root,int lock,const uint8_t *ticket,size_t length,
+static bool retry_stage(const retry_lane *lane,int root,int lock,const uint8_t *ticket,size_t length,
     ohc_start_maintenance_verify verify,const void *context,ohc_arm_retry_idle idle) {
-    int locks[2]={-1,-1};
-    if(!ticket || !idle || !start_locked(root,lock) || !missing(root,arm_slot) ||
-       !lock_arm_history(root,locks))return false;
+    int locks[3]={-1,-1,-1};
+    if(!ticket || !idle || !start_locked(root,lock) || !missing(root,lane->slot) ||
+       !lock_retry_history(root,lane,locks))return false;
     ohc_native_presence baseline;
-    bool ok=verify_arm_retry(root,locks,ticket,length,verify,context,&baseline)==OHC_MAINTENANCE_VALID;
+    bool ok=lane->verify_history(root,locks,ticket,length,verify,context,&baseline)==OHC_MAINTENANCE_VALID;
     if(ok && !idle(baseline)) {
-        ohc_start_diagnostic("arm_retry","idle_baseline_unconfirmed",0);
+        ohc_start_diagnostic(lane->name,"idle_baseline_unconfirmed",0);
         ok=false;
     }
-    if(ok)ok=missing(root,arm_approval)?publish_arm_approval(root,locks,ticket,length,verify,context):
-        replace_expired_arm_approval(root,locks,ticket,length,verify,context);
-    if(ok && !missing(root,arm_publishing))ok=arm_publication_fence(root,true);
-    ohc_recovery_arm_retry_unlock(locks);
+    if(ok)ok=missing(root,lane->approval)?publish_retry_approval(lane,root,locks,ticket,length,verify,context):
+        replace_expired_retry_approval(lane,root,locks,ticket,length,verify,context);
+    if(ok && !missing(root,lane->publishing))ok=retry_publication_fence(lane,root,true);
+    unlock_retry_history(lane,locks);
     return ok;
 }
 
-bool ohc_recovery_arm_retry_selected(int root) {
-    return !missing(root,arm_approval) || !missing(root,arm_slot) || !missing(root,arm_used) ||
-        !missing(root,arm_pending) || !missing(root,arm_archive_pending) || !missing(root,arm_publishing);
+static bool retry_selected(const retry_lane *lane,int root) {
+    return !missing(root,lane->approval) || !missing(root,lane->slot) || !missing(root,lane->used) ||
+        !missing(root,lane->pending) || !missing(root,lane->archive_pending) || !missing(root,lane->publishing);
 }
 
-static bool arm_approval_valid(int root,const int locks[2],ohc_native_presence baseline,
+static bool retry_approval_valid(const retry_lane *lane,int root,const int *locks,ohc_native_presence baseline,
     ohc_start_maintenance_verify verify,const void *context) {
     uint8_t ticket[OHC_START_MAINTENANCE_MAX];
     ohc_native_presence pinned;
-    const size_t n=read_named(root,arm_approval,ticket,sizeof(ticket));
-    return missing(root,arm_pending) && missing(root,arm_archive_pending) && missing(root,arm_publishing) &&
-        verify_arm_retry(root,locks,ticket,n,verify,context,&pinned)==OHC_MAINTENANCE_VALID && pinned==baseline;
+    const size_t n=read_named(root,lane->approval,ticket,sizeof(ticket));
+    return missing(root,lane->pending) && missing(root,lane->archive_pending) && missing(root,lane->publishing) &&
+        lane->verify_history(root,locks,ticket,n,verify,context,&pinned)==OHC_MAINTENANCE_VALID && pinned==baseline;
+}
+
+static int retry_reserve(const retry_lane *lane,int root,int lock,int *locks,ohc_native_presence baseline,
+    ohc_start_maintenance_verify verify,const void *context) {
+    if(!start_locked(root,lock) || !missing(root,lane->slot) || !lock_retry_history(root,lane,locks))return -1;
+    int reservation=-1;
+    if(retry_approval_valid(lane,root,locks,baseline,verify,context) && !fsync(root) &&
+       !mkdirat(root,lane->slot,0700) && !fsync(root)) {
+        reservation=openat(root,lane->slot,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+        if(recovery_directory(reservation) && same_named_inode(root,lane->slot,reservation))return reservation;
+        if(reservation>=0)close(reservation);
+    }
+    unlock_retry_history(lane,locks);
+    return -1;
+}
+
+static bool retry_begin_offer(const retry_lane *lane,int root,int lock,int reservation,const int *locks,
+    ohc_native_presence baseline,ohc_start_maintenance_verify verify,const void *context) {
+    return start_locked(root,lock) && recovery_directory(reservation) && same_named_inode(root,lane->slot,reservation) &&
+        retry_approval_valid(lane,root,locks,baseline,verify,context) && !mkdirat(root,lane->used,0700) && !fsync(root);
+}
+
+void ohc_recovery_arm_retry_unlock(int locks[2]) {
+    unlock_retry_history(&arm_lane,locks);
+}
+
+bool ohc_recovery_arm_retry_selected(int root) {
+    return retry_selected(&arm_lane,root);
+}
+
+bool ohc_recovery_arm_retry_stage(int root,int lock,const uint8_t *ticket,size_t length,
+    ohc_start_maintenance_verify verify,const void *context,ohc_arm_retry_idle idle) {
+    if(ohc_recovery_post_release_selected(root))return false;
+    return retry_stage(&arm_lane,root,lock,ticket,length,verify,context,idle);
 }
 
 int ohc_recovery_arm_retry_reserve(int root,int lock,int locks[2],ohc_native_presence baseline,
     ohc_start_maintenance_verify verify,const void *context) {
-    if(!start_locked(root,lock) || !missing(root,arm_slot) || !lock_arm_history(root,locks))return -1;
-    int reservation=-1;
-    if(arm_approval_valid(root,locks,baseline,verify,context) && !fsync(root) &&
-       !mkdirat(root,arm_slot,0700) && !fsync(root)) {
-        reservation=openat(root,arm_slot,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
-        if(recovery_directory(reservation) && same_named_inode(root,arm_slot,reservation))return reservation;
-        if(reservation>=0)close(reservation);
-    }
-    ohc_recovery_arm_retry_unlock(locks);
-    return -1;
+    if(ohc_recovery_post_release_selected(root))return -1;
+    return retry_reserve(&arm_lane,root,lock,locks,baseline,verify,context);
 }
 
 bool ohc_recovery_arm_retry_begin_offer(int root,int lock,int reservation,const int locks[2],
     ohc_native_presence baseline,ohc_start_maintenance_verify verify,const void *context) {
-    return start_locked(root,lock) && recovery_directory(reservation) && same_named_inode(root,arm_slot,reservation) &&
-        arm_approval_valid(root,locks,baseline,verify,context) && !mkdirat(root,arm_used,0700) && !fsync(root);
+    if(ohc_recovery_post_release_selected(root))return false;
+    return retry_begin_offer(&arm_lane,root,lock,reservation,locks,baseline,verify,context);
+}
+
+void ohc_recovery_post_release_unlock(int locks[3]) {
+    unlock_retry_history(&post_lane,locks);
+}
+
+bool ohc_recovery_post_release_selected(int root) {
+    return retry_selected(&post_lane,root);
+}
+
+bool ohc_recovery_post_release_stage(int root,int lock,const uint8_t *ticket,size_t length,
+    ohc_start_maintenance_verify verify,const void *context,ohc_arm_retry_idle idle) {
+    return retry_stage(&post_lane,root,lock,ticket,length,verify,context,idle);
+}
+
+int ohc_recovery_post_release_reserve(int root,int lock,int locks[3],ohc_native_presence baseline,
+    ohc_start_maintenance_verify verify,const void *context) {
+    return retry_reserve(&post_lane,root,lock,locks,baseline,verify,context);
+}
+
+bool ohc_recovery_post_release_begin_offer(int root,int lock,int reservation,const int locks[3],
+    ohc_native_presence baseline,ohc_start_maintenance_verify verify,const void *context) {
+    return retry_begin_offer(&post_lane,root,lock,reservation,locks,baseline,verify,context);
 }
 
 bool ohc_recovery_maintenance_begin_offer(int root,int lock,int reservation,int legacy_lock,
     ohc_start_maintenance_verify verify,const void *context) {
+    if(ohc_recovery_post_release_selected(root))return false;
     return start_locked(root,lock) && recovery_directory(reservation) &&
         same_named_inode(root,successor,reservation) && missing(root,migrating) && missing(root,preserving) && missing(root,used) && missing(root,cancelled) &&
         approval_status(root,legacy_lock,verify,context)==OHC_MAINTENANCE_VALID && !mkdirat(root,used,0700) && !fsync(root);
@@ -696,6 +847,7 @@ static bool preserve_directory(int parent,const char *name,int archive,const cha
 bool ohc_recovery_maintenance_preserve_empty(int root,int lock,int stack,int stack_archive,
     const ohc_empty_reservation_pins *pins,ohc_start_maintenance_verify verify,
     ohc_preservation_authorize authorize,const void *context,ohc_preservation_idle idle) {
+    if(ohc_recovery_post_release_selected(root))return false;
     if(!pins || !pins->recovery_inode || !pins->session_inode || !authorize || !idle ||
        memcmp(pins->session,"ohc-",4) || pins->session[28] ||
        !start_locked(root,lock) || !recovery_directory(stack) || !recovery_directory(stack_archive) ||
@@ -752,6 +904,7 @@ bool ohc_recovery_maintenance_preserve_empty(int root,int lock,int stack,int sta
 }
 
 bool ohc_recovery_maintenance_rollback(int root,int lock) {
+    if(ohc_recovery_post_release_selected(root))return false;
     if(!start_locked(root,lock) || !missing(root,used) || !missing(root,preserving) || missing(root,approval))return false;
     /* Persist denial before removal so an interrupted rollback is retryable. */
     if(mkdirat(root,cancelled,0700) && errno!=EEXIST)return false;

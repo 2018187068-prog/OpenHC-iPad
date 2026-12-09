@@ -118,6 +118,14 @@ int ohc_recovery_arm_retry_reserve(int root,int lock,int locks[2],ohc_native_pre
 bool ohc_recovery_arm_retry_begin_offer(int root,int lock,int reservation,const int locks[2],
     ohc_native_presence,ohc_start_maintenance_verify,const void *);
 void ohc_recovery_arm_retry_unlock(int locks[2]);
+bool ohc_recovery_post_release_stage(int root,int lock,const uint8_t *,size_t,
+    ohc_start_maintenance_verify,const void *,ohc_arm_retry_idle);
+bool ohc_recovery_post_release_selected(int root);
+int ohc_recovery_post_release_reserve(int root,int lock,int locks[3],ohc_native_presence,
+    ohc_start_maintenance_verify,const void *);
+bool ohc_recovery_post_release_begin_offer(int root,int lock,int reservation,const int locks[3],
+    ohc_native_presence,ohc_start_maintenance_verify,const void *);
+void ohc_recovery_post_release_unlock(int locks[3]);
 bool ohc_recovery_maintenance_rollback(int root,int lock);
 bool ohc_recovery_start_discard_checked(int root,int lock,int reservation,int legacy_lock);
 bool ohc_recovery_journal_write(ohc_recovery_journal *,const ohc_recovery_record *);

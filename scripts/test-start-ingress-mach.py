@@ -55,8 +55,12 @@ def maintenance_wiring():
     assert admin.index('geteuid()!=0') < admin.index('ohc_recovery_start_lock(')
     assert admin.index('ohc_recovery_start_lock(') < admin.index('ohc_recovery_maintenance_stage(')
     assert 'ohc_start_trust_maintenance_verify,&policy' in admin
+    assert admin.index('geteuid()!=0') < admin.index('ohc_recovery_post_release_stage(')
+    assert entry.index('ohc_start_observer_baseline(') < entry.index('ohc_recovery_post_release_reserve(')
+    assert entry.index('ohc_recovery_post_release_begin_offer(') < entry.index('s->guard_offer_attempted=true;')
     namespace = re.sub(r'\s+', '', entry)
-    assert ('constohc_device_stack_namespacespace=s->arm_retry?OHC_STACK_ARM_RETRY:'
+    assert ('constohc_device_stack_namespacespace=s->post_release?OHC_STACK_POST_RELEASE:'
+            's->arm_retry?OHC_STACK_ARM_RETRY:'
             's->legacy_lock>=0?OHC_STACK_MAINTENANCE:OHC_STACK_NORMAL;') in namespace
     assert ('if(s->recovery_directory<0||'
             '!ohc_start_observer_bind_guard(&s->observer,sealed,s->recovery_directory,space))'

@@ -240,20 +240,51 @@ ohc_start_maintenance_status ohc_start_trust_maintenance_verify(const void *veri
     return OHC_MAINTENANCE_VALID;
 }
 
+static bool consumed_ticket(const uint8_t *old,size_t old_length,const uint8_t *evidence,size_t size,
+    const uint8_t *same_boot) {
+    uint8_t digest[32];
+    return old_length>=body_size+8 && old_length<=body_size+72 &&
+        !memcmp(old,"OHCMT001",8) && old[body_size]==0x30 && old[body_size+1]==old_length-body_size-2 &&
+        !memcmp(old+boot_at,same_boot,boot_size) && CC_SHA256(evidence,(CC_LONG)size,digest) &&
+        !memcmp(old+journal_at,digest,sizeof(digest)) && signature(old,body_size,old_length);
+}
+
 ohc_start_maintenance_status ohc_start_trust_arm_retry_verify(const void *policy,const uint8_t *ticket,size_t length,
     const uint8_t *evidence,size_t size) {
     enum { header=12,failed_size=4*256 };
     if(!evidence || size<header || memcmp(evidence,"OHCARM01",8))return maintenance_denied("arm_evidence");
     const size_t old_length=(size_t)evidence[8]*256+evidence[9];
     const size_t original_length=(size_t)evidence[10]*256+evidence[11];
-    if(old_length<body_size+8 || old_length>body_size+72 || !original_length ||
-       size!=header+old_length+original_length+failed_size || !ticket || length<body_size+8)
+    if(!original_length || size!=header+old_length+original_length+failed_size || !ticket || length<body_size+8)
         return maintenance_denied("arm_evidence_size");
     const uint8_t *old=evidence+header;
-    uint8_t digest[32];
-    if(memcmp(old,"OHCMT001",8) || old[body_size]!=0x30 || old[body_size+1]!=old_length-body_size-2 ||
-       memcmp(old+boot_at,ticket+boot_at,boot_size) ||
-       !CC_SHA256(old+old_length,(CC_LONG)original_length,digest) || memcmp(old+journal_at,digest,sizeof(digest)) ||
-       !signature(old,body_size,old_length))return maintenance_denied("arm_consumed_ticket");
+    if(!consumed_ticket(old,old_length,old+old_length,original_length,ticket+boot_at))
+        return maintenance_denied("arm_consumed_ticket");
+    return ohc_start_trust_maintenance_verify(policy,ticket,length,evidence,size);
+}
+
+ohc_start_maintenance_status ohc_start_trust_post_release_verify(const void *policy,const uint8_t *ticket,size_t length,
+    const uint8_t *evidence,size_t size) {
+    enum { header=16,arm_header=12,original_max=64*256,arm_size=4*256,post_size=20*256 };
+    if(!evidence || size<header || memcmp(evidence,"OHCPOST1",8) || !ticket || length<body_size+8)
+        return maintenance_denied("post_release_evidence");
+    const size_t old_length=(size_t)evidence[8]*256+evidence[9];
+    const size_t arm_length=(size_t)evidence[10]*256+evidence[11];
+    const size_t original_length=(size_t)evidence[12]*256+evidence[13];
+    const size_t failed_arm_length=(size_t)evidence[14]*256+evidence[15];
+    if(old_length>(body_size+72) || arm_length>(body_size+72) ||
+       !original_length || original_length>original_max || original_length%256 || failed_arm_length!=arm_size ||
+       size!=header+old_length+arm_length+original_length+arm_size+post_size)
+        return maintenance_denied("post_release_evidence_size");
+    const uint8_t *old=evidence+header,*arm=old+old_length,*original=arm+arm_length;
+    if(!consumed_ticket(old,old_length,original,original_length,ticket+boot_at))
+        return maintenance_denied("post_release_original_ticket");
+    uint8_t arm_evidence[arm_header+(body_size+72)+original_max+arm_size]="OHCARM01";
+    memcpy(arm_evidence+8,evidence+8,2);
+    memcpy(arm_evidence+10,evidence+12,2);
+    memcpy(arm_evidence+arm_header,old,old_length);
+    memcpy(arm_evidence+arm_header+old_length,original,original_length+arm_size);
+    if(!consumed_ticket(arm,arm_length,arm_evidence,arm_header+old_length+original_length+arm_size,ticket+boot_at))
+        return maintenance_denied("post_release_arm_ticket");
     return ohc_start_trust_maintenance_verify(policy,ticket,length,evidence,size);
 }

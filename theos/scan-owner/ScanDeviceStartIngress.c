@@ -34,9 +34,9 @@ struct ohc_device_start_ingress {
     uint32_t width,height;
     mach_port_t cancel;
     int recovery_root,recovery_lock,recovery_directory,legacy_lock;
-    int arm_history[2];
+    int arm_history[2],post_history[3];
     ohc_native_presence arm_baseline;
-    bool arm_retry;
+    bool arm_retry,post_release;
     bool bind_attempted,bound,guard_offer_attempted,offer_attempted,offered,cancelled;
 };
 static uint64_t read_ns(void) {
@@ -63,8 +63,8 @@ void ohc_device_start_ingress_close(ohc_device_start_ingress *s,bool guard_reape
     if(!s)return;
     ohc_start_request_close(&s->request);drop_receive(s->cancel);
     if(s->platform)ohc_start_device_platform_close(s->platform);
-    bool clear_stack=!s->arm_retry && !s->guard_offer_attempted;
-    if(!s->arm_retry && !clear_stack && guard_reaped && s->recovery_directory>=0) {
+    bool clear_stack=!s->arm_retry && !s->post_release && !s->guard_offer_attempted;
+    if(!s->arm_retry && !s->post_release && !clear_stack && guard_reaped && s->recovery_directory>=0) {
         ohc_recovery_record record;
         struct stat entry;
         const bool no_journal=fstatat(s->recovery_directory,"recovery.journal",&entry,AT_SYMLINK_NOFOLLOW)<0 && errno==ENOENT;
@@ -80,6 +80,7 @@ void ohc_device_start_ingress_close(ohc_device_start_ingress *s,bool guard_reape
         close(s->recovery_directory);
     }
     ohc_recovery_arm_retry_unlock(s->arm_history);
+    ohc_recovery_post_release_unlock(s->post_history);
     if(s->legacy_lock>=0)close(s->legacy_lock);
     if(s->recovery_lock>=0)close(s->recovery_lock);
     if(s->recovery_root>=0)close(s->recovery_root);
@@ -125,6 +126,7 @@ ohc_device_start_ingress *ohc_device_start_ingress_take(const ohc_start_trust_po
     if(!s) {ohc_start_request_close(&request);return NULL;}
     s->recovery_root=s->recovery_lock=s->recovery_directory=s->legacy_lock=-1;
     s->arm_history[0]=s->arm_history[1]=-1;
+    s->post_history[0]=s->post_history[1]=s->post_history[2]=-1;
     s->request=request;s->policy=*policy;s->caller=request.ui;
     if(now<begin || now-begin>=START_WAIT_NS)goto fail;
     s->deadline_ns=now+WORK_NS;
@@ -195,9 +197,14 @@ ohc_device_start_ingress *ohc_device_start_ingress_take(const ohc_start_trust_po
     const uint64_t checked=read_ns();
     if(checked<now || checked>=s->deadline_ns)goto fail;
     /* Refuse outstanding recovery before spawning a Guard. The lock and
-     * fresh idle pin already exist. Until offer, close discards this slot. */
-    s->arm_retry=ohc_recovery_arm_retry_selected(s->recovery_root);
-    if(s->arm_retry) {
+     * fresh idle pin already exist. Retry lanes retain any created slot. */
+    s->post_release=ohc_recovery_post_release_selected(s->recovery_root);
+    s->arm_retry=!s->post_release && ohc_recovery_arm_retry_selected(s->recovery_root);
+    if(s->post_release) {
+        if(!ohc_device_stack_post_release_ready())goto fail;
+        s->recovery_directory=ohc_recovery_post_release_reserve(s->recovery_root,s->recovery_lock,
+            s->post_history,baseline,ohc_start_trust_post_release_verify,policy);
+    } else if(s->arm_retry) {
         s->arm_baseline=baseline;
         s->recovery_directory=ohc_recovery_arm_retry_reserve(s->recovery_root,s->recovery_lock,
             s->arm_history,baseline,ohc_start_trust_arm_retry_verify,policy);
@@ -235,7 +242,8 @@ ohc_native_authority *ohc_device_start_ingress_finalize(ohc_device_start_ingress
     memcpy(expected.launch.caller_token,s->caller.val,sizeof(s->caller.val));
     memcpy(expected.launch.guard_token,guard->token,sizeof(guard->token));
     if(!ohc_native_bindings_equal(&sealed->binding,&expected))return NULL;
-    const ohc_device_stack_namespace space=s->arm_retry?OHC_STACK_ARM_RETRY:
+    const ohc_device_stack_namespace space=s->post_release?OHC_STACK_POST_RELEASE:
+        s->arm_retry?OHC_STACK_ARM_RETRY:
         s->legacy_lock>=0?OHC_STACK_MAINTENANCE:OHC_STACK_NORMAL;
     if(s->recovery_directory<0 || !ohc_start_observer_bind_guard(&s->observer,sealed,s->recovery_directory,space))return NULL;
     ohc_private_stack_peer_identity issued_observer=s->observer.identity,live_observer={0};
@@ -269,6 +277,11 @@ int ohc_device_start_ingress_begin_guard_offer(ohc_device_start_ingress *s,ohc_p
     }
     const int directory=fcntl(s->recovery_directory,F_DUPFD_CLOEXEC,OHC_GUARD_PINS_FD+1);
     if(directory<0)return -1;
+    if(s->post_release && (!ohc_device_stack_old_sessions_quiet() ||
+       !ohc_recovery_post_release_begin_offer(s->recovery_root,s->recovery_lock,s->recovery_directory,
+        s->post_history,OHC_N_PRESENT,ohc_start_trust_post_release_verify,&s->policy))) {
+        close(directory);return -1;
+    }
     if(s->arm_retry && !ohc_recovery_arm_retry_begin_offer(s->recovery_root,s->recovery_lock,
         s->recovery_directory,s->arm_history,s->arm_baseline,ohc_start_trust_arm_retry_verify,&s->policy)) {
         close(directory);return -1;

@@ -265,8 +265,8 @@ static size_t read_file(const char *path,uint8_t *bytes,size_t cap) {
     FILE *f=fopen(path,"rb");assert(f);size_t n=fread(bytes,1,cap,f);assert(!ferror(f));fclose(f);return n;
 }
 int main(int argc,char **argv) {
-    assert(argc==14);
-    uint8_t bytes[512],oldticket[256],newticket[256],arm_ticket[256],evidence[2048];
+    assert(argc==20);
+    uint8_t bytes[512],oldticket[256],newticket[256],arm_ticket[256],evidence[8192];
     ohc_start_trust_policy old,current,wrong;
     size_t n=read_file(argv[1],bytes,sizeof(bytes));assert(ohc_start_trust_policy_verify(bytes,n,&old));
     n=read_file(argv[2],bytes,sizeof(bytes));assert(ohc_start_trust_policy_verify(bytes,n,&current));
@@ -309,7 +309,26 @@ int main(int argc,char **argv) {
     arm_n=read_file(argv[13],arm_ticket,sizeof(arm_ticket));
     evidence_n=read_file(argv[10],evidence,sizeof(evidence));
     assert(ohc_start_trust_arm_retry_verify(&current,arm_ticket,arm_n,evidence,evidence_n)==OHC_MAINTENANCE_DENIED);
-    puts("MAINTENANCE_REAL_SIGNATURES_OK;ARM_RETRY_POLICY_BOOT_HISTORY_AND_BOTH_SIGNATURES");return 0;
+    b=read_file(argv[14],newticket,sizeof(newticket));
+    evidence_n=read_file(argv[15],evidence,sizeof(evidence));
+    now_ms=340;
+    assert(ohc_start_trust_post_release_verify(&current,newticket,b,evidence,evidence_n)==OHC_MAINTENANCE_VALID);
+    assert(ohc_start_trust_post_release_verify(&old,newticket,b,evidence,evidence_n)==OHC_MAINTENANCE_DENIED);
+    assert(ohc_start_trust_post_release_verify(&current,newticket,b,evidence,evidence_n-1)==OHC_MAINTENANCE_DENIED);
+    evidence[evidence_n-1]^=1;
+    assert(ohc_start_trust_post_release_verify(&current,newticket,b,evidence,evidence_n)==OHC_MAINTENANCE_DENIED);
+    evidence[evidence_n-1]^=1;
+    now_ms=460;
+    assert(ohc_start_trust_post_release_verify(&current,newticket,b,evidence,evidence_n)==OHC_MAINTENANCE_EXPIRED);
+    now_ms=340;
+    for(int i=16;i<20;i+=2) {
+        b=read_file(argv[i],newticket,sizeof(newticket));
+        evidence_n=read_file(argv[i+1],evidence,sizeof(evidence));
+        assert(ohc_start_trust_post_release_verify(&current,newticket,b,evidence,evidence_n)==OHC_MAINTENANCE_DENIED);
+    }
+    puts("MAINTENANCE_REAL_SIGNATURES_OK;ARM_RETRY_POLICY_BOOT_HISTORY_AND_BOTH_SIGNATURES");
+    puts("POST_RELEASE_REAL_SIGNATURE_CHAIN_OK;POLICY;EXPIRY;BOTH_CONSUMED_TICKETS;FULL_EVIDENCE");
+    return 0;
 }
 '''
         (d / 'migration-probe.c').write_text(migration_probe)
@@ -351,6 +370,21 @@ int main(int argc,char **argv) {
         payloads += [ticket(new_body, 220, 340, evidence_hash=hashlib.sha256(arm).digest()), arm,
                      ticket(new_body, 220, 340, evidence_hash=hashlib.sha256(bad_consumed).digest()), bad_consumed,
                      ticket(new_body, 220, 340, evidence_hash=hashlib.sha256(arm).digest(), boot_id=boot[:-1] + b'2')]
+        original = bytes(2 * 256)
+        failed_arm = bytes(4 * 256)
+        failed_post = bytes(20 * 256)
+        def post_evidence(old_signer, arm_signer, arm_boot):
+            old = ticket(old_body, 100, 220, signer=old_signer, evidence_hash=hashlib.sha256(original).digest())
+            arm_data = (b'OHCARM01' + len(old).to_bytes(2, 'big') + len(original).to_bytes(2, 'big') +
+                        old + original + failed_arm)
+            used_arm = ticket(new_body, 220, 340, signer=arm_signer, boot_id=arm_boot,
+                              evidence_hash=hashlib.sha256(arm_data).digest())
+            prefix = b''.join(len(part).to_bytes(2, 'big') for part in (old, used_arm, original, failed_arm))
+            return b'OHCPOST1' + prefix + old + used_arm + original + failed_arm + failed_post
+        for evidence in (post_evidence(primary, primary, boot),
+                         post_evidence(foreign, primary, boot),
+                         post_evidence(primary, foreign, boot)):
+            payloads.extend((ticket(new_body, 340, 460, evidence_hash=hashlib.sha256(evidence).digest()), evidence))
         paths = []
         for index, payload in enumerate(payloads):
             path = d / ('migration-' + str(index))

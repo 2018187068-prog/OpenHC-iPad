@@ -17,10 +17,12 @@
 /* Root-only, private session namespace. No path is supplied by the App.
  * Only the transaction Launcher is allowed to create it. */
 #include "ScanPrivateStackSessionCreate.h"
-typedef enum { OHC_STACK_NORMAL, OHC_STACK_MAINTENANCE, OHC_STACK_ARM_RETRY } ohc_device_stack_namespace;
+typedef enum { OHC_STACK_NORMAL, OHC_STACK_MAINTENANCE, OHC_STACK_ARM_RETRY, OHC_STACK_POST_RELEASE } ohc_device_stack_namespace;
 const char *ohc_device_stack_root_path(ohc_device_stack_namespace);
 int ohc_device_stack_open_root(bool create,ohc_device_stack_namespace);
 int ohc_device_stack_open_preservation_archive(void);
+bool ohc_device_stack_old_sessions_quiet(void);
+bool ohc_device_stack_post_release_ready(void);
 /* After role authentication, reopen the exact transferred pin in one fixed
  * namespace. A basename alone never selects a directory. */
 bool ohc_device_stack_reopen_session(ohc_private_stack_session *,const ohc_private_stack_session_pin *);

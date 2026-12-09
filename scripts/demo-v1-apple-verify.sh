@@ -3,13 +3,20 @@ set -euo pipefail
 
 repo_root=$(cd -- "$(dirname -- "$0")/.." && pwd)
 mode=full
-if [ "${1:-}" = "--link-only" ]; then
-  mode=link-only
-  shift
+case "${1:-}" in
+  --link-only) mode=link-only; shift ;;
+  --device-candidate) mode=device-candidate; shift ;;
+esac
+if [ "$#" -ne 1 ]; then
+  echo 'usage: scripts/demo-v1-apple-verify.sh [--link-only | --device-candidate] /path/to/verified-crypto.zip' >&2
+  exit 1
 fi
-crypto_zip_arg=${1:?usage: scripts/demo-v1-apple-verify.sh [--link-only] /path/to/verified-crypto.zip}
+crypto_zip_arg=$1
 crypto_zip=$(cd -- "$(dirname -- "$crypto_zip_arg")" && pwd)/$(basename -- "$crypto_zip_arg")
 if [ -n "${DEMO_V1_OUTPUT_DIR:-}" ]; then
+  if [ "$mode" = device-candidate ]; then
+    (umask 077; mkdir -p "$DEMO_V1_OUTPUT_DIR")
+  fi
   output_dir=$(mkdir -p "$DEMO_V1_OUTPUT_DIR" && cd -- "$DEMO_V1_OUTPUT_DIR" && pwd)
 else
   output_dir=$(mktemp -d "${TMPDIR:-/tmp}/openhc-demo-v1-output.XXXXXX")
@@ -22,11 +29,11 @@ fail() { printf 'demo-v1-apple-verify: %s\n' "$*" >&2; exit 1; }
 keychain_group=${OHC_DEMO_KEYCHAIN_ACCESS_GROUP:-}
 if [ "$mode" = link-only ]; then
   keychain_group=${keychain_group:-org.openhc.demo-v1.link-validation}
-else
+elif [ "$mode" = full ]; then
   [ -n "$keychain_group" ] || fail "set the non-secret OHC_DEMO_KEYCHAIN_ACCESS_GROUP build value"
 fi
 required_tools=(xcrun gradle java python3 git ldid)
-if [ "$mode" = full ]; then
+if [ "$mode" != link-only ]; then
   required_tools+=(zsh dpkg-deb)
 fi
 for tool in "${required_tools[@]}"; do
@@ -79,6 +86,10 @@ xcrun lipo "$OUT" -verify_arch arm64
 ldid -S "$OUT"
 export DEMO_V1_BTDAEMON_BINARY="$OUT"
 export DEMO_V1_OUTPUT_DIR="$output_dir"
-bash scripts/demo-v1-build.sh
+if [ "$mode" = device-candidate ]; then
+  bash scripts/demo-v1-build.sh --device-candidate
+else
+  bash scripts/demo-v1-build.sh
+fi
 printf 'demo-v1-apple-verify: local package and manifest available in %s\n' "$output_dir"
 printf 'No artifact upload, device installation, Bluetooth operation, or QR scan was performed.\n'

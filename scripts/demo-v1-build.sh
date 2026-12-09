@@ -7,6 +7,12 @@ theos_dir="${THEOS:-}"
 bridge_dir="${OPENHC_BRIDGE_FRAMEWORK_DIR:-$repo_root/artifacts/iosArm64}"
 keychain_group="${OHC_DEMO_KEYCHAIN_ACCESS_GROUP:-}"
 fail() { echo "demo-v1-build: $*" >&2; exit 1; }
+mode=audit
+if [ "${1:-}" = "--device-candidate" ]; then
+  mode=device-candidate
+  shift
+fi
+[ "$#" -eq 0 ] || fail "usage: scripts/demo-v1-build.sh [--device-candidate]"
 [ "$(uname -s)" = Darwin ] || fail "requires macOS and the Apple SDK"
 [ -n "$theos_dir" ] || fail "THEOS must point to a Theos checkout"
 [ -d "$theos_dir/makefiles" ] || fail "THEOS does not contain makefiles"
@@ -15,7 +21,18 @@ fail() { echo "demo-v1-build: $*" >&2; exit 1; }
 [ -f "$demo_dir/../demo-local/Sources.mk" ] || fail "missing theos/demo-local/Sources.mk"
 [ -f "$demo_dir/../demo-local/DemoClient.h" ] || fail "missing theos/demo-local/DemoClient.h"
 [ -f "$bridge_dir/OpenHCBridge.framework/OpenHCBridge" ] || fail "missing OpenHCBridge.framework"
-[ -n "$keychain_group" ] || fail "OHC_DEMO_KEYCHAIN_ACCESS_GROUP must be supplied by the controlled build environment"
+if [ "$mode" = device-candidate ]; then
+  [ -n "${DEMO_V1_OUTPUT_DIR:-}" ] || fail "set a fresh private DEMO_V1_OUTPUT_DIR"
+  (umask 077; mkdir -p "$out_dir")
+  [ "$(stat -f '%Lp' "$out_dir")" = 700 ] || fail "device candidate output directory must be mode 0700"
+  [ -z "$(find "$out_dir" -maxdepth 1 -name '*.deb' -print -quit)" ] || fail "output already contains a DEB"
+  owner_entitlements="$demo_dir/OwnerTestingEntitlements.plist"
+  device_group=$(python3 -c 'import plistlib, sys; print(plistlib.load(open(sys.argv[1], "rb"))["keychain-access-groups"][0])' "$owner_entitlements")
+  [ -z "$keychain_group" ] || [ "$keychain_group" = "$device_group" ] || fail "configured group differs from the device candidate"
+  keychain_group="$device_group"
+else
+  [ -n "$keychain_group" ] || fail "OHC_DEMO_KEYCHAIN_ACCESS_GROUP must be supplied by the controlled build environment"
+fi
 bt_binary="${DEMO_V1_BTDAEMON_BINARY:-}"
 [ -n "$bt_binary" ] || fail "DEMO_V1_BTDAEMON_BINARY must name the backend-built BTdaemon"
 [ -f "$bt_binary" ] || fail "BTdaemon binary does not exist: $bt_binary"
@@ -40,9 +57,16 @@ cp "$demo_dir/layout/Library/LaunchDaemons/org.openhc.demo-v1.launcher.plist" "$
 cp "$bt_binary" "$stage/data/var/jb/usr/libexec/openhc-demo-v1/OpenHC-BTdaemon"
 chmod 644 "$stage/data/var/jb/Library/LaunchDaemons/org.openhc.demo-v1.launcher.plist"
 chmod 755 "$stage/data/var/jb/usr/libexec/openhc-demo-v1/OpenHC-BTdaemon"
+audit_args=(--output "$out_dir/manifest" --bt-daemon "$bt_binary" --ldid "$(command -v ldid)")
+if [ "$mode" = device-candidate ]; then
+  owner="$stage/data/var/jb/usr/libexec/openhc-demo-v1/openhc-demo-owner"
+  [ -f "$owner" ] && [ ! -L "$owner" ] || fail "missing regular staged Owner"
+  ldid "-S$owner_entitlements" "$owner"
+  audit_args+=(--device-candidate)
+fi
 rm -f "$package"
 dpkg-deb --build --root-owner-group "$stage/data" "$package" >/dev/null
-python3 "$repo_root/scripts/demo-v1-audit.py" "$package" --output "$out_dir/manifest" --bt-daemon "$bt_binary" --ldid "$(command -v ldid)"
+python3 "$repo_root/scripts/demo-v1-audit.py" "$package" "${audit_args[@]}"
 cp "$package" "$out_dir/"
 cp "$demo_dir/../demo-local/Sources.mk" "$out_dir/source-Sources.mk"
 cp "$demo_dir/../demo-local/DemoClient.h" "$out_dir/source-DemoClient.h"

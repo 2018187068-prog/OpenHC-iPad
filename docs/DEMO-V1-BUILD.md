@@ -51,6 +51,54 @@ Theos builds arm64 rootless output with `TARGET_CODESIGN=ldid` and `TARGET_CODES
 
 No project identity, password, private key, P-256 signing material, OHCST005/006 path, six-CDHash authorization tuple or per-attempt ticket is consumed by this target. `OHC_DEMO_KEYCHAIN_ACCESS_GROUP` is a non-secret compile-time configuration value used by the existing Owner Keychain integration. The package audit checks embedded signing metadata. Platform trust and effective Keychain access require device validation.
 
+## Stage B device candidate
+
+For the authorized iPad5,1 test device, use this entry point on the macOS builder
+with the same verified inputs described above.
+
+```bash
+bash scripts/demo-v1-apple-verify.sh --device-candidate /path/to/verified-crypto.zip
+```
+
+Use a fresh working copy and a private output directory. The entry point creates
+one when `DEMO_V1_OUTPUT_DIR` is omitted. The device profile reads the single
+group in `theos/demo-v1/OwnerTestingEntitlements.plist` and uses it both for
+`OHC_DEMO_KEYCHAIN_ACCESS_GROUP` and to sign the staged Owner before rebuilding
+the DEB. The other five executables retain bare `ldid -S`. The device audit
+requires that exact group and no other keys in the Owner XML entitlements. It
+also checks an embedded DER slot against the same policy if the signer emits
+one. Every other executable must have neither slot. This profile is scoped to
+the approved test by the deployment operator. The access group does not bind a
+package to a device or establish access to a particular Keychain item.
+
+Keep the candidate source SHA and build run ID with the DEB and its
+`manifest/demo-v1-manifest.json`. Match the manifest's DEB SHA-256, installed
+paths and six executable digests against the exact package being delivered.
+The Stage A public workflow still runs the no-entitlement profile, and its
+summary rejects device-candidate manifests. A later public macOS runner build
+needs an approved, access-controlled destination reachable from the runner and a
+private recipient-side hash check before delivery. The device profile has no
+upload step.
+
+The installed P1 Owner, Guard and Launcher digests from the USB preflight match
+the binaries in `com.gcbond.openhc-owner-candidate_0.1.0_iphoneos-arm64.deb`
+from [P1 build 48201145829](https://github.com/2018187068-prog/OpenHC-iPad/actions/runs/48201145829),
+source `9ac07b7a494407e4a30f7c6c64cb35534b8360b7`, artifact `16235418536`.
+The original DEB SHA-256 is
+`b00eacc0961939827d41d9d1cf7f7ecaa42c118596ce824e8f19b11b3d113581`.
+This is the package recovery reference for those P1 binaries.
+
+For the Demo test, keep the installed P1 packages, job configuration and
+policy in place. Record their baseline, ensure P1 is idle, and confirm that
+there is no pending recovery before starting Demo. The Demo package ID,
+installation paths and job label are distinct, but Demo and P1 share the P1
+start lease and the configured Keychain trust group. After Stop and independent
+confirmation that the Apple Bluetooth baseline is restored, remove only the Demo
+job and package as authorized and verify that P1 still matches the recorded
+baseline. Leave recovery components in place if recovery is unconfirmed. A P1
+DEB reinstall restores package bytes only. Agree separately how to handle any
+shared pairing or protected trust changes before testing.
+
 ## Local checks on Windows
 
 The Windows worktree can run:

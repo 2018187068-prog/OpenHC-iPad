@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Audit the Demo V1 DEB and emit a deterministic payload/hash manifest."""
 from __future__ import annotations
-import argparse, hashlib, io, json, pathlib, stat, struct, subprocess, tarfile, tempfile
+from xml.parsers.expat import ExpatError
+import argparse, hashlib, io, json, pathlib, plistlib, stat, struct, subprocess, tarfile, tempfile
 
 EXPECTED = {
     "Applications/OpenHCDemo.app/Info.plist",
@@ -14,6 +15,9 @@ EXPECTED = {
     "Library/LaunchDaemons/org.openhc.demo-v1.launcher.plist",
 }
 ROOTLESS = "var/jb/"
+OWNER = "usr/libexec/openhc-demo-v1/openhc-demo-owner"
+OWNER_ENTITLEMENTS = pathlib.Path(__file__).resolve().parents[1] / "theos/demo-v1/OwnerTestingEntitlements.plist"
+ENTITLEMENT_MAGIC = {5: 0xFADE7171, 7: 0xFADE7172}
 EXPECTED_DIRS = {
     parent.as_posix()
     for path in EXPECTED
@@ -36,10 +40,37 @@ def archive_path(member: tarfile.TarInfo) -> str:
         fail(f"non-canonical payload path {member.name!r}")
     return path
 
-def audit_signing(path: str, binary: pathlib.Path, ldid: pathlib.Path) -> dict:
-    # All six roles are thin arm64 executables signed with bare ldid -S.
-    # Inspect the signature slots as well as ldid's XML extraction so a
-    # DER-only entitlement cannot be mistaken for an empty permission set.
+class UniqueEntitlementKeys(dict):
+    def __setitem__(self, key, value):
+        if key in self:
+            raise ValueError("duplicate entitlement key")
+        super().__setitem__(key, value)
+
+
+def check_entitlements_xml(path: str, raw: bytes, expected: dict) -> None:
+    try:
+        parsed = plistlib.loads(raw, fmt=plistlib.FMT_XML, dict_type=UniqueEntitlementKeys)
+    except (ValueError, TypeError, plistlib.InvalidFileException, ExpatError):
+        fail(f"invalid XML entitlements for {path}")
+    if parsed != expected:
+        fail(f"unexpected entitlement keys or groups for {path}")
+
+
+def expected_owner_der(group: str) -> bytes:
+    # The fixed single-group ldid policy fits in short-form DER lengths.
+    # Encode only this shape so any additional keys or groups fail closed.
+    def tlv(tag: int, payload: bytes) -> bytes:
+        if len(payload) >= 128:
+            fail("Owner test policy does not fit in short-form DER")
+        return bytes((tag, len(payload))) + payload
+
+    key = tlv(0x0C, b"keychain-access-groups")
+    groups = tlv(0x30, tlv(0x0C, group.encode("ascii")))
+    return tlv(0x31, tlv(0x30, key + groups))
+
+
+def audit_signing(path: str, binary: pathlib.Path, ldid: pathlib.Path, owner_policy: dict | None) -> dict:
+    # Check the slots independently of ldid's entitlement extraction.
     raw = binary.read_bytes()
     if (len(raw) < 32 or struct.unpack_from("<II", raw) != (0xFEEDFACF, 0x0100000C)
             or struct.unpack_from("<I", raw, 12)[0] != 2):
@@ -70,6 +101,7 @@ def audit_signing(path: str, binary: pathlib.Path, ldid: pathlib.Path) -> dict:
     if magic != 0xFADE0CC0 or not slots or not index_end <= length <= size:
         fail(f"invalid embedded code signature header for {path}")
     code_directory = False
+    entitlement_blobs = {}
     for index in range(slots):
         slot, at = struct.unpack_from(">II", raw, start + 12 + 8 * index)
         if not index_end <= at <= length - 8:
@@ -77,8 +109,12 @@ def audit_signing(path: str, binary: pathlib.Path, ldid: pathlib.Path) -> dict:
         blob_magic, blob_size = struct.unpack_from(">II", raw, start + at)
         if not 8 <= blob_size <= length - at:
             fail(f"invalid embedded code signature blob for {path}")
-        if slot in (5, 7) or blob_magic in (0xFADE7171, 0xFADE7172):
-            fail(f"unexpected embedded signing entitlements for {path}")
+        if slot in ENTITLEMENT_MAGIC or blob_magic in ENTITLEMENT_MAGIC.values():
+            if owner_policy is None:
+                fail(f"unexpected embedded signing entitlements for {path}")
+            if ENTITLEMENT_MAGIC.get(slot) != blob_magic or slot in entitlement_blobs:
+                fail(f"invalid embedded signing entitlement slot for {path}")
+            entitlement_blobs[slot] = raw[start + at + 8:start + at + blob_size]
         if slot == 0:
             if code_directory or blob_magic != 0xFADE0C02 or blob_size < 44:
                 fail(f"invalid primary CodeDirectory for {path}")
@@ -86,9 +122,21 @@ def audit_signing(path: str, binary: pathlib.Path, ldid: pathlib.Path) -> dict:
     if not code_directory:
         fail(f"missing primary CodeDirectory for {path}")
     result = subprocess.run([str(ldid), "-e", str(binary)], capture_output=True)
-    if result.returncode or result.stdout.strip():
-        fail(f"ldid did not confirm empty signing entitlements for {path}")
-    return {"code_directory_present": True, "entitlement_keys": []}
+    if owner_policy is None:
+        if result.returncode or result.stdout.strip():
+            fail(f"ldid did not confirm empty signing entitlements for {path}")
+        return {"code_directory_present": True, "entitlement_keys": []}
+    if 5 not in entitlement_blobs:
+        fail(f"missing XML signing entitlements for {path}")
+    check_entitlements_xml(path, entitlement_blobs[5], owner_policy)
+    if result.returncode:
+        fail(f"ldid could not inspect signing entitlements for {path}")
+    check_entitlements_xml(path, result.stdout, owner_policy)
+    groups = owner_policy["keychain-access-groups"]
+    if 7 in entitlement_blobs and entitlement_blobs[7] != expected_owner_der(groups[0]):
+        fail(f"unexpected DER signing entitlements for {path}")
+    return {"code_directory_present": True, "entitlement_keys": list(owner_policy),
+            "keychain_access_groups": groups, "der_entitlements_present": 7 in entitlement_blobs}
 
 def main() -> int:
     parser = argparse.ArgumentParser()
@@ -96,7 +144,18 @@ def main() -> int:
     parser.add_argument("--output", type=pathlib.Path, required=True)
     parser.add_argument("--bt-daemon", type=pathlib.Path, required=True)
     parser.add_argument("--ldid", type=pathlib.Path)
+    parser.add_argument("--device-candidate", action="store_true",
+                        help="require the fixed Owner test-device signing policy")
     args = parser.parse_args()
+    if args.device_candidate and args.ldid is None:
+        parser.error("--device-candidate requires --ldid")
+    owner_policy = None
+    if args.device_candidate:
+        owner_policy = plistlib.loads(OWNER_ENTITLEMENTS.read_bytes(), dict_type=UniqueEntitlementKeys)
+        groups = owner_policy.get("keychain-access-groups", [])
+        if (set(owner_policy) != {"keychain-access-groups"} or not isinstance(groups, list)
+                or len(groups) != 1 or not isinstance(groups[0], str) or not groups[0]):
+            fail("invalid Owner test signing policy")
     if not args.deb.is_file(): fail(f"missing DEB {args.deb}")
     if not args.bt_daemon.is_file(): fail(f"missing BTdaemon {args.bt_daemon}")
     with tempfile.TemporaryDirectory() as temp:
@@ -107,6 +166,11 @@ def main() -> int:
             if (control_path / name).exists(): fail(f"maintainer script present: {name}")
         architecture = subprocess.run(["dpkg-deb", "-f", str(args.deb), "Architecture"], check=True, text=True, capture_output=True).stdout.strip()
         if architecture not in {"iphoneos-arm64", "arm64"}: fail(f"unexpected package architecture {architecture}")
+        if args.device_candidate:
+            package_id = subprocess.run(["dpkg-deb", "-f", str(args.deb), "Package"],
+                                        check=True, text=True, capture_output=True).stdout.strip()
+            if package_id != "org.openhc.demo-v1":
+                fail("unexpected Demo package identifier")
         archive = subprocess.run(["dpkg-deb", "--fsys-tarfile", str(args.deb)], check=True, capture_output=True).stdout
         archive_files = {}
         archive_paths = set()
@@ -153,15 +217,21 @@ def main() -> int:
         installed_bt = files["usr/libexec/openhc-demo-v1/OpenHC-BTdaemon"]["sha256"]
         if bt_hash != installed_bt: fail("installed BTdaemon differs from backend input")
         permissions = {
-            path: audit_signing(path, extracted[path], args.ldid)
+            path: audit_signing(path, extracted[path], args.ldid, owner_policy if path == OWNER else None)
             for path in sorted(EXECUTABLES)
         } if args.ldid else {}
+        signing = {"tool": "ldid", "flags": "-S", "entitlements_source": "none", "permissions": permissions}
+        if owner_policy is not None:
+            signing["flags"] = "-S (Owner: -S<plist>)"
+            signing["entitlements_source"] = "theos/demo-v1/OwnerTestingEntitlements.plist"
         args.output.mkdir(parents=True, exist_ok=True)
         manifest = {"format": 2, "package": str(args.deb), "architecture": architecture, "payload": files,
                     "package_sha256": sha256(args.deb.read_bytes()),
                     "bt_daemon_input_sha256": bt_hash,
-                    "signing": {"tool": "ldid", "flags": "-S", "entitlements_source": "none", "permissions": permissions},
+                    "signing": signing,
                     "status": "PAYLOAD_AUDIT_OK"}
+        if owner_policy is not None:
+            manifest["package_id"] = package_id
         (args.output / "demo-v1-manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     print(json.dumps(manifest, indent=2, sort_keys=True))
     return 0

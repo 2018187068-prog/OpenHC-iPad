@@ -5,6 +5,7 @@ import gzip
 import hashlib
 import io
 import json
+import plistlib
 from pathlib import Path, PurePosixPath
 import runpy
 import shutil
@@ -19,6 +20,12 @@ AUDIT = Path(__file__).with_name("demo-v1-audit.py")
 SUMMARY = Path(__file__).with_name("demo-v1-audit-summary.py")
 APP = "Applications/OpenHCDemo.app/"
 BT = "usr/libexec/openhc-demo-v1/OpenHC-BTdaemon"
+OWNER = "usr/libexec/openhc-demo-v1/openhc-demo-owner"
+GROUP = "com.gcbond.openhc.p1-development"
+OWNER_POLICY = {"keychain-access-groups": [GROUP]}
+OWNER_XML = plistlib.dumps(OWNER_POLICY)
+# Known DER encoding from the matching P1 signer for a single UTF-8 group.
+OWNER_DER = bytes.fromhex("313e303c0c166b6579636861696e2d6163636573732d67726f75707330220c20") + GROUP.encode()
 PLIST = "Library/LaunchDaemons/org.openhc.demo-v1.launcher.plist"
 BINARIES = [APP + "OpenHCDemo", BT] + [
     f"usr/libexec/openhc-demo-v1/openhc-demo-{role}"
@@ -73,7 +80,9 @@ def deb_bytes(control, payload):
     return result
 
 
-def fixture(root, name, change, expected_error=None, *, ldid_result=(0, b"")):
+def fixture(root, name, change, expected_error=None, *, ldid_result=(0, b""),
+            device_candidate=False, owner_stdout=OWNER_XML, owner_der_present=False,
+            package_id="org.openhc.demo-v1"):
     package, out, bt = (root / f"{name}.{ext}" for ext in ("deb", "out", "bt"))
     bt.write_bytes(FILES[BT])
     directories = sorted({str(parent) for path in FILES for parent in PurePosixPath(ROOTLESS + path).parents})
@@ -83,7 +92,8 @@ def fixture(root, name, change, expected_error=None, *, ldid_result=(0, b"")):
         for path, data in FILES.items()
     ]
     change(entries)
-    control = tar_bytes([entry("./control", CONTROL)])
+    packaged_files = {member.name.removeprefix("./" + ROOTLESS): data for member, data in entries if member.isfile()}
+    control = tar_bytes([entry("./control", CONTROL.replace(b"org.openhc.demo-v1", package_id.encode()))])
     payload = tar_bytes(entries)
     package.write_bytes(deb_bytes(control, payload))
     real_run = subprocess.run
@@ -94,16 +104,17 @@ def fixture(root, name, change, expected_error=None, *, ldid_result=(0, b"")):
             assert command[1] == "-e"
             binary = Path(command[2])
             rel = next(path for path in BINARIES if binary.as_posix().endswith("/data/" + ROOTLESS + path))
-            assert binary.read_bytes() == FILES[rel]
+            assert binary.read_bytes() == packaged_files[rel]
             checked_binaries.append(rel)
-            status, stdout = ldid_result
+            status, stdout = (0, owner_stdout) if device_candidate and rel == OWNER else ldid_result
             return subprocess.CompletedProcess(command, status, stdout=stdout, stderr=b"private fixture diagnostic")
         if DPKG:
             return real_run(command, **kwargs)
         assert command[0] == "dpkg-deb"
         args = command[1:]
         if args[0] == "-f":
-            return subprocess.CompletedProcess(command, 0, stdout="iphoneos-arm64\n")
+            fields = {"Architecture": "iphoneos-arm64", "Package": package_id}
+            return subprocess.CompletedProcess(command, 0, stdout=fields[args[2]] + "\n")
         if args[0] == "--fsys-tarfile":
             return subprocess.CompletedProcess(command, 0, stdout=payload)
         assert args[0] in {"-e", "-x"}
@@ -111,8 +122,10 @@ def fixture(root, name, change, expected_error=None, *, ldid_result=(0, b"")):
             archive.extractall(args[2], filter="data")
         return subprocess.CompletedProcess(command, 0)
 
-    with patch.object(sys, "argv", [str(AUDIT), str(package), "--output", str(out),
-                                   "--bt-daemon", str(bt), "--ldid", "fixture-ldid"]), \
+    argv = [str(AUDIT), str(package), "--output", str(out), "--bt-daemon", str(bt), "--ldid", "fixture-ldid"]
+    if device_candidate:
+        argv.append("--device-candidate")
+    with patch.object(sys, "argv", argv), \
             patch.object(subprocess, "run", side_effect=run), contextlib.redirect_stdout(io.StringIO()):
         try:
             runpy.run_path(str(AUDIT), run_name="__main__")
@@ -130,19 +143,33 @@ def fixture(root, name, change, expected_error=None, *, ldid_result=(0, b"")):
         assert manifest["status"] == "PAYLOAD_AUDIT_OK"
         assert manifest["payload"] == {
             path: {"sha256": hashlib.sha256(data).hexdigest(), "mode": "0o755" if path in BINARIES else "0o644"}
-            for path, data in FILES.items()
+            for path, data in packaged_files.items()
         }
         assert manifest["bt_daemon_input_sha256"] == manifest["payload"][BT]["sha256"]
         assert sorted(checked_binaries) == sorted(BINARIES)
-        assert manifest["signing"]["permissions"] == dict.fromkeys(
-            BINARIES, {"code_directory_present": True, "entitlement_keys": []}
-        )
+        expected_signing = dict.fromkeys(BINARIES, {"code_directory_present": True, "entitlement_keys": []})
+        if device_candidate:
+            assert manifest["package_id"] == "org.openhc.demo-v1"
+            expected_signing[OWNER] = {
+                "code_directory_present": True, "entitlement_keys": ["keychain-access-groups"],
+                "keychain_access_groups": [GROUP], "der_entitlements_present": owner_der_present,
+            }
+        assert manifest["signing"]["permissions"] == expected_signing
         assert manifest["package_sha256"] == hashlib.sha256(package.read_bytes()).hexdigest()
         delivered = out / package.name
         shutil.copyfile(package, delivered)
         (out / "manifest").mkdir()
         (out / "demo-v1-manifest.json").rename(out / "manifest/demo-v1-manifest.json")
         summarize = runpy.run_path(str(SUMMARY))["summary"]
+        if device_candidate:
+            try:
+                summarize(out)
+            except ValueError as exc:
+                assert "unexpected signing input" in str(exc)
+            else:
+                raise AssertionError("public summary accepted a device candidate")
+            print(f"PASS {name}")
+            return
         report = summarize(out)
         assert "PAYLOAD_AUDIT_OK" in report and manifest["package_sha256"] in report
         assert report.count("None (XML and DER slots absent)") == len(BINARIES)
@@ -212,9 +239,21 @@ def main():
 
         fixture(root, "wrong-daemon", wrong_daemon, "differs from backend input")
 
-        def replace_app(items, data):
-            index = next(i for i, (member, _) in enumerate(items) if member.name == "./" + ROOTLESS + BINARIES[0])
+        def replace_binary(items, role, data):
+            index = next(i for i, (member, _) in enumerate(items) if member.name == "./" + ROOTLESS + role)
             items[index] = entry(items[index][0].name, data, 0o755)
+
+        def replace_app(items, data):
+            replace_binary(items, BINARIES[0], data)
+
+        def entitlement(slot, magic, payload):
+            return slot, struct.pack(">II", magic, 8 + len(payload)) + payload
+
+        def set_owner(items, xml=OWNER_XML, der=None):
+            slots = [entitlement(5, 0xFADE7171, xml)]
+            if der is not None:
+                slots.append(entitlement(7, 0xFADE7172, der))
+            replace_binary(items, OWNER, macho("owner", *slots))
 
         unsigned = struct.pack("<8I", 0xFEEDFACF, 0x0100000C, 0, 2, 0, 0, 0, 0)
         fixture(root, "unsigned", lambda items: replace_app(items, unsigned), "missing embedded code signature")
@@ -227,6 +266,38 @@ def main():
         fixture(root, "ldid-read-failed", lambda _: None, "ldid did not confirm", ldid_result=(1, b""))
         fixture(root, "ldid-unexpected-entitlements", lambda _: None, "ldid did not confirm",
                 ldid_result=(0, b"private fixture entitlement"))
+
+        fixture(root, "device-owner-xml", set_owner, device_candidate=True)
+        fixture(root, "device-wrong-package-id", set_owner, "unexpected Demo package identifier",
+                device_candidate=True, package_id="com.example.other")
+        fixture(root, "device-owner-xml-and-der", lambda items: set_owner(items, der=OWNER_DER),
+                device_candidate=True, owner_der_present=True)
+        fixture(root, "device-missing-owner-group", lambda _: None,
+                "missing XML signing entitlements", device_candidate=True)
+        fixture(root, "device-wrong-owner-group", lambda items: set_owner(
+            items, plistlib.dumps({"keychain-access-groups": ["other.group"]})),
+            "unexpected entitlement keys or groups", device_candidate=True)
+        fixture(root, "device-extra-owner-group", lambda items: set_owner(
+            items, plistlib.dumps({"keychain-access-groups": [GROUP, "other.group"]})),
+            "unexpected entitlement keys or groups", device_candidate=True)
+        fixture(root, "device-extra-owner-key", lambda items: set_owner(
+            items, plistlib.dumps({**OWNER_POLICY, "fixture.extra": True})),
+            "unexpected entitlement keys or groups", device_candidate=True)
+        fixture(root, "device-conflicting-owner-der", lambda items: set_owner(
+            items, der=OWNER_DER[:-1] + b"x"), "unexpected DER signing entitlements", device_candidate=True)
+        fixture(root, "device-duplicate-owner-key", lambda items: set_owner(
+            items, OWNER_XML.replace(b"</dict>", b"<key>keychain-access-groups</key><array/></dict>")),
+            "invalid XML entitlements", device_candidate=True)
+        fixture(root, "device-ldid-disagreement", set_owner,
+                "unexpected entitlement keys or groups", device_candidate=True, owner_stdout=plistlib.dumps({}))
+
+        def sign_app_and_owner(items):
+            set_owner(items)
+            replace_app(items, macho("app", entitlement(5, 0xFADE7171, OWNER_XML)))
+
+        fixture(root, "device-extra-app-entitlement", sign_app_and_owner,
+                "unexpected embedded signing entitlements", device_candidate=True)
+        fixture(root, "public-rejects-device-owner", set_owner, "unexpected embedded signing entitlements")
 
 
 if __name__ == "__main__":

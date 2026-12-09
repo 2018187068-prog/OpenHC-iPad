@@ -45,25 +45,34 @@ fi
 bt_binary="${DEMO_V1_BTDAEMON_BINARY:-}"
 [ -n "$bt_binary" ] || fail "DEMO_V1_BTDAEMON_BINARY must name the backend-built BTdaemon"
 [ -f "$bt_binary" ] || fail "BTdaemon binary does not exist: $bt_binary"
-mkdir -p "$out_dir" "$demo_dir/layout/usr/libexec/openhc-demo-v1"
+mkdir -p "$out_dir"
+# Theos preserves the modes on directories copied from the layout.
+(umask 022; mkdir -p "$demo_dir/layout/usr/libexec/openhc-demo-v1")
 rm -rf "$demo_dir/obj" "$demo_dir/packages" "$demo_dir/.theos" "$out_dir/stage" "$out_dir/manifest"
 cp "$bt_binary" "$demo_dir/layout/usr/libexec/openhc-demo-v1/OpenHC-BTdaemon"
 chmod 755 "$demo_dir/layout/usr/libexec/openhc-demo-v1/OpenHC-BTdaemon"
 mark_stage theos-package
-make -C "$demo_dir" package FINALPACKAGE=1 THEOS="$theos_dir" \
-  TARGET_CODESIGN=ldid TARGET_CODESIGN_FLAGS=-S \
-  OPENHC_BRIDGE_FRAMEWORK_DIR="$bridge_dir" \
-  OHC_DEMO_KEYCHAIN_ACCESS_GROUP="$keychain_group"
+# Theos creates DEBIAN and payload directories using the calling umask.
+# dpkg-deb rejects a 0700 control directory, and the payload needs normal modes.
+(
+  umask 022
+  make -C "$demo_dir" package FINALPACKAGE=1 THEOS="$theos_dir" \
+    TARGET_CODESIGN=ldid TARGET_CODESIGN_FLAGS=-S \
+    OPENHC_BRIDGE_FRAMEWORK_DIR="$bridge_dir" \
+    OHC_DEMO_KEYCHAIN_ACCESS_GROUP="$keychain_group"
+)
 mark_stage package-stage
 package=$(find "$demo_dir/packages" -maxdepth 1 -type f -name '*.deb' -print -quit)
 [ -n "$package" ] || fail "Theos produced no package"
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
-mkdir -p "$stage/data"
+mkdir -m 755 "$stage/data"
 dpkg-deb -x "$package" "$stage/data"
-mkdir -p "$stage/data/DEBIAN"
+mkdir -m 755 "$stage/data/DEBIAN"
 dpkg-deb -e "$package" "$stage/data/DEBIAN"
-mkdir -p "$stage/data/var/jb/Library/LaunchDaemons" "$stage/data/var/jb/usr/libexec/openhc-demo-v1"
+# The private mktemp parent protects the staging tree while the archive uses
+# normal installation modes for any directories that need to be added.
+(umask 022; mkdir -p "$stage/data/var/jb/Library/LaunchDaemons" "$stage/data/var/jb/usr/libexec/openhc-demo-v1")
 cp "$demo_dir/layout/Library/LaunchDaemons/org.openhc.demo-v1.launcher.plist" "$stage/data/var/jb/Library/LaunchDaemons/"
 cp "$bt_binary" "$stage/data/var/jb/usr/libexec/openhc-demo-v1/OpenHC-BTdaemon"
 chmod 644 "$stage/data/var/jb/Library/LaunchDaemons/org.openhc.demo-v1.launcher.plist"

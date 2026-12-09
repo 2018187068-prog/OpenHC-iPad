@@ -1,0 +1,72 @@
+name: demo-v1
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "theos/demo-v1/**"
+      - "theos/demo-local/**"
+      - "scripts/demo-v1-*"
+      - "scripts/demo-local-derive-btdaemon.py"
+      - ".github/workflows/demo-v1.yml"
+      - "docs/DEMO-V1-BUILD.md"
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Build bridge framework
+        shell: bash
+        run: ./gradlew :bridge:linkReleaseFrameworkIosArm64
+      - name: Prepare Theos and packaging tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          brew install ldid dpkg
+          git clone --depth 1 --recursive https://github.com/theos/theos.git "$RUNNER_TEMP/theos"
+          echo "THEOS=$RUNNER_TEMP/theos" >> "$GITHUB_ENV"
+      - name: Check Apple build inputs
+        shell: bash
+        run: |
+          xcrun --sdk iphoneos --show-sdk-path
+          command -v ldid
+          command -v dpkg-deb
+          test -f theos/demo-local/Sources.mk
+          test -f theos/demo-local/DemoClient.h
+      - name: Build the pinned Demo BTdaemon input
+        shell: bash
+        run: |
+          set -euo pipefail
+          vendor_commit=40e17e07aac2fd46901d2a700d4b6cdb5277a3c6
+          vendor_tree=fde9029b73cb4336c34ae5b7847289d147a2eda7
+          test "$(git rev-parse "$vendor_commit:vendor/btstack-personal")" = "$vendor_tree"
+          vendor_dir=$(mktemp -d "$RUNNER_TEMP/openhc-btstack.XXXXXX")
+          git archive "$vendor_tree" | tar -x -C "$vendor_dir"
+          export OPENHC_ROOT="$GITHUB_WORKSPACE"
+          export SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+          export OUT="$RUNNER_TEMP/openhc-demo-v1/OpenHC-BTdaemon"
+          python3 scripts/demo-local-derive-btdaemon.py \
+            "$vendor_dir/build_openhc_candidate.sh" \
+            "$vendor_dir/build_demo_candidate.sh"
+          zsh "$vendor_dir/build_demo_candidate.sh"
+          xcrun lipo "$OUT" -verify_arch arm64
+          ldid -S "$OUT"
+          mkdir -p "$RUNNER_TEMP/openhc-demo-v1"
+          shasum -a 256 "$OUT" > "$RUNNER_TEMP/openhc-demo-v1/OpenHC-BTdaemon.sha256"
+      - name: Build and audit Demo V1
+        env:
+          THEOS: ${{ runner.temp }}/theos
+          OPENHC_BRIDGE_FRAMEWORK_DIR: ${{ github.workspace }}/bridge/build/bin/iosArm64/releaseFramework
+          OHC_DEMO_KEYCHAIN_ACCESS_GROUP: ${{ vars.OHC_DEMO_KEYCHAIN_ACCESS_GROUP }}
+          DEMO_V1_BTDAEMON_BINARY: ${{ runner.temp }}/openhc-demo-v1/OpenHC-BTdaemon
+        run: |
+          mkdir -p artifacts/demo-v1
+          ./scripts/demo-v1-build.sh 2>&1 | tee artifacts/demo-v1/build.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: openhc-demo-v1-${{ github.sha }}-${{ github.run_id }}
+          path: artifacts/demo-v1

@@ -10,6 +10,7 @@
 typedef struct {
     uint64_t generation;
     uint64_t owner_generation;
+    int32_t last_error;
     bool running;
     bool stopping;
 } ohc_demo_ui_session;
@@ -18,6 +19,7 @@ static inline uint64_t demo_ui_begin(ohc_demo_ui_session *session) {
     if (session->running) return 0;
     if (++session->generation == 0) ++session->generation;
     session->owner_generation = 0;
+    session->last_error = 0;
     session->running = true;
     session->stopping = false;
     return session->generation;
@@ -25,6 +27,11 @@ static inline uint64_t demo_ui_begin(ohc_demo_ui_session *session) {
 
 static inline bool demo_ui_matches(const ohc_demo_ui_session *session, uint64_t generation) {
     return session->running && session->generation == generation;
+}
+
+static inline int32_t demo_ui_record_error(ohc_demo_ui_session *session, int32_t error) {
+    if (error) session->last_error = error;
+    return session->last_error;
 }
 
 static inline bool demo_ui_stop(ohc_demo_ui_session *session) {

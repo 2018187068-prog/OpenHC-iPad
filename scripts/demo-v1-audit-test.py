@@ -19,6 +19,8 @@ from unittest.mock import patch
 AUDIT = Path(__file__).with_name("demo-v1-audit.py")
 SUMMARY = Path(__file__).with_name("demo-v1-audit-summary.py")
 APP = "Applications/OpenHCDemo.app/"
+APP_ID = "org.openhc.demo-v1"
+UNSIGNED_ID = "OpenHCDemo.804c181c.unsigned"
 BT = "usr/libexec/openhc-demo-v1/OpenHC-BTdaemon"
 OWNER = "usr/libexec/openhc-demo-v1/openhc-demo-owner"
 GROUP = "com.gcbond.openhc.p1-development"
@@ -31,9 +33,17 @@ BINARIES = [APP + "OpenHCDemo", BT] + [
     f"usr/libexec/openhc-demo-v1/openhc-demo-{role}"
     for role in ("launcher", "guard", "observer", "owner")
 ]
-def macho(role, *extra_slots, with_directory=True):
+def code_directory(identifier=APP_ID, *, ident_offset=44, terminated=True):
+    name = identifier.encode("ascii") + (b"\0" if terminated else b"")
+    hash_offset = 44 + len(name)
+    return (struct.pack(">9I4BI", 0xFADE0C02, hash_offset + 32, 0x20001, 2,
+                        hash_offset, ident_offset, 0, 1, 48, 32, 2, 0, 12, 0)
+            + name + bytes(32))
+
+
+def macho(role, *extra_slots, with_directory=True, primary=None):
     # Synthetic arm64 executable with an embedded signature index and blobs.
-    directory = struct.pack(">II", 0xFADE0C02, 44) + bytes(36)
+    directory = code_directory() if primary is None else primary
     marker = role.encode()
     slots = ([(0, directory)] if with_directory else []) + list(extra_slots)
     index = bytearray()
@@ -49,6 +59,7 @@ def macho(role, *extra_slots, with_directory=True):
 
 
 FILES = {path: macho(path) for path in BINARIES}
+FILES[BINARIES[0]] = macho(BINARIES[0], (0x1000, code_directory()))
 FILES.update({APP + "Info.plist": b"org.openhc.demo-v1 OpenHCDemo", PLIST: b"launchd"})
 ROOTLESS = "var/jb/"
 CONTROL = b"Package: org.openhc.demo-v1\nVersion: 1\nArchitecture: iphoneos-arm64\nMaintainer: Test\nDescription: Synthetic audit fixture\n"
@@ -170,6 +181,7 @@ def fixture(root, name, change, expected_error=None, *, ldid_result=(0, b""),
         assert manifest["bt_daemon_input_sha256"] == manifest["payload"][BT]["sha256"]
         assert sorted(checked_binaries) == sorted(BINARIES)
         expected_signing = dict.fromkeys(BINARIES, {"code_directory_present": True, "entitlement_keys": []})
+        expected_signing[BINARIES[0]] = {**expected_signing[BINARIES[0]], "code_directory_identifier": APP_ID}
         if device_candidate:
             assert manifest["package_id"] == "org.openhc.demo-v1"
             expected_signing[OWNER] = {
@@ -195,6 +207,7 @@ def fixture(root, name, change, expected_error=None, *, ldid_result=(0, b""),
             assert all(f"`/var/jb/{path}`" in report for path in BINARIES)
             assert report.count("None (XML and DER slots absent)") == len(BINARIES) - 1
             assert GROUP in report and ("DER verified" if owner_der_present else "DER absent") in report
+            assert f"All slots match `{APP_ID}`" in report
             assert manifest["package_sha256"] in report and hashlib.sha256(manifest_path.read_bytes()).hexdigest() in report
             assert "private fixture" not in report and str(package) not in report
             if name == "device-owner-xml" and "--require-age" in sys.argv:
@@ -212,6 +225,7 @@ def fixture(root, name, change, expected_error=None, *, ldid_result=(0, b""),
             return
         report = summarize(out)
         assert "PAYLOAD_AUDIT_OK" in report and manifest["package_sha256"] in report
+        assert f"All slots match `{APP_ID}`" in report
         assert report.count("None (XML and DER slots absent)") == len(BINARIES)
         assert all(f"`/var/jb/{path}`" in report for path in BINARIES)
         assert "private fixture" not in report and str(package) not in report
@@ -233,12 +247,15 @@ def fixture(root, name, change, expected_error=None, *, ldid_result=(0, b""),
         app_evidence["entitlement_keys"] = ["private fixture entitlement"]
         reject_summary("invalid signing evidence")
         app_evidence["entitlement_keys"] = []
+        app_evidence["code_directory_identifier"] = UNSIGNED_ID
+        reject_summary("invalid signing evidence")
+        app_evidence["code_directory_identifier"] = APP_ID
         permissions["private fixture path"] = app_evidence
         reject_summary("incomplete signing evidence")
         permissions.pop("private fixture path")
         manifest["signing"]["flags"] = "private fixture flag"
         reject_summary("unexpected signing input")
-        manifest["signing"]["flags"] = "-S"
+        manifest["signing"]["flags"] = f"-S (App: -S -I{APP_ID})"
         manifest_path.write_text(json.dumps(manifest))
         delivered.write_bytes(b"wrong package")
         try:
@@ -300,6 +317,26 @@ def main():
         fixture(root, "no-code-directory", lambda items: replace_app(
             items, macho("app", (2, struct.pack(">II", 0xFADE0C01, 8)), with_directory=False)),
             "missing primary CodeDirectory")
+        fixture(root, "app-unsigned-filename-identifier", lambda items: replace_app(
+            items, macho("app", (0x1000, code_directory()), primary=code_directory(UNSIGNED_ID))),
+            "unexpected App CodeDirectory identifier in slot 0x0")
+        fixture(root, "app-wrong-alternate-identifier", lambda items: replace_app(
+            items, macho("app", (0x1000, code_directory(UNSIGNED_ID)))),
+            "unexpected App CodeDirectory identifier in slot 0x1000")
+        fixture(root, "app-identifier-prefix", lambda items: replace_app(
+            items, macho("app", primary=code_directory(APP_ID + ".other"))),
+            "unexpected App CodeDirectory identifier in slot 0x0")
+        fixture(root, "app-duplicate-alternate-slot", lambda items: replace_app(
+            items, macho("app", (0x1000, code_directory()), (0x1000, code_directory()))),
+            "invalid CodeDirectory slot 0x1000")
+        fixture(root, "app-unexpected-directory-slot", lambda items: replace_app(
+            items, macho("app", (0x1005, code_directory()))), "invalid CodeDirectory slot 0x1005")
+        fixture(root, "app-identifier-offset-outside-strings", lambda items: replace_app(
+            items, macho("app", primary=code_directory(ident_offset=1000))),
+            "invalid App CodeDirectory identifier bounds")
+        fixture(root, "app-identifier-no-nul-before-hashes", lambda items: replace_app(
+            items, macho("app", primary=code_directory(terminated=False))),
+            "unterminated App CodeDirectory identifier")
         for slot, magic in [(5, 0xFADE7171), (7, 0xFADE7172), (2, 0xFADE7172)]:
             fixture(root, f"unexpected-entitlements-{slot}", lambda items: replace_app(
                 items, macho("app", (slot, struct.pack(">II", magic, 8)))), "unexpected embedded signing entitlements")
@@ -308,6 +345,13 @@ def main():
                 ldid_result=(0, b"private fixture entitlement"))
 
         fixture(root, "device-owner-xml", set_owner, device_candidate=True)
+
+        def sign_owner_with_wrong_app_identifier(items):
+            set_owner(items)
+            replace_app(items, macho("app", (0x1000, code_directory(UNSIGNED_ID))))
+
+        fixture(root, "device-wrong-app-identifier", sign_owner_with_wrong_app_identifier,
+                "unexpected App CodeDirectory identifier in slot 0x1000", device_candidate=True)
         fixture(root, "device-wrong-package-id", set_owner, "unexpected Demo package identifier",
                 device_candidate=True, package_id="com.example.other")
         fixture(root, "device-owner-xml-and-der", lambda items: set_owner(items, der=OWNER_DER),

@@ -49,6 +49,9 @@ int main(void) {
     const uint64_t owner = 91;
     uint64_t first = demo_ui_begin(&session);
     assert(first && !demo_ui_begin(&session));
+    assert(demo_ui_record_error(&session, EPERM) == EPERM);
+    assert(demo_ui_record_error(&session, 0) == EPERM);
+    assert(demo_ui_record_error(&session, EIO) == EIO);
     assert(!demo_ui_can_publish(&session, first, owner));
     check_owner_delivery(&session, first, owner, fixture, true);
     session.owner_generation = owner;
@@ -60,9 +63,11 @@ int main(void) {
     assert(!visible);
     check_owner_delivery(&session, first, owner, fixture, false);
     assert(demo_ui_finish(&session, first));
+    assert(session.last_error == EIO);
 
     uint64_t second = demo_ui_begin(&session);
     assert(second && second != first);
+    assert(demo_ui_record_error(&session, 0) == 0);
     check_owner_delivery(&session, first, owner, fixture, false);
     check_owner_delivery(&session, second, 0, fixture, false);
     check_owner_delivery(&session, second, owner, fixture, true);
@@ -78,6 +83,6 @@ int main(void) {
     assert(visible);
     assert(demo_ui_finish(&session, second));
     fclose(fixture);
-    puts("Demo UI delayed callbacks and descriptor ownership fixtures passed");
+    puts("Demo UI delayed callbacks and descriptor ownership fixtures passed (including error retention)");
     return 0;
 }

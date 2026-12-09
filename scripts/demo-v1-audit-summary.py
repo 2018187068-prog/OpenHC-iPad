@@ -22,6 +22,8 @@ KEY_FILES = {
 
 
 EXECUTABLES = {path for name, path in KEY_FILES.items() if name != "LaunchDaemon plist"}
+APP = KEY_FILES["App"]
+APP_ID = "org.openhc.demo-v1"
 OWNER = KEY_FILES["Owner"]
 DEVICE_GROUP = "com.gcbond.openhc.p1-development"
 OWNER_POLICY = "theos/demo-v1/OwnerTestingEntitlements.plist"
@@ -51,7 +53,12 @@ def summary(output_dir, *, device_candidate=False, recipient=None, ciphertext=No
         raise ValueError("invalid DEB audit hashes")
     signing = manifest["signing"]
     permissions = signing["permissions"]
-    signing_input = ("ldid", "-S (Owner: -S<plist>)", OWNER_POLICY) if device_candidate else ("ldid", "-S", "none")
+    flags = f"-S (App: -S -I{APP_ID})"
+    source = "none"
+    if device_candidate:
+        flags = f"-S (App: -S -I{APP_ID}; Owner: -S<plist>)"
+        source = OWNER_POLICY
+    signing_input = ("ldid", flags, source)
     if (signing["tool"], signing["flags"], signing["entitlements_source"]) != signing_input:
         raise ValueError("unexpected signing input")
     if device_candidate and manifest["package_id"] != "org.openhc.demo-v1":
@@ -63,7 +70,9 @@ def summary(output_dir, *, device_candidate=False, recipient=None, ciphertext=No
         if not isinstance(evidence, dict):
             raise ValueError("invalid signing evidence")
         expected = empty
-        if device_candidate and path == OWNER:
+        if path == APP:
+            expected = {**empty, "code_directory_identifier": APP_ID}
+        elif device_candidate and path == OWNER:
             der = evidence["der_entitlements_present"]
             if type(der) is not bool:
                 raise ValueError("invalid signing evidence")
@@ -83,7 +92,8 @@ def summary(output_dir, *, device_candidate=False, recipient=None, ciphertext=No
         if device_candidate and path == OWNER:
             der = "verified" if permissions[path]["der_entitlements_present"] else "absent"
             detail = f"`keychain-access-groups` = `[{DEVICE_GROUP}]` (XML verified, DER {der})"
-        signing_rows.append(f"| {name} | `/var/jb/{path}` | Present | {detail} |")
+        directory = f"All slots match `{APP_ID}`" if path == APP else "Present"
+        signing_rows.append(f"| {name} | `/var/jb/{path}` | {directory} | {detail} |")
     report = [
         "", f"Payload audit: PAYLOAD_AUDIT_OK ({manifest['architecture']})", "",
         f"- DEB SHA-256: `{package_hash}`",
@@ -93,11 +103,12 @@ def summary(output_dir, *, device_candidate=False, recipient=None, ciphertext=No
         report.extend([
             f"- Manifest SHA-256: `{sha256(manifest_path)}`",
             "", f"Package `org.openhc.demo-v1`; Owner signed using `{OWNER_POLICY}`",
-            "Other roles signed using `ldid -S` without an entitlements file.",
+            f"App signed using `ldid -S -I{APP_ID}`.",
+            "Launcher, Guard, Observer, and BTdaemon use `ldid -S` without an entitlements file.",
             "Signature declarations are audited here. Effective Keychain access requires device validation.",
         ])
     else:
-        report.extend(["", "Signing input `ldid -S` with no entitlements file"])
+        report.extend(["", f"App signing input `ldid -S -I{APP_ID}`. Other roles use `ldid -S`."])
     report.extend([
         "", "| Role | Installed executable | Embedded CodeDirectory | Entitlement keys |",
         "| --- | --- | --- | --- |", *signing_rows,

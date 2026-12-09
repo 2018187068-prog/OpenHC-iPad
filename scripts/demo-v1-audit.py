@@ -4,9 +4,11 @@ from __future__ import annotations
 from xml.parsers.expat import ExpatError
 import argparse, hashlib, io, json, pathlib, plistlib, stat, struct, subprocess, tarfile, tempfile
 
+APP = "Applications/OpenHCDemo.app/OpenHCDemo"
+APP_ID = "org.openhc.demo-v1"
 EXPECTED = {
     "Applications/OpenHCDemo.app/Info.plist",
-    "Applications/OpenHCDemo.app/OpenHCDemo",
+    APP,
     "usr/libexec/openhc-demo-v1/openhc-demo-launcher",
     "usr/libexec/openhc-demo-v1/openhc-demo-guard",
     "usr/libexec/openhc-demo-v1/openhc-demo-observer",
@@ -18,6 +20,8 @@ ROOTLESS = "var/jb/"
 OWNER = "usr/libexec/openhc-demo-v1/openhc-demo-owner"
 OWNER_ENTITLEMENTS = pathlib.Path(__file__).resolve().parents[1] / "theos/demo-v1/OwnerTestingEntitlements.plist"
 ENTITLEMENT_MAGIC = {5: 0xFADE7171, 7: 0xFADE7172}
+CODE_DIRECTORY_MAGIC = 0xFADE0C02
+CODE_DIRECTORY_SLOTS = {0, *range(0x1000, 0x1005)}
 EXPECTED_DIRS = {
     parent.as_posix()
     for path in EXPECTED
@@ -100,7 +104,7 @@ def audit_signing(path: str, binary: pathlib.Path, ldid: pathlib.Path, owner_pol
     index_end = 12 + 8 * slots
     if magic != 0xFADE0CC0 or not slots or not index_end <= length <= size:
         fail(f"invalid embedded code signature header for {path}")
-    code_directory = False
+    code_directories = set()
     entitlement_blobs = {}
     for index in range(slots):
         slot, at = struct.unpack_from(">II", raw, start + 12 + 8 * index)
@@ -115,17 +119,32 @@ def audit_signing(path: str, binary: pathlib.Path, ldid: pathlib.Path, owner_pol
             if ENTITLEMENT_MAGIC.get(slot) != blob_magic or slot in entitlement_blobs:
                 fail(f"invalid embedded signing entitlement slot for {path}")
             entitlement_blobs[slot] = raw[start + at + 8:start + at + blob_size]
-        if slot == 0:
-            if code_directory or blob_magic != 0xFADE0C02 or blob_size < 44:
-                fail(f"invalid primary CodeDirectory for {path}")
-            code_directory = True
-    if not code_directory:
+        if slot == 0 or (path == APP and (slot in CODE_DIRECTORY_SLOTS or blob_magic == CODE_DIRECTORY_MAGIC)):
+            if slot not in CODE_DIRECTORY_SLOTS or slot in code_directories or blob_magic != CODE_DIRECTORY_MAGIC or blob_size < 44:
+                fail(f"invalid CodeDirectory slot {slot:#x} for {path}")
+            code_directories.add(slot)
+            if path == APP:
+                blob = start + at
+                hash_offset, ident_offset, special_slots = struct.unpack_from(">III", raw, blob + 16)
+                hash_size = raw[blob + 36]
+                strings_end = hash_offset - special_slots * hash_size
+                if not hash_size or not 44 <= ident_offset < strings_end <= hash_offset <= blob_size:
+                    fail(f"invalid App CodeDirectory identifier bounds in slot {slot:#x}")
+                nul = raw.find(b"\0", blob + ident_offset, blob + strings_end)
+                if nul < 0:
+                    fail(f"unterminated App CodeDirectory identifier in slot {slot:#x}")
+                if raw[blob + ident_offset:nul] != APP_ID.encode("ascii"):
+                    fail(f"unexpected App CodeDirectory identifier in slot {slot:#x}")
+    if 0 not in code_directories:
         fail(f"missing primary CodeDirectory for {path}")
     result = subprocess.run([str(ldid), "-e", str(binary)], capture_output=True)
     if owner_policy is None:
         if result.returncode or result.stdout.strip():
             fail(f"ldid did not confirm empty signing entitlements for {path}")
-        return {"code_directory_present": True, "entitlement_keys": []}
+        evidence = {"code_directory_present": True, "entitlement_keys": []}
+        if path == APP:
+            evidence["code_directory_identifier"] = APP_ID
+        return evidence
     if 5 not in entitlement_blobs:
         fail(f"missing XML signing entitlements for {path}")
     check_entitlements_xml(path, entitlement_blobs[5], owner_policy)
@@ -220,9 +239,10 @@ def main() -> int:
             path: audit_signing(path, extracted[path], args.ldid, owner_policy if path == OWNER else None)
             for path in sorted(EXECUTABLES)
         } if args.ldid else {}
-        signing = {"tool": "ldid", "flags": "-S", "entitlements_source": "none", "permissions": permissions}
+        signing = {"tool": "ldid", "flags": f"-S (App: -S -I{APP_ID})",
+                   "entitlements_source": "none", "permissions": permissions}
         if owner_policy is not None:
-            signing["flags"] = "-S (Owner: -S<plist>)"
+            signing["flags"] = f"-S (App: -S -I{APP_ID}; Owner: -S<plist>)"
             signing["entitlements_source"] = "theos/demo-v1/OwnerTestingEntitlements.plist"
         args.output.mkdir(parents=True, exist_ok=True)
         manifest = {"format": 2, "package": str(args.deb), "architecture": architecture, "payload": files,

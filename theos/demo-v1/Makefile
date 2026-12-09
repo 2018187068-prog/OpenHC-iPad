@@ -22,6 +22,8 @@ OpenHCDemo_LDFLAGS = -F$(OPENHC_BRIDGE_FRAMEWORK_DIR)
 OpenHCDemo_OBJCFLAGS = -fobjc-arc
 OpenHCDemo_INSTALL_PATH = /Applications
 OpenHCDemo_RESOURCE_DIRS = Resources
+# Theos signs a temporary .unsigned file. Use the runtime peer identity.
+OpenHCDemo_CODESIGN_FLAGS = -S -Iorg.openhc.demo-v1
 
 TOOL_NAME = openhc-demo-launcher openhc-demo-guard openhc-demo-observer openhc-demo-owner
 openhc-demo-launcher_FILES = $(OHC_DEMO_LOCAL_LAUNCHER)

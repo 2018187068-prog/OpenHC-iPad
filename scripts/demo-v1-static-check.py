@@ -37,6 +37,11 @@ for needle in ["org.openhc.demo-v1", "OpenHCDemo"]:
 info = plistlib.loads(plist_path.read_bytes())
 if info.get("CFBundleIdentifier") != "org.openhc.demo-v1" or info.get("CFBundleExecutable") != "OpenHCDemo":
     raise SystemExit("Info.plist identity mismatch")
+app_id = info["CFBundleIdentifier"]
+demo_local_header = (root / "theos/demo-local/DemoLocal.h").read_text()
+if (f"OpenHCDemo_CODESIGN_FLAGS = -S -I{app_id}" not in makefile.splitlines()
+        or f'#define OHC_DEMO_APP_ID "{app_id}"' not in demo_local_header.splitlines()):
+    raise SystemExit("App signing flags and runtime peer identity must match Info.plist")
 launch_path = root / "theos/demo-v1/layout/Library/LaunchDaemons/org.openhc.demo-v1.launcher.plist"
 launch = launch_path.read_text(encoding="utf-8")
 for needle in ["org.openhc.demo-v1.launcher", "/var/run/openhc-demo-v1.sock", "SockPathMode", "KeepAlive", "RunAtLoad"]:

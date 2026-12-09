@@ -94,7 +94,8 @@
 
 - (void)updatePhase:(uint32_t)stage error:(int32_t)error child:(int32_t)child {
     self.phaseLabel.text = [NSString stringWithFormat:@"阶段：%u", stage];
-    self.errorLabel.text = [NSString stringWithFormat:@"errno：%d  child_status：%d", error, child];
+    self.errorLabel.text = [NSString stringWithFormat:@"errno：%d  child_status：%d",
+        demo_ui_record_error(&_ui, error), child];
 }
 
 - (void)clearPairing {
@@ -208,7 +209,7 @@
         if (session < 0) {
             dispatch_async(dispatch_get_main_queue(), ^{
                 if (!demo_ui_matches(&self->_ui, generation)) return;
-                self.errorLabel.text = [NSString stringWithFormat:@"errno：%d", error];
+                self.errorLabel.text = [NSString stringWithFormat:@"errno：%d", demo_ui_record_error(&self->_ui, error)];
                 [self finishSessionWithStatus:@"阶段：START_FAILED" generation:generation];
             });
             return;
@@ -232,7 +233,7 @@
         [self closeSessionOnIOQueue];
         dispatch_async(dispatch_get_main_queue(), ^{
             if (!demo_ui_matches(&self->_ui, generation)) return;
-            self.errorLabel.text = [NSString stringWithFormat:@"errno：%d", error];
+            self.errorLabel.text = [NSString stringWithFormat:@"errno：%d", demo_ui_record_error(&self->_ui, error)];
             [self finishSessionWithStatus:@"阶段：STOP_FAILED" generation:generation];
         });
     });

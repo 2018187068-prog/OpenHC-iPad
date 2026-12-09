@@ -86,6 +86,15 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # The Intel image can link OpenSSL 1.1 into the Homebrew prefix.
+          # ldid's OpenSSL 3 dependency cannot link over that executable.
+          brew_prefix=$(brew --prefix)
+          if [ -L "$brew_prefix/bin/openssl" ]; then
+            openssl_target=$(readlink "$brew_prefix/bin/openssl")
+            case "$openssl_target" in
+              */openssl@1.1/bin/openssl|*/openssl@1.1/*/bin/openssl) brew unlink openssl@1.1 ;;
+            esac
+          fi
           if [ "$FULL_AUDIT" = true ]; then
             brew install ldid dpkg
           else

@@ -1,6 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# The public full-build wrapper reads this marker without exposing build output.
+mark_stage() {
+  if [ -n "${DEMO_V1_STAGE_FILE:-}" ]; then
+    printf '%s\n' "$1" > "$DEMO_V1_STAGE_FILE"
+  fi
+}
+
+mark_stage apple-preflight
+
 repo_root=$(cd -- "$(dirname -- "$0")/.." && pwd)
 mode=full
 case "${1:-}" in
@@ -44,11 +53,16 @@ java -version 2>&1 | grep -Eq 'version "17([.]|\")' || fail "JDK 17 is required"
 
 repo_root=$(cd -- "$repo_root" && pwd)
 cd "$repo_root"
+mark_stage host-fixtures
 python3 scripts/demo-v1-static-check.py
 bash scripts/demo-local-run-tests.sh
+mark_stage crypto-input
 python3 scripts/prepare-scan-owner-crypto.py "$crypto_zip"
+mark_stage dmsdp-adapter
 bash scripts/build-dmsdp-adapter.sh
+mark_stage apple-dependencies
 python3 scripts/resolve-owner-dependencies.py "$output_dir/dependency-resolution"
+mark_stage bridge-link
 gradle :bridge:linkReleaseFrameworkIosArm64 --no-daemon --stacktrace
 export OPENHC_BRIDGE_FRAMEWORK_DIR="$repo_root/bridge/build/bin/iosArm64/releaseFramework"
 
@@ -61,6 +75,7 @@ if [ "$mode" = link-only ]; then
   exit 0
 fi
 
+mark_stage vendor-input
 vendor_commit=40e17e07aac2fd46901d2a700d4b6cdb5277a3c6
 vendor_tree=fde9029b73cb4336c34ae5b7847289d147a2eda7
 vendor_remote=${DEMO_V1_VENDOR_REMOTE:-https://github.com/2018187068-prog/OpenHC-iPad.git}
@@ -81,7 +96,9 @@ export OUT="$work_dir/OpenHC-BTdaemon"
 python3 scripts/demo-local-derive-btdaemon.py \
   "$vendor_dir/build_openhc_candidate.sh" \
   "$vendor_dir/build_demo_candidate.sh"
+mark_stage btdaemon-build
 zsh "$vendor_dir/build_demo_candidate.sh"
+mark_stage btdaemon-sign
 xcrun lipo "$OUT" -verify_arch arm64
 ldid -S "$OUT"
 export DEMO_V1_BTDAEMON_BINARY="$OUT"
@@ -91,5 +108,6 @@ if [ "$mode" = device-candidate ]; then
 else
   bash scripts/demo-v1-build.sh
 fi
+mark_stage complete
 printf 'demo-v1-apple-verify: local package and manifest available in %s\n' "$output_dir"
 printf 'No artifact upload, device installation, Bluetooth operation, or QR scan was performed.\n'

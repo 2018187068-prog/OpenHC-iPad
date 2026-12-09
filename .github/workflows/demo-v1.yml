@@ -148,15 +148,28 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
-          {
-            crypto_zip="$RUNNER_TEMP/demo-v1-native/crypto.zip"
-            if [ "$BUILD_MODE" = device-candidate ]; then
-              bash scripts/demo-v1-apple-verify.sh --device-candidate "$crypto_zip"
-            else
-              export OHC_DEMO_KEYCHAIN_ACCESS_GROUP=org.openhc.demo-v1.package-audit
-              bash scripts/demo-v1-apple-verify.sh "$crypto_zip"
-            fi
-          } > "$RUNNER_TEMP/demo-v1-public-full.log" 2>&1
+          export DEMO_V1_STAGE_FILE="$RUNNER_TEMP/demo-v1-public-stage"
+          printf '%s\n' entry > "$DEMO_V1_STAGE_FILE"
+          set -- "$RUNNER_TEMP/demo-v1-native/crypto.zip"
+          if [ "$BUILD_MODE" = device-candidate ]; then
+            set -- --device-candidate "$@"
+          else
+            export OHC_DEMO_KEYCHAIN_ACCESS_GROUP=org.openhc.demo-v1.package-audit
+          fi
+          if bash scripts/demo-v1-apple-verify.sh "$@" > "$RUNNER_TEMP/demo-v1-public-full.log" 2>&1; then
+            status=0
+          else
+            status=$?
+          fi
+          stage=$(cat "$DEMO_V1_STAGE_FILE")
+          case "$stage" in
+            entry|apple-preflight|host-fixtures|crypto-input|dmsdp-adapter|apple-dependencies|bridge-link|\
+            vendor-input|btdaemon-build|btdaemon-sign|package-preflight|theos-package|package-stage|\
+            owner-sign|deb-rebuild|deb-audit|retain-audited-package|complete) ;;
+            *) stage=unknown ;;
+          esac
+          printf 'Full build stage: %s (exit %d)\n' "$stage" "$status"
+          exit "$status"
       - name: Write public audit summary and encrypt device candidate
         if: always() && (steps.public-mode.outputs.mode == 'audit' || steps.public-mode.outputs.mode == 'device-candidate')
         env:

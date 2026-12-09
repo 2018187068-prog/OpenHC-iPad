@@ -1,5 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
+
+# The public full-build wrapper reads this marker without exposing build output.
+mark_stage() {
+  if [ -n "${DEMO_V1_STAGE_FILE:-}" ]; then
+    printf '%s\n' "$1" > "$DEMO_V1_STAGE_FILE"
+  fi
+}
+
+mark_stage package-preflight
 repo_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 demo_dir="$repo_root/theos/demo-v1"
 out_dir="${DEMO_V1_OUTPUT_DIR:-$repo_root/artifacts/demo-v1}"
@@ -40,10 +49,12 @@ mkdir -p "$out_dir" "$demo_dir/layout/usr/libexec/openhc-demo-v1"
 rm -rf "$demo_dir/obj" "$demo_dir/packages" "$demo_dir/.theos" "$out_dir/stage" "$out_dir/manifest"
 cp "$bt_binary" "$demo_dir/layout/usr/libexec/openhc-demo-v1/OpenHC-BTdaemon"
 chmod 755 "$demo_dir/layout/usr/libexec/openhc-demo-v1/OpenHC-BTdaemon"
+mark_stage theos-package
 make -C "$demo_dir" package FINALPACKAGE=1 THEOS="$theos_dir" \
   TARGET_CODESIGN=ldid TARGET_CODESIGN_FLAGS=-S \
   OPENHC_BRIDGE_FRAMEWORK_DIR="$bridge_dir" \
   OHC_DEMO_KEYCHAIN_ACCESS_GROUP="$keychain_group"
+mark_stage package-stage
 package=$(find "$demo_dir/packages" -maxdepth 1 -type f -name '*.deb' -print -quit)
 [ -n "$package" ] || fail "Theos produced no package"
 stage=$(mktemp -d)
@@ -61,12 +72,16 @@ audit_args=(--output "$out_dir/manifest" --bt-daemon "$bt_binary" --ldid "$(comm
 if [ "$mode" = device-candidate ]; then
   owner="$stage/data/var/jb/usr/libexec/openhc-demo-v1/openhc-demo-owner"
   [ -f "$owner" ] && [ ! -L "$owner" ] || fail "missing regular staged Owner"
+  mark_stage owner-sign
   ldid "-S$owner_entitlements" "$owner"
   audit_args+=(--device-candidate)
 fi
+mark_stage deb-rebuild
 rm -f "$package"
 dpkg-deb --build --root-owner-group "$stage/data" "$package" >/dev/null
+mark_stage deb-audit
 python3 "$repo_root/scripts/demo-v1-audit.py" "$package" "${audit_args[@]}"
+mark_stage retain-audited-package
 cp "$package" "$out_dir/"
 cp "$demo_dir/../demo-local/Sources.mk" "$out_dir/source-Sources.mk"
 cp "$demo_dir/../demo-local/DemoClient.h" "$out_dir/source-DemoClient.h"

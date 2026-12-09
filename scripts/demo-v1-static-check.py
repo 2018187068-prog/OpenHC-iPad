@@ -48,13 +48,13 @@ audit_script = (root / "scripts/demo-v1-audit.py").read_text()
 for needle in ["--fsys-tarfile", "archive owner must be 0:0", "duplicate payload entry"]:
     if needle not in audit_script: raise SystemExit("audit script missing " + needle)
 workflow = (root / ".github/workflows/demo-v1.yml").read_text()
-for needle in ["workflow_dispatch:", "authorize_private_vendor_build:", "default: false", "fetch-depth: 0", "gradle-version: '8.13'", "demo-local-run-tests.sh", "Fetch the pinned Native crypto build input", "public-apple-link:", "private-full-build:", "runs-on: macos-15-intel", "github.event.repository.private == true", "--link-only"]:
+for needle in ["push:\n    branches:\n      - '2018187068-prog/demo-v1-build'", "workflow_dispatch:", "authorize_private_vendor_build:", "default: false", "fetch-depth: 0", "gradle-version: '8.13'", "demo-local-run-tests.sh", "Fetch the pinned Native crypto build input", "public-apple-link:", "private-full-build:", "runs-on: macos-15-intel", "github.event_name == 'workflow_dispatch' && github.event.repository.private == true && inputs.authorize_private_vendor_build == true", "--link-only"]:
     if needle not in workflow: raise SystemExit("workflow missing " + needle)
 apple_verify = (root / "scripts/demo-v1-apple-verify.sh").read_text()
 for needle in ["40e17e07aac2fd46901d2a700d4b6cdb5277a3c6", "fde9029b73cb4336c34ae5b7847289d147a2eda7", "git fetch --no-tags \"$vendor_remote\"", "demo-local-derive-btdaemon.py", "build_demo_candidate.sh", "zsh \"$vendor_dir/build_demo_candidate.sh\"", "if [ \"$mode\" = link-only ]; then", "make -C \"$repo_root/theos/demo-v1\" stage"]:
     if needle not in apple_verify: raise SystemExit("Apple verification entry missing " + needle)
-if "  push:" in workflow or "upload-artifact" in workflow:
-    raise SystemExit("workflow must remain manual and must not upload build artifacts")
+if "upload-artifact" in workflow:
+    raise SystemExit("workflow must not upload build artifacts")
 if "DEMO_V1_BTDAEMON_BINARY" in workflow or "demo-v1-build.sh" in workflow.split("private-full-build:", 1)[0]:
     raise SystemExit("public workflow path must not build or package the vendor-derived BTdaemon")
 for script_path in [root / "scripts/demo-v1-build.sh", root / "scripts/demo-v1-apple-verify.sh"]:

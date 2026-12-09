@@ -1,5 +1,8 @@
 name: demo-v1
 on:
+  push:
+    branches:
+      - '2018187068-prog/demo-v1-build'
   workflow_dispatch:
     inputs:
       authorize_private_vendor_build:
@@ -80,7 +83,7 @@ jobs:
             echo 'Excluded: vendor-derived BTdaemon, DEB packaging, artifact upload, device installation, Bluetooth, and QR scanning.'
           } >> "$GITHUB_STEP_SUMMARY"
   private-full-build:
-    if: github.event.repository.private == true && inputs.authorize_private_vendor_build == true
+    if: github.event_name == 'workflow_dispatch' && github.event.repository.private == true && inputs.authorize_private_vendor_build == true
     runs-on: macos-15-intel
     timeout-minutes: 100
     env:

@@ -12,7 +12,7 @@ required = [
     root / "theos/demo-v1/DemoViewController.m",
     root / "theos/demo-local/Sources.mk",
     root / "theos/demo-local/DemoClient.h",
-    root / "theos/scan-owner/ScanOwnerForegroundStartUnavailable.m",
+    root / "theos/scan-owner/ScanOwnerForeground.m",
     root / "scripts/demo-v1-build.sh",
     root / "scripts/demo-v1-apple-verify.sh",
     root / "scripts/demo-v1-audit.py",
@@ -22,8 +22,10 @@ required = [
 missing = [str(p) for p in required if not p.is_file()]
 if missing: raise SystemExit("missing: " + ", ".join(missing))
 makefile = (root / "theos/demo-v1/Makefile").read_text()
-for needle in ["ARCHS = arm64", "THEOS_PACKAGE_SCHEME = rootless", "openhc-demo-launcher", "DEMO_V1_BTDAEMON_INSTALL_PATH", "openhc-demo-launcher_CODESIGN_FLAGS = -S", "$(OHC_DEMO_LOCAL_APP)", "$(OHC_DEMO_LOCAL_LAUNCHER)", "$(OHC_DEMO_LOCAL_GUARD)", "$(OHC_DEMO_LOCAL_OBSERVER)", "$(OHC_DEMO_LOCAL_OWNER)", "$(OHC_DEMO_LOCAL_OWNER_FRAMEWORKS)", "$(OHC_DEMO_LOCAL_OWNER_LDFLAGS)", "ScanOwnerForegroundStartUnavailable.m", "OHC_DEMO_KEYCHAIN_ACCESS_GROUP"]:
+for needle in ["ARCHS = arm64", "THEOS_PACKAGE_SCHEME = rootless", "openhc-demo-launcher", "DEMO_V1_BTDAEMON_INSTALL_PATH", "openhc-demo-launcher_CODESIGN_FLAGS = -S", "$(OHC_DEMO_LOCAL_APP)", "$(OHC_DEMO_LOCAL_LAUNCHER)", "$(OHC_DEMO_LOCAL_GUARD)", "$(OHC_DEMO_LOCAL_OBSERVER)", "$(OHC_DEMO_LOCAL_OWNER)", "$(OHC_DEMO_LOCAL_OWNER_FRAMEWORKS)", "$(OHC_DEMO_LOCAL_OWNER_LDFLAGS)", "../scan-owner/ScanOwnerForeground.m", "OHC_DEMO_KEYCHAIN_ACCESS_GROUP"]:
     if needle not in makefile: raise SystemExit("Makefile missing " + needle)
+if "ScanOwnerForegroundStartUnavailable.m" in makefile:
+    raise SystemExit("Demo must not compile the P1 Mach Start fallback")
 plist_path = root / "theos/demo-v1/Resources/Info.plist"
 plist = plist_path.read_text(encoding="utf-8")
 for needle in ["org.openhc.demo-v1", "OpenHCDemo"]:

@@ -14,7 +14,6 @@ APPLICATION_NAME = OpenHCDemo
 OpenHCDemo_FILES = main.m DemoViewController.m \
     ../scan-ui/ScanQRCode.m ../scan-ui/ScanQRBitmap.c ../scan-ui/vendor/qrcodegen/qrcodegen.c \
     ../scan-ui/OHCProjectionSurface.m ../scan-owner/ScanOwnerForeground.m \
-    ../scan-owner/ScanOwnerForegroundStartUnavailable.m \
     $(OHC_DEMO_LOCAL_APP)
 OpenHCDemo_FRAMEWORKS = UIKit Foundation CoreFoundation CoreGraphics QuartzCore AVFoundation VideoToolbox CoreMedia CoreVideo AudioToolbox Security LocalAuthentication OpenHCBridge
 OpenHCDemo_CFLAGS = -I../demo-local -I../scan-ui -I../scan-owner -F$(OPENHC_BRIDGE_FRAMEWORK_DIR) \

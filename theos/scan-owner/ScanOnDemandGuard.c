@@ -1,5 +1,9 @@
+#if defined(__linux__) && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include "ScanOnDemandGuard.h"
 #include "ScanLeaseChannel.h"
+#include "ScanStartDiagnostic.h"
 #include <limits.h>
 #include <string.h>
 
@@ -34,25 +38,32 @@ static bool bound(ohc_on_demand_guard *g) {
         ohc_native_authority_binding(g->authority,&actual) && ohc_native_bindings_equal(&actual,&r->binding) &&
         g->observer.matches(g->observer.context,&r->binding,r->guard_incarnation);
 }
+static bool restore_apple_denied(const ohc_recovery_record *r,const char *reason) {
+    if(r->state==OHC_N_RESTORE_APPLE)ohc_start_diagnostic("guard_restore_apple",reason,0);
+    return false;
+}
 static bool observe(ohc_on_demand_guard *g,ohc_observer_phase phase,bool starting,
     ohc_on_demand_facts *f,ohc_observer_reply *details) {
     const ohc_recovery_record *r=&g->journal->last;
-    if(g->query==UINT64_MAX || !bound(g))return false;
+    if(g->query==UINT64_MAX || !bound(g))return restore_apple_denied(r,"sample_precheck");
     int64_t now=ohc_lease_now();
-    if(now<0 || now>INT64_MAX-OHC_OBSERVER_WINDOW_MS)return false;
+    if(now<0 || now>INT64_MAX-OHC_OBSERVER_WINDOW_MS)return restore_apple_denied(r,"sample_clock");
     const int64_t deadline=r->binding.launch.deadline;
     const int64_t cutoff=starting?deadline:deadline>INT64_MAX-60000?INT64_MAX:deadline+60000;
     int64_t end=now+OHC_OBSERVER_WINDOW_MS;
     if(end>cutoff)end=cutoff;
-    if(now>=end)return false;
+    if(now>=end)return restore_apple_denied(r,"sample_window_closed");
     uint64_t q=++g->query;
     ohc_observer_reply reply={0};
-    if(!g->observer.collect(g->observer.context,q,phase,end,&reply) || !bound(g))return false;
+    if(!g->observer.collect(g->observer.context,q,phase,end,&reply))
+        return restore_apple_denied(r,"observer_collect");
+    if(!bound(g))return restore_apple_denied(r,"sample_post_binding");
     int64_t after=ohc_lease_now();
     if(after<now || after>=end || reply.sampled_at<now || reply.sampled_at>after ||
        (phase==OHC_OBSERVE_FINAL ? reply.cleanup_at<=0 || reply.cleanup_at>now ||
         now-reply.cleanup_at>=OHC_OBSERVER_WINDOW_MS : reply.cleanup_at!=0) ||
-       !ohc_native_sample_matches(&reply.sample,&r->binding,r->guard_incarnation,q))return false;
+       !ohc_native_sample_matches(&reply.sample,&r->binding,r->guard_incarnation,q))
+        return restore_apple_denied(r,"sample_freshness_or_binding");
     *f=(ohc_on_demand_facts){.sample=reply.sample,.endpoint=reply.endpoint,
         .session_device=reply.session_device,.session_inode=reply.session_inode,
         .endpoint_inode=reply.endpoint_inode,
@@ -63,11 +74,15 @@ static bool observe(ohc_on_demand_guard *g,ohc_observer_phase phase,bool startin
 static bool effect_checked(ohc_on_demand_guard *g,ohc_native_effect e,bool *skipped) {
     if(skipped)*skipped=false;
     const ohc_recovery_record r=g->journal->last;
-    if(r.intent || !bound(g) || (r.state<OHC_N_WAIT_EXIT && e!=OHC_N_REVOKE &&
-        !g->start_live(g->start_context)) || !append(g,r.state,e==OHC_N_START_ORIGINAL?OHC_R_SPAWN_INTENT:r.child,
+    const bool starting=r.state<OHC_N_WAIT_EXIT && e!=OHC_N_REVOKE;
+    if(r.intent || !bound(g))return false;
+    if(starting && !g->start_live(g->start_context)) {
+        if(e==OHC_N_LOAD_STACK)ohc_start_diagnostic("guard_load_stack","start_live_before_intent",0);
+        return false;
+    }
+    if(!append(g,r.state,e==OHC_N_START_ORIGINAL?OHC_R_SPAWN_INTENT:r.child,
         (unsigned)e+1,r.revoked || e==OHC_N_REVOKE))return false;
     const int64_t now=ohc_lease_now(),deadline=r.binding.launch.deadline;
-    const bool starting=r.state<OHC_N_WAIT_EXIT && e!=OHC_N_REVOKE;
     if(now<0 || !bound(g))return false;
     if(starting && (now>=deadline || !g->start_live(g->start_context))) {
         /* The serial Guard has not invoked the backend. Only settle this
@@ -76,6 +91,8 @@ static bool effect_checked(ohc_on_demand_guard *g,ohc_native_effect e,bool *skip
            (e==OHC_N_LOAD_STACK && r.stack_child==OHC_R_NOT_STARTED && !r.stack_session_inode)) {
             const bool cleared=append(g,r.state,r.child,0,r.revoked);
             if(skipped)*skipped=cleared;
+            if(e==OHC_N_LOAD_STACK)ohc_start_diagnostic("guard_load_stack",
+                now>=deadline?"preflight_deadline":"preflight_start_live",cleared?0:1);
         }
         return false;
     }
@@ -85,6 +102,7 @@ static bool effect_checked(ohc_on_demand_guard *g,ohc_native_effect e,bool *skip
         /* Only the fixed direct executor can finish failed START this way.
          * On ambiguity or a failed checkpoint the intent remains outstanding. */
         const ohc_recovery_record *after=&g->journal->last;
+        if(e==OHC_N_LOAD_STACK)ohc_start_diagnostic("guard_load_stack","backend_unconfirmed",0);
         return direct && e==OHC_N_START_ORIGINAL && bound(g) &&
             after->sequence==r.sequence+2 && after->state==OHC_N_WAIT_EXIT &&
             after->revoked && !after->intent &&
@@ -208,12 +226,20 @@ bool ohc_on_demand_guard_tick(ohc_on_demand_guard *g,bool stop) {
     if(!g || !g->journal || g->failed)return false;
     const ohc_recovery_record *r=&g->journal->last;
     if(r->state==OHC_N_RESTORED)return true;
-    if(!bound(g) || !r->absent_baseline_query || r->intent)return fail(g);
+    if(!bound(g) || !r->absent_baseline_query || r->intent) {
+        (void)restore_apple_denied(r,"tick_journal_or_binding");
+        return fail(g);
+    }
     const int64_t now=ohc_lease_now();
-    if(now<0)return fail(g);
+    if(now<0) {
+        (void)restore_apple_denied(r,"tick_clock");
+        return fail(g);
+    }
     ohc_native_child child=ohc_native_fixed_original_state(g->authority);
     if(r->state==OHC_N_ACTIVE && child!=OHC_N_CHILD_RUNNING)stop=true;
     if(r->state<OHC_N_WAIT_EXIT && (stop || now>=r->binding.launch.deadline)) {
+        if(r->state==OHC_N_RELEASE_STACK)ohc_start_diagnostic("guard_load_stack",
+            now>=r->binding.launch.deadline?"tick_deadline":"tick_stop",0);
         if(!effect(g,OHC_N_REVOKE) || !advance(g,OHC_N_WAIT_EXIT))return fail(g);
         return true;
     }
@@ -226,6 +252,7 @@ bool ohc_on_demand_guard_tick(ohc_on_demand_guard *g,bool stop) {
     ohc_observer_reply details;
     if(!observe(g,final?OHC_OBSERVE_FINAL:OHC_OBSERVE_RUNNING,r->state<OHC_N_WAIT_EXIT,&f,&details))return fail(g);
     if(r->state<OHC_N_ACTIVE && !g->start_live(g->start_context)) {
+        if(r->state==OHC_N_RELEASE_STACK)ohc_start_diagnostic("guard_load_stack","sample_then_start_live",0);
         if(!effect(g,OHC_N_REVOKE) || !advance(g,OHC_N_WAIT_EXIT))return fail(g);
         return true;
     }
@@ -233,14 +260,23 @@ bool ohc_on_demand_guard_tick(ohc_on_demand_guard *g,bool stop) {
      * waitpid. Keep the pre-reap journal fact for the stale-sample branch. */
     const bool originally_running=r->child==OHC_R_RUNNING;
     child=ohc_native_fixed_original_state(g->authority);
-    if(f.sample.fence!=(final?OHC_N_FENCE_FINALIZED:OHC_N_FENCE_ARMED) ||
-       f.competing_session!=OHC_N_ABSENT || f.sample.recovery_helpers!=OHC_N_ABSENT)return fail(g);
+    const char *sample_denial=NULL;
+    if(f.sample.fence!=(final?OHC_N_FENCE_FINALIZED:OHC_N_FENCE_ARMED))sample_denial="sample_fence";
+    else if(f.competing_session!=OHC_N_ABSENT)sample_denial="sample_competing_session";
+    else if(f.sample.recovery_helpers!=OHC_N_ABSENT)sample_denial="sample_recovery_helpers";
+    if(sample_denial) {
+        (void)restore_apple_denied(r,sample_denial);
+        return fail(g);
+    }
     if(child!=f.sample.original) {
         /* The observer can sample RUNNING immediately before this Guard
          * reaps its direct child. Do not recover from that stale observation.
          * Revoke once and require a new independent EXITED observation. */
         if(f.sample.original!=OHC_N_CHILD_RUNNING || child!=OHC_N_CHILD_EXITED ||
-           !originally_running)return fail(g);
+           !originally_running) {
+            (void)restore_apple_denied(r,"sample_owner_mismatch");
+            return fail(g);
+        }
         if(r->state==OHC_N_ACTIVE) {
             if(!effect(g,OHC_N_REVOKE) || !advance(g,OHC_N_WAIT_EXIT))return fail(g);
             return true;
@@ -261,6 +297,13 @@ bool ohc_on_demand_guard_tick(ohc_on_demand_guard *g,bool stop) {
                 /* Live original Guard, no private daemon or Owner was started.
                  * Recovery will require fresh independent per-job observations. */
                 ok=g->daemon_unloaded && f.sample.original==OHC_N_NOT_STARTED && stack_absent(g,&f) && cancel_start(g);
+                ohc_start_diagnostic("guard_load_stack","before_load_checkpoint",ok?0:1);
+                if(f.sample.apple_jobs!=OHC_N_ABSENT)
+                    ohc_start_diagnostic("guard_before_load","apple_jobs",f.sample.apple_jobs);
+                if(f.sample.apple_processes!=OHC_N_ABSENT)
+                    ohc_start_diagnostic("guard_before_load","apple_processes",f.sample.apple_processes);
+                if(f.sample.apple_btserver_le_job!=OHC_N_ABSENT)
+                    ohc_start_diagnostic("guard_before_load","btserver_le_job",f.sample.apple_btserver_le_job);
                 break;
             }
             bool skipped=false;
@@ -296,7 +339,11 @@ bool ohc_on_demand_guard_tick(ohc_on_demand_guard *g,bool stop) {
             ok=quiet && stack_absent(g,&f) && restore_apple(g,&details) &&
                 advance(g,OHC_N_RESTORE_APPLE);break;
         case OHC_N_RESTORE_APPLE:
-            ok=quiet && stack_absent(g,&f) && advance(g,OHC_N_VERIFY_BASELINE);break;
+            if(!quiet)(void)restore_apple_denied(r,"owner_not_quiet");
+            else if(!stack_absent(g,&f))(void)restore_apple_denied(r,"stack_not_absent");
+            else if(!(ok=advance(g,OHC_N_VERIFY_BASELINE)))
+                (void)restore_apple_denied(r,"verify_baseline_append");
+            break;
         case OHC_N_VERIFY_BASELINE:
             ok=quiet && stack_absent(g,&f) && advance(g,OHC_N_VERIFY_OFF);break;
         case OHC_N_VERIFY_OFF:

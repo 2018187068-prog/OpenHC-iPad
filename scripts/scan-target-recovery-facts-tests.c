@@ -402,6 +402,11 @@ static void write_recovery_step(ohc_recovery_journal *j,ohc_native_state state,u
     r.sequence++;r.state=state;r.intent=intent;r.revoked=true;
     assert(ohc_recovery_journal_write(j,&r));
 }
+static unsigned namespace_checks,namespace_deny_at;
+static bool live_namespace(void *context) {
+    assert(context==&binding);
+    return ++namespace_checks!=namespace_deny_at;
+}
 static void run_live_journal(unsigned fault) {
 #ifdef __APPLE__
     char path[]="/private/tmp/ohc-live-recovery-XXXXXX";
@@ -416,19 +421,30 @@ static void run_live_journal(unsigned fault) {
     ohc_recovery_record pinned=journal.last;
     pinned.sequence++;pinned.absent_baseline_query=1;
     assert(ohc_recovery_journal_write(&journal,&pinned));
-    for(int state=OHC_N_WAIT_EXIT;state<=OHC_N_VERIFY_OFF;state++)
+    const bool namespace_fault=fault==4 || fault==5;
+    const int last_state=namespace_fault?OHC_N_RESTORE_APPLE:OHC_N_VERIFY_OFF;
+    for(int state=OHC_N_WAIT_EXIT;state<=last_state;state++)
         write_recovery_step(&journal,(ohc_native_state)state,0);
     int pair[2];assert(!socketpair(AF_UNIX,SOCK_STREAM,0,pair));
     pid_t child=fork();assert(child>=0);
     if(!child) {
         close(pair[0]);ohc_recovery_journal_close(&journal);
         private_mode=0; mode=GOOD;
+        namespace_checks=0;
+        namespace_deny_at=namespace_fault?fault-3:0;
         ohc_observer_channel channel={0};
         assert(ohc_observer_channel_adopt_verified_on_demand(&channel,pair[1],&binding,guard,verified_guard,&pair[1]));
         const ohc_target_private_stack stack={.directory=directory,.canonical_directory=path,
             .device=(uint64_t)st.st_dev,.inode=(uint64_t)st.st_ino,
-            .authenticated_program=OHC_T_STACK_PROGRAM,.verify_peer=verify_private,.context=&binding};
+            .authenticated_program=OHC_T_STACK_PROGRAM,.verify_peer=verify_private,.context=&binding,
+            .namespace_clean=live_namespace};
         ohc_target_journal_observer state={0};
+        if(namespace_fault) {
+            assert(!ohc_target_recovery_serve_next(&state,&channel,ohc_lease_now()+2000,directory,&stack));
+            assert(state.failed && !state.last_query && !state.independently_clean_at && !state.final_sent);
+            assert(namespace_checks==namespace_deny_at && (lists!=0)==(fault==5) && !connects && !sends);
+            _exit(0);
+        }
         if(fault!=1) {
             assert(ohc_target_recovery_serve_next(&state,&channel,ohc_lease_now()+2000,directory,&stack));
             assert(state.independently_clean_at>0 && !state.final_sent);
@@ -443,15 +459,21 @@ static void run_live_journal(unsigned fault) {
     assert(ohc_observer_channel_adopt_on_demand(&channel,pair[0],&binding,guard));
     ohc_recovery_source source;assert(ohc_observer_channel_source(&channel,&source));
     ohc_observer_reply running={0},final={0};
-    if(fault!=1)assert(source.collect(source.context,1,OHC_OBSERVE_RUNNING,ohc_lease_now()+1000,&running) && !running.cleanup_at);
-    if(fault!=3) {
-        write_recovery_step(&journal,OHC_N_VERIFY_OFF,OHC_N_FINALIZE+1);
-        write_recovery_step(&journal,OHC_N_VERIFY_OFF,0);
+    if(namespace_fault) {
+        assert(!source.collect(source.context,1,OHC_OBSERVE_RUNNING,ohc_lease_now()+1000,&running));
+        assert(!channel.active && journal.last.state==OHC_N_RESTORE_APPLE && !journal.last.intent);
+        printf("OBSERVER_RESTORE_NAMESPACE_REJECT=%s\n",fault==4?"before":"after");
+    } else {
+        if(fault!=1)assert(source.collect(source.context,1,OHC_OBSERVE_RUNNING,ohc_lease_now()+1000,&running) && !running.cleanup_at);
+        if(fault!=3) {
+            write_recovery_step(&journal,OHC_N_VERIFY_OFF,OHC_N_FINALIZE+1);
+            write_recovery_step(&journal,OHC_N_VERIFY_OFF,0);
+        }
+        write_recovery_step(&journal,OHC_N_VERIFY_FINAL,0);
+        assert(source.collect(source.context,fault==1?1:2,OHC_OBSERVE_FINAL,ohc_lease_now()+1000,&final)==(fault==0));
+        if(!fault)assert(final.cleanup_at==running.sampled_at && final.sampled_at>=final.cleanup_at &&
+            final.sample.fence==OHC_N_FENCE_FINALIZED && final.endpoint==OHC_OD_ENDPOINT_ABSENT);
     }
-    write_recovery_step(&journal,OHC_N_VERIFY_FINAL,0);
-    assert(source.collect(source.context,fault==1?1:2,OHC_OBSERVE_FINAL,ohc_lease_now()+1000,&final)==(fault==0));
-    if(!fault)assert(final.cleanup_at==running.sampled_at && final.sampled_at>=final.cleanup_at &&
-        final.sample.fence==OHC_N_FENCE_FINALIZED && final.endpoint==OHC_OD_ENDPOINT_ABSENT);
     ohc_observer_channel_close(&channel);
     int status;assert(waitpid(child,&status,0)==child && WIFEXITED(status) && !WEXITSTATUS(status));
     ohc_recovery_journal_close(&journal);
@@ -861,11 +883,11 @@ int main(int argc,char **argv) {
         run_private(which);
     }
     puts("SCAN_TARGET_PRIVATE_STACK_FACTS_OK=27;UNPROVISIONED_PREARM_CLOSED;JOURNAL_PREARM_AND_PHASE_DENIAL;SEPARATE_APPLE_JOBS;FINAL_UNSPAWNED;REAL_OHCO04_SOCKET;OS_FIXTURE_ONLY;NO_RADIO");
-    for(unsigned fault=0;fault<4;fault++) {
+    for(unsigned fault=0;fault<6;fault++) {
         binding.launch.deadline=binding.video.deadline=ohc_lease_now()+4000;
         run_live_journal(fault);
     }
-    puts("SCAN_TARGET_LIVE_FINAL_OK=4;INDEPENDENT_CLEANUP_TIMESTAMP;RESTART_MIXED_BASELINE_SKIPPED_INTENT_DENIED;NO_RADIO");
+    puts("SCAN_TARGET_LIVE_FINAL_OK=4;RESTORE_NAMESPACE_CHECKS=2;INDEPENDENT_CLEANUP_TIMESTAMP;RESTART_MIXED_BASELINE_SKIPPED_INTENT_DENIED;NO_RADIO");
     for(preparation_case which=PREPARED_PRESENT;which<=PREP_EXISTING;which++) {
         binding.launch.deadline=binding.video.deadline=ohc_lease_now()+4000;
         run_preparation(which);

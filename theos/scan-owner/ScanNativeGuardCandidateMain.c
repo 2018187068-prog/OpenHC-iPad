@@ -25,6 +25,7 @@ int main(void) { return ohc_issuer_child_main(OHC_ISSUER_GUARD_ENTRY); }
 #endif
 #ifdef OHC_GUARD_ON_DEMAND_CANDIDATE
 #include "ScanOnDemandGuard.h"
+#include "ScanStartDiagnostic.h"
 #ifdef OHC_GUARD_PRIVATE_OWNER_RELEASE
 #include "ScanOwnerExecRelease.h"
 #endif
@@ -363,12 +364,20 @@ typedef struct {
 static bool lease_quiet(void *context) {
     const ohc_on_demand_start *start=context;
 #ifdef OHC_GUARD_EXEC_CUSTODY
-    if(!ohc_device_guard_original_launcher_live(start->authority))return false;
+    if(!ohc_device_guard_original_launcher_live(start->authority)) {
+        ohc_start_diagnostic("guard_start_live","launcher_pin_or_window",0);
+        return false;
+    }
 #endif
 #ifdef OHC_GUARD_FOREGROUND_HANDOFF
-    if(!foreground_peer_live(*start->foreground))return false;
+    if(!foreground_peer_live(*start->foreground)) {
+        ohc_start_diagnostic("guard_start_live","foreground_peer",0);
+        return false;
+    }
 #endif
-    return deny_pending_lease(start->pins)==0;
+    const int lease=deny_pending_lease(start->pins);
+    if(lease)ohc_start_diagnostic("guard_start_live",lease>0?"early_lease_denied":"lease_endpoint_or_window",0);
+    return lease==0;
 }
 #ifdef OHC_GUARD_DIRECT_OWNER
 static bool direct_owner_effect(ohc_native_authority *a,const ohc_recovery_journal *j,ohc_native_effect effect) {

@@ -527,6 +527,11 @@ bool ohc_target_recovery_serve_preparation(ohc_observer_channel *channel,int64_t
         ohc_observer_channel_serve(channel,idle_limit,collect_preparation,&p);
 }
 
+static bool live_sample_denied(const char *reason) {
+    ohc_start_diagnostic("observer_live_sample",reason,0);
+    return false;
+}
+
 static bool collect_live_journal(void *context,uint64_t query,ohc_observer_phase phase,
     int64_t end,ohc_observer_reply *reply) {
     live_journal_context *live=context;
@@ -534,26 +539,37 @@ static bool collect_live_journal(void *context,uint64_t query,ohc_observer_phase
     const ohc_observer_channel *channel=live->journal.channel;
     const ohc_target_private_stack *stack=live->stack;
     ohc_recovery_record r,after;
-    if((stack->namespace_clean && !stack->namespace_clean(stack->context)) ||
-       !read_record(&live->journal,end,&r) || r.sequence<state->last_sequence ||
-       (r.stack_session_inode && (r.stack_session_inode!=stack->inode || r.stack_session_device!=stack->device)))return false;
+    if(stack->namespace_clean && !stack->namespace_clean(stack->context))
+        return live_sample_denied("namespace_before_sample");
+    if(!read_record(&live->journal,end,&r) || r.sequence<state->last_sequence)
+        return live_sample_denied("journal_before_sample");
+    if(r.stack_session_inode && (r.stack_session_inode!=stack->inode || r.stack_session_device!=stack->device))
+        return live_sample_denied("session_pin");
     const bool final=r.state==OHC_N_VERIFY_FINAL;
-    if(state->service_owned && (r.state!=OHC_N_NEW && !state->armed && !state->finalized))return false;
-    if(state->service_owned && final!=state->finalized)return false;
+    if(state->service_owned && ((r.state!=OHC_N_NEW && !state->armed && !state->finalized) ||
+       final!=state->finalized))return live_sample_denied("service_phase");
     const int64_t now=ohc_lease_now();
     /* VERIFY_OFF -> FINALIZE intent -> completion -> VERIFY_FINAL. An
      * unprovisioned/restarted Observer cannot derive the timestamp from disk. */
     if(final && (!state->independently_clean_at || state->last_sequence+3!=r.sequence ||
        query!=state->last_query+1 || now<state->independently_clean_at ||
-       now-state->independently_clean_at>=OHC_OBSERVER_WINDOW_MS))return false;
+       now-state->independently_clean_at>=OHC_OBSERVER_WINDOW_MS))return live_sample_denied("final_window");
     target_context target={.binding=channel->binding,.private_stack=stack};
     memcpy(target.guard,channel->guard,sizeof(target.guard));
     uint8_t before_bytes[OHC_RECOVERY_RECORD_SIZE],after_bytes[OHC_RECOVERY_RECORD_SIZE];
     if(!transaction_from_record(r,final?state->independently_clean_at:0,&target.transaction) ||
-       !ohc_recovery_record_encode(&r,before_bytes) || !collect(&target,query,phase,end,reply) ||
-       !read_record(&live->journal,end,&after) || !ohc_recovery_record_encode(&after,after_bytes) ||
-       memcmp(before_bytes,after_bytes,sizeof(before_bytes)) ||
-       (stack->namespace_clean && !stack->namespace_clean(stack->context)))return false;
+       !ohc_recovery_record_encode(&r,before_bytes))return live_sample_denied("journal_phase");
+    if(!collect(&target,query,phase,end,reply))return live_sample_denied("inventory_or_sample_window");
+    if(!read_record(&live->journal,end,&after) || !ohc_recovery_record_encode(&after,after_bytes) ||
+       memcmp(before_bytes,after_bytes,sizeof(before_bytes)))return live_sample_denied("journal_after_sample");
+    if(stack->namespace_clean && !stack->namespace_clean(stack->context))
+        return live_sample_denied("namespace_after_sample");
+    if(r.state==OHC_N_RESTORE_APPLE && reply->competing_session!=OHC_N_ABSENT) {
+        const char *reason=reply->sample.stack_job!=OHC_N_ABSENT?"shared_stack_job":
+            reply->sample.recovery_helpers!=OHC_N_ABSENT?"recovery_helpers":
+            reply->sample.stack_process!=OHC_N_ABSENT?"stack_process":"private_endpoint";
+        ohc_start_diagnostic("observer_restore_apple",reason,0);
+    }
     const bool verify=r.state==OHC_N_VERIFY_OFF || final;
     if(verify && !independently_clean(&r,reply))return false;
     if(r.state==OHC_N_WAIT_EXIT && r.revoked && r.stack_child==OHC_R_RUNNING &&

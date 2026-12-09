@@ -26,6 +26,8 @@ jobs:
         run: |
           set -euo pipefail
           bash scripts/demo-local-run-tests.sh 2>&1 | tee "$RUNNER_TEMP/demo-v1-linux-fixtures.log"
+      - name: Run Demo UI session fixture on Linux
+        run: bash scripts/demo-v1-ui-tests.sh
       - name: Exercise the rootless DEB auditor with synthetic packages
         run: python3 scripts/demo-v1-audit-test.py --require-dpkg
   public-apple-link:
@@ -55,6 +57,9 @@ jobs:
           mode=$(awk '/^OpenHC-Demo-V1-Full-Audit:/ { count++; value=$0 }
             END { print (count == 1 && value == "OpenHC-Demo-V1-Full-Audit: yes") ? "true" : "false" }' <<< "$trailers")
           echo "enabled=$mode" >> "$GITHUB_OUTPUT"
+      - name: Run Demo UI session fixture on macOS
+        id: ui-fixture
+        run: bash scripts/demo-v1-ui-tests.sh
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -116,6 +121,7 @@ jobs:
         if: always() && steps.public-audit.outputs.enabled == 'true'
         env:
           AUDIT_OUTCOME: ${{ steps.full-audit.outcome }}
+          UI_FIXTURE_OUTCOME: ${{ steps.ui-fixture.outcome }}
         shell: bash
         run: |
           set -euo pipefail
@@ -124,11 +130,12 @@ jobs:
             echo "Candidate: $GITHUB_SHA"
             echo "Job status: ${{ job.status }}"
             echo "Build and audit: $AUDIT_OUTCOME"
+            echo "Darwin UI session fixture: $UI_FIXTURE_OUTCOME"
             echo 'Keychain access group: org.openhc.demo-v1.package-audit (build/audit marker)'
             if [ "$AUDIT_OUTCOME" = success ]; then
               python3 scripts/demo-v1-audit-summary.py "$RUNNER_TEMP/demo-v1-public-audit"
             fi
-          } >> "$GITHUB_STEP_SUMMARY"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Write public link validation summary
         if: always() && steps.public-audit.outputs.enabled != 'true'
         shell: bash
@@ -139,7 +146,7 @@ jobs:
             echo
             echo "Candidate: $GITHUB_SHA"
             echo "Job status: ${{ job.status }}"
-            echo 'Expected checks: Darwin lifecycle/IPC fixtures and iPhoneOS arm64 links for App, Launcher, Guard, Observer, and Owner.'
+            echo 'Expected checks: Darwin lifecycle/IPC and UI session fixtures and iPhoneOS arm64 links for App, Launcher, Guard, Observer, and Owner.'
             echo 'Excluded: vendor-derived BTdaemon, DEB packaging, artifact upload, device installation, Bluetooth, and QR scanning.'
           } >> "$GITHUB_STEP_SUMMARY"
   private-full-build:

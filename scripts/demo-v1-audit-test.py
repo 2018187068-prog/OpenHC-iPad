@@ -8,6 +8,7 @@ import json
 from pathlib import Path, PurePosixPath
 import runpy
 import shutil
+import struct
 import subprocess
 import sys
 import tarfile
@@ -23,7 +24,24 @@ BINARIES = [APP + "OpenHCDemo", BT] + [
     f"usr/libexec/openhc-demo-v1/openhc-demo-{role}"
     for role in ("launcher", "guard", "observer", "owner")
 ]
-FILES = {path: path.encode() for path in BINARIES}
+def macho(role, *extra_slots, with_directory=True):
+    # Synthetic arm64 executable with an embedded signature index and blobs.
+    directory = struct.pack(">II", 0xFADE0C02, 44) + bytes(36)
+    marker = role.encode()
+    slots = ([(0, directory)] if with_directory else []) + list(extra_slots)
+    index = bytearray()
+    blobs = bytearray()
+    index_end = 12 + 8 * len(slots)
+    for slot, blob in slots:
+        index.extend(struct.pack(">II", slot, index_end + len(blobs)))
+        blobs.extend(blob)
+    signature = struct.pack(">III", 0xFADE0CC0, index_end + len(blobs), len(slots)) + index + blobs
+    header = struct.pack("<8I", 0xFEEDFACF, 0x0100000C, 0, 2, 1, 16, 0, 0)
+    command = struct.pack("<4I", 0x1D, 16, 48 + len(marker), len(signature))
+    return header + command + marker + signature
+
+
+FILES = {path: macho(path) for path in BINARIES}
 FILES.update({APP + "Info.plist": b"org.openhc.demo-v1 OpenHCDemo", PLIST: b"launchd"})
 ROOTLESS = "var/jb/"
 CONTROL = b"Package: org.openhc.demo-v1\nVersion: 1\nArchitecture: iphoneos-arm64\nMaintainer: Test\nDescription: Synthetic audit fixture\n"
@@ -55,7 +73,7 @@ def deb_bytes(control, payload):
     return result
 
 
-def fixture(root, name, change, expected_error=None):
+def fixture(root, name, change, expected_error=None, *, ldid_result=(0, b"")):
     package, out, bt = (root / f"{name}.{ext}" for ext in ("deb", "out", "bt"))
     bt.write_bytes(FILES[BT])
     directories = sorted({str(parent) for path in FILES for parent in PurePosixPath(ROOTLESS + path).parents})
@@ -75,10 +93,11 @@ def fixture(root, name, change, expected_error=None):
         if command[0] == "fixture-ldid":
             assert command[1] == "-e"
             binary = Path(command[2])
-            rel = binary.read_text()
-            assert rel in BINARIES and binary.as_posix().endswith("/data/" + ROOTLESS + rel)
+            rel = next(path for path in BINARIES if binary.as_posix().endswith("/data/" + ROOTLESS + path))
+            assert binary.read_bytes() == FILES[rel]
             checked_binaries.append(rel)
-            return subprocess.CompletedProcess(command, 0, stdout="fixture permissions")
+            status, stdout = ldid_result
+            return subprocess.CompletedProcess(command, status, stdout=stdout, stderr=b"private fixture diagnostic")
         if DPKG:
             return real_run(command, **kwargs)
         assert command[0] == "dpkg-deb"
@@ -99,6 +118,7 @@ def fixture(root, name, change, expected_error=None):
             runpy.run_path(str(AUDIT), run_name="__main__")
         except SystemExit as exc:
             assert expected_error and expected_error in str(exc), (name, exc)
+            assert "private fixture" not in str(exc)
         else:
             assert expected_error is None, name
 
@@ -106,6 +126,7 @@ def fixture(root, name, change, expected_error=None):
         assert not out.exists(), name
     else:
         manifest = json.loads((out / "demo-v1-manifest.json").read_text())
+        assert manifest["format"] == 2
         assert manifest["status"] == "PAYLOAD_AUDIT_OK"
         assert manifest["payload"] == {
             path: {"sha256": hashlib.sha256(data).hexdigest(), "mode": "0o755" if path in BINARIES else "0o644"}
@@ -113,7 +134,9 @@ def fixture(root, name, change, expected_error=None):
         }
         assert manifest["bt_daemon_input_sha256"] == manifest["payload"][BT]["sha256"]
         assert sorted(checked_binaries) == sorted(BINARIES)
-        assert manifest["signing"]["permissions"] == dict.fromkeys(BINARIES, "fixture permissions")
+        assert manifest["signing"]["permissions"] == dict.fromkeys(
+            BINARIES, {"code_directory_present": True, "entitlement_keys": []}
+        )
         assert manifest["package_sha256"] == hashlib.sha256(package.read_bytes()).hexdigest()
         delivered = out / package.name
         shutil.copyfile(package, delivered)
@@ -122,7 +145,34 @@ def fixture(root, name, change, expected_error=None):
         summarize = runpy.run_path(str(SUMMARY))["summary"]
         report = summarize(out)
         assert "PAYLOAD_AUDIT_OK" in report and manifest["package_sha256"] in report
-        assert "fixture permissions" not in report and str(package) not in report
+        assert report.count("None (XML and DER slots absent)") == len(BINARIES)
+        assert all(f"`/var/jb/{path}`" in report for path in BINARIES)
+        assert "private fixture" not in report and str(package) not in report
+        manifest_path = out / "manifest/demo-v1-manifest.json"
+        permissions = manifest["signing"]["permissions"]
+        app = BINARIES[0]
+        app_evidence = permissions.pop(app)
+        def reject_summary(expected):
+            manifest_path.write_text(json.dumps(manifest))
+            try:
+                summarize(out)
+            except ValueError as exc:
+                assert expected in str(exc)
+            else:
+                raise AssertionError(f"public summary accepted {expected}")
+
+        reject_summary("incomplete signing evidence")
+        permissions[app] = app_evidence
+        app_evidence["entitlement_keys"] = ["private fixture entitlement"]
+        reject_summary("invalid signing evidence")
+        app_evidence["entitlement_keys"] = []
+        permissions["private fixture path"] = app_evidence
+        reject_summary("incomplete signing evidence")
+        permissions.pop("private fixture path")
+        manifest["signing"]["flags"] = "private fixture flag"
+        reject_summary("unexpected signing input")
+        manifest["signing"]["flags"] = "-S"
+        manifest_path.write_text(json.dumps(manifest))
         delivered.write_bytes(b"wrong package")
         try:
             summarize(out)
@@ -161,6 +211,22 @@ def main():
             items[index] = entry(ROOTLESS + BT, b"different", 0o755)
 
         fixture(root, "wrong-daemon", wrong_daemon, "differs from backend input")
+
+        def replace_app(items, data):
+            index = next(i for i, (member, _) in enumerate(items) if member.name == "./" + ROOTLESS + BINARIES[0])
+            items[index] = entry(items[index][0].name, data, 0o755)
+
+        unsigned = struct.pack("<8I", 0xFEEDFACF, 0x0100000C, 0, 2, 0, 0, 0, 0)
+        fixture(root, "unsigned", lambda items: replace_app(items, unsigned), "missing embedded code signature")
+        fixture(root, "no-code-directory", lambda items: replace_app(
+            items, macho("app", (2, struct.pack(">II", 0xFADE0C01, 8)), with_directory=False)),
+            "missing primary CodeDirectory")
+        for slot, magic in [(5, 0xFADE7171), (7, 0xFADE7172), (2, 0xFADE7172)]:
+            fixture(root, f"unexpected-entitlements-{slot}", lambda items: replace_app(
+                items, macho("app", (slot, struct.pack(">II", magic, 8)))), "unexpected embedded signing entitlements")
+        fixture(root, "ldid-read-failed", lambda _: None, "ldid did not confirm", ldid_result=(1, b""))
+        fixture(root, "ldid-unexpected-entitlements", lambda _: None, "ldid did not confirm",
+                ldid_result=(0, b"private fixture entitlement"))
 
 
 if __name__ == "__main__":

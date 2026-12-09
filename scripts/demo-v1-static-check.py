@@ -17,6 +17,8 @@ required = [
     root / "scripts/demo-v1-build.sh",
     root / "scripts/demo-v1-apple-verify.sh",
     root / "scripts/demo-v1-audit.py",
+    root / "scripts/demo-v1-audit-summary.py",
+    root / "scripts/demo-v1-ui-tests.sh",
     root / ".github/workflows/demo-v1.yml",
     root / "docs/DEMO-V1-BUILD.md",
 ]
@@ -81,6 +83,11 @@ for needle in (
     "org.openhc.demo-v1.package-audit", "demo-v1-audit-summary.py",
 ):
     if needle not in public: raise SystemExit("public audit guard or evidence missing " + needle)
+linux = workflow.split("lifecycle-linux:", 1)[1].split("public-apple-link:", 1)[0]
+for job, step in ((linux, "Linux"), (public, "macOS")):
+    ui_fixture = job.split(f"- name: Run Demo UI session fixture on {step}", 1)[1].split("- ", 1)[0]
+    if "run: bash scripts/demo-v1-ui-tests.sh" not in ui_fixture or "if:" in ui_fixture:
+        raise SystemExit(f"Demo UI fixture must run in all {step} build modes")
 link_step = public.split("- name: Run Darwin lifecycle", 1)[1].split("- name: Run full iPhoneOS", 1)[0]
 full_step = public.split("- name: Run full iPhoneOS", 1)[1].split("- name: Write public full audit", 1)[0]
 if "--link-only" not in link_step or "--link-only" in full_step or '2>&1' not in full_step or 'tee ' in full_step:

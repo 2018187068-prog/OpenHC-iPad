@@ -19,7 +19,12 @@ fail() { printf 'demo-v1-apple-verify: %s\n' "$*" >&2; exit 1; }
 [ "$(uname -s)" = Darwin ] || fail "requires a macOS host with Xcode"
 [ -f "$crypto_zip" ] || fail "pinned Native crypto ZIP not found: $crypto_zip"
 [ -n "${THEOS:-}" ] && [ -d "$THEOS/makefiles" ] || fail "THEOS must point to an installed Theos checkout"
-[ -n "${OHC_DEMO_KEYCHAIN_ACCESS_GROUP:-}" ] || fail "set the non-secret OHC_DEMO_KEYCHAIN_ACCESS_GROUP build value"
+keychain_group=${OHC_DEMO_KEYCHAIN_ACCESS_GROUP:-}
+if [ "$mode" = link-only ]; then
+  keychain_group=${keychain_group:-org.openhc.demo-v1.link-validation}
+else
+  [ -n "$keychain_group" ] || fail "set the non-secret OHC_DEMO_KEYCHAIN_ACCESS_GROUP build value"
+fi
 required_tools=(xcrun gradle java python3 git ldid)
 if [ "$mode" = full ]; then
   required_tools+=(zsh dpkg-deb)
@@ -34,7 +39,6 @@ repo_root=$(cd -- "$repo_root" && pwd)
 cd "$repo_root"
 python3 scripts/demo-v1-static-check.py
 bash scripts/demo-local-run-tests.sh
-python3 scripts/demo-local-derive-tests.py
 python3 scripts/prepare-scan-owner-crypto.py "$crypto_zip"
 bash scripts/build-dmsdp-adapter.sh
 python3 scripts/resolve-owner-dependencies.py "$output_dir/dependency-resolution"
@@ -45,7 +49,7 @@ if [ "$mode" = link-only ]; then
   make -C "$repo_root/theos/demo-v1" stage FINALPACKAGE=1 THEOS="$THEOS" \
     TARGET_CODESIGN=ldid TARGET_CODESIGN_FLAGS=-S \
     OPENHC_BRIDGE_FRAMEWORK_DIR="$OPENHC_BRIDGE_FRAMEWORK_DIR" \
-    OHC_DEMO_KEYCHAIN_ACCESS_GROUP="$OHC_DEMO_KEYCHAIN_ACCESS_GROUP"
+    OHC_DEMO_KEYCHAIN_ACCESS_GROUP="$keychain_group"
   printf 'demo-v1-apple-verify: all five iPhoneOS roles linked and staged without BTdaemon or DEB\n'
   exit 0
 fi
@@ -57,6 +61,7 @@ if ! git cat-file -e "$vendor_commit^{commit}" 2>/dev/null; then
   git fetch --no-tags "$vendor_remote" "$vendor_commit" || fail "unable to fetch pinned vendor commit from $vendor_remote"
 fi
 [ "$(git rev-parse "$vendor_commit:vendor/btstack-personal")" = "$vendor_tree" ] || fail "pinned vendor tree mismatch"
+python3 scripts/demo-local-derive-tests.py
 
 work_dir=$(mktemp -d "${TMPDIR:-/tmp}/openhc-demo-v1.XXXXXX")
 trap 'rm -rf "$work_dir"' EXIT

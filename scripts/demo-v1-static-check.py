@@ -51,8 +51,14 @@ workflow = (root / ".github/workflows/demo-v1.yml").read_text()
 for needle in ["push:\n    branches:\n      - '2018187068-prog/demo-v1-build'", "workflow_dispatch:", "authorize_private_vendor_build:", "default: false", "fetch-depth: 0", "gradle-version: '8.13'", "demo-local-run-tests.sh", "Fetch the pinned Native crypto build input", "public-apple-link:", "private-full-build:", "runs-on: macos-15-intel", "github.event_name == 'workflow_dispatch' && github.event.repository.private == true && inputs.authorize_private_vendor_build == true", "--link-only"]:
     if needle not in workflow: raise SystemExit("workflow missing " + needle)
 apple_verify = (root / "scripts/demo-v1-apple-verify.sh").read_text()
-for needle in ["40e17e07aac2fd46901d2a700d4b6cdb5277a3c6", "fde9029b73cb4336c34ae5b7847289d147a2eda7", "git fetch --no-tags \"$vendor_remote\"", "demo-local-derive-btdaemon.py", "build_demo_candidate.sh", "zsh \"$vendor_dir/build_demo_candidate.sh\"", "if [ \"$mode\" = link-only ]; then", "make -C \"$repo_root/theos/demo-v1\" stage"]:
+for needle in ["40e17e07aac2fd46901d2a700d4b6cdb5277a3c6", "fde9029b73cb4336c34ae5b7847289d147a2eda7", "git fetch --no-tags \"$vendor_remote\"", "demo-local-derive-btdaemon.py", "build_demo_candidate.sh", "zsh \"$vendor_dir/build_demo_candidate.sh\"", "if [ \"$mode\" = link-only ]; then", "org.openhc.demo-v1.link-validation", "set the non-secret OHC_DEMO_KEYCHAIN_ACCESS_GROUP build value", "make -C \"$repo_root/theos/demo-v1\" stage"]:
     if needle not in apple_verify: raise SystemExit("Apple verification entry missing " + needle)
+link_exit = apple_verify.index("  exit 0\nfi\n")
+for command in ("git fetch", "git archive", "demo-local-derive-tests.py", "bash scripts/demo-v1-build.sh"):
+    if command in apple_verify[:link_exit]:
+        raise SystemExit("link-only must exit before " + command)
+if apple_verify.index("demo-local-derive-tests.py") < apple_verify.index("pinned vendor tree mismatch"):
+    raise SystemExit("vendor fixtures must run after pinned tree verification")
 if "upload-artifact" in workflow:
     raise SystemExit("workflow must not upload build artifacts")
 if "DEMO_V1_BTDAEMON_BINARY" in workflow or "demo-v1-build.sh" in workflow.split("private-full-build:", 1)[0]:

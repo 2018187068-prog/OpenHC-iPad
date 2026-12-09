@@ -1,0 +1,8 @@
+Package: org.openhc.demo-v1
+Name: OpenHC Demo V1
+Version: 1.0.0
+Architecture: iphoneos-arm64
+Description: OpenHC Demo V1 receiver and local startup components
+Maintainer: OpenHC-iPad validation
+Section: Development
+Depends: firmware (>= 15.0)

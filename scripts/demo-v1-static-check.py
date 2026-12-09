@@ -6,6 +6,7 @@ import plistlib
 root = Path(__file__).resolve().parents[1]
 required = [
     root / "theos/demo-v1/Makefile",
+    root / "theos/demo-v1/control",
     root / "theos/demo-v1/Resources/Info.plist",
     root / "theos/demo-v1/layout/Library/LaunchDaemons/org.openhc.demo-v1.launcher.plist",
     root / "theos/demo-v1/main.m",
@@ -68,8 +69,24 @@ if apple_verify.index("demo-local-derive-tests.py") < apple_verify.index("pinned
     raise SystemExit("vendor fixtures must run after pinned tree verification")
 if "upload-artifact" in workflow:
     raise SystemExit("workflow must not upload build artifacts")
-if "DEMO_V1_BTDAEMON_BINARY" in workflow or "demo-v1-build.sh" in workflow.split("private-full-build:", 1)[0]:
-    raise SystemExit("public workflow path must not build or package the vendor-derived BTdaemon")
+if "permissions:\n  contents: read\n  actions: read\n" not in workflow:
+    raise SystemExit("workflow must keep read-only token permissions")
+public = workflow.split("public-apple-link:", 1)[1].split("private-full-build:", 1)[0]
+for needle in (
+    "github.event_name == 'push'", "github.repository == '2018187068-prog/OpenHC-iPad'",
+    "github.event.repository.private == false", "github.ref == 'refs/heads/2018187068-prog/demo-v1-build'",
+    "github.run_attempt == '1'", "git interpret-trailers --parse", "OpenHC-Demo-V1-Full-Audit: yes",
+    "if: steps.public-audit.outputs.enabled != 'true'", "if: steps.public-audit.outputs.enabled == 'true'",
+    "cache-disabled: ${{ steps.public-audit.outputs.enabled == 'true' }}",
+    "org.openhc.demo-v1.package-audit", "demo-v1-audit-summary.py",
+):
+    if needle not in public: raise SystemExit("public audit guard or evidence missing " + needle)
+link_step = public.split("- name: Run Darwin lifecycle", 1)[1].split("- name: Run full iPhoneOS", 1)[0]
+full_step = public.split("- name: Run full iPhoneOS", 1)[1].split("- name: Write public full audit", 1)[0]
+if "--link-only" not in link_step or "--link-only" in full_step or '2>&1' not in full_step or 'tee ' in full_step:
+    raise SystemExit("public link-only or runner-local full-build logging changed")
+if "secrets." in public or "DEMO_V1_BTDAEMON_BINARY" in public or "demo-v1-build.sh" in public:
+    raise SystemExit("public audit must use the fixed Apple entry without secrets")
 for script_path in [root / "scripts/demo-v1-build.sh", root / "scripts/demo-v1-apple-verify.sh"]:
     script = script_path.read_text()
     for needle in ["#!/usr/bin/env bash", "set -euo pipefail"]:

@@ -14,7 +14,7 @@ EXPECTED = {
     "Library/LaunchDaemons/org.openhc.demo-v1.launcher.plist",
 }
 ROOTLESS = "var/jb/"
-EXPECTED_DIRS = {"."} | {
+EXPECTED_DIRS = {
     parent.as_posix()
     for path in EXPECTED
     for parent in pathlib.PurePosixPath(ROOTLESS + path).parents
@@ -30,7 +30,7 @@ def sha256(data: bytes) -> str:
 def archive_path(member: tarfile.TarInfo) -> str:
     # dpkg-deb emits ./-prefixed paths. Reject other aliases before extraction.
     path = member.name.removeprefix("./")
-    if member.isdir() and path in {"", "."} and member.name in {".", "./"}:
+    if member.isdir() and member.name in {".", "./"}:
         return "."
     if any(part in {"", ".", ".."} for part in path.split("/")):
         fail(f"non-canonical payload path {member.name!r}")
@@ -106,6 +106,7 @@ def main() -> int:
                 permissions[path] = result.stdout
         args.output.mkdir(parents=True, exist_ok=True)
         manifest = {"format": 1, "package": str(args.deb), "architecture": architecture, "payload": files,
+                    "package_sha256": sha256(args.deb.read_bytes()),
                     "bt_daemon_input_sha256": bt_hash,
                     "signing": {"tool": "ldid", "flags": "-S", "entitlements_source": "controlled build input", "permissions": permissions},
                     "status": "PAYLOAD_AUDIT_OK"}

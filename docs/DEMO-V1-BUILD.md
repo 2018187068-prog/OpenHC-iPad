@@ -26,7 +26,11 @@ The launchd activation socket is the only launcher entry point. Launcher resolve
 
 Guard uses fd 3 for the private request, cancellation and OFF-receipt channel. It creates one socketpair and passes the daemon endpoint as fd 4 and Owner endpoint as fd 6. The same exclusive lock descriptors are inherited as fd 7 and fd 8. Descriptor validation and cleanup remain part of the backend role sources.
 
-The workflow runs on pushes to exactly `2018187068-prog/demo-v1-build` and supports manual dispatch. Its two public jobs run on that candidate push, while the private full path requires a manual dispatch on a private repository with `authorize_private_vendor_build=true`. The public path runs Linux and Darwin lifecycle/IPC fixtures, rebuilds the bridge, and stages iPhoneOS arm64 links for App, Launcher, Guard, Observer, and Owner. It never reads the pinned personal vendor tree, builds the BTdaemon, or creates a DEB. GitHub retains the step logs and the job writes a validation summary, with no artifact upload. When enabled, the private path builds and audits the BTdaemon and DEB on the runner without uploading them. Both macOS jobs use the GitHub-hosted `macos-15-intel` label and pin Xcode through `DEVELOPER_DIR`. The workflow definition does not upload build artifacts.
+The workflow runs on pushes to exactly `2018187068-prog/demo-v1-build`. Ordinary pushes run Linux and Darwin lifecycle/IPC fixtures, test the DEB auditor against synthetic packages on Linux, rebuild the bridge, and stage iPhoneOS arm64 links for App, Launcher, Guard, Observer, and Owner.
+
+In `2018187068-prog/OpenHC-iPad`, the first workflow attempt for a push to that branch runs the full iPhoneOS build and DEB audit when the pushed head commit has exactly one `OpenHC-Demo-V1-Full-Audit: yes` Git trailer. Put it in the trailer block at the end of the coordinator-approved commit message. A trailer on an earlier commit or a workflow rerun leaves the build in link-only mode. The full path uses the pinned vendor tree and same-repository Native crypto artifact. It uses `org.openhc.demo-v1.package-audit` as the build/audit access-group marker. Device builds require the configured access group for the existing Owner Keychain item and trust integration.
+
+The public full path keeps the build transcript, BTdaemon, DEB and full audit manifest in the runner. Its public summary records the candidate SHA, result, package architecture, and an allowlist of package and payload SHA-256 values. The private full path still requires a manual dispatch on a private repository with `authorize_private_vendor_build=true`. Both paths use the GitHub-hosted `macos-15-intel` label and select Xcode through `DEVELOPER_DIR`.
 
 The local Apple entry is `scripts/demo-v1-apple-verify.sh`. It requires the verified crypto ZIP, JDK 17, Gradle 8.13, Theos, Xcode/iPhoneOS SDK, and `ldid`. Pass `--link-only` to run lifecycle/IPC fixtures, reuse only digest-checked crypto archives, rebuild the current DMSDP adapter, resolve Apple dependencies, link `OpenHCBridge.framework`, and stage the five iPhoneOS roles without vendor access or DEB packaging. When no access-group value is configured, that compile-only path uses the explicit `org.openhc.demo-v1.link-validation` marker. The default full path requires a configured non-secret access-group value plus `zsh` and `dpkg-deb`, verifies the pinned vendor tree, runs its transformation fixture, derives the BTdaemon, and builds the package and manifest locally. Neither path installs or operates a device, uses Bluetooth, scans a QR code, uploads artifacts, or publishes a package.
 
@@ -43,7 +47,7 @@ The workflow uses the iPhoneOS SDK, sets `OPENHC_ROOT` to the checked-out reposi
 
 ## Signing and manifest
 
-Theos builds arm64 rootless output with `TARGET_CODESIGN=ldid` and `TARGET_CODESIGN_FLAGS=-S`. The resulting package is audited by `scripts/demo-v1-audit.py`. The audit rejects missing or extra payload files, symlinks, non-root ownership, invalid modes, an unexpected App identity, and a BTdaemon hash mismatch. It writes `demo-v1-manifest.json` containing payload SHA-256 values, the BTdaemon input hash and the signing input declaration.
+Theos builds arm64 rootless output with `TARGET_CODESIGN=ldid` and `TARGET_CODESIGN_FLAGS=-S`. The resulting package is audited by `scripts/demo-v1-audit.py`. The audit rejects missing or extra payload files, symlinks, non-root ownership, invalid modes, an unexpected App identity, and a BTdaemon hash mismatch. It requires the actual archive layout under `var/jb/` and writes `demo-v1-manifest.json` with prefix-free payload keys, the DEB and payload SHA-256 values, the BTdaemon input hash and the signing input declaration.
 
 No project identity, password, private key, P-256 signing material, OHCST005/006 path, six-CDHash authorization tuple or per-attempt ticket is consumed by this target. `OHC_DEMO_KEYCHAIN_ACCESS_GROUP` is a non-secret build configuration value used by the existing Owner Keychain integration.
 
@@ -53,14 +57,13 @@ The Windows worktree can run:
 
 ```powershell
 python scripts/demo-v1-static-check.py
+python scripts/demo-v1-audit-test.py
 python -m py_compile scripts/demo-v1-audit.py scripts/demo-v1-static-check.py
 python scripts/demo-v1-audit.py --help
 ```
 
-The checks validate file presence, the fixed identities and paths, Makefile role inputs, launchd socket settings, the DemoClient API, the pinned vendor build commands and Python syntax. `scripts/demo-local-derive-tests.py` also checks the BTdaemon source transformation against the pinned vendor input without building an Apple binary. These checks cannot compile Objective-C, link an iOS framework or inspect an Apple code signature.
+The checks validate file presence, the fixed identities and paths, Makefile role inputs, launchd socket settings, the DemoClient API, the pinned vendor build commands and Python syntax. `scripts/demo-local-derive-tests.py` also checks the BTdaemon source transformation against the pinned vendor input without building an Apple binary. The DEB fixture uses real `dpkg-deb` when available and Python tar extraction otherwise. Use `--require-dpkg` to require the real tool. The fixture exercises `ldid` path selection with a stub. Actual iPhoneOS builds and signature inspection require the Apple toolchain.
 
 ## Required macOS verification
 
-The public macOS job links the bridge framework with `:bridge:linkReleaseFrameworkIosArm64`, compiles and stages the five roles from `Sources.mk`, signs them with `ldid -S`, and runs the Darwin lifecycle/IPC fixtures. The private full job additionally derives and compiles the pinned BTdaemon for iPhoneOS arm64, creates the rootless DEB, and runs the local package/hash/signature audit. Logs and package outputs remain on the runner. The job summary records the dispatched commit and outcome. This workflow has not yet run, so Apple compilation, iPhoneOS architecture/minimum-version audit, and package audit remain unverified.
-
-This worker did not run the Apple toolchain, install the package, operate Bluetooth, scan a QR code, or read any identity, password or private key. The workflow is therefore a build-and-audit definition. Device Start, real RFCOMM and SDP readiness, HiCar authentication, first-frame display, Stop and Apple Bluetooth restoration remain integration-stage verification items.
+The public macOS job links `OpenHCBridge.framework` with `:bridge:linkReleaseFrameworkIosArm64`, builds the five Demo roles, signs them with `ldid -S`, and runs the Darwin lifecycle/IPC fixtures. The full mode also links the pinned BTdaemon, checks its arm64 architecture, builds the rootless DEB, and audits the extracted payload. Device Start, real RFCOMM and SDP readiness, HiCar authentication, first-frame display, Stop and Apple Bluetooth restoration require separate device verification.

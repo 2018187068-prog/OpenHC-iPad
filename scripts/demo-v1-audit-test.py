@@ -5,7 +5,7 @@ import gzip
 import hashlib
 import io
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import runpy
 import shutil
 import subprocess
@@ -15,6 +15,7 @@ import tempfile
 from unittest.mock import patch
 
 AUDIT = Path(__file__).with_name("demo-v1-audit.py")
+SUMMARY = Path(__file__).with_name("demo-v1-audit-summary.py")
 APP = "Applications/OpenHCDemo.app/"
 BT = "usr/libexec/openhc-demo-v1/OpenHC-BTdaemon"
 PLIST = "Library/LaunchDaemons/org.openhc.demo-v1.launcher.plist"
@@ -57,7 +58,9 @@ def deb_bytes(control, payload):
 def fixture(root, name, change, expected_error=None):
     package, out, bt = (root / f"{name}.{ext}" for ext in ("deb", "out", "bt"))
     bt.write_bytes(FILES[BT])
-    entries = [entry("./", mode=0o755, kind=tarfile.DIRTYPE)] + [
+    directories = sorted({str(parent) for path in FILES for parent in PurePosixPath(ROOTLESS + path).parents})
+    entries = [entry(("./" if path == "." else "./" + path), mode=0o755, kind=tarfile.DIRTYPE) for path in directories]
+    entries += [
         entry("./" + ROOTLESS + path, data, 0o755 if path in BINARIES else 0o644)
         for path, data in FILES.items()
     ]
@@ -109,7 +112,24 @@ def fixture(root, name, change, expected_error=None):
             for path, data in FILES.items()
         }
         assert manifest["bt_daemon_input_sha256"] == manifest["payload"][BT]["sha256"]
-        assert set(checked_binaries) == set(BINARIES)
+        assert sorted(checked_binaries) == sorted(BINARIES)
+        assert manifest["signing"]["permissions"] == dict.fromkeys(BINARIES, "fixture permissions")
+        assert manifest["package_sha256"] == hashlib.sha256(package.read_bytes()).hexdigest()
+        delivered = out / package.name
+        shutil.copyfile(package, delivered)
+        (out / "manifest").mkdir()
+        (out / "demo-v1-manifest.json").rename(out / "manifest/demo-v1-manifest.json")
+        summarize = runpy.run_path(str(SUMMARY))["summary"]
+        report = summarize(out)
+        assert "PAYLOAD_AUDIT_OK" in report and manifest["package_sha256"] in report
+        assert "fixture permissions" not in report and str(package) not in report
+        delivered.write_bytes(b"wrong package")
+        try:
+            summarize(out)
+        except ValueError as exc:
+            assert "invalid DEB audit hashes" in str(exc)
+        else:
+            raise AssertionError("public summary accepted a package hash mismatch")
     print(f"PASS {name}")
 
 
@@ -119,18 +139,28 @@ def main():
     print("Using real dpkg-deb" if DPKG else "Using a Python tar extraction fixture for dpkg-deb")
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
-        fixture(root, "valid-rootless", lambda items: items.append(entry("./var/jb/", mode=0o755, kind=tarfile.DIRTYPE)))
+        fixture(root, "valid-rootless", lambda _: None)
         fixture(root, "rootful-alias", lambda items: items.append(entry(BT)), "outside var/jb/")
         fixture(root, "duplicate-file", lambda items: items.append(entry(ROOTLESS + BT)), "duplicate payload entry")
         fixture(root, "file-directory-collision", lambda items: items.append(entry(ROOTLESS + BT, kind=tarfile.DIRTYPE)), "duplicate payload entry")
+        fixture(root, "duplicate-directory", lambda items: items.append(entry(ROOTLESS.rstrip("/"), kind=tarfile.DIRTYPE)), "duplicate payload entry")
+        fixture(root, "traversal-path", lambda items: items.append(entry(ROOTLESS + "../" + BT)), "non-canonical payload path")
+        fixture(root, "absolute-path", lambda items: items.append(entry("/" + ROOTLESS + BT)), "non-canonical payload path")
         fixture(root, "dot-path", lambda items: items.append(entry(ROOTLESS + "./" + BT)), "non-canonical payload path")
         fixture(root, "unexpected-control", lambda items: items.append(entry("./control/extra")), "outside var/jb/")
         fixture(root, "unexpected-directory", lambda items: items.append(entry(ROOTLESS + "extra", kind=tarfile.DIRTYPE)), "unexpected payload directory")
         fixture(root, "symlink", lambda items: items.append(entry(ROOTLESS + "extra", kind=tarfile.SYMTYPE)), "non-regular payload entry")
-        fixture(root, "non-root-owner", lambda items: setattr(items[1][0], "uid", 501), "archive owner must be 0:0")
-        fixture(root, "bad-mode", lambda items: setattr(items[1][0], "mode", 0o644), "executable mode invalid")
+        def app_entry(items):
+            return next(member for member, _ in items if member.name == "./" + ROOTLESS + BINARIES[0])
+
+        fixture(root, "non-root-owner", lambda items: setattr(app_entry(items), "uid", 501), "archive owner must be 0:0")
+        fixture(root, "bad-mode", lambda items: setattr(app_entry(items), "mode", 0o644), "executable mode invalid")
         fixture(root, "missing-file", lambda items: items.pop(), "missing payload")
-        fixture(root, "wrong-daemon", lambda items: items.__setitem__(2, entry(ROOTLESS + BT, b"different", 0o755)), "differs from backend input")
+        def wrong_daemon(items):
+            index = next(i for i, (member, _) in enumerate(items) if member.name == "./" + ROOTLESS + BT)
+            items[index] = entry(ROOTLESS + BT, b"different", 0o755)
+
+        fixture(root, "wrong-daemon", wrong_daemon, "differs from backend input")
 
 
 if __name__ == "__main__":

@@ -19,6 +19,8 @@
 #include <net/if.h>
 #include "scan-owner/ScanHotspotRadio.h"
 #include "scan-owner/ScanHotspotNeighbor.h"
+#endif
+#if defined(OHC_OWNER_REQUIRE_PRIVATE_RELEASE) || defined(OHC_DEMO_LOCAL_OWNER)
 #include "scan-owner/ScanLeaseChannel.h"
 #endif
 
@@ -865,7 +867,7 @@ static fe35_bridge_batch wifiTcpStep(void *p,int fd,const uint8_t *bytes,size_t 
         OHCBFe35ControlBridge *b=(__bridge OHCBFe35ControlBridge *)bridge;
         @try {
             if(event==FE35_WIFI_BEGIN) {
-#ifdef OHC_OWNER_REQUIRE_PRIVATE_RELEASE
+#if defined(OHC_OWNER_REQUIRE_PRIVATE_RELEASE) || defined(OHC_DEMO_LOCAL_OWNER)
                 [_networkLock lock];
                 BOOL admitted=NO,hasBoundary=NO;
                 @try {

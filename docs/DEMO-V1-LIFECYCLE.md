@@ -58,21 +58,14 @@ cat /var/jb/var/db/openhc-demo-v1/bluetooth-diagnostics.log
 - 进程夹具只替换固定安装路径、签名身份与 Observer、launchctl、Owner、BTdaemon 可执行文件。Guard 入口、socket/描述符传递、子进程退出码、持久化和重启判定走生产代码。夹具不执行真实 Launcher 的 launchd check-in、Apple 观察与蓝牙操作，也不模拟断电后的存储持久性。
 - Windows 主机内的 Linux 虚拟机以非 root 身份运行了生命周期、IPC 和两项 Guard 进程夹具。Windows 本地运行了派生测试，并交叉链接了 Darwin arm64 Guard 进程夹具。Darwin 运行结果、完整 iPhoneOS Objective-C/BTdaemon 链接和包审计由整合 CI 验证。`launch_activate_socket` 在目标 iPadOS 的可用性、有效签名 audit-token 校验、真实控制器独占和 BlueTool OFF/基线均未在本机软件测试证明；阶段 B 在获准设备上验证。
 
-## 阶段 C：沿用 iPad 自建热点，平台接线仍阻塞
+## 阶段 C：Demo 自建 Personal Hotspot 路径（待真机验收）
 
-用户已确认 Showcase 在其 iPad 上能用同一台 iPad 的自建热点完成连接。这确认了测试拓扑，不等于验证 Demo 的 HiCar 加入、作用域绑定或恢复。参考固定的 Showcase `ce9d1d50758f67307deb3f00c901a8e82894930c`：
+用户确认 Showcase 可在其越狱 iPad 上用同一台 iPad 的自建热点连接手机。这确认了测试拓扑，不验证 Demo 的 HiCar 加入、接口或恢复。本实现沿用固定参考 Showcase `ce9d1d50758f67307deb3f00c901a8e82894930c` 的 MIS ON/OFF 和 MobileWiFi discovery 请求，不借用其配置、蓝牙或恢复进程，也不重启 Wi‑Fi、改 iPad 名称或修改系统热点密码。设置中填写 iPad **现有**热点 SSID/密码；这两项由用户配置，不由 MIS 读取。本地配置只经本应用 Keychain 和私有进程内存/通道传递；连接串经认证蓝牙会话下发给手机。配置从不写入日志或 `pending`。
 
-- `README.md`、`REQUIREMENTS.md` 要求具有 Personal Hotspot 的越狱接收端；文档所列 rootless 样机为 iPhone 7 / iOS 15.8.4 / Dopamine。`source/Showcase.m` 的 `showcase_mis_manager`、`startHotspotAttempt` 及 `pollAP` 使用 `MISManager` 请求 ON、通过 MobileWiFi 请求发现，并等 `bridge100` up 后再启动 CarPlay 的蓝牙流程。频段由系统选择；源码还有重试和手动设置分支，用户的连接结果不区分命中了哪个分支。
-- Showcase 在 UI 中配置实际热点的 SSID 和密码（`apSSID` / `apPassword`），不是从 `MISManager` 获得。正常 Stop 根据 App 的 `hotspotStartedByShowcase` 标志撤销发现和关闭其启动的热点；这不是 Demo 已认证会话的网络 capability，也不是 Demo Guard 可独立验证的恢复记录。不要借用 Showcase 的偏好文件、秘密、BTstack 或恢复进程。
+- **启动：** 扫码和 FE36 认证前不请求热点或 discovery。通过原会话 FE36 和密钥交接后，deferred factory 校验同代次、原 deadline 和配置，在原 Owner 私有通道请求 ARM。Guard 从 MIS 和 `bridge100` 复采 OFF/down，持久写入 v2 `ARMED` 后才回 ACK。原 Owner 再检查 OFF/down、Guard 通道和原 deadline，至多请求一次 ON；已有热点、未知基线、丢失 ACK 或已撤销的通道不启动。ON 后按 Showcase 的节奏请求 Wi‑Fi discovery；不在同代次重发 ON。
+- **就绪与授权：** 只有 MIS ON、`bridge100` up 且观察到它的 IPv4/掩码与真实 AP BSSID/频率时才给 Nearby 就绪。按现有 `WifiConnectionInfo.pickPhoneAddress` 规则的主机号顺序、在实际掩码内选择给手机的拟用地址。连接串由蓝牙先下发，因此不等待已入网的租约，也不把拟用地址当认证。接受 TCP 后必须同时匹配该地址、FE36 会话加密上报的 MAC、实时 AP 站点和 `bridge100` 邻居。Nearby listener/accepted、DMSDP 和媒体 socket 均要求同一个非零 `bridge100` 索引；后续连接继续核验实际对端，不从首个 TCP 连接推定授权。若手机使用了不同的 DHCP 地址，当前最小实现会拒绝该连接。
+- **停止与恢复：** Stop 先关闭 Guard 通道，回收 Owner，使其不能再提交 ON 或 discovery；Owner 的幂等 close 只关本地 listener/配置。当前 Guard 在回收 Owner 后、全新 `--recover` 在取得相同排他锁后，依据持久记录尝试恢复热点。有确认的活动状态时先持久记为 `OFF_ATTEMPTED`，再由有界 helper 撤销发现并请求 MIS OFF；每轮最多一次 OFF，若发生在落盘与调用之间的崩溃或首次 OFF 无效，新 Guard 可在仍观察到活动状态时重试。OFF/down 需要多次观察跨越至少 1 秒静稳期；未知或超时保留 `pending` 并拒绝新 Start。旧 v1 记录只恢复蓝牙；记录损坏或版本未知时不执行恢复。热点恢复不取决于蓝牙 observer 成功，但两者都恢复后才清掉 `pending`。
 
-App → Guard → Owner 的配置快照只存在于本轮会话内存中。Owner 在同一代次 FE36 密钥交付后才检查它。未配置、不可读、格式无效、MIS 或 `bridge100` 基线未确认、平台缺失的拒绝原因仅通过 App IPC 返回；不写入日志或 `pending`。未配置时蓝牙 Start/Stop 保持可用。
+Demo 的恢复责任来自已确认的初始 OFF/down、本代次的持久 ARM 和受控的进程退出顺序，不是系统排他的热点归属 token。不要在 Demo 启动到恢复结束期间用系统设置或其他应用手动开启热点。MIS/发现调用是私有 API，静稳期仅覆盖有界观察窗口，不证明进程退出时系统已取消/排空迟到的 ON，也不能区分该窗口内其他进程手动启用的 AP。
 
-Demo Guard 可在原私有 Owner 通道处理同代次 ARM。只有收到有效配置、有可证实的独占热点控制权且复采原基线为 MIS OFF / `bridge100` down，才在回复成功前持久写入 v2 `pending`。旧 v1 记录仅恢复蓝牙，不访问热点；损坏或未知版本的记录不执行恢复操作、不清除 `pending`，也不允许新 Start。当前 Guard 先回收 Owner；全新 `--recover` 先取得同一组锁（运行中的 Owner 持有这些锁）。有记录的热点撤销或复采不依赖蓝牙 observer 成功，但清除 `pending` 仍需独立确认私有蓝牙进程已退出且蓝牙基线已恢复。
-
-v2 `ARMED` 已落盘但 ACK 尚未发送时也可能收到 Stop 或失去 Owner。此时 OFF/down 不能证明 ON 未提交或已经排空，保留 `ARMED`，不凭该基线发送 OFF 或报告 `IDLE`。合成夹具下，Guard 在请求一次 OFF 前先持久标记 `OFF_ATTEMPTED`；全新恢复读到该标记时只复采、不再发 OFF。发生在标记和调用之间的崩溃，与 OFF 已递交、或用户后来又打开热点无法区分；恢复不确定时保留原记录并拒绝新 Start。
-
-**生产 ON 仍完全关闭。** `demo_hotspot_effect_custody()` 固定拒绝：现有 MIS 全局状态和 `bridge100` 无法证明热点属于该会话，也没有接口能证明 Owner/Guard 退出后延迟 ON 已排空或已失效。单次 OFF/down 观察、进程退出和 ARM ACK 均不提供这些证明。只有提供独立可验证的控制权和排空证据，才可考虑启用；合成夹具中的 OFF/down 确认不构成设备证据。后续若有满足条件的平台接口，才从 Demo 的 FE36 工厂调用 `demo_owner_hotspot_arm()`；其 ACK 仅代表 Guard 已持久承担恢复责任，不代表平台已启动或网络已就绪。
-
-启用 provider 还需验证目标机端热点发现是否需要 Showcase 的 MobileWiFi 请求、实时 BSSID/频率及 `bridge100` IPv4，以及在手机加入前获得可信的同代次手机 IPv4；不要尝试默认地址。监听与后续 socket 必须限定到原接口，以同一 FE36 会话报告的站点 MAC、实时热点站点和 `bridge100` 邻居条目核验实际对端。`ScanHotspotRadio` / `ScanHotspotNeighbor` 是待验证的读取路径，不能以首个 TCP 连接或 CarPlay 连接结果代替授权。
-
-真机应使用批准的 Demo 签名包及原配对手机，先正常退出 Showcase 并确认热点处于 OFF/down；按同一代次观察 Demo FE36、网络连接，最后按 Stop 并确认蓝牙恢复、热点 OFF/down 和 `pending` 清除。此工作未连接设备、未运行热点，也不宣称 Demo 已建立网络或显示首帧。
+真机验收须用批准签名包和原配对手机：退出 Showcase 并确认 OFF/down；验证认证前无动作、MIS discovery 与 AP 参数确实有效、手机使用的地址和 FE36 MAC 可在站点/邻居表关联、socket scope 及媒体可用；再验证正常 Stop、Owner 退出和新 Guard 恢复后的 OFF/down、蓝牙恢复与 `pending` 清除。专项验证 iOS 上的异步 ON/OFF/发现时序及失败时留存记录。本实现未连接设备、未运行热点，不宣称 Demo 已显示首帧。

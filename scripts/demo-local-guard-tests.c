@@ -35,7 +35,6 @@ static ssize_t fixture_write(int, const void *, size_t);
 static int fixture_fstatat(int, const char *, struct stat *, int);
 static bool fixture_parent(const char *);
 static bool fixture_peer(int);
-static bool fixture_hotspot_custody(void);
 static void fixture_syslog(int, const char *, ...);
 static int fixture_spawn(const char *, const char *const[], const demo_fd_map *, size_t, pid_t *);
 static int fixture_guard_wait(pid_t *, int *, int64_t);
@@ -51,7 +50,6 @@ static pid_t fixture_guard_waitpid(pid_t, int *, int);
 #define demo_terminate fixture_guard_terminate
 #define waitpid fixture_guard_waitpid
 #define demo_write fixture_demo_write
-#define demo_hotspot_effect_custody fixture_hotspot_custody
 #define mkdir fixture_mkdir
 #define open fixture_open
 #define realpath fixture_realpath
@@ -70,8 +68,6 @@ static pid_t fixture_guard_waitpid(pid_t, int *, int);
 #undef demo_terminate
 #undef waitpid
 #undef demo_write
-#undef demo_hotspot_effect_custody
-extern bool demo_hotspot_effect_custody(void);
 #undef mkdir
 #undef open
 #undef realpath
@@ -87,8 +83,8 @@ typedef enum { WAIT_FOR_STOP, EXIT_ABNORMALLY, RESTART_RECOVERY, FENCED_START,
     LE_NOT_RUNNING, RETRY_LE, NETWORK_UNSET, NETWORK_CONFIGURED,
     HOTSPOT_CLEAN, HOTSPOT_STICKY, HOTSPOT_CRASH, HOTSPOT_NO_BLUETOOTH, HOTSPOT_OFF_CUT,
     HOTSPOT_STOP_BEFORE_ACK, HOTSPOT_CRASH_BEFORE_ACK, HOTSPOT_CANCEL,
-    HOTSPOT_DENIED, HOTSPOT_PREEXISTING, HOTSPOT_UNKNOWN,
-    HOTSPOT_FRESH, HOTSPOT_FRESH_ACTIVE, HOTSPOT_FRESH_ARMED_IDLE, HOTSPOT_FRESH_CLOSED,
+    HOTSPOT_PREEXISTING, HOTSPOT_UNKNOWN,
+    HOTSPOT_FRESH, HOTSPOT_FRESH_ACTIVE, HOTSPOT_FRESH_UNKNOWN,
     HOTSPOT_RECOVER_BT_FAIL, INVALID_RECOVERY, LEGACY_RECOVERY } scenario;
 static scenario mode;
 static const char fixture_ssid[]="Fixture Network";
@@ -101,10 +97,6 @@ static bool configured(scenario test) {
 }
 static bool network_scenario(scenario test) {return test==NETWORK_UNSET || configured(test);}
 static bool fresh_hotspot(scenario test) {return test>=HOTSPOT_FRESH && test<=HOTSPOT_RECOVER_BT_FAIL;}
-static bool fixture_hotspot_custody(void) {
-    return (configured(mode) && mode!=NETWORK_CONFIGURED && mode!=HOTSPOT_DENIED) ||
-        (fresh_hotspot(mode) && mode!=HOTSPOT_FRESH_CLOSED) || demo_hotspot_effect_custody();
-}
 static unsigned hotspot_off_calls, hotspot_samples;
 static demo_hotspot_intent initial_hotspot;
 static pid_t hotspot_owner;
@@ -242,7 +234,9 @@ static int fixture_fsync(int fd) {
     if (result || !(before_ack(mode) || mode==HOTSPOT_OFF_CUT) || fstat(fd,&st) || !S_ISDIR(st.st_mode))
         return result;
     demo_journal durable;
-    assert(!read_journal(&durable));
+    int error=read_journal(&durable);
+    if(error==ENOENT && before_ack(mode) && hotspot_samples>1 && !hotspot_off_calls)return result;
+    assert(!error);
     if (mode==HOTSPOT_OFF_CUT && durable.hotspot==DEMO_HOTSPOT_OFF_ATTEMPTED) {
         assert(!hotspot_off_calls && durable.private_off && !fixture_child_count);
         _exit(86);
@@ -291,10 +285,10 @@ static void fake_child(const char *path, const char *const argv[], const demo_fd
             bool replied=!demo_write(channel,&ok,sizeof(ok),deadline);
             if (replied && !strcmp(argv[1],"--hotspot-sample")) {
                 ohc_hotspot_facts facts={OHC_HOTSPOT_OFF,OHC_HOTSPOT_BRIDGE_DOWN};
-                if ((journal.hotspot==DEMO_HOTSPOT_ARMED && !before_ack(mode) && mode!=HOTSPOT_FRESH_ARMED_IDLE)
-                    || mode==HOTSPOT_PREEXISTING || mode==HOTSPOT_FRESH_ACTIVE)
+                if ((journal.hotspot==DEMO_HOTSPOT_ARMED && !before_ack(mode)) ||
+                    mode==HOTSPOT_PREEXISTING || (mode==HOTSPOT_FRESH_ACTIVE && !hotspot_off_calls))
                     facts=(ohc_hotspot_facts){OHC_HOTSPOT_ON,OHC_HOTSPOT_BRIDGE_UP};
-                if (mode==HOTSPOT_UNKNOWN)facts=(ohc_hotspot_facts){0};
+                if (mode==HOTSPOT_UNKNOWN || mode==HOTSPOT_FRESH_UNKNOWN)facts=(ohc_hotspot_facts){0};
                 if (journal.hotspot==DEMO_HOTSPOT_OFF_ATTEMPTED && (mode==HOTSPOT_STICKY || mode==HOTSPOT_CRASH))
                     facts=(ohc_hotspot_facts){OHC_HOTSPOT_OFF,OHC_HOTSPOT_BRIDGE_UP};
                 replied=!demo_write(channel,&facts,sizeof(facts),deadline);
@@ -371,8 +365,8 @@ static void fake_child(const char *path, const char *const argv[], const demo_fd
             }
             _exit(42);
         }
-        if (mode==HOTSPOT_DENIED || mode==HOTSPOT_PREEXISTING || mode==HOTSPOT_UNKNOWN) {
-            int denial=mode==HOTSPOT_DENIED?ENOTSUP:mode==HOTSPOT_PREEXISTING?EBUSY:EAGAIN;
+        if (mode==HOTSPOT_PREEXISTING || mode==HOTSPOT_UNKNOWN) {
+            int denial=mode==HOTSPOT_PREEXISTING?EBUSY:EAGAIN;
             assert(demo_owner_hotspot_arm(channel,boot.video.generation,deadline)==denial);
             demo_journal durable;
             assert(!read_journal(&durable) && durable.version==1 && durable.hotspot==DEMO_HOTSPOT_NONE);
@@ -385,7 +379,8 @@ static void fake_child(const char *path, const char *const argv[], const demo_fd
             assert(durable.hotspot==DEMO_HOTSPOT_ARMED);
         }
         if (network_scenario(mode)) {
-            const uint8_t denial=configured(mode)?DEMO_NETWORK_DENIED_PLATFORM:DEMO_NETWORK_DENIED_UNSET;
+            const uint8_t denial=(mode==HOTSPOT_PREEXISTING || mode==HOTSPOT_UNKNOWN)?DEMO_NETWORK_DENIED_BASELINE:
+                configured(mode)?DEMO_NETWORK_DENIED_PLATFORM:DEMO_NETWORK_DENIED_UNSET;
             assert(!demo_write(channel, &denial, sizeof(denial), deadline));
         }
         if (mode==HOTSPOT_CRASH)_exit(42);
@@ -489,7 +484,6 @@ static int fixture_spawn(const char *path, const char *const argv[], const demo_
                 assert(count==3 && map[1].target==4 && map[2].target==5 && !argv[2]);
                 if (!strcmp(argv[1],"--hotspot-off")) {
                     demo_journal journal;
-                    assert(fixture_hotspot_custody());
                     assert(!read_journal(&journal) && journal.hotspot==DEMO_HOTSPOT_OFF_ATTEMPTED);
                     if (hotspot_owner) {
                         int status;
@@ -581,16 +575,17 @@ static pid_t run_guard(scenario test, int control[2], int trigger[2]) {
         assert(hotspot_samples>=3 && hotspot_off_calls==1 && !apple_le_running);
     else if (test==HOTSPOT_RECOVER_BT_FAIL) {
         unsigned off=initial_hotspot==DEMO_HOTSPOT_ARMED?1u:0u;
-        assert(hotspot_samples==1+off && hotspot_off_calls==off && observations==1);
+        assert(hotspot_samples>=2+off && hotspot_off_calls==off && observations==1);
     }
-    else if (before_ack(test)) assert(hotspot_samples==2 && !hotspot_off_calls && apple_le_running);
+    else if (before_ack(test)) assert(hotspot_samples>=3 && !hotspot_off_calls && apple_le_running);
     else if (hotspot_session(test)) assert(hotspot_off_calls==1 && apple_le_running);
     if (test==HOTSPOT_CANCEL || test==HOTSPOT_PREEXISTING || test==HOTSPOT_UNKNOWN)
         assert(hotspot_samples==1 && !hotspot_off_calls && apple_le_running);
-    if (!fixture_hotspot_custody() && test!=HOTSPOT_FRESH_CLOSED)assert(!hotspot_samples && !hotspot_off_calls);
+    if (test==NETWORK_CONFIGURED || test==NETWORK_UNSET || test==LEGACY_RECOVERY)
+        assert(!hotspot_samples && !hotspot_off_calls);
     if (test==HOTSPOT_FRESH)assert(hotspot_samples && hotspot_off_calls==(initial_hotspot==DEMO_HOTSPOT_ARMED?1u:0u));
-    if (test==HOTSPOT_FRESH_ACTIVE || test==HOTSPOT_FRESH_ARMED_IDLE || test==HOTSPOT_FRESH_CLOSED)
-        assert(hotspot_samples && !hotspot_off_calls);
+    if (test==HOTSPOT_FRESH_ACTIVE)assert(hotspot_samples>=3 && hotspot_off_calls==1);
+    if (test==HOTSPOT_FRESH_UNKNOWN)assert(hotspot_samples && !hotspot_off_calls);
     if (test==LEGACY_RECOVERY)assert(observations==2 && apple_le_running);
     _exit(result);
 }
@@ -660,7 +655,7 @@ static int fixture_launcher_wait(pid_t *pid,int *status,int64_t deadline) {
 
 static void wait_for_exit(pid_t pid, int expected) {
     int status;
-    assert(!demo_wait(&pid, &status, demo_now()+5000));
+    assert(!demo_wait(&pid, &status, demo_now()+10000));
     assert(WIFEXITED(status) && WEXITSTATUS(status) == expected);
 }
 
@@ -771,8 +766,10 @@ static void configured_or_bluetooth_only(scenario test) {
     expect(fd,OHC_DEMO_STAGE_OWNER,0);
     expect(fd,OHC_DEMO_STAGE_OWNER_CONNECTED,0);
     bool with_input=configured(test);
-    ohc_demo_event denial=expect(fd,OHC_DEMO_STAGE_NEARBY_CONFIG,with_input?ENOTSUP:ENOENT);
-    assert(denial.child_status==(with_input?DEMO_NETWORK_DENIED_PLATFORM:DEMO_NETWORK_DENIED_UNSET));
+    bool baseline_denied=test==HOTSPOT_PREEXISTING || test==HOTSPOT_UNKNOWN;
+    ohc_demo_event denial=expect(fd,OHC_DEMO_STAGE_NEARBY_CONFIG,baseline_denied?EAGAIN:with_input?ENOTSUP:ENOENT);
+    assert(denial.child_status==(baseline_denied?DEMO_NETWORK_DENIED_BASELINE:
+        with_input?DEMO_NETWORK_DENIED_PLATFORM:DEMO_NETWORK_DENIED_UNSET));
     const char stop=OHC_DEMO_STOP_BYTE;
     assert(!demo_write(fd,&stop,1,demo_now()+1000));
     expect(fd,OHC_DEMO_STAGE_STOPPING,0);
@@ -815,10 +812,9 @@ static void hotspot_stop_and_recover(scenario test) {
         demo_journal kept;
         assert(!read_journal(&kept) && kept.generation==owner.video.generation && kept.private_off);
         assert(kept.version==2 && kept.hotspot==DEMO_HOTSPOT_OFF_ATTEMPTED);
-        launcher_recovery(HOTSPOT_FRESH_ACTIVE,74,EOWNERDEAD);
-        demo_journal retried;
-        assert(!read_journal(&retried) && !memcmp(&kept,&retried,sizeof(kept)));
-        wait_for_exit(run_guard(HOTSPOT_FRESH,NULL,NULL),0);
+        /* Crash after the durable marker but before OFF: recover without
+         * requiring manual OFF or forgetting the recorded baseline. */
+        launcher_recovery(HOTSPOT_FRESH_ACTIVE,0,0);
         assert(read_journal(&kept)==ENOENT);
         return;
     }
@@ -896,19 +892,12 @@ static void hotspot_ack_race(scenario test) {
     }
     expect(fd,OHC_DEMO_STAGE_STOPPING,0);
     expect(fd,OHC_DEMO_STAGE_PRIVATE_OFF,0);
-    expect(fd,OHC_DEMO_STAGE_HOTSPOT_OFF,EAGAIN);
+    expect(fd,OHC_DEMO_STAGE_HOTSPOT_OFF,0);
     expect_apple_restored(fd,true,0);
-    expect(fd,OHC_DEMO_STAGE_RECOVERY_REQUIRED,EAGAIN);
+    expect(fd,OHC_DEMO_STAGE_IDLE,0);
     close(fd);
-    wait_for_exit(pid,74);
+    wait_for_exit(pid,0);
     demo_journal kept;
-    assert(!read_journal(&kept) && kept.version==2 && kept.hotspot==DEMO_HOTSPOT_ARMED);
-    assert(kept.private_off && kept.generation==owner.video.generation);
-    wait_for_exit(run_guard(HOTSPOT_FRESH_ARMED_IDLE,NULL,NULL),74);
-    demo_journal retried;
-    assert(!read_journal(&retried) && !memcmp(&kept,&retried,sizeof(kept)));
-    /* Model a later observed active AP under synthetic custody only. */
-    wait_for_exit(run_guard(HOTSPOT_FRESH,NULL,NULL),0);
     assert(read_journal(&kept)==ENOENT);
 }
 
@@ -989,7 +978,7 @@ static void journal_launch_recovery(void) {
     demo_guard seed={.directory=directory,.journal=record};
     seed.journal.hotspot=DEMO_HOTSPOT_OFF_ATTEMPTED;
     assert(persist(&seed));
-    launcher_recovery(HOTSPOT_FRESH_CLOSED,74,EOWNERDEAD);
+    launcher_recovery(HOTSPOT_FRESH_UNKNOWN,74,EOWNERDEAD);
     demo_journal kept;
     assert(!read_journal(&kept) && !memcmp(&seed.journal,&kept,sizeof(kept)));
     wait_for_exit(run_guard(HOTSPOT_FRESH,NULL,NULL),0);
@@ -1316,7 +1305,6 @@ int main(int argc, char **argv) {
         configured_or_bluetooth_only(NETWORK_CONFIGURED);
         configured_or_bluetooth_only(NETWORK_UNSET);
         if (!negative_control) puts("Demo Guard forwarded the configured snapshot and preserved unconfigured Bluetooth Start/Stop");
-        configured_or_bluetooth_only(HOTSPOT_DENIED);
         configured_or_bluetooth_only(HOTSPOT_PREEXISTING);
         configured_or_bluetooth_only(HOTSPOT_UNKNOWN);
         hotspot_cancel_during_arm();

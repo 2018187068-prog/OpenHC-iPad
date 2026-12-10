@@ -2,6 +2,7 @@
 #include "DemoLifecycle.h"
 #include "DemoOwnerBoot.h"
 #include "DemoHotspotRecovery.h"
+#include "DemoHotspotNetwork.h"
 /* Only the observer API is enabled here. Its implementation is a separate
  * executable with independent process/launchd observation. */
 #define OHC_DEMO_LOCAL_OBSERVER 1
@@ -450,7 +451,7 @@ static bool receiver(void *context) {
     arc4random_buf(binding.instance,sizeof(binding.instance));
     arc4random_buf(binding.peer,sizeof(binding.peer));
     demo_owner_input input={.video=binding,.network=g->network};
-    g->network_configured=g->network.state==DEMO_NETWORK_CONFIGURED;
+    g->network_configured=demo_hotspot_credentials_valid(&g->network);
     demo_network_wipe(&g->network);
     error=demo_write(g->owner_channel,&input,DEMO_OWNER_INPUT_WIRE_SIZE,demo_now()+2000)?errno:0;
     demo_network_wipe(&input.network);
@@ -539,7 +540,7 @@ static bool hotspot_arm_request(demo_guard *g,bool *arm_seen) {
     *arm_seen=true;
     g->hotspot_startup=true;g->hotspot_deadline=end;
     demo_hotspot_recovery backend=hotspot_backend(g);
-    error=demo_hotspot_arm(g->journal.hotspot,end,demo_hotspot_effect_custody(),&backend);
+    error=demo_hotspot_arm(g->journal.hotspot,end,&backend);
     g->hotspot_startup=false;
     if(cancelled(g) || demo_now()>=end)return false;
     return !demo_write(g->owner_channel,&error,sizeof(error),end) && !g->hotspot_record_failed;
@@ -604,11 +605,10 @@ static bool restore(void *context) {
      * Bluetooth observer. Both postconditions must hold to clear pending. */
     int hotspot_error=0;
     if(g->journal.hotspot!=DEMO_HOTSPOT_NONE) {
-        g->hotspot_deadline=demo_now()+2500;
+        g->hotspot_deadline=demo_now()+4500;
         demo_hotspot_recovery backend=hotspot_backend(g);
         hotspot_error=owner_error?owner_error:g->hotspot_record_failed?EIO:
-            demo_hotspot_recover(g->journal.hotspot,g->journal.generation,g->hotspot_deadline,
-                demo_hotspot_effect_custody(),&backend);
+            demo_hotspot_recover(g->journal.hotspot,g->journal.generation,g->hotspot_deadline,&backend);
         event(g,OHC_DEMO_STAGE_HOTSPOT_OFF,hotspot_error,0);
     }
     ohc_demo_bluetooth_sample s={0};

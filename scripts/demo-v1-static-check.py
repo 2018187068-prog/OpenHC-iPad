@@ -140,6 +140,15 @@ for script_path in [root / "scripts/demo-v1-build.sh", root / "scripts/demo-v1-a
 client_header = (root / "theos/demo-local/DemoClient.h").read_text()
 for needle in ["ohc_demo_client_start", "ohc_demo_client_stop", "ohc_demo_client_read"]:
     if needle not in client_header: raise SystemExit("DemoClient.h missing " + needle)
+# Demo must not regress to the generic transport's unscoped index 0.
+bridge = (root / "theos/fe35-control-bridge.m").read_text()
+listen = bridge.split("if(event==FE35_WIFI_LISTEN) {", 1)[1].split("if(event!=FE35_WIFI_NETWORK)", 1)[0]
+scope_gate = "#if defined(OHC_OWNER_REQUIRE_PRIVATE_RELEASE) || defined(OHC_DEMO_LOCAL_OWNER)"
+for needle in (scope_gate, "original_hotspot_interface(car.s_addr)",
+               "!interface || !ohc_nearby_socket_on_interface(socketFD,interface)",
+               "_receiverSockets.interface_index=interface;"):
+    if needle not in listen:
+        raise SystemExit("Demo Nearby listener/receiver bridge100 scope missing " + needle)
 for path in (root / "scripts").glob("demo-v1-*.py"):
     compile(path.read_text(), str(path), "exec")
 print("demo-v1 static checks: OK")

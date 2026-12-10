@@ -14,9 +14,11 @@
 #include <math.h>
 #include <sys/socket.h>
 #include <fcntl.h>
-#ifdef OHC_OWNER_REQUIRE_PRIVATE_RELEASE
+#if defined(OHC_OWNER_REQUIRE_PRIVATE_RELEASE) || defined(OHC_DEMO_LOCAL_OWNER)
 #include <ifaddrs.h>
 #include <net/if.h>
+#endif
+#ifdef OHC_OWNER_REQUIRE_PRIVATE_RELEASE
 #include "scan-owner/ScanHotspotRadio.h"
 #include "scan-owner/ScanHotspotNeighbor.h"
 #endif
@@ -24,7 +26,7 @@
 #include "scan-owner/ScanLeaseChannel.h"
 #endif
 
-#ifdef OHC_OWNER_REQUIRE_PRIVATE_RELEASE
+#if defined(OHC_OWNER_REQUIRE_PRIVATE_RELEASE) || defined(OHC_DEMO_LOCAL_OWNER)
 static unsigned original_hotspot_interface(uint32_t address) {
     static const char name[]="bridge100";
     const unsigned before=if_nametoindex(name);
@@ -358,11 +360,16 @@ static fe35_bridge_batch wifiTcpStep(void *p,int fd,const uint8_t *bytes,size_t 
     [_stateLock lock];
     @try {
         if(!_requireOriginalAssociation)return YES;
+#ifdef OHC_DEMO_LOCAL_OWNER
+        if(!_receiverSockets.interface_index)return NO;
+#endif
         if(_cancelled || _generation<=0 || fd<0 || now<0 || now>=_deadline ||
            !ohc_nearby_socket_on_interface(fd,_receiverSockets.interface_index) ||
            ![_network permitsNearbySocket:fd generation:_generation deadline:_deadline])return NO;
 #ifdef OHC_OWNER_REQUIRE_PRIVATE_RELEASE
         if(![self matchesOriginalHotspotSocket:fd])return NO;
+#endif
+#if defined(OHC_OWNER_REQUIRE_PRIVATE_RELEASE) || defined(OHC_DEMO_LOCAL_OWNER)
         const int64_t checked=ohc_lease_now();
         return checked>=now && checked<_deadline;
 #else
@@ -867,6 +874,9 @@ static fe35_bridge_batch wifiTcpStep(void *p,int fd,const uint8_t *bytes,size_t 
         OHCBFe35ControlBridge *b=(__bridge OHCBFe35ControlBridge *)bridge;
         @try {
             if(event==FE35_WIFI_BEGIN) {
+#ifdef OHC_DEMO_LOCAL_OWNER
+                if(!_requireOriginalAssociation)return NULL;
+#endif
 #if defined(OHC_OWNER_REQUIRE_PRIVATE_RELEASE) || defined(OHC_DEMO_LOCAL_OWNER)
                 [_networkLock lock];
                 BOOL admitted=NO,hasBoundary=NO;
@@ -918,7 +928,7 @@ static fe35_bridge_batch wifiTcpStep(void *p,int fd,const uint8_t *bytes,size_t 
                 struct in_addr expected={0},car={0};uint16_t port=0;
                 if(inet_pton(AF_INET,_networkConfig.carIp.UTF8String,&car)!=1 ||
                     !peerAddress || inet_pton(AF_INET,peerAddress.UTF8String,&expected)!=1) return NULL;
-#ifdef OHC_OWNER_REQUIRE_PRIVATE_RELEASE
+#if defined(OHC_OWNER_REQUIRE_PRIVATE_RELEASE) || defined(OHC_DEMO_LOCAL_OWNER)
                 if(_requireOriginalAssociation) {
                     const unsigned interface=original_hotspot_interface(car.s_addr);
                     if(!interface || !ohc_nearby_socket_on_interface(socketFD,interface))return NULL;
@@ -926,8 +936,10 @@ static fe35_bridge_batch wifiTcpStep(void *p,int fd,const uint8_t *bytes,size_t 
                     const BOOL pinned=!_cancelled && !_receiverSockets.interface_index;
                     if(pinned) {
                         _receiverSockets.interface_index=interface;
+#ifdef OHC_OWNER_REQUIRE_PRIVATE_RELEASE
                         _hotspotLocal=car.s_addr;
                         _hotspotPeer=expected.s_addr;
+#endif
                     }
                     [_stateLock unlock];
                     if(!pinned)return NULL;
@@ -938,11 +950,18 @@ static fe35_bridge_batch wifiTcpStep(void *p,int fd,const uint8_t *bytes,size_t 
                 return retainEvents([b wifiListeningGeneration:_generation connection:1 port:port nowMillis:now]);
             }
             if(event!=FE35_WIFI_NETWORK) return NULL;
+#ifndef OHC_DEMO_LOCAL_OWNER
             if(_ready) return retainEvents(@[]);
+#endif
             [_networkLock lock];
             OHCBWifiNetworkConfig *info=nil;
             @try { info=[_network poll]; }
             @finally { [_networkLock unlock]; }
+#ifdef OHC_DEMO_LOCAL_OWNER
+            /* Keep Showcase-style discovery active until the phone joins,
+             * without reporting NETWORK_READY a second time. */
+            if(_ready)return info?retainEvents(@[]):NULL;
+#endif
             if(!info) return retainEvents(@[]);
 #ifdef OHC_OWNER_REQUIRE_PRIVATE_RELEASE
             if(_requireOriginalAssociation) {

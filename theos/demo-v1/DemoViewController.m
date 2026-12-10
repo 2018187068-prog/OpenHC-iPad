@@ -13,6 +13,19 @@
 @property(nonatomic, strong) UIWindow *window;
 @end
 
+// Retained by queued operations, independently of the current UI generation.
+@interface DemoPendingStart : NSObject {
+@public
+    demo_start_admission admission;
+}
+@end
+@implementation DemoPendingStart
+- (instancetype)init {
+    if ((self = [super init])) atomic_init(&admission, DEMO_START_AWAITING);
+    return self;
+}
+@end
+
 @interface DemoViewController : UIViewController
 @end
 
@@ -28,7 +41,10 @@
 @property(nonatomic, strong) UILabel *nearbyDenialLabel;
 @property(nonatomic, strong) UIView *videoView;
 @property(nonatomic, strong) dispatch_queue_t sessionIO;
+@property(nonatomic, strong) dispatch_queue_t settingsIO;
+@property(nonatomic, strong) DemoPendingStart *pendingStart; // Main queue only.
 @property(nonatomic) int session; // Accessed only on sessionIO.
+@property(nonatomic) uint64_t socketGeneration; // Accessed only on sessionIO.
 @property(nonatomic, strong) OHCScanOwnerForeground *owner;
 @end
 
@@ -43,6 +59,7 @@
     self.view.backgroundColor = UIColor.systemBackgroundColor;
     self.title = @"OpenHC Demo";
     self.sessionIO = dispatch_queue_create("org.openhc.demo-v1.session", DISPATCH_QUEUE_SERIAL);
+    self.settingsIO = dispatch_queue_create("org.openhc.demo-v1.settings", DISPATCH_QUEUE_SERIAL);
     self.session = -1;
 
     UIStackView *stack = [[UIStackView alloc] initWithFrame:CGRectZero];
@@ -116,8 +133,8 @@
 - (void)applyHotspotSettings:(OSStatus (^)(void))operation successMessage:(NSString *)successMessage {
     self.hotspotSettingsButton.enabled = NO;
     self.hotspotSettingsResult.hidden = YES;
-    // Serialize user edits with the Start snapshot.
-    dispatch_async(self.sessionIO, ^{
+    // Serialize edits with snapshots, never with socket Stop.
+    dispatch_async(self.settingsIO, ^{
         OSStatus status;
         @autoreleasepool {
             status = operation();
@@ -294,6 +311,7 @@
 
 - (void)finishSessionWithStatus:(NSString *)status generation:(uint64_t)generation {
     if (!demo_ui_finish(&_ui, generation)) return;
+    self.pendingStart = nil;
     [self removeProjection];
     if (self.owner) [self.owner stop];
     self.owner = nil;
@@ -306,12 +324,13 @@
 - (void)closeSessionOnIOQueue {
     close(self.session);
     self.session = -1;
+    self.socketGeneration = 0;
 }
 
 - (void)scheduleReadForGeneration:(uint64_t)generation {
     // Read one bounded frame at a time so a queued Stop can use the same socket.
     dispatch_async(self.sessionIO, ^{
-        if (self.session < 0) return;
+        if (self.session < 0 || self.socketGeneration != generation) return;
         ohc_demo_event event = {0};
         int ownerFds[2] = {-1, -1};
         int result = ohc_demo_client_read(self.session, &event, ownerFds, 250);
@@ -334,7 +353,7 @@
             if (result < 0) {
                 [self updatePhase:event.stage error:error child:event.child_status];
             } else if (result > 0 && event.stage == OHC_DEMO_STAGE_NEARBY_CONFIG) {
-                [self showNearbyDenial:event];
+                if (!self->_ui.stopping) [self showNearbyDenial:event];
             } else if (result > 0 && (!self->_ui.stopping || event.stage >= OHC_DEMO_STAGE_STOPPING)) {
                 [self updatePhase:event.stage error:event.error child:event.child_status];
             }
@@ -380,47 +399,65 @@
     self.stopButton.enabled = YES;
     self.phaseLabel.text = @"阶段：STARTING";
     self.errorLabel.text = @"errno：0";
-    dispatch_async(self.sessionIO, ^{
-        int session;
+    DemoPendingStart *pending = [DemoPendingStart new];
+    self.pendingStart = pending;
+    dispatch_async(self.settingsIO, ^{
+        if (demo_start_cancelled(&pending->admission)) return;
+        NSMutableData *snapshot = [NSMutableData dataWithLength:sizeof(demo_network_input)];
+        demo_network_input *network = snapshot.mutableBytes;
         @autoreleasepool {
-            demo_network_input network = {0};
             DemoHotspotCredentials *credentials = nil;
             OSStatus status = [DemoHotspotSettings loadCredentials:&credentials];
             if (status == errSecSuccess) {
                 NSData *name = [credentials.networkName dataUsingEncoding:NSUTF8StringEncoding];
                 NSData *passphrase = [credentials.passphrase dataUsingEncoding:NSUTF8StringEncoding];
-                demo_network_pack(&network, name.bytes, name.length, passphrase.bytes, passphrase.length);
+                demo_network_pack(network, name.bytes, name.length, passphrase.bytes, passphrase.length);
             } else if (status != errSecItemNotFound) {
-                network.state = DEMO_NETWORK_UNAVAILABLE;
+                network->state = DEMO_NETWORK_UNAVAILABLE;
             }
-            session = ohc_demo_client_start_with_network(&network);
-            demo_network_wipe(&network);
         }
-        int error = session < 0 ? errno : 0;
-        self.session = session;
-        if (session < 0) {
-            dispatch_async(dispatch_get_main_queue(), ^{
-                if (!demo_ui_matches(&self->_ui, generation)) return;
-                self.errorLabel.text = [NSString stringWithFormat:@"errno：%d", demo_ui_record_error(&self->_ui, error)];
-                [self finishSessionWithStatus:@"阶段：START_FAILED" generation:generation];
-            });
+        if (demo_start_cancelled(&pending->admission)) {
+            demo_network_wipe(network);
             return;
         }
-        [self scheduleReadForGeneration:generation];
+        dispatch_async(self.sessionIO, ^{
+            demo_network_input *input = snapshot.mutableBytes;
+            int session = ohc_demo_client_start_with_network(input, &pending->admission);
+            int error = session < 0 ? errno : 0;
+            demo_network_wipe(input);
+            if (demo_start_cancelled(&pending->admission)) return;
+            self.session = session;
+            self.socketGeneration = session >= 0 ? generation : 0;
+            if (session < 0) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    if (!demo_ui_matches(&self->_ui, generation)) return;
+                    self.errorLabel.text = [NSString stringWithFormat:@"errno：%d", demo_ui_record_error(&self->_ui, error)];
+                    [self finishSessionWithStatus:@"阶段：START_FAILED" generation:generation];
+                });
+                return;
+            }
+            [self scheduleReadForGeneration:generation];
+        });
     });
 }
 
 - (void)stopPressed:(id)sender {
     (void)sender;
     if (!demo_ui_stop(&_ui)) return;
+    uint64_t generation = _ui.generation;
+    DemoPendingStart *pending = self.pendingStart;
+    if (pending && demo_start_cancel(&pending->admission)) {
+        // Nothing committed to the socket, so no Guard recovery to wait for.
+        [self finishSessionWithStatus:@"阶段：IDLE" generation:generation];
+        return;
+    }
     [self clearPairing];
     [self removeProjection];
     self.stopButton.enabled = NO;
     self.phaseLabel.text = @"阶段：STOPPING";
     if (self.owner) [self.owner stop];
-    uint64_t generation = _ui.generation;
     dispatch_async(self.sessionIO, ^{
-        if (self.session < 0 || ohc_demo_client_stop(self.session) == 0) return;
+        if (self.session < 0 || self.socketGeneration != generation || ohc_demo_client_stop(self.session) == 0) return;
         // Closing cancels even when the Stop byte cannot be sent.
         int error = errno;
         [self closeSessionOnIOQueue];

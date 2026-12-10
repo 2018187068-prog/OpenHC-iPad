@@ -14,4 +14,10 @@ typedef struct {
     int32_t detail;
     ohc_video_binding video;
 } demo_owner_boot;
+
+/* Valid only after the original Owner reaches its authenticated FE36 factory.
+ * Wire: one arm tag followed by the original generation; one int32 errno ACK.
+ * Zero is durable recovery responsibility, not a platform ON authorization. */
+#define DEMO_OWNER_HOTSPOT_ARM_BYTE 'H'
+int demo_owner_hotspot_arm(int fd,uint64_t generation,int64_t deadline);
 #endif

@@ -7,10 +7,11 @@
 #include <unistd.h>
 
 int ohc_demo_client_start(void) {
-    return ohc_demo_client_start_with_network(NULL);
+    return ohc_demo_client_start_with_network(NULL, NULL);
 }
 
-int ohc_demo_client_start_with_network(const demo_network_input *input) {
+int ohc_demo_client_start_with_network(const demo_network_input *input, demo_start_admission *admission) {
+    if (admission && demo_start_cancelled(admission)) { errno = ECANCELED; return -1; }
     if (input && !demo_network_valid(input)) { errno = EINVAL; return -1; }
     int fd = socket(AF_UNIX, SOCK_STREAM, 0);
     if (fd < 0) return -1;
@@ -23,7 +24,8 @@ int ohc_demo_client_start_with_network(const demo_network_input *input) {
         if (uid != 0) errno = EPERM;
         else if (!demo_configure_fd(fd)) {
             const int64_t deadline = demo_now() + 1000;
-            if (!demo_write(fd, &start, 1, deadline) &&
+            if (admission && !demo_start_claim(admission)) errno = ECANCELED;
+            else if (!demo_write(fd, &start, 1, deadline) &&
                 (!with_input || !demo_write(fd, input, sizeof(*input), deadline))) return fd;
         }
     }

@@ -45,6 +45,7 @@ openhc-demo-launcher_FRAMEWORKS = Foundation CoreFoundation Security
 openhc-demo-guard_FRAMEWORKS = Foundation CoreFoundation Security
 openhc-demo-observer_FRAMEWORKS = Foundation CoreFoundation Security
 openhc-demo-owner_FRAMEWORKS = $(OHC_DEMO_LOCAL_OWNER_FRAMEWORKS)
+openhc-demo-observer_OBJCFLAGS = -fobjc-arc
 openhc-demo-owner_OBJCFLAGS = -fobjc-arc
 openhc-demo-launcher_INSTALL_PATH = /usr/libexec/openhc-demo-v1
 openhc-demo-guard_INSTALL_PATH = /usr/libexec/openhc-demo-v1

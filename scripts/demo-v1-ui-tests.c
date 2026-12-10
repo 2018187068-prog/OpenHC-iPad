@@ -1,4 +1,5 @@
 #include "DemoUISession.h"
+#include "../theos/demo-local/DemoStartAdmission.h"
 #include <assert.h>
 #include <errno.h>
 #include <stdio.h>
@@ -15,11 +16,75 @@ static bool is_closed(fd_probe handle) {
 static int copy_fd(FILE *file) { return _dup(_fileno(file)); }
 #else
 #include <fcntl.h>
+#include <pthread.h>
 typedef int fd_probe;
 static fd_probe probe(int fd) { return fd; }
 static bool is_closed(fd_probe fd) { return fcntl(fd, F_GETFD) == -1 && errno == EBADF; }
 static int copy_fd(FILE *file) { return dup(fileno(file)); }
 #endif
+
+typedef struct {
+    demo_start_admission admission;
+    atomic_bool ready, release;
+    bool transmitted;
+} slow_start;
+
+static void await(atomic_bool *gate) {
+    for (unsigned i = 0; i < 1000 && !atomic_load(gate); ++i) {
+#ifdef _WIN32
+        Sleep(1);
+#else
+        usleep(1000);
+#endif
+    }
+    assert(atomic_load(gate));
+}
+
+#ifdef _WIN32
+static DWORD WINAPI slow_settings(void *argument) {
+#else
+static void *slow_settings(void *argument) {
+#endif
+    slow_start *start = argument;
+    atomic_store(&start->ready, true);
+    await(&start->release); // Fake Keychain read, held until after Stop.
+    start->transmitted = demo_start_claim(&start->admission);
+    return 0;
+}
+
+static void test_stop_while_settings_block(void) {
+    slow_start old = {0};
+    ohc_demo_ui_session ui = {0};
+    uint64_t generation = demo_ui_begin(&ui);
+    assert(generation);
+#ifdef _WIN32
+    HANDLE worker = CreateThread(NULL, 0, slow_settings, &old, 0, NULL);
+    assert(worker);
+#else
+    pthread_t worker;
+    assert(!pthread_create(&worker, NULL, slow_settings, &old));
+#endif
+    await(&old.ready);
+    assert(demo_ui_stop(&ui) && demo_start_cancel(&old.admission));
+    assert(demo_ui_finish(&ui, generation) && !atomic_load(&old.release));
+    uint64_t next = demo_ui_begin(&ui);
+    assert(next && next != generation);
+    // An already admitted session uses normal socket Stop without awaiting settings.
+    demo_start_admission active = DEMO_START_AWAITING;
+    assert(demo_start_claim(&active) && !demo_start_cancel(&active));
+    assert(!demo_start_claim(&active) && !demo_start_cancelled(&active));
+    atomic_store(&old.release, true);
+#ifdef _WIN32
+    assert(WaitForSingleObject(worker, 5000) == WAIT_OBJECT_0);
+    CloseHandle(worker);
+#else
+    assert(!pthread_join(worker, NULL));
+#endif
+    assert(!old.transmitted && demo_start_cancelled(&old.admission));
+    assert(demo_ui_matches(&ui, next) && !demo_ui_finish(&ui, generation));
+    demo_start_admission queued = DEMO_START_AWAITING;
+    assert(demo_start_cancel(&queued) && !demo_start_claim(&queued)); // Stop wins after snapshot.
+}
 
 struct pairing_callback { uint64_t session, owner; };
 
@@ -43,6 +108,7 @@ static void check_owner_delivery(const ohc_demo_ui_session *session, uint64_t ge
 }
 
 int main(void) {
+    test_stop_while_settings_block();
     FILE *fixture = tmpfile();
     assert(fixture);
     ohc_demo_ui_session session = {0};
@@ -83,6 +149,6 @@ int main(void) {
     assert(visible);
     assert(demo_ui_finish(&session, second));
     fclose(fixture);
-    puts("Demo UI delayed callbacks and descriptor ownership fixtures passed (including error retention)");
+    puts("Demo UI slow settings/Stop, delayed callbacks, descriptor ownership and error retention passed");
     return 0;
 }

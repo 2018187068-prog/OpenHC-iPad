@@ -16,7 +16,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
-#include <syslog.h>
 
 #ifndef OHC_DEMO_KEYCHAIN_ACCESS_GROUP
 #define OHC_DEMO_KEYCHAIN_ACCESS_GROUP ""
@@ -87,14 +86,13 @@ static NSData *receiverAsset(NSString *group,int32_t *detail) {
         if(!ohc_hotspot_mis_baseline_off() || demo_now()>=binding->launch.deadline) {
             denial=DEMO_NETWORK_DENIED_BASELINE;
         } else {
-            // Deliberate hard stop until a Demo provider can consume _input with
-            // Guard-owned, independently recoverable ON/OFF and verified network facts.
-            // Do not call a generic provider that may later acquire the AP outside Guard.
+            // A future, validated Demo provider must call demo_owner_hotspot_arm
+            // on this same fd/generation before its first effect. Do not send
+            // ARM or request ON without verifiable custody and network facts.
             denial=DEMO_NETWORK_DENIED_PLATFORM;
         }
     }
     demo_network_wipe(&_input);
-    syslog(LOG_NOTICE,"DEMO_NEARBY_AFTER_FE36_DENIED reason=%u",(unsigned)denial);
     (void)demo_write(OHC_DEMO_GUARD_FD,&denial,sizeof(denial),demo_now()+100);
     return nil;
 }

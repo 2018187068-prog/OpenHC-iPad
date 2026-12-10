@@ -63,8 +63,13 @@ static int fixture_spawn(const char *, const char *const[], const demo_fd_map *,
 
 typedef enum { WAIT_FOR_STOP, EXIT_ABNORMALLY, RESTART_RECOVERY, FENCED_START,
     RELEASE_LE_PRESENT, RETRY_RELEASE_RECOVERY, STOP_DURING_LE_UNLOAD, FAIL_LE_UNLOAD,
-    LE_NOT_RUNNING, RETRY_LE } scenario;
+    LE_NOT_RUNNING, RETRY_LE, NETWORK_UNSET, NETWORK_CONFIGURED } scenario;
 static scenario mode;
+static const char fixture_ssid[]="Fixture Network";
+static const char fixture_passphrase[]="fixture-only-123";
+
+static bool network_scenario(scenario test) {return test==NETWORK_UNSET || test==NETWORK_CONFIGURED;}
+
 static const char *state_path;
 static bool apple_daemon = true, apple_tool = true, apple_le = true, apple_le_running = true;
 static int crash_trigger = -1;
@@ -214,16 +219,31 @@ static void fake_child(const char *path, const char *const argv[], const demo_fd
             assert(!read_exact(NULL, crash_trigger, &trigger, 1, deadline, false) && trigger == '!');
             _exit(42);
         }
-        assert(mode == WAIT_FOR_STOP || mode == LE_NOT_RUNNING);
+        assert(mode == WAIT_FOR_STOP || mode == LE_NOT_RUNNING || network_scenario(mode));
+        if (network_scenario(mode)) assert(!demo_write(channel, &ready, 1, deadline));
         char stop;
         assert(!read_exact(NULL, channel, &stop, 1, deadline, false) && stop == OHC_DEMO_STOP_BYTE);
         /* The startup ACK was never read. A separate OFF byte is still required. */
         const char stopped[] = {OHC_DEMO_READY_BYTE, OHC_DEMO_OFF_BYTE};
-        assert(!demo_write(channel, stopped, sizeof(stopped), deadline));
+        if (network_scenario(mode)) assert(!demo_write(channel, stopped + 1, 1, deadline));
+        else assert(!demo_write(channel, stopped, sizeof(stopped), deadline));
     } else if (!strcmp(path, OHC_DEMO_OWNER)) {
-        demo_owner_boot boot = {0};
-        assert(!read_exact(NULL, channel, &boot.video, sizeof(boot.video), deadline, false));
+        demo_owner_input input;
+        assert(!read_exact(NULL, channel, &input, DEMO_OWNER_INPUT_WIRE_SIZE, deadline, false));
+        assert(demo_network_valid(&input.network));
+        if (mode == NETWORK_CONFIGURED) {
+            assert(input.network.state == DEMO_NETWORK_CONFIGURED);
+            assert(input.network.name_len == sizeof(fixture_ssid) - 1);
+            assert(input.network.passphrase_len == sizeof(fixture_passphrase) - 1);
+            assert(!memcmp(input.network.name, fixture_ssid, input.network.name_len));
+            assert(!memcmp(input.network.passphrase, fixture_passphrase, input.network.passphrase_len));
+        } else assert(input.network.state == DEMO_NETWORK_UNSET);
+        demo_owner_boot boot = {.video=input.video};
         assert(!demo_write(channel, &boot, sizeof(boot), deadline));
+        if (network_scenario(mode)) {
+            const uint8_t denial=mode==NETWORK_CONFIGURED?DEMO_NETWORK_DENIED_PLATFORM:DEMO_NETWORK_DENIED_UNSET;
+            assert(!demo_write(channel, &denial, sizeof(denial), deadline));
+        }
         char message;
         assert(read_exact(NULL, channel, &message, 1, deadline, false) == EPIPE);
     } else {
@@ -281,11 +301,11 @@ static int fixture_spawn(const char *path, const char *const argv[], const demo_
             ++observations;
         } else if (!strcmp(path, OHC_DEMO_DAEMON)) {
             demo_journal journal;
-            assert((mode == WAIT_FOR_STOP || mode == EXIT_ABNORMALLY || mode == LE_NOT_RUNNING) &&
+            assert((mode == WAIT_FOR_STOP || mode == EXIT_ABNORMALLY || mode == LE_NOT_RUNNING || network_scenario(mode)) &&
                    !apple_daemon && !apple_tool && !apple_le);
             assert(!read_journal(&journal) && journal.daemon_intent == 1 && !journal.private_off);
         } else {
-            assert(!strcmp(path, OHC_DEMO_OWNER) && mode == EXIT_ABNORMALLY);
+            assert(!strcmp(path, OHC_DEMO_OWNER) && (mode == EXIT_ABNORMALLY || network_scenario(mode)));
         }
     }
     *child = fork();
@@ -348,8 +368,15 @@ static int begin(pid_t *pid, scenario test, int trigger[2]) {
     assert(!demo_socketpair(control));
     *pid = run_guard(test, control, trigger);
     close(control[1]);
-    const char request = OHC_DEMO_START_BYTE;
+    const char request = test==NETWORK_CONFIGURED?OHC_DEMO_START_NETWORK_BYTE:OHC_DEMO_START_BYTE;
     assert(!demo_write(control[0], &request, 1, demo_now()+1000));
+    if (test==NETWORK_CONFIGURED) {
+        demo_network_input input;
+        demo_network_pack(&input,fixture_ssid,sizeof(fixture_ssid)-1,fixture_passphrase,sizeof(fixture_passphrase)-1);
+        /* One split frame proves the Guard reads settings before interpreting Stop. */
+        assert(!demo_write(control[0], &input, 2, demo_now()+1000));
+        assert(!demo_write(control[0], (char *)&input+2, sizeof(input)-2, demo_now()+1000));
+    }
     expect(control[0], OHC_DEMO_STAGE_CHECKING, 0);
     if (test != FENCED_START) {
         expect(control[0], OHC_DEMO_STAGE_JOURNAL, 0);
@@ -376,6 +403,41 @@ static void expect_apple_restored(int fd, bool restore_le, int baseline_error) {
         expect(fd, OHC_DEMO_STAGE_START_LE, 0);
     }
     expect(fd, OHC_DEMO_STAGE_BASELINE_CHECK, baseline_error);
+}
+
+static void configured_or_bluetooth_only(scenario test) {
+    pid_t pid;
+    int fd=start(&pid,test,NULL);
+    expect(fd,OHC_DEMO_STAGE_DAEMON,0);
+    expect(fd,OHC_DEMO_STAGE_OWNER,0);
+    expect(fd,OHC_DEMO_STAGE_OWNER_CONNECTED,0);
+    bool configured=test==NETWORK_CONFIGURED;
+    ohc_demo_event denial=expect(fd,OHC_DEMO_STAGE_NEARBY_CONFIG,configured?ENOTSUP:ENOENT);
+    assert(denial.child_status==(configured?DEMO_NETWORK_DENIED_PLATFORM:DEMO_NETWORK_DENIED_UNSET));
+    const char stop=OHC_DEMO_STOP_BYTE;
+    assert(!demo_write(fd,&stop,1,demo_now()+1000));
+    expect(fd,OHC_DEMO_STAGE_STOPPING,0);
+    expect(fd,OHC_DEMO_STAGE_PRIVATE_OFF,0);
+    expect_apple_restored(fd,true,0);
+    expect(fd,OHC_DEMO_STAGE_IDLE,0);
+    close(fd);
+    wait_for_exit(pid,0);
+    demo_journal journal;
+    assert(read_journal(&journal)==ENOENT);
+}
+
+static void malformed_network_input(void) {
+    int control[2];
+    assert(!demo_socketpair(control));
+    pid_t pid=run_guard(FENCED_START,control,NULL);
+    close(control[1]);
+    const char request=OHC_DEMO_START_NETWORK_BYTE;
+    demo_network_input malformed={.state=DEMO_NETWORK_CONFIGURED,.name_len=33,.passphrase_len=1};
+    assert(!demo_write(control[0],&request,1,demo_now()+1000));
+    assert(!demo_write(control[0],&malformed,sizeof(malformed),demo_now()+1000));
+    expect(control[0],OHC_DEMO_STAGE_REJECTED,EPROTO);
+    close(control[0]);
+    wait_for_exit(pid,77);
 }
 
 static void stop_during_start(bool disconnect, scenario test) {
@@ -664,6 +726,10 @@ int main(int argc, char **argv) {
     int reserved = open("/dev/null", O_RDONLY);
     assert(reserved == 3);
     if (argc == 2 || !strcmp(argv[2], "stop")) {
+        malformed_network_input();
+        configured_or_bluetooth_only(NETWORK_CONFIGURED);
+        configured_or_bluetooth_only(NETWORK_UNSET);
+        puts("Demo Guard forwarded the configured snapshot and preserved unconfigured Bluetooth Start/Stop");
         stop_during_start(false, WAIT_FOR_STOP);
         stop_during_start(true, WAIT_FOR_STOP);
         stop_during_le_unload();

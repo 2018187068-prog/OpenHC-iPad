@@ -40,6 +40,7 @@ typedef struct {
     bool cancelled, recovering, daemon_ready, daemon_reaped, diagnostic_ready;
     int64_t deadline;
     demo_journal journal;
+    demo_network_input network; /* Session memory only; never part of pending. */
 } demo_guard;
 
 static volatile sig_atomic_t interrupted;
@@ -264,7 +265,7 @@ static bool diagnostic_event(ohc_demo_stage stage,int error) {
 }
 
 static bool event(demo_guard *g,ohc_demo_stage stage,int error,int status) {
-    if(error) {g->error=error;g->status=status;}
+    if(error && stage!=OHC_DEMO_STAGE_NEARBY_CONFIG) {g->error=error;g->status=status;}
     char line[96];
     int length=snprintf(line,sizeof(line),"DEMO_STAGE stage=%u errno=%d child_status=%d",stage,error,status);
     fprintf(stderr,"%s\n",line);
@@ -429,7 +430,10 @@ static bool receiver(void *context) {
     ohc_video_binding binding={.generation=g->journal.generation,.deadline=g->deadline};
     arc4random_buf(binding.instance,sizeof(binding.instance));
     arc4random_buf(binding.peer,sizeof(binding.peer));
-    error=demo_write(g->owner_channel,&binding,sizeof(binding),demo_now()+2000)?errno:0;
+    demo_owner_input input={.video=binding,.network=g->network};
+    demo_network_wipe(&g->network);
+    error=demo_write(g->owner_channel,&input,DEMO_OWNER_INPUT_WIRE_SIZE,demo_now()+2000)?errno:0;
+    demo_network_wipe(&input.network);
     demo_owner_boot boot={0};
     if(!error)error=read_exact(g,g->owner_channel,&boot,sizeof(boot),demo_now()+10000,true);
     if(!error && boot.error)error=boot.error;
@@ -451,8 +455,29 @@ done:
     return true;
 }
 
+/* Owner can report a failure at FE36 admission, but never send private input back. */
+static bool owner_network_report(demo_guard *g,bool *reported) {
+    uint8_t code;
+    ssize_t n=recv(g->owner_channel,&code,1,0);
+    if(!n || (n<0 && (errno==EAGAIN || errno==EWOULDBLOCK || errno==EINTR)))return true;
+    if(n<0) {event(g,OHC_DEMO_STAGE_OWNER,errno,0);return false;}
+    int error;
+    switch(code) {
+        case DEMO_NETWORK_DENIED_UNSET: error=ENOENT;break;
+        case DEMO_NETWORK_DENIED_INPUT: error=EACCES;break;
+        case DEMO_NETWORK_DENIED_INVALID: error=EINVAL;break;
+        case DEMO_NETWORK_DENIED_BASELINE: error=EAGAIN;break;
+        case DEMO_NETWORK_DENIED_PLATFORM: error=ENOTSUP;break;
+        default: error=EPROTO;break;
+    }
+    if(*reported || error==EPROTO) {event(g,OHC_DEMO_STAGE_OWNER,EPROTO,0);return false;}
+    *reported=true;
+    return event(g,OHC_DEMO_STAGE_NEARBY_CONFIG,error,code);
+}
+
 static bool restore(void *context) {
     demo_guard *g=context;
+    demo_network_wipe(&g->network);
     event(g,OHC_DEMO_STAGE_STOPPING,0,0);
     close_fd(&g->owner_channel);
     int owner_status=0;
@@ -575,13 +600,23 @@ int main(int argc,char **argv) {
         release(&g);
     }else {
         char start=0;
-        int error=read_exact(&g,3,&start,1,demo_now()+2000,false);
-        if(error || !demo_command_allowed(demo_app_peer(3),OHC_DEMO_START_BYTE,start)) {
-            event(&g,OHC_DEMO_STAGE_REJECTED,error?error:EPERM,0);return 77;
+        int64_t start_deadline=demo_now()+2000;
+        int error=read_exact(&g,3,&start,1,start_deadline,false);
+        if(!error && (!demo_app_peer(3) || (start!=OHC_DEMO_START_BYTE && start!=OHC_DEMO_START_NETWORK_BYTE)))
+            error=EPERM;
+        if(!error && start==OHC_DEMO_START_NETWORK_BYTE) {
+            error=read_exact(&g,3,&g.network,sizeof(g.network),start_deadline,false);
+            if(!error && !demo_network_valid(&g.network))error=EPROTO;
+        }
+        if(error) {
+            demo_network_wipe(&g.network);
+            event(&g,OHC_DEMO_STAGE_REJECTED,error,0);return 77;
         }
         ohc_demo_result started=ohc_demo_start(&lifecycle,&backend);
+        demo_network_wipe(&g.network);
         if(started==OHC_DEMO_OK) {
-            while(!cancelled(&g)) {
+            bool reported=false;
+            while(!cancelled(&g) && owner_network_report(&g,&reported)) {
                 int status;
                 pid_t owner=waitpid(g.owner,&status,WNOHANG);
                 if(owner==g.owner) {g.owner=0;event(&g,OHC_DEMO_STAGE_OWNER,EPIPE,status);break;}

@@ -7,15 +7,25 @@
 #include <unistd.h>
 
 int ohc_demo_client_start(void) {
+    return ohc_demo_client_start_with_network(NULL);
+}
+
+int ohc_demo_client_start_with_network(const demo_network_input *input) {
+    if (input && !demo_network_valid(input)) { errno = EINVAL; return -1; }
     int fd = socket(AF_UNIX, SOCK_STREAM, 0);
     if (fd < 0) return -1;
     struct sockaddr_un addr = {.sun_family = AF_UNIX, .sun_path = OHC_DEMO_SOCKET};
-    const char start = OHC_DEMO_START_BYTE;
+    const bool with_input = input && input->state != DEMO_NETWORK_UNSET;
+    const char start = with_input ? OHC_DEMO_START_NETWORK_BYTE : OHC_DEMO_START_BYTE;
     uid_t uid;
     gid_t gid;
     if (!connect(fd, (struct sockaddr *)&addr, sizeof(addr)) && !getpeereid(fd, &uid, &gid)) {
         if (uid != 0) errno = EPERM;
-        else if (!demo_configure_fd(fd) && !demo_write(fd, &start, 1, demo_now() + 1000)) return fd;
+        else if (!demo_configure_fd(fd)) {
+            const int64_t deadline = demo_now() + 1000;
+            if (!demo_write(fd, &start, 1, deadline) &&
+                (!with_input || !demo_write(fd, input, sizeof(*input), deadline))) return fd;
+        }
     }
     int error = errno;
     close(fd);

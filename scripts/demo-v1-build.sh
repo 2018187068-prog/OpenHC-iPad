@@ -94,4 +94,5 @@ mark_stage retain-audited-package
 cp "$package" "$out_dir/"
 cp "$demo_dir/../demo-local/Sources.mk" "$out_dir/source-Sources.mk"
 cp "$demo_dir/../demo-local/DemoClient.h" "$out_dir/source-DemoClient.h"
+cp "$demo_dir/../demo-local/DemoNetworkInput.h" "$out_dir/source-DemoNetworkInput.h"
 echo "demo-v1-build: package and manifest written to $out_dir"

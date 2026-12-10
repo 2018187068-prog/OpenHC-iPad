@@ -25,6 +25,7 @@
 @property(nonatomic, strong) UIButton *stopButton;
 @property(nonatomic, strong) UIButton *hotspotSettingsButton;
 @property(nonatomic, strong) UILabel *hotspotSettingsResult;
+@property(nonatomic, strong) UILabel *nearbyDenialLabel;
 @property(nonatomic, strong) UIView *videoView;
 @property(nonatomic, strong) dispatch_queue_t sessionIO;
 @property(nonatomic) int session; // Accessed only on sessionIO.
@@ -41,6 +42,8 @@
     [super viewDidLoad];
     self.view.backgroundColor = UIColor.systemBackgroundColor;
     self.title = @"OpenHC Demo";
+    self.sessionIO = dispatch_queue_create("org.openhc.demo-v1.session", DISPATCH_QUEUE_SERIAL);
+    self.session = -1;
 
     UIStackView *stack = [[UIStackView alloc] initWithFrame:CGRectZero];
     stack.axis = UILayoutConstraintAxisVertical;
@@ -98,6 +101,9 @@
     self.hotspotSettingsResult = label(nil);
     self.hotspotSettingsResult.hidden = YES;
     [stack addArrangedSubview:self.hotspotSettingsResult];
+    self.nearbyDenialLabel = label(nil);
+    self.nearbyDenialLabel.hidden = YES;
+    [stack addArrangedSubview:self.nearbyDenialLabel];
 
     [NSLayoutConstraint activateConstraints:@[
         [stack.leadingAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.leadingAnchor constant:20],
@@ -110,7 +116,8 @@
 - (void)applyHotspotSettings:(OSStatus (^)(void))operation successMessage:(NSString *)successMessage {
     self.hotspotSettingsButton.enabled = NO;
     self.hotspotSettingsResult.hidden = YES;
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+    // Serialize user edits with the Start snapshot.
+    dispatch_async(self.sessionIO, ^{
         OSStatus status;
         @autoreleasepool {
             status = operation();
@@ -326,6 +333,8 @@
             }
             if (result < 0) {
                 [self updatePhase:event.stage error:error child:event.child_status];
+            } else if (result > 0 && event.stage == OHC_DEMO_STAGE_NEARBY_CONFIG) {
+                [self showNearbyDenial:event];
             } else if (result > 0 && (!self->_ui.stopping || event.stage >= OHC_DEMO_STAGE_STOPPING)) {
                 [self updatePhase:event.stage error:event.error child:event.child_status];
             }
@@ -347,18 +356,46 @@
     });
 }
 
+- (void)showNearbyDenial:(ohc_demo_event)event {
+    NSString *message;
+    switch (event.child_status) {
+        case DEMO_NETWORK_DENIED_UNSET: message = @"认证后：未配置热点"; break;
+        case DEMO_NETWORK_DENIED_INPUT: message = @"认证后：无法读取本应用热点配置"; break;
+        case DEMO_NETWORK_DENIED_INVALID: message = @"认证后：热点名称或口令格式无效"; break;
+        case DEMO_NETWORK_DENIED_BASELINE: message = @"认证后：无法确认原热点已关闭"; break;
+        case DEMO_NETWORK_DENIED_PLATFORM: message = @"认证后：设备热点后端尚不可用"; break;
+        default: return;
+    }
+    self.nearbyDenialLabel.text = message;
+    self.nearbyDenialLabel.hidden = NO;
+}
+
 - (void)startPressed:(id)sender {
     (void)sender;
     uint64_t generation = demo_ui_begin(&_ui);
     if (!generation) return;
+    self.nearbyDenialLabel.hidden = YES;
     [self clearPairing];
     self.startButton.enabled = NO;
     self.stopButton.enabled = YES;
     self.phaseLabel.text = @"阶段：STARTING";
     self.errorLabel.text = @"errno：0";
-    if (!self.sessionIO) self.sessionIO = dispatch_queue_create("org.openhc.demo-v1.session", DISPATCH_QUEUE_SERIAL);
     dispatch_async(self.sessionIO, ^{
-        int session = ohc_demo_client_start();
+        int session;
+        @autoreleasepool {
+            demo_network_input network = {0};
+            DemoHotspotCredentials *credentials = nil;
+            OSStatus status = [DemoHotspotSettings loadCredentials:&credentials];
+            if (status == errSecSuccess) {
+                NSData *name = [credentials.networkName dataUsingEncoding:NSUTF8StringEncoding];
+                NSData *passphrase = [credentials.passphrase dataUsingEncoding:NSUTF8StringEncoding];
+                demo_network_pack(&network, name.bytes, name.length, passphrase.bytes, passphrase.length);
+            } else if (status != errSecItemNotFound) {
+                network.state = DEMO_NETWORK_UNAVAILABLE;
+            }
+            session = ohc_demo_client_start_with_network(&network);
+            demo_network_wipe(&network);
+        }
         int error = session < 0 ? errno : 0;
         self.session = session;
         if (session < 0) {

@@ -4,6 +4,7 @@
 #import "../scan-owner/ScanOwnerConfiguration.h"
 #import "../scan-owner/ScanOwnerProtectedTrust.h"
 #import "../scan-owner/ScanDeviceNearbyNetwork.h"
+#include "../scan-owner/ScanHotspotMIS.h"
 #import "../scan-owner/OHCForegroundVideoPipe.h"
 #import "../OHCAppleSpeakerSink.h"
 #include "DemoDarwin.h"
@@ -15,6 +16,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <syslog.h>
 
 #ifndef OHC_DEMO_KEYCHAIN_ACCESS_GROUP
 #define OHC_DEMO_KEYCHAIN_ACCESS_GROUP ""
@@ -59,7 +61,47 @@ static NSData *receiverAsset(NSString *group,int32_t *detail) {
     return value;
 }
 
-static OHCScanOwnerConfiguration *configuration(ohc_video_binding *video,int32_t *detail) {
+@interface OHCDemoNetworkSnapshot : NSObject
+- (instancetype)initWithInput:(const demo_network_input *)input;
+- (id<OHCNearbyNetwork>)selectForBinding:(const ohc_native_binding *)binding;
+@end
+
+@implementation OHCDemoNetworkSnapshot {
+    demo_network_input _input;
+}
+- (instancetype)initWithInput:(const demo_network_input *)input {
+    if((self=[super init]))_input=*input;
+    return self;
+}
+- (void)dealloc {demo_network_wipe(&_input);}
+- (id<OHCNearbyNetwork>)selectForBinding:(const ohc_native_binding *)binding {
+    // This method is reachable only via the original owner's authenticated FE36 boundary.
+    uint8_t denial=0;
+    switch(_input.state) {
+        case DEMO_NETWORK_UNSET: denial=DEMO_NETWORK_DENIED_UNSET;break;
+        case DEMO_NETWORK_UNAVAILABLE: denial=DEMO_NETWORK_DENIED_INPUT;break;
+        case DEMO_NETWORK_INVALID: denial=DEMO_NETWORK_DENIED_INVALID;break;
+        default: break;
+    }
+    if(!denial) {
+        if(!ohc_hotspot_mis_baseline_off() || demo_now()>=binding->launch.deadline) {
+            denial=DEMO_NETWORK_DENIED_BASELINE;
+        } else {
+            // Deliberate hard stop until a Demo provider can consume _input with
+            // Guard-owned, independently recoverable ON/OFF and verified network facts.
+            // Do not call a generic provider that may later acquire the AP outside Guard.
+            denial=DEMO_NETWORK_DENIED_PLATFORM;
+        }
+    }
+    demo_network_wipe(&_input);
+    syslog(LOG_NOTICE,"DEMO_NEARBY_AFTER_FE36_DENIED reason=%u",(unsigned)denial);
+    (void)demo_write(OHC_DEMO_GUARD_FD,&denial,sizeof(denial),demo_now()+100);
+    return nil;
+}
+@end
+
+static OHCScanOwnerConfiguration *configuration(ohc_video_binding *video,int32_t *detail,
+    OHCDemoNetworkSnapshot *snapshot) {
     NSString *group=@OHC_DEMO_KEYCHAIN_ACCESS_GROUP;
     NSMutableData *asset=[receiverAsset(group,detail) mutableCopy];
     if(!asset)return nil;
@@ -72,7 +114,8 @@ static OHCScanOwnerConfiguration *configuration(ohc_video_binding *video,int32_t
         for(int32_t i=0;i<hash.size;i++)video->profile[i]=(uint8_t)[hash getIndex:i];
         ohc_native_binding binding={.video=*video};
         binding.launch.generation=video->generation;binding.launch.deadline=video->deadline;
-        id<OHCNearbyNetwork> network=ohc_device_nearby_network(&binding);
+        id<OHCNearbyNetwork> network=ohc_device_nearby_network_with_factory(&binding,
+            ^id<OHCNearbyNetwork>(const ohc_native_binding *original) {return [snapshot selectForBinding:original];});
         int dir=demo_state_directory();
         if(dir<0)return nil;
         id<OHCBTrustStore> trust=ohc_owner_open_protected_trust(dir,group);
@@ -91,19 +134,27 @@ int main(int argc,char **argv) {
     @autoreleasepool {
         if(argc!=1 || !demo_parent_is(OHC_DEMO_GUARD))return 78;
         if(demo_configure_fd(3))return 78;
-        demo_owner_boot boot={0};
+        demo_owner_input arrival={0};
         size_t used=0;
         int64_t deadline=demo_now()+3000;
-        while(used<sizeof(boot.video)) {
-            if(demo_poll(3,POLLIN,deadline)<=0)return 74;
-            ssize_t n=read(3,(char *)&boot.video+used,sizeof(boot.video)-used);
+        while(used<DEMO_OWNER_INPUT_WIRE_SIZE) {
+            if(demo_poll(3,POLLIN,deadline)<=0)break;
+            ssize_t n=read(3,(char *)&arrival+used,DEMO_OWNER_INPUT_WIRE_SIZE-used);
             if(n<0 && (errno==EAGAIN || errno==EINTR))continue;
-            if(n<=0)return 74;
+            if(n<=0)break;
             used+=(size_t)n;
         }
+        if(used!=DEMO_OWNER_INPUT_WIRE_SIZE || !demo_network_valid(&arrival.network)) {
+            demo_network_wipe(&arrival.network);return 74;
+        }
+        demo_owner_boot boot={.video=arrival.video};
         OHCScanOwnerConfiguration *config=nil;
-        @try {config=configuration(&boot.video,&boot.detail);}
+        @try {
+            OHCDemoNetworkSnapshot *snapshot=[[OHCDemoNetworkSnapshot alloc] initWithInput:&arrival.network];
+            if(snapshot)config=configuration(&boot.video,&boot.detail,snapshot);
+        }
         @catch(__unused NSException *e) {boot.error=EPROTO;}
+        @finally {demo_network_wipe(&arrival.network);}
         if(!config) {
             if(!boot.error)boot.error=ENXIO;
             (void)demo_write(3,&boot,sizeof(boot),demo_now()+1000);

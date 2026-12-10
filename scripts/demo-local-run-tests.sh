@@ -5,6 +5,12 @@ work=$(mktemp -d)
 trap 'rm -f "$work/lifecycle" "$work/ipc" "$work/guard" "$work/launcher"; rmdir "$work"' EXIT
 cc=${CC:-cc}
 "$cc" -std=c11 -Wall -Wextra -Werror -I"$root/theos/demo-local" \
+    "$root/scripts/demo-v1-network-input-tests.c" -o "$work/network"
+"$work/network"
+"$cc" -std=c11 -Wall -Wextra -Werror "$root/scripts/scan-hotspot-lifecycle-tests.c" \
+    "$root/theos/scan-owner/ScanHotspotLifecycle.c" -o "$work/hotspot"
+"$work/hotspot"
+"$cc" -std=c11 -Wall -Wextra -Werror -I"$root/theos/demo-local" \
     "$root/scripts/demo-local-lifecycle-tests.c" "$root/theos/demo-local/DemoLifecycle.c" -o "$work/lifecycle"
 "$work/lifecycle"
 "$cc" -std=gnu11 -Wall -Wextra -Werror -I"$root/theos/demo-local" \

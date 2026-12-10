@@ -28,7 +28,10 @@ int main(void) {
     const ohc_hotspot_facts active={OHC_HOTSPOT_ON,OHC_HOTSPOT_BRIDGE_UP};
     assert(!ohc_hotspot_start(&original,11,200,&platform) && !f.on);
     f.facts=active;
-    assert(!ohc_hotspot_start(&original,11,200,&platform) && !f.on);
+    ohc_hotspot_lifecycle preexisting={0};
+    assert(!ohc_hotspot_start(&preexisting,11,200,&platform) && !f.on);
+    assert(ohc_hotspot_stop(&preexisting,210,&platform) && !f.off);
+    assert(f.facts.state==OHC_HOTSPOT_ON && f.facts.bridge==OHC_HOTSPOT_BRIDGE_UP);
     f.facts=idle;f.sample_cost=100;
     assert(!ohc_hotspot_start(&original,11,200,&platform) && !f.on);
     f.sample_cost=0;

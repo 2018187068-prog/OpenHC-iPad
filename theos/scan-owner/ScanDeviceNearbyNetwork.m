@@ -6,16 +6,20 @@
 /* Owned by the original worker. OHCNearbyWifiTransport serializes every call
  * with its network lock; no capability is passed back to the UI. */
 @interface OHCDeferredDeviceNearbyNetwork : NSObject <OHCNearbyNetwork>
-- (instancetype)initWithBinding:(const ohc_native_binding *)original;
+- (instancetype)initWithBinding:(const ohc_native_binding *)original factory:(OHCDeviceNearbyFactory)factory;
 @end
 
 @implementation OHCDeferredDeviceNearbyNetwork {
     ohc_native_binding _original;
     id<OHCNearbyNetwork> _platform;
+    OHCDeviceNearbyFactory _factory;
     BOOL _attempted, _ready, _closed, _closeCertain, _providerUncertain;
 }
-- (instancetype)initWithBinding:(const ohc_native_binding *)original {
-    if((self=[super init]))_original=*original;
+- (instancetype)initWithBinding:(const ohc_native_binding *)original factory:(OHCDeviceNearbyFactory)factory {
+    if((self=[super init])) {
+        _original=*original;
+        _factory=[factory copy];
+    }
     return self;
 }
 - (BOOL)current {
@@ -26,16 +30,18 @@
     if(_attempted || _closed || generation!=(int64_t)_original.launch.generation ||
        deadline!=_original.launch.deadline || ![self current])return NO;
     _attempted=YES; /* No retry or reselection under the same Start. */
-    if(!ohc_hotspot_mis_baseline_off() || ![self current]) {
+    OHCDeviceNearbyFactory factory=_factory;
+    _factory=nil; /* Drop per-session inputs after this one attempt. */
+    if(!factory && (!ohc_hotspot_mis_baseline_off() || ![self current])) {
         syslog(LOG_NOTICE,"OPENHC_NEARBY_AFTER_FE36_HOTSPOT_BASELINE_DENIED");
         return NO;
     }
     /* An exception cannot prove an eventual provider had no side effects. */
     _providerUncertain=YES;
-    _platform=ohc_device_nearby_network_platform(&_original);
+    _platform=factory?factory(&_original):ohc_device_nearby_network_platform(&_original);
     _providerUncertain=NO;
     if(!ohc_device_nearby_network_interface(_platform)) {
-        syslog(LOG_NOTICE,"OPENHC_NEARBY_AFTER_FE36_PLATFORM_DENIED");
+        if(!factory)syslog(LOG_NOTICE,"OPENHC_NEARBY_AFTER_FE36_PLATFORM_DENIED");
         return NO;
     }
     _ready=[self current];
@@ -47,6 +53,7 @@
 - (BOOL)close {
     if(_closed)return _closeCertain;
     _closed=YES;_ready=NO;
+    _factory=nil;
     _closeCertain=!_providerUncertain && (!_platform || [_platform close]);
     _platform=nil;
     return _closeCertain;
@@ -68,10 +75,14 @@
 @end
 
 id<OHCNearbyNetwork> ohc_device_nearby_network(const ohc_native_binding *binding) {
+    return ohc_device_nearby_network_with_factory(binding,nil);
+}
+
+id<OHCNearbyNetwork> ohc_device_nearby_network_with_factory(const ohc_native_binding *binding,OHCDeviceNearbyFactory factory) {
     const int64_t now=ohc_lease_now();
     if(!binding || now<0 || !binding->launch.generation || binding->launch.generation>INT64_MAX ||
        binding->launch.generation!=binding->video.generation ||
        binding->launch.deadline!=binding->video.deadline || now>=binding->launch.deadline ||
        binding->launch.deadline-now>OHC_LEASE_MAX_MS)return nil;
-    return [[OHCDeferredDeviceNearbyNetwork alloc] initWithBinding:binding];
+    return [[OHCDeferredDeviceNearbyNetwork alloc] initWithBinding:binding factory:factory];
 }

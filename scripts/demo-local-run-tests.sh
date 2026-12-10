@@ -26,5 +26,5 @@ cc=${CC:-cc}
 "$cc" -std=gnu11 -Wall -Wextra -Werror -I"$root/theos/demo-local" \
     "$root/scripts/demo-local-guard-tests.c" "$root/theos/demo-local/DemoDarwin.c" \
     "$root/theos/demo-local/DemoLifecycle.c" "$root/theos/demo-local/DemoHotspotRecovery.c" \
-    "$root/theos/scan-owner/ScanHotspotLifecycle.c" -o "$work/guard"
+    "$root/theos/scan-owner/ScanHotspotLifecycle.c" -ldl -o "$work/guard"
 "$work/guard" "$work" "$@"

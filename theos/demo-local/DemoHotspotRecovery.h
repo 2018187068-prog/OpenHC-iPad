@@ -15,14 +15,16 @@ typedef struct {
     void *context;
 } demo_hotspot_recovery;
 
-/* Shipping fence: the current MIS interface has no AP ownership proof. */
+/* Shipping fence: MIS proves neither AP ownership nor drain of delayed ON. */
 bool demo_hotspot_effect_custody(void);
 
 /* Caller authenticates the original private Owner and checks generation.
- * effect_custody must be backed by device evidence, not simply the OFF sample. */
+ * effect_custody requires device evidence of ownership and a way to exclude
+ * late effects on recovery, not simply the OFF sample. */
 int demo_hotspot_arm(demo_hotspot_intent,int64_t deadline,bool effect_custody,const demo_hotspot_recovery *);
 /* Called after Owner exits, even in a new Guard. Never repeat a possibly
- * delivered OFF. Without effect custody an ARMED record cannot issue OFF. */
+ * delivered OFF. Without effect custody neither intent can clear pending;
+ * OFF_ATTEMPTED may still observe, but cannot issue OFF. */
 int demo_hotspot_recover(demo_hotspot_intent,uint64_t generation,int64_t deadline,bool effect_custody,
     const demo_hotspot_recovery *);
 #endif

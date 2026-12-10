@@ -3,7 +3,8 @@
 
 bool demo_hotspot_effect_custody(void) {
     /* OFF/down is a baseline, not exclusive ownership. MIS does not attest
-     * that a live AP is ours (especially after crash, reboot, or user action). */
+     * that a live AP is ours (especially after crash, reboot, or user action),
+     * or that a previously accepted ON cannot still arrive after Owner exit. */
     return false;
 }
 
@@ -42,7 +43,10 @@ int demo_hotspot_recover(demo_hotspot_intent intent,uint64_t generation,int64_t 
         if(!effect_custody)return ENOTSUP;
         const ohc_hotspot_facts f=p->sample(p->context);
         if(!current(p,deadline))return ETIMEDOUT;
-        if(f.state==OHC_HOTSPOT_OFF && f.bridge==OHC_HOTSPOT_BRIDGE_DOWN)return 0;
+        /* Losing the ACK or exiting the Owner does not prove that ON was
+         * never submitted or has drained. Leave ARMED intact: do not spend
+         * the one OFF on an AP we have not even seen become active. */
+        if(f.state==OHC_HOTSPOT_OFF && f.bridge==OHC_HOTSPOT_BRIDGE_DOWN)return EAGAIN;
         if(f.state==OHC_HOTSPOT_UNKNOWN || f.bridge==OHC_HOTSPOT_BRIDGE_UNKNOWN)return EAGAIN;
         int error=r->record(r->context,DEMO_HOTSPOT_OFF_ATTEMPTED);
         if(error)return error;
@@ -51,7 +55,7 @@ int demo_hotspot_recover(demo_hotspot_intent intent,uint64_t generation,int64_t 
         lifecycle.phase=OHC_HOTSPOT_START_REQUESTED;
     }
     do {
-        if(ohc_hotspot_stop(&lifecycle,deadline,p))return 0;
+        if(ohc_hotspot_stop(&lifecycle,deadline,p))return effect_custody?0:ENOTSUP;
         if(lifecycle.phase==OHC_HOTSPOT_STOP_REQUESTED) {
             /* OFF return status does not tell us whether the effect arrived.
              * Allow further observations, but no second OFF in this or a new process. */

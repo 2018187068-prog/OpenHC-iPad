@@ -600,6 +600,17 @@ static bool restore(void *context) {
         }
         if(error)clean=false;
     }
+    /* Hotspot recovery depends on the Owner being quiescent, not on the
+     * Bluetooth observer. Both postconditions must hold to clear pending. */
+    int hotspot_error=0;
+    if(g->journal.hotspot!=DEMO_HOTSPOT_NONE) {
+        g->hotspot_deadline=demo_now()+2500;
+        demo_hotspot_recovery backend=hotspot_backend(g);
+        hotspot_error=owner_error?owner_error:g->hotspot_record_failed?EIO:
+            demo_hotspot_recover(g->journal.hotspot,g->journal.generation,g->hotspot_deadline,
+                demo_hotspot_effect_custody(),&backend);
+        event(g,OHC_DEMO_STAGE_HOTSPOT_OFF,hotspot_error,0);
+    }
     ohc_demo_bluetooth_sample s={0};
     int error;
     int64_t absent_deadline=demo_now()+9000;
@@ -618,15 +629,6 @@ static bool restore(void *context) {
         report_sample(g,"private-before-restore",error,&s,!error,error?0:BLOCK_PRIVATE_PROCESS);
         event(g,OHC_DEMO_STAGE_RECOVERY_REQUIRED,error?error:EBUSY,0);
         return report_restore(g,"private-absence-unconfirmed",g->error);
-    }
-    int hotspot_error=0;
-    if(g->journal.hotspot!=DEMO_HOTSPOT_NONE) {
-        g->hotspot_deadline=demo_now()+2500;
-        demo_hotspot_recovery backend=hotspot_backend(g);
-        hotspot_error=owner_error?owner_error:g->hotspot_record_failed?EIO:
-            demo_hotspot_recover(g->journal.hotspot,g->journal.generation,g->hotspot_deadline,
-                demo_hotspot_effect_custody(),&backend);
-        event(g,OHC_DEMO_STAGE_HOTSPOT_OFF,hotspot_error,0);
     }
     /* The original durable pending record was admitted only from the full
      * Apple baseline. Restore only its absent jobs, including after a crash. */

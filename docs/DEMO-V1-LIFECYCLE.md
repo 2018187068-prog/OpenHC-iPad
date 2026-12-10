@@ -67,9 +67,11 @@ cat /var/jb/var/db/openhc-demo-v1/bluetooth-diagnostics.log
 
 App → Guard → Owner 的配置快照只存在于本轮会话内存中。Owner 在同一代次 FE36 密钥交付后才检查它。未配置、不可读、格式无效、MIS 或 `bridge100` 基线未确认、平台缺失的拒绝原因仅通过 App IPC 返回；不写入日志或 `pending`。未配置时蓝牙 Start/Stop 保持可用。
 
-Demo Guard 现在可在原私有 Owner 通道处理同代次 ARM。只有收到有效配置、有可证实的独占热点控制权且复采原基线为 MIS OFF / `bridge100` down，才在回复成功前持久写入 v2 `pending`。旧 v1 记录仍仅恢复蓝牙，不访问热点。Stop 在 Owner 退出后恢复；全新 `--recover` 在取得同一组锁并确认私有蓝牙进程已消失后，走同一热点恢复代码。可撤销的 v2 记录在请求 OFF 前先持久标记 `OFF_ATTEMPTED`；恢复若读到此标记，只复采、不再发 OFF，因为无法区分请求未递交、已完成，或当前热点后来由用户开启。只有确认 MIS OFF / `bridge100` down **及** 原蓝牙恢复约束，才清除 `pending` 并允许报告 `IDLE`。
+Demo Guard 可在原私有 Owner 通道处理同代次 ARM。只有收到有效配置、有可证实的独占热点控制权且复采原基线为 MIS OFF / `bridge100` down，才在回复成功前持久写入 v2 `pending`。旧 v1 记录仅恢复蓝牙，不访问热点；损坏或未知版本的记录不执行恢复操作、不清除 `pending`，也不允许新 Start。当前 Guard 先回收 Owner；全新 `--recover` 先取得同一组锁（运行中的 Owner 持有这些锁）。有记录的热点撤销或复采不依赖蓝牙 observer 成功，但清除 `pending` 仍需独立确认私有蓝牙进程已退出且蓝牙基线已恢复。
 
-**仍不允许生产 ON。** `demo_hotspot_effect_custody()` 当前固定拒绝：现有 MIS 全局状态和 `bridge100` 基线无法证明本会话拥有该热点，也不能证明 Owner 或 Guard 退出后撤销不会误伤用户随后开启的热点。合成夹具验证 Guard 请求、ACK 与持久恢复的顺序，不证明真实 FE36、iPadOS MIS 或设备恢复。下一处接线是 Demo 的 FE36 工厂：选择并验证已有、可证明归属并可独立恢复的设备接口后，才调用 `demo_owner_hotspot_arm()`；其 ACK 仅代表 Guard 已承担责任，不代表平台已启动或网络已就绪。
+v2 `ARMED` 已落盘但 ACK 尚未发送时也可能收到 Stop 或失去 Owner。此时 OFF/down 不能证明 ON 未提交或已经排空，保留 `ARMED`，不凭该基线发送 OFF 或报告 `IDLE`。合成夹具下，Guard 在请求一次 OFF 前先持久标记 `OFF_ATTEMPTED`；全新恢复读到该标记时只复采、不再发 OFF。发生在标记和调用之间的崩溃，与 OFF 已递交、或用户后来又打开热点无法区分；恢复不确定时保留原记录并拒绝新 Start。
+
+**生产 ON 仍完全关闭。** `demo_hotspot_effect_custody()` 固定拒绝：现有 MIS 全局状态和 `bridge100` 无法证明热点属于该会话，也没有接口能证明 Owner/Guard 退出后延迟 ON 已排空或已失效。单次 OFF/down 观察、进程退出和 ARM ACK 均不提供这些证明。只有提供独立可验证的控制权和排空证据，才可考虑启用；合成夹具中的 OFF/down 确认不构成设备证据。后续若有满足条件的平台接口，才从 Demo 的 FE36 工厂调用 `demo_owner_hotspot_arm()`；其 ACK 仅代表 Guard 已持久承担恢复责任，不代表平台已启动或网络已就绪。
 
 启用 provider 还需验证目标机端热点发现是否需要 Showcase 的 MobileWiFi 请求、实时 BSSID/频率及 `bridge100` IPv4，以及在手机加入前获得可信的同代次手机 IPv4；不要尝试默认地址。监听与后续 socket 必须限定到原接口，以同一 FE36 会话报告的站点 MAC、实时热点站点和 `bridge100` 邻居条目核验实际对端。`ScanHotspotRadio` / `ScanHotspotNeighbor` 是待验证的读取路径，不能以首个 TCP 连接或 CarPlay 连接结果代替授权。
 

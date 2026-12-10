@@ -65,8 +65,9 @@ int main(void) {
     f.write_error=0;
     assert(!demo_hotspot_arm(f.persisted,20,true,&r) && f.persisted==DEMO_HOTSPOT_ARMED && !f.on);
     assert(demo_hotspot_arm(f.persisted,20,true,&r)==EALREADY);
-    // Stop after ARM but before ON: a fresh OFF/down sample needs no OFF call.
-    assert(!demo_hotspot_recover(f.persisted,7,20,true,&r) && !f.off);
+    // ACK/Owner loss plus OFF/down does not prove that delayed ON is drained.
+    assert(demo_hotspot_recover(f.persisted,7,20,true,&r)==EAGAIN && !f.off);
+    assert(f.persisted==DEMO_HOTSPOT_ARMED);
     ohc_hotspot_lifecycle owner={0};
     assert(ohc_hotspot_start(&owner,7,20,&r.platform) && f.on==1);
     assert(demo_hotspot_recover(f.persisted,7,20,false,&r)==ENOTSUP && !f.off);
@@ -85,6 +86,7 @@ int main(void) {
     f.facts=(ohc_hotspot_facts){OHC_HOTSPOT_OFF,OHC_HOTSPOT_BRIDGE_UNKNOWN};
     assert(demo_hotspot_recover(f.persisted,7,30,true,&r)==ETIMEDOUT && f.off==1);
     f.facts=idle;
-    assert(!demo_hotspot_recover(f.persisted,7,40,false,&r) && f.off==1);
+    assert(demo_hotspot_recover(f.persisted,7,40,false,&r)==ENOTSUP && f.off==1);
+    assert(!demo_hotspot_recover(f.persisted,7,40,true,&r) && f.off==1);
     puts("Demo hotspot recovery: durable ARM/OFF fences, pre-existing AP, bounded confirmation and fresh retry passed");
 }

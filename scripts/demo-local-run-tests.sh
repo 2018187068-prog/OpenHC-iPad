@@ -2,7 +2,8 @@
 set -eu
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 work=$(mktemp -d)
-trap 'rm -f "$work/lifecycle" "$work/ipc" "$work/guard" "$work/launcher" "$work/network" "$work/hotspot" "$work/hotspot-recovery"; rmdir "$work"' EXIT
+# A failed fixture can leave its private state directory behind.
+trap 'rm -rf -- "$work"' EXIT
 cc=${CC:-cc}
 "$cc" -std=c11 -Wall -Wextra -Werror -I"$root/theos/demo-local" \
     "$root/scripts/demo-v1-network-input-tests.c" -o "$work/network"

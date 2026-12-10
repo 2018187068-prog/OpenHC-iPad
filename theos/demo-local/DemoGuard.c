@@ -1,6 +1,7 @@
 #include "DemoDarwin.h"
 #include "DemoLifecycle.h"
 #include "DemoOwnerBoot.h"
+#include "DemoHotspotRecovery.h"
 /* Only the observer API is enabled here. Its implementation is a separate
  * executable with independent process/launchd observation. */
 #define OHC_DEMO_LOCAL_OBSERVER 1
@@ -31,15 +32,20 @@ enum { DIAGNOSTIC_LIMIT=4096, SESSION_DIAGNOSTIC_LIMIT=2048, SUMMARY_RESERVE=512
 typedef struct {
     uint32_t magic, version, daemon_intent, private_off;
     uint64_t generation;
+    uint32_t hotspot, reserved;
 } demo_journal;
+#define DEMO_JOURNAL_V1_SIZE offsetof(demo_journal,hotspot)
+_Static_assert(DEMO_JOURNAL_V1_SIZE==24 && sizeof(demo_journal)==32,"Demo journal layout");
 
 typedef struct {
     int app, directory, lock, p1_directory, p1_lock, daemon_channel, owner_channel;
     pid_t daemon, owner;
     int error, status, daemon_status;
     bool cancelled, recovering, daemon_ready, daemon_reaped, diagnostic_ready;
-    int64_t deadline;
+    int64_t deadline, hotspot_deadline;
+    bool hotspot_startup, hotspot_record_failed, hotspot_helper_stuck, network_configured;
     demo_journal journal;
+    demo_network_input network; /* Session memory only; never part of pending. */
 } demo_guard;
 
 static volatile sig_atomic_t interrupted;
@@ -122,8 +128,9 @@ static bool persist(demo_guard *g) {
     int fd=openat(g->directory,"pending.next",O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600);
     if(fd<0) {g->error=errno;return false;}
     struct stat st;
+    const size_t size=g->journal.version==1?DEMO_JOURNAL_V1_SIZE:sizeof(g->journal);
     bool ok=!fstat(fd,&st) && S_ISREG(st.st_mode) && st.st_uid==0 && st.st_nlink==1 &&
-        (st.st_mode&07777)==0600 && write(fd,&g->journal,sizeof(g->journal))==sizeof(g->journal) && !fsync(fd);
+        (st.st_mode&07777)==0600 && write(fd,&g->journal,size)==(ssize_t)size && !fsync(fd);
     int error=errno;
     close(fd);
     if(ok)ok=!renameat(g->directory,"pending.next",g->directory,"pending") && !fsync(g->directory);
@@ -142,13 +149,20 @@ static int journal_read(demo_guard *g) {
     }else if(errno!=ENOENT)return errno;
     int fd=openat(g->directory,"pending",O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
     if(fd<0)return errno;
+    demo_journal journal={0};
     bool ok=!fstat(fd,&pending) && S_ISREG(pending.st_mode) && pending.st_uid==0 &&
-        (pending.st_mode&07777)==0600 && pending.st_nlink==1 && pending.st_size==sizeof(g->journal) &&
-        read(fd,&g->journal,sizeof(g->journal))==sizeof(g->journal) &&
-        g->journal.magic==0x4f484344 && g->journal.version==1 && g->journal.generation &&
-        g->journal.daemon_intent<=1 && g->journal.private_off<=1;
+        (pending.st_mode&07777)==0600 && pending.st_nlink==1 &&
+        (pending.st_size==DEMO_JOURNAL_V1_SIZE || pending.st_size==sizeof(journal)) &&
+        read(fd,&journal,(size_t)pending.st_size)==pending.st_size &&
+        journal.magic==0x4f484344 && journal.generation && journal.generation<=INT64_MAX &&
+        journal.daemon_intent<=1 && journal.private_off<=1 &&
+        ((journal.version==1 && pending.st_size==DEMO_JOURNAL_V1_SIZE) ||
+         (journal.version==2 && pending.st_size==sizeof(journal) && journal.daemon_intent && !journal.reserved &&
+          (journal.hotspot==DEMO_HOTSPOT_ARMED || journal.hotspot==DEMO_HOTSPOT_OFF_ATTEMPTED)));
     close(fd);
-    return ok?0:EIO;
+    if(!ok)return EIO;
+    g->journal=journal;
+    return 0;
 }
 
 static int sample_until(demo_guard *g,ohc_demo_bluetooth_sample *out,bool startup,int64_t limit) {
@@ -263,7 +277,17 @@ static bool diagnostic_event(ohc_demo_stage stage,int error) {
         stage==OHC_DEMO_STAGE_RECOVERY_REQUIRED;
 }
 
+static bool app_event(demo_guard *g,ohc_demo_stage stage,int error,int status) {
+    if(g->app<0)return true;
+    ohc_demo_event e={.stage=stage,.error=error,.child_status=status};
+    if(!demo_send_event(g->app,&e,NULL,demo_now()+1000))return true;
+    g->cancelled=true;
+    return false;
+}
+
 static bool event(demo_guard *g,ohc_demo_stage stage,int error,int status) {
+    // Settings state/reasons are transient App feedback, not recovery evidence.
+    if(stage==OHC_DEMO_STAGE_NEARBY_CONFIG)return app_event(g,stage,error,status);
     if(error) {g->error=error;g->status=status;}
     char line[96];
     int length=snprintf(line,sizeof(line),"DEMO_STAGE stage=%u errno=%d child_status=%d",stage,error,status);
@@ -277,11 +301,7 @@ static bool event(demo_guard *g,ohc_demo_stage stage,int error,int status) {
         if(lock>=0)close(lock);
         errno=saved;
     }
-    if(g->app<0)return true;
-    ohc_demo_event e={.stage=stage,.error=error,.child_status=status};
-    if(!demo_send_event(g->app,&e,NULL,demo_now()+1000))return true;
-    g->cancelled=true;
-    return false;
+    return app_event(g,stage,error,status);
 }
 
 /* One fixed-field report per check, not per poll. Rejected or incomplete
@@ -429,7 +449,11 @@ static bool receiver(void *context) {
     ohc_video_binding binding={.generation=g->journal.generation,.deadline=g->deadline};
     arc4random_buf(binding.instance,sizeof(binding.instance));
     arc4random_buf(binding.peer,sizeof(binding.peer));
-    error=demo_write(g->owner_channel,&binding,sizeof(binding),demo_now()+2000)?errno:0;
+    demo_owner_input input={.video=binding,.network=g->network};
+    g->network_configured=g->network.state==DEMO_NETWORK_CONFIGURED;
+    demo_network_wipe(&g->network);
+    error=demo_write(g->owner_channel,&input,DEMO_OWNER_INPUT_WIRE_SIZE,demo_now()+2000)?errno:0;
+    demo_network_wipe(&input.network);
     demo_owner_boot boot={0};
     if(!error)error=read_exact(g,g->owner_channel,&boot,sizeof(boot),demo_now()+10000,true);
     if(!error && boot.error)error=boot.error;
@@ -451,8 +475,101 @@ done:
     return true;
 }
 
+/* Isolate system calls that may block behind MIS IPC in the fixed Observer.
+ * Inherited exclusion locks keep a new Guard out until this helper exits. */
+static int hotspot_observer(demo_guard *g,ohc_hotspot_facts *facts) {
+    const int64_t now=demo_now();
+    if(now<0 || now>=g->hotspot_deadline)return ETIMEDOUT;
+    if(g->lock<0 || g->p1_lock<0 || g->hotspot_helper_stuck)return EBUSY;
+    int pair[2];
+    if(demo_socketpair(pair))return errno;
+    const char *const argv[]={OHC_DEMO_OBSERVER,facts?"--hotspot-sample":"--hotspot-off",NULL};
+    demo_fd_map map[]={{pair[1],3},{g->lock,4},{g->p1_lock,5}};
+    pid_t child=0;
+    int error=demo_spawn(OHC_DEMO_OBSERVER,argv,map,3,&child);
+    close(pair[1]);
+    int result=0,status=0;
+    int64_t end=now+750<g->hotspot_deadline?now+750:g->hotspot_deadline;
+    if(!error)error=read_exact(g,pair[0],&result,sizeof(result),end,g->hotspot_startup);
+    if(!error && facts)error=read_exact(g,pair[0],facts,sizeof(*facts),end,g->hotspot_startup);
+    close(pair[0]);
+    if(!error)error=demo_wait(&child,&status,end);
+    if(child>0 && demo_terminate(&child,demo_now()+1000))g->hotspot_helper_stuck=true;
+    if(error)return error;
+    if(result<0 || !WIFEXITED(status) || WEXITSTATUS(status)!=(result?1:0))return EPROTO;
+    return result;
+}
+static int64_t hotspot_now(void *unused) {(void)unused;return demo_now();}
+static ohc_hotspot_facts hotspot_sample(void *context) {
+    ohc_hotspot_facts facts;
+    if(hotspot_observer(context,&facts) || (unsigned)facts.state>OHC_HOTSPOT_ON ||
+        (unsigned)facts.bridge>OHC_HOTSPOT_BRIDGE_UP)return (ohc_hotspot_facts){0};
+    return facts;
+}
+static bool hotspot_request(void *context,ohc_hotspot_state wanted) {
+    return wanted==OHC_HOTSPOT_OFF && hotspot_observer(context,NULL)==0;
+}
+static int hotspot_record(void *context,demo_hotspot_intent intent) {
+    demo_guard *g=context;
+    if(g->hotspot_startup && cancelled(g))return ECANCELED;
+    g->journal.version=2;
+    g->journal.hotspot=intent;
+    if(persist(g))return 0;
+    g->hotspot_record_failed=true;
+    return g->error;
+}
+static void hotspot_pause(void *unused,int64_t deadline) {
+    (void)unused;
+    const int64_t now=demo_now();
+    if(now>=0 && now<deadline)(void)poll(NULL,0,now+50<deadline?50:(int)(deadline-now));
+}
+static demo_hotspot_recovery hotspot_backend(demo_guard *g) {
+    return (demo_hotspot_recovery){.platform={hotspot_now,hotspot_sample,hotspot_request,g},
+        .record=hotspot_record,.pause=hotspot_pause,.context=g};
+}
+
+static bool hotspot_arm_request(demo_guard *g,bool *arm_seen) {
+    uint64_t generation=0;
+    int64_t end=demo_now()+2000;
+    if(g->deadline<end)end=g->deadline;
+    int32_t error=read_exact(g,g->owner_channel,&generation,sizeof(generation),end,true);
+    if(error || *arm_seen || !g->network_configured || !generation || generation!=g->journal.generation) {
+        event(g,OHC_DEMO_STAGE_OWNER,error?error:EPROTO,0);return false;
+    }
+    *arm_seen=true;
+    g->hotspot_startup=true;g->hotspot_deadline=end;
+    demo_hotspot_recovery backend=hotspot_backend(g);
+    error=demo_hotspot_arm(g->journal.hotspot,end,demo_hotspot_effect_custody(),&backend);
+    g->hotspot_startup=false;
+    if(cancelled(g) || demo_now()>=end)return false;
+    return !demo_write(g->owner_channel,&error,sizeof(error),end) && !g->hotspot_record_failed;
+}
+
+/* Owner can request recovery custody or report a denial, never send secrets back. */
+static bool owner_network_report(demo_guard *g,bool *reported,bool *arm_seen) {
+    uint8_t code;
+    ssize_t n=recv(g->owner_channel,&code,1,0);
+    if(!n || (n<0 && (errno==EAGAIN || errno==EWOULDBLOCK || errno==EINTR)))return true;
+    if(n<0) {event(g,OHC_DEMO_STAGE_OWNER,errno,0);return false;}
+    if(code==DEMO_OWNER_HOTSPOT_ARM_BYTE && !*reported)
+        return g->owner>0 && hotspot_arm_request(g,arm_seen);
+    int error;
+    switch(code) {
+        case DEMO_NETWORK_DENIED_UNSET: error=ENOENT;break;
+        case DEMO_NETWORK_DENIED_INPUT: error=EACCES;break;
+        case DEMO_NETWORK_DENIED_INVALID: error=EINVAL;break;
+        case DEMO_NETWORK_DENIED_BASELINE: error=EAGAIN;break;
+        case DEMO_NETWORK_DENIED_PLATFORM: error=ENOTSUP;break;
+        default: error=EPROTO;break;
+    }
+    if(*reported || error==EPROTO) {event(g,OHC_DEMO_STAGE_OWNER,EPROTO,0);return false;}
+    *reported=true;
+    return event(g,OHC_DEMO_STAGE_NEARBY_CONFIG,error,code);
+}
+
 static bool restore(void *context) {
     demo_guard *g=context;
+    demo_network_wipe(&g->network);
     event(g,OHC_DEMO_STAGE_STOPPING,0,0);
     close_fd(&g->owner_channel);
     int owner_status=0;
@@ -482,6 +599,17 @@ static bool restore(void *context) {
             clean=false;
         }
         if(error)clean=false;
+    }
+    /* Hotspot recovery depends on the Owner being quiescent, not on the
+     * Bluetooth observer. Both postconditions must hold to clear pending. */
+    int hotspot_error=0;
+    if(g->journal.hotspot!=DEMO_HOTSPOT_NONE) {
+        g->hotspot_deadline=demo_now()+2500;
+        demo_hotspot_recovery backend=hotspot_backend(g);
+        hotspot_error=owner_error?owner_error:g->hotspot_record_failed?EIO:
+            demo_hotspot_recover(g->journal.hotspot,g->journal.generation,g->hotspot_deadline,
+                demo_hotspot_effect_custody(),&backend);
+        event(g,OHC_DEMO_STAGE_HOTSPOT_OFF,hotspot_error,0);
     }
     ohc_demo_bluetooth_sample s={0};
     int error;
@@ -527,6 +655,10 @@ static bool restore(void *context) {
     if(!confirmed || !clean || (g->journal.daemon_intent && !g->journal.private_off)) {
         if(!g->error || g->error==ECANCELED)g->error=EOWNERDEAD;
         return report_restore(g,!confirmed?"baseline-unconfirmed":"private-cleanup-unconfirmed",g->error);
+    }
+    if(hotspot_error) {
+        g->error=hotspot_error;g->status=0;
+        return report_restore(g,"hotspot-off-unconfirmed",hotspot_error);
     }
     if(unlinkat(g->directory,"pending",0)) {
         g->error=errno;return report_restore(g,"pending-unlink-failed",g->error);
@@ -575,16 +707,31 @@ int main(int argc,char **argv) {
         release(&g);
     }else {
         char start=0;
-        int error=read_exact(&g,3,&start,1,demo_now()+2000,false);
-        if(error || !demo_command_allowed(demo_app_peer(3),OHC_DEMO_START_BYTE,start)) {
-            event(&g,OHC_DEMO_STAGE_REJECTED,error?error:EPERM,0);return 77;
+        int64_t start_deadline=demo_now()+2000;
+        int error=read_exact(&g,3,&start,1,start_deadline,false);
+        if(!error && (!demo_app_peer(3) || (start!=OHC_DEMO_START_BYTE && start!=OHC_DEMO_START_NETWORK_BYTE)))
+            error=EPERM;
+        if(!error && start==OHC_DEMO_START_NETWORK_BYTE) {
+            error=read_exact(&g,3,&g.network,sizeof(g.network),start_deadline,false);
+            if(!error && !demo_network_valid(&g.network))error=EPROTO;
+        }
+        if(error) {
+            demo_network_wipe(&g.network);
+            event(&g,OHC_DEMO_STAGE_REJECTED,error,0);return 77;
         }
         ohc_demo_result started=ohc_demo_start(&lifecycle,&backend);
+        demo_network_wipe(&g.network);
         if(started==OHC_DEMO_OK) {
-            while(!cancelled(&g)) {
+            bool reported=false,arm_seen=false;
+            while(!cancelled(&g) && owner_network_report(&g,&reported,&arm_seen)) {
                 int status;
                 pid_t owner=waitpid(g.owner,&status,WNOHANG);
-                if(owner==g.owner) {g.owner=0;event(&g,OHC_DEMO_STAGE_OWNER,EPIPE,status);break;}
+                if(owner==g.owner) {
+                    g.owner=0;
+                    // A final typed denial may have arrived between recv and waitpid.
+                    if(!reported && !cancelled(&g))(void)owner_network_report(&g,&reported,&arm_seen);
+                    event(&g,OHC_DEMO_STAGE_OWNER,EPIPE,status);break;
+                }
                 pid_t daemon=waitpid(g.daemon,&status,WNOHANG);
                 if(daemon==g.daemon) {
                     g.daemon=0;g.daemon_reaped=true;g.daemon_status=status;

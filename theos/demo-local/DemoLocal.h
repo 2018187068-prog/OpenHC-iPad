@@ -31,13 +31,14 @@ typedef enum {
     OHC_DEMO_STAGE_LOAD_TOOL, OHC_DEMO_STAGE_LOAD_DAEMON,
     OHC_DEMO_STAGE_BASELINE_CHECK, OHC_DEMO_STAGE_IDLE,
     OHC_DEMO_STAGE_RECOVERY_REQUIRED, OHC_DEMO_STAGE_REJECTED,
-    OHC_DEMO_STAGE_UNLOAD_LE, OHC_DEMO_STAGE_LOAD_LE, OHC_DEMO_STAGE_START_LE
+    OHC_DEMO_STAGE_UNLOAD_LE, OHC_DEMO_STAGE_LOAD_LE, OHC_DEMO_STAGE_START_LE,
+    OHC_DEMO_STAGE_NEARBY_CONFIG, OHC_DEMO_STAGE_HOTSPOT_OFF
 } ohc_demo_stage;
 
 typedef struct {
     uint32_t stage;
     int32_t error;        /* errno-style value; zero on a successful transition */
-    int32_t child_status; /* raw wait status, or Owner startup Keychain OSStatus */
+    int32_t child_status; /* wait status, Owner Keychain OSStatus, or Nearby denial code */
     uint32_t reserved;
     ohc_video_binding video; /* valid ONLY with OWNER_CONNECTED and two fds */
 } ohc_demo_event;

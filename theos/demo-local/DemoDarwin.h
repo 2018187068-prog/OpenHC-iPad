@@ -6,6 +6,7 @@
 #include <sys/types.h>
 
 #define OHC_DEMO_START_BYTE 'S'
+#define OHC_DEMO_START_NETWORK_BYTE 'N'
 #define OHC_DEMO_STOP_BYTE 'X'
 #define OHC_DEMO_READY_BYTE 'R'
 #define OHC_DEMO_OFF_BYTE 'O'

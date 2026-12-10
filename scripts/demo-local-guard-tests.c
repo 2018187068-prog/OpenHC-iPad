@@ -1,8 +1,9 @@
-/* Compile the actual Guard entry into the fixture. Only installed paths,
- * system identity, and the executables at the spawn boundary are substituted. */
+/* Compile the actual Guard and Launcher entries into the fixture. Installed
+ * paths/identity and external jobs are substituted; use real IPC and journaling. */
 #include "DemoDarwin.h"
 #include "DemoOwnerBoot.h"
 #include <assert.h>
+#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -19,6 +20,7 @@ static void fixture_random(void *data, size_t size) {
 #endif
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -27,22 +29,34 @@ static int fixture_mkdir(const char *, mode_t);
 static int fixture_open(const char *, int);
 static char *fixture_realpath(const char *, char *);
 static int fixture_fstat(int, struct stat *);
+static int fixture_fsync(int);
+static int fixture_demo_write(int, const void *, size_t, int64_t);
 static ssize_t fixture_write(int, const void *, size_t);
 static int fixture_fstatat(int, const char *, struct stat *, int);
 static bool fixture_parent(const char *);
 static bool fixture_peer(int);
+static bool fixture_hotspot_custody(void);
 static void fixture_syslog(int, const char *, ...);
 static int fixture_spawn(const char *, const char *const[], const demo_fd_map *, size_t, pid_t *);
+static int fixture_guard_wait(pid_t *, int *, int64_t);
+static int fixture_guard_terminate(pid_t *, int64_t);
+static pid_t fixture_guard_waitpid(pid_t, int *, int);
 
 #define main guard_entry
 #define demo_state_directory fixture_directory
 #define demo_parent_is fixture_parent
 #define demo_app_peer fixture_peer
 #define demo_spawn fixture_spawn
+#define demo_wait fixture_guard_wait
+#define demo_terminate fixture_guard_terminate
+#define waitpid fixture_guard_waitpid
+#define demo_write fixture_demo_write
+#define demo_hotspot_effect_custody fixture_hotspot_custody
 #define mkdir fixture_mkdir
 #define open fixture_open
 #define realpath fixture_realpath
 #define fstat fixture_fstat
+#define fsync fixture_fsync
 #define write fixture_write
 #define fstatat fixture_fstatat
 #define syslog fixture_syslog
@@ -52,10 +66,17 @@ static int fixture_spawn(const char *, const char *const[], const demo_fd_map *,
 #undef demo_parent_is
 #undef demo_app_peer
 #undef demo_spawn
+#undef demo_wait
+#undef demo_terminate
+#undef waitpid
+#undef demo_write
+#undef demo_hotspot_effect_custody
+extern bool demo_hotspot_effect_custody(void);
 #undef mkdir
 #undef open
 #undef realpath
 #undef fstat
+#undef fsync
 #undef write
 #undef fstatat
 #undef syslog
@@ -63,12 +84,47 @@ static int fixture_spawn(const char *, const char *const[], const demo_fd_map *,
 
 typedef enum { WAIT_FOR_STOP, EXIT_ABNORMALLY, RESTART_RECOVERY, FENCED_START,
     RELEASE_LE_PRESENT, RETRY_RELEASE_RECOVERY, STOP_DURING_LE_UNLOAD, FAIL_LE_UNLOAD,
-    LE_NOT_RUNNING, RETRY_LE } scenario;
+    LE_NOT_RUNNING, RETRY_LE, NETWORK_UNSET, NETWORK_CONFIGURED,
+    HOTSPOT_CLEAN, HOTSPOT_STICKY, HOTSPOT_CRASH, HOTSPOT_NO_BLUETOOTH, HOTSPOT_OFF_CUT,
+    HOTSPOT_STOP_BEFORE_ACK, HOTSPOT_CRASH_BEFORE_ACK, HOTSPOT_CANCEL,
+    HOTSPOT_DENIED, HOTSPOT_PREEXISTING, HOTSPOT_UNKNOWN,
+    HOTSPOT_FRESH, HOTSPOT_FRESH_ACTIVE, HOTSPOT_FRESH_ARMED_IDLE, HOTSPOT_FRESH_CLOSED,
+    HOTSPOT_RECOVER_BT_FAIL, INVALID_RECOVERY, LEGACY_RECOVERY } scenario;
 static scenario mode;
+static const char fixture_ssid[]="Fixture Network";
+static const char fixture_passphrase[]="fixture-only-123";
+
+static bool hotspot_session(scenario test) {return test>=HOTSPOT_CLEAN && test<=HOTSPOT_CRASH_BEFORE_ACK;}
+static bool before_ack(scenario test) {return test==HOTSPOT_STOP_BEFORE_ACK || test==HOTSPOT_CRASH_BEFORE_ACK;}
+static bool configured(scenario test) {
+    return test==NETWORK_CONFIGURED || (test>=HOTSPOT_CLEAN && test<=HOTSPOT_UNKNOWN);
+}
+static bool network_scenario(scenario test) {return test==NETWORK_UNSET || configured(test);}
+static bool fresh_hotspot(scenario test) {return test>=HOTSPOT_FRESH && test<=HOTSPOT_RECOVER_BT_FAIL;}
+static bool fixture_hotspot_custody(void) {
+    return (configured(mode) && mode!=NETWORK_CONFIGURED && mode!=HOTSPOT_DENIED) ||
+        (fresh_hotspot(mode) && mode!=HOTSPOT_FRESH_CLOSED) || demo_hotspot_effect_custody();
+}
+static unsigned hotspot_off_calls, hotspot_samples;
+static demo_hotspot_intent initial_hotspot;
+static pid_t hotspot_owner;
+static int hotspot_ack_peer=-1;
+static int fixture_status_fd=-1, fixture_listener=-1;
+static size_t read_diagnostic(char *output);
+
 static const char *state_path;
 static bool apple_daemon = true, apple_tool = true, apple_le = true, apple_le_running = true;
 static int crash_trigger = -1;
 static unsigned observations;
+static unsigned fixture_child_count;
+static bool negative_control;
+typedef struct {
+    pid_t pid;
+    const char *path;
+    int exit_code;
+    bool may_cancel, hotspot_probe;
+} fixture_child;
+static fixture_child fixture_children[8];
 static bool release_diagnosed, restore_diagnosed;
 static bool short_diagnostic_write;
 
@@ -173,6 +229,38 @@ static int read_journal(demo_journal *journal) {
     return result;
 }
 
+static int fixture_demo_write(int fd,const void *data,size_t size,int64_t deadline) {
+    if (mode==HOTSPOT_CRASH_BEFORE_ACK && size==DEMO_OWNER_INPUT_WIRE_SIZE)hotspot_ack_peer=fd;
+    return demo_write(fd,data,size,deadline);
+}
+
+/* Crash or wait at the real directory-sync boundary, not at a fabricated
+ * successful ARM/OFF call. The peer cannot see an ACK until this returns. */
+static int fixture_fsync(int fd) {
+    int result=fsync(fd);
+    struct stat st;
+    if (result || !(before_ack(mode) || mode==HOTSPOT_OFF_CUT) || fstat(fd,&st) || !S_ISDIR(st.st_mode))
+        return result;
+    demo_journal durable;
+    assert(!read_journal(&durable));
+    if (mode==HOTSPOT_OFF_CUT && durable.hotspot==DEMO_HOTSPOT_OFF_ATTEMPTED) {
+        assert(!hotspot_off_calls && durable.private_off && !fixture_child_count);
+        _exit(86);
+    }
+    if (!before_ack(mode) || durable.hotspot!=DEMO_HOTSPOT_ARMED || durable.private_off)return result;
+    assert(hotspot_owner>0);
+    if (mode==HOTSPOT_STOP_BEFORE_ACK) {
+        assert(write(crash_trigger,"!",1)==1);
+        assert(demo_poll(3,POLLIN,demo_now()+1500)>0); // Wait for actual App Stop.
+    } else {
+        // Wait for the synthetic Owner to close its channel before ACK.
+        assert(demo_poll(hotspot_ack_peer,POLLIN,demo_now()+1500)>0);
+        char byte;
+        assert(recv(hotspot_ack_peer,&byte,1,MSG_PEEK)==0);
+    }
+    return result;
+}
+
 static void fake_child(const char *path, const char *const argv[], const demo_fd_map *map, size_t count) {
     /* All fixture and Guard fds are allocated in this low range. Close the
      * inherited peer ends so reads genuinely see EOF when Guard closes. */
@@ -186,6 +274,35 @@ static void fake_child(const char *path, const char *const argv[], const demo_fd
     const int channel = count ? map[0].source : -1;
     const int64_t deadline = demo_now() + 10000;
     if (!strcmp(path, OHC_DEMO_OBSERVER)) {
+        if (argv[1]) {
+            demo_journal journal;
+            assert(!read_journal(&journal));
+            if (mode==HOTSPOT_CANCEL) {
+                assert(journal.version==1 && journal.hotspot==DEMO_HOTSPOT_NONE);
+                signal(SIGTERM, SIG_DFL);
+                assert(write(crash_trigger, "!", 1)==1);
+                for (;;) pause(); // Stop can now arrive while ARM waits for the sample.
+            }
+            if (negative_control && mode==HOTSPOT_UNKNOWN) {
+                fputs("negative control: injecting hotspot observer assertion\n",stderr);
+                assert(!"injected hotspot observer failure");
+            }
+            const int ok=0;
+            bool replied=!demo_write(channel,&ok,sizeof(ok),deadline);
+            if (replied && !strcmp(argv[1],"--hotspot-sample")) {
+                ohc_hotspot_facts facts={OHC_HOTSPOT_OFF,OHC_HOTSPOT_BRIDGE_DOWN};
+                if ((journal.hotspot==DEMO_HOTSPOT_ARMED && !before_ack(mode) && mode!=HOTSPOT_FRESH_ARMED_IDLE)
+                    || mode==HOTSPOT_PREEXISTING || mode==HOTSPOT_FRESH_ACTIVE)
+                    facts=(ohc_hotspot_facts){OHC_HOTSPOT_ON,OHC_HOTSPOT_BRIDGE_UP};
+                if (mode==HOTSPOT_UNKNOWN)facts=(ohc_hotspot_facts){0};
+                if (journal.hotspot==DEMO_HOTSPOT_OFF_ATTEMPTED && (mode==HOTSPOT_STICKY || mode==HOTSPOT_CRASH))
+                    facts=(ohc_hotspot_facts){OHC_HOTSPOT_OFF,OHC_HOTSPOT_BRIDGE_UP};
+                replied=!demo_write(channel,&facts,sizeof(facts),deadline);
+            }
+            // The real Guard can close the probe socket at its cleanup deadline.
+            if (!replied)assert(errno==EPIPE || errno==ECONNRESET);
+            _exit(replied?0:74);
+        }
         ohc_demo_bluetooth_sample sample = {
             .daemon_job = apple_daemon ? OHC_N_PRESENT : OHC_N_ABSENT,
             .tool_job = apple_tool ? OHC_N_PRESENT : OHC_N_ABSENT,
@@ -195,7 +312,10 @@ static void fake_child(const char *path, const char *const argv[], const demo_fd
             .private_processes = OHC_N_ABSENT,
         };
         int result = 0;
-        if (release_diagnosed) {
+        if ((mode==HOTSPOT_NO_BLUETOOTH && observations>2) || mode==HOTSPOT_RECOVER_BT_FAIL) {
+            // Observer transport failed after handoff; Apple loads stay forbidden.
+            _exit(42);
+        } else if (release_diagnosed) {
             result = EAGAIN;
             sample = (ohc_demo_bluetooth_sample){.reason = OHC_DEMO_OBS_PID_CHURN};
         } else if (mode == WAIT_FOR_STOP && observations == 3) {
@@ -214,16 +334,61 @@ static void fake_child(const char *path, const char *const argv[], const demo_fd
             assert(!read_exact(NULL, crash_trigger, &trigger, 1, deadline, false) && trigger == '!');
             _exit(42);
         }
-        assert(mode == WAIT_FOR_STOP || mode == LE_NOT_RUNNING);
+        assert(mode == WAIT_FOR_STOP || mode == LE_NOT_RUNNING || network_scenario(mode));
+        if (network_scenario(mode)) assert(!demo_write(channel, &ready, 1, deadline));
         char stop;
         assert(!read_exact(NULL, channel, &stop, 1, deadline, false) && stop == OHC_DEMO_STOP_BYTE);
         /* The startup ACK was never read. A separate OFF byte is still required. */
         const char stopped[] = {OHC_DEMO_READY_BYTE, OHC_DEMO_OFF_BYTE};
-        assert(!demo_write(channel, stopped, sizeof(stopped), deadline));
+        if (network_scenario(mode)) assert(!demo_write(channel, stopped + 1, 1, deadline));
+        else assert(!demo_write(channel, stopped, sizeof(stopped), deadline));
     } else if (!strcmp(path, OHC_DEMO_OWNER)) {
-        demo_owner_boot boot = {0};
-        assert(!read_exact(NULL, channel, &boot.video, sizeof(boot.video), deadline, false));
+        demo_owner_input input;
+        assert(!read_exact(NULL, channel, &input, DEMO_OWNER_INPUT_WIRE_SIZE, deadline, false));
+        assert(demo_network_valid(&input.network));
+        if (configured(mode)) {
+            assert(input.network.state == DEMO_NETWORK_CONFIGURED);
+            assert(input.network.name_len == sizeof(fixture_ssid) - 1);
+            assert(input.network.passphrase_len == sizeof(fixture_passphrase) - 1);
+            assert(!memcmp(input.network.name, fixture_ssid, input.network.name_len));
+            assert(!memcmp(input.network.passphrase, fixture_passphrase, input.network.passphrase_len));
+        } else assert(input.network.state == DEMO_NETWORK_UNSET);
+        demo_owner_boot boot = {.video=input.video};
         assert(!demo_write(channel, &boot, sizeof(boot), deadline));
+        if (mode==HOTSPOT_CANCEL || mode==HOTSPOT_STOP_BEFORE_ACK) {
+            assert(demo_owner_hotspot_arm(channel,boot.video.generation,deadline)==EPIPE);
+            _exit(0);
+        }
+        if (mode==HOTSPOT_CRASH_BEFORE_ACK) {
+            const char arm=DEMO_OWNER_HOTSPOT_ARM_BYTE;
+            assert(!demo_write(channel,&arm,1,deadline));
+            assert(!demo_write(channel,&boot.video.generation,sizeof(boot.video.generation),deadline));
+            // Exit in the rename-to-ACK window, with no ACK read and no ON.
+            demo_journal durable;
+            while (read_journal(&durable) || durable.hotspot!=DEMO_HOTSPOT_ARMED) {
+                assert(demo_now()<deadline);
+                usleep(1000);
+            }
+            _exit(42);
+        }
+        if (mode==HOTSPOT_DENIED || mode==HOTSPOT_PREEXISTING || mode==HOTSPOT_UNKNOWN) {
+            int denial=mode==HOTSPOT_DENIED?ENOTSUP:mode==HOTSPOT_PREEXISTING?EBUSY:EAGAIN;
+            assert(demo_owner_hotspot_arm(channel,boot.video.generation,deadline)==denial);
+            demo_journal durable;
+            assert(!read_journal(&durable) && durable.version==1 && durable.hotspot==DEMO_HOTSPOT_NONE);
+        }
+        if (hotspot_session(mode)) {
+            // Synthetic Owner: tests the private request/ACK, not FE36 authentication.
+            assert(!demo_owner_hotspot_arm(channel,boot.video.generation,deadline));
+            demo_journal durable;
+            assert(!read_journal(&durable) && durable.version==2 && durable.generation==boot.video.generation);
+            assert(durable.hotspot==DEMO_HOTSPOT_ARMED);
+        }
+        if (network_scenario(mode)) {
+            const uint8_t denial=configured(mode)?DEMO_NETWORK_DENIED_PLATFORM:DEMO_NETWORK_DENIED_UNSET;
+            assert(!demo_write(channel, &denial, sizeof(denial), deadline));
+        }
+        if (mode==HOTSPOT_CRASH)_exit(42);
         char message;
         assert(read_exact(NULL, channel, &message, 1, deadline, false) == EPIPE);
     } else {
@@ -239,12 +404,53 @@ static void fake_child(const char *path, const char *const argv[], const demo_fd
     _exit(0);
 }
 
+/* A failed probe read bypasses Guard's normal wait and goes to termination. */
+static void fixture_check_child(pid_t pid,int status,bool terminating) {
+    for (unsigned i=0;i<fixture_child_count;i++) if (fixture_children[i].pid==pid) {
+        fixture_child child=fixture_children[i];
+        fixture_children[i]=fixture_children[--fixture_child_count];
+        if (WIFEXITED(status) && (WEXITSTATUS(status)==child.exit_code ||
+            (terminating && child.hotspot_probe && WEXITSTATUS(status)==74)))return;
+        if (terminating && child.may_cancel && WIFSIGNALED(status) && WTERMSIG(status)==SIGTERM)return;
+        fprintf(stderr,"unexpected fixture child status: %s pid=%ld status=0x%x\n",child.path,(long)pid,status);
+        abort();
+    }
+    assert(!"untracked fixture child");
+}
+
+static pid_t fixture_guard_waitpid(pid_t pid,int *status,int options) {
+    pid_t result=waitpid(pid,status,options);
+    if (result>0)fixture_check_child(result,*status,false);
+    return result;
+}
+
+static int fixture_guard_wait(pid_t *child,int *status,int64_t deadline) {
+    pid_t pid=*child;
+    int result=demo_wait(child,status,deadline);
+    if (!result)fixture_check_child(pid,*status,false);
+    return result;
+}
+
+static int fixture_guard_terminate(pid_t *child, int64_t deadline) {
+    if (*child<=0)return 0;
+    if (kill(*child,SIGTERM) && errno!=ESRCH)return errno;
+    int status=0;
+    pid_t pid=*child;
+    int error=demo_wait(child,&status,demo_now()+500);
+    if (error==ETIMEDOUT) {
+        if (kill(*child,SIGKILL) && errno!=ESRCH)return errno;
+        error=demo_wait(child,&status,deadline);
+    }
+    if (!error)fixture_check_child(pid,status,true);
+    return error;
+}
+
 static int fixture_spawn(const char *path, const char *const argv[], const demo_fd_map *map,
                          size_t count, pid_t *child) {
-    assert(mode != FENCED_START);
+    assert(mode != FENCED_START && mode != INVALID_RECOVERY);
     assert(!strcmp(path, argv[0]));
     if (!strcmp(path, SERVICE)) {
-        assert(mode != RESTART_RECOVERY && count == 2);
+        assert(mode != RESTART_RECOVERY && mode!=HOTSPOT_RECOVER_BT_FAIL && count == 2);
         demo_journal journal;
         assert(!read_journal(&journal)); /* The real journal precedes every effect. */
         if (!strcmp(argv[1], "kickstart")) {
@@ -264,7 +470,8 @@ static int fixture_spawn(const char *path, const char *const argv[], const demo_
             }
             assert(*job != load);
             if (load) {
-                assert(observations >= (mode == RETRY_RELEASE_RECOVERY ? 1u : 2u));
+                assert(mode != HOTSPOT_NO_BLUETOOTH);
+                assert(observations >= (mode == RETRY_RELEASE_RECOVERY || mode == LEGACY_RECOVERY ? 1u : 2u));
                 if (mode == WAIT_FOR_STOP)
                     assert(observations == 4 && journal.daemon_intent && journal.private_off);
             }
@@ -278,19 +485,55 @@ static int fixture_spawn(const char *path, const char *const argv[], const demo_
     } else {
         assert(count && map[0].target == 3);
         if (!strcmp(path, OHC_DEMO_OBSERVER)) {
-            ++observations;
+            if (argv[1]) {
+                assert(count==3 && map[1].target==4 && map[2].target==5 && !argv[2]);
+                if (!strcmp(argv[1],"--hotspot-off")) {
+                    demo_journal journal;
+                    assert(fixture_hotspot_custody());
+                    assert(!read_journal(&journal) && journal.hotspot==DEMO_HOTSPOT_OFF_ATTEMPTED);
+                    if (hotspot_owner) {
+                        int status;
+                        assert(waitpid(hotspot_owner,&status,WNOHANG)==-1 && errno==ECHILD);
+                    }
+                    assert(++hotspot_off_calls==1);
+                } else {
+                    assert(!strcmp(argv[1],"--hotspot-sample"));
+                    if (mode==HOTSPOT_RECOVER_BT_FAIL) {
+                        demo_journal journal;
+                        assert(!read_journal(&journal));
+                        assert(journal.hotspot==(hotspot_off_calls?DEMO_HOTSPOT_OFF_ATTEMPTED:initial_hotspot));
+                    }
+                    ++hotspot_samples;
+                }
+            } else ++observations;
         } else if (!strcmp(path, OHC_DEMO_DAEMON)) {
             demo_journal journal;
-            assert((mode == WAIT_FOR_STOP || mode == EXIT_ABNORMALLY || mode == LE_NOT_RUNNING) &&
+            assert((mode == WAIT_FOR_STOP || mode == EXIT_ABNORMALLY || mode == LE_NOT_RUNNING || network_scenario(mode)) &&
                    !apple_daemon && !apple_tool && !apple_le);
             assert(!read_journal(&journal) && journal.daemon_intent == 1 && !journal.private_off);
         } else {
-            assert(!strcmp(path, OHC_DEMO_OWNER) && mode == EXIT_ABNORMALLY);
+            assert(!strcmp(path, OHC_DEMO_OWNER) && (mode == EXIT_ABNORMALLY || network_scenario(mode)));
         }
     }
     *child = fork();
     if (*child < 0) return errno;
     if (!*child) fake_child(path, argv, map, count);
+    assert(fixture_child_count < sizeof(fixture_children)/sizeof(fixture_children[0]));
+    fixture_child tracked={.pid=*child,.path=path};
+    if (!strcmp(path,SERVICE) && !strcmp(argv[1],"unload") && !strcmp(argv[2],APPLE_LE)) {
+        if (mode==FAIL_LE_UNLOAD)tracked.exit_code=42;
+        if (mode==STOP_DURING_LE_UNLOAD)tracked.may_cancel=true;
+    }
+    if (!strcmp(path,OHC_DEMO_DAEMON) && mode==EXIT_ABNORMALLY)tracked.exit_code=42;
+    if (!strcmp(path,OHC_DEMO_OWNER) && (mode==HOTSPOT_CRASH || mode==HOTSPOT_CRASH_BEFORE_ACK))tracked.exit_code=42;
+    if (!strcmp(path,OHC_DEMO_OBSERVER) && !argv[1] &&
+        ((mode==HOTSPOT_NO_BLUETOOTH && observations>2) || mode==HOTSPOT_RECOVER_BT_FAIL))tracked.exit_code=42;
+    if (!strcmp(path,OHC_DEMO_OBSERVER) && argv[1]) {
+        tracked.hotspot_probe=true;
+        tracked.may_cancel=mode==HOTSPOT_CANCEL;
+    }
+    fixture_children[fixture_child_count++]=tracked;
+    if (hotspot_session(mode) && !strcmp(path,OHC_DEMO_OWNER))hotspot_owner=*child;
     return 0;
 }
 
@@ -299,30 +542,121 @@ static pid_t run_guard(scenario test, int control[2], int trigger[2]) {
     assert(pid >= 0);
     if (pid) return pid;
     mode = test;
+    if (fixture_status_fd>=0)close(fixture_status_fd);
+    if (fixture_listener>=0)close(fixture_listener);
     /* A delayed unload can finish between the failed release sample and
      * the fresh Guard. Recovery must reconstruct all three from pending. */
-    if (test == RETRY_RELEASE_RECOVERY) apple_daemon = apple_tool = apple_le = apple_le_running = false;
+    if (test == RETRY_RELEASE_RECOVERY || test==LEGACY_RECOVERY) apple_daemon = apple_tool = apple_le = apple_le_running = false;
     if (test == RETRY_LE) apple_le_running = false;
-    if (trigger) {
-        bool signal_started = test == STOP_DURING_LE_UNLOAD;
+    if (test==HOTSPOT_FRESH || test==HOTSPOT_RECOVER_BT_FAIL) {
+        demo_journal existing;
+        assert(!read_journal(&existing));
+        initial_hotspot=existing.hotspot;
+    }
+    if (test==HOTSPOT_RECOVER_BT_FAIL) {
+        assert(trigger);
+        close(trigger[0]);
+        assert(dup2(trigger[1],STDERR_FILENO)==STDERR_FILENO);
+        close(trigger[1]);
+    } else if (trigger) {
+        bool signal_started = test == STOP_DURING_LE_UNLOAD || test==HOTSPOT_CANCEL || test==HOTSPOT_STOP_BEFORE_ACK;
         close(trigger[signal_started ? 0 : 1]);
         crash_trigger = trigger[signal_started ? 1 : 0];
     }
     if (control) {
-        close(control[0]);
+        if (control[0]>=0)close(control[0]);
         assert(dup2(control[1], 3) == 3);
         if (control[1] != 3) close(control[1]);
     }
     char *arguments[] = {"openhc-demo-guard",
-        (test == RESTART_RECOVERY || test == RETRY_RELEASE_RECOVERY || test == RETRY_LE) ? "--recover" : NULL, NULL};
+        (test == RESTART_RECOVERY || test == RETRY_RELEASE_RECOVERY || test == RETRY_LE || fresh_hotspot(test) || test==INVALID_RECOVERY || test==LEGACY_RECOVERY) ? "--recover" : NULL, NULL};
     int result = guard_entry(arguments[1] ? 2 : 1, arguments);
+    assert(!fixture_child_count);
     if (test == RESTART_RECOVERY) assert(observations == 2);
     if (test == RELEASE_LE_PRESENT) assert(release_diagnosed && restore_diagnosed);
     if (test == RETRY_RELEASE_RECOVERY) assert(observations == 2 && apple_daemon && apple_tool && apple_le && restore_diagnosed);
     if (test == WAIT_FOR_STOP) assert(observations == 5 && apple_daemon && apple_tool && apple_le);
     if (test == RETRY_LE) assert(observations == 2 && apple_le_running);
+    if (test==HOTSPOT_NO_BLUETOOTH)
+        assert(hotspot_samples>=3 && hotspot_off_calls==1 && !apple_le_running);
+    else if (test==HOTSPOT_RECOVER_BT_FAIL) {
+        unsigned off=initial_hotspot==DEMO_HOTSPOT_ARMED?1u:0u;
+        assert(hotspot_samples==1+off && hotspot_off_calls==off && observations==1);
+    }
+    else if (before_ack(test)) assert(hotspot_samples==2 && !hotspot_off_calls && apple_le_running);
+    else if (hotspot_session(test)) assert(hotspot_off_calls==1 && apple_le_running);
+    if (test==HOTSPOT_CANCEL || test==HOTSPOT_PREEXISTING || test==HOTSPOT_UNKNOWN)
+        assert(hotspot_samples==1 && !hotspot_off_calls && apple_le_running);
+    if (!fixture_hotspot_custody() && test!=HOTSPOT_FRESH_CLOSED)assert(!hotspot_samples && !hotspot_off_calls);
+    if (test==HOTSPOT_FRESH)assert(hotspot_samples && hotspot_off_calls==(initial_hotspot==DEMO_HOTSPOT_ARMED?1u:0u));
+    if (test==HOTSPOT_FRESH_ACTIVE || test==HOTSPOT_FRESH_ARMED_IDLE || test==HOTSPOT_FRESH_CLOSED)
+        assert(hotspot_samples && !hotspot_off_calls);
+    if (test==LEGACY_RECOVERY)assert(observations==2 && apple_le_running);
     _exit(result);
 }
+
+/* The real Launcher loop boots and retries the real Guard entry. Replace
+ * launchd activation, root/peer identity, and exec into the fixture Guard. */
+static scenario fixture_recovery_mode;
+static int fixture_activate(const char *name,int **fds,size_t *count) {
+    assert(!strcmp(name,OHC_DEMO_SOCKET_NAME));
+    *fds=malloc(sizeof(**fds));
+    assert(*fds);
+    (*fds)[0]=fixture_listener;
+    *count=1;
+    return 0;
+}
+static void *fixture_launcher_symbol(void *handle,const char *name) {
+    return !strcmp(name,"launch_activate_socket")?(void *)fixture_activate:dlsym(handle,name);
+}
+static int fixture_launcher_lstat(const char *path,struct stat *st) {
+    int result=lstat(path,st);
+    if (!result && st->st_uid==geteuid())st->st_uid=0;
+    return result;
+}
+static uid_t fixture_root(void) {return 0;}
+static bool fixture_launcher_peer(int fd) {return fd>=0;}
+static int fixture_launcher_spawn(const char *path,const char *const argv[],const demo_fd_map *map,
+    size_t count,pid_t *child) {
+    assert(!strcmp(path,OHC_DEMO_GUARD) && !strcmp(argv[0],path));
+    if (argv[1]) {
+        assert(!strcmp(argv[1],"--recover") && !argv[2] && !count && !map);
+        *child=run_guard(fixture_recovery_mode,NULL,NULL);
+    } else {
+        assert(count==1 && map[0].target==3);
+        int control[]={-1,map[0].source};
+        *child=run_guard(FENCED_START,control,NULL);
+    }
+    return 0;
+}
+static int fixture_launcher_wait(pid_t *pid,int *status,int64_t deadline) {
+    int result=demo_wait(pid,status,deadline);
+    assert(!result && WIFEXITED(*status));
+    int code=WEXITSTATUS(*status);
+    assert(write(fixture_status_fd,&code,sizeof(code))==sizeof(code));
+    return result;
+}
+#undef OHC_DEMO_SOCKET
+#define OHC_DEMO_SOCKET "launcher-fixture.sock"
+#define main launcher_entry
+#define geteuid fixture_root
+#define fstat fixture_fstat
+#define lstat fixture_launcher_lstat
+#define dlsym fixture_launcher_symbol
+#define demo_state_directory fixture_directory
+#define demo_app_peer fixture_launcher_peer
+#define demo_spawn fixture_launcher_spawn
+#define demo_wait fixture_launcher_wait
+#include "../theos/demo-local/DemoLauncher.c"
+#undef main
+#undef geteuid
+#undef fstat
+#undef lstat
+#undef dlsym
+#undef demo_state_directory
+#undef demo_app_peer
+#undef demo_spawn
+#undef demo_wait
 
 static void wait_for_exit(pid_t pid, int expected) {
     int status;
@@ -343,13 +677,65 @@ static ohc_demo_event expect(int fd, ohc_demo_stage stage, int error) {
     return expect_errno(fd, stage, error, error);
 }
 
+/* Check both startup recovery and the recovery auto-spawned after the
+ * refused Start. A nonzero recovery exit must never become new admission. */
+static void launcher_recovery(scenario recovery,int recover_exit,int start_error) {
+    int cwd=open(".",O_RDONLY|O_DIRECTORY);
+    assert(cwd>=0 && !chdir(state_path));
+    struct sockaddr_un address={.sun_family=AF_UNIX,.sun_path=OHC_DEMO_SOCKET};
+    socklen_t size=(socklen_t)(offsetof(struct sockaddr_un,sun_path)+sizeof(OHC_DEMO_SOCKET));
+    int listener=socket(AF_UNIX,SOCK_STREAM,0), statuses[2];
+    assert(listener>=0 && !pipe(statuses));
+    assert(!bind(listener,(struct sockaddr *)&address,size));
+    assert(!chmod(OHC_DEMO_SOCKET,0666) && !listen(listener,4));
+    pid_t launcher=fork();
+    assert(launcher>=0);
+    if (!launcher) {
+        close(cwd);
+        close(statuses[0]);
+        fixture_recovery_mode=recovery;
+        fixture_status_fd=statuses[1];
+        fixture_listener=listener;
+        char *argv[]={"openhc-demo-launcher",NULL};
+        _exit(launcher_entry(1,argv));
+    }
+    close(listener);
+    close(statuses[1]);
+    int code=-1;
+    assert(!read_exact(NULL,statuses[0],&code,sizeof(code),demo_now()+8000,false) && code==recover_exit);
+    if (start_error) {
+        int client=socket(AF_UNIX,SOCK_STREAM,0);
+        assert(client>=0 && !connect(client,(struct sockaddr *)&address,size) && !demo_configure_fd(client));
+        const char request=OHC_DEMO_START_BYTE;
+        assert(!demo_write(client,&request,1,demo_now()+1000));
+        expect(client,OHC_DEMO_STAGE_CHECKING,0);
+        expect(client,OHC_DEMO_STAGE_RECOVERY_REQUIRED,start_error);
+        close(client);
+        assert(!read_exact(NULL,statuses[0],&code,sizeof(code),demo_now()+8000,false) && code==recover_exit);
+    }
+    assert(!kill(launcher,SIGTERM));
+    int status;
+    assert(!demo_wait(&launcher,&status,demo_now()+2000) && WIFSIGNALED(status) && WTERMSIG(status)==SIGTERM);
+    close(statuses[0]);
+    assert(!unlink(OHC_DEMO_SOCKET) && !unlink("launcher.lock"));
+    assert(!fchdir(cwd));
+    close(cwd);
+}
+
 static int begin(pid_t *pid, scenario test, int trigger[2]) {
     int control[2];
     assert(!demo_socketpair(control));
     *pid = run_guard(test, control, trigger);
     close(control[1]);
-    const char request = OHC_DEMO_START_BYTE;
+    const char request = configured(test)?OHC_DEMO_START_NETWORK_BYTE:OHC_DEMO_START_BYTE;
     assert(!demo_write(control[0], &request, 1, demo_now()+1000));
+    if (configured(test)) {
+        demo_network_input input;
+        demo_network_pack(&input,fixture_ssid,sizeof(fixture_ssid)-1,fixture_passphrase,sizeof(fixture_passphrase)-1);
+        /* One split frame proves the Guard reads settings before interpreting Stop. */
+        assert(!demo_write(control[0], &input, 2, demo_now()+1000));
+        assert(!demo_write(control[0], (char *)&input+2, sizeof(input)-2, demo_now()+1000));
+    }
     expect(control[0], OHC_DEMO_STAGE_CHECKING, 0);
     if (test != FENCED_START) {
         expect(control[0], OHC_DEMO_STAGE_JOURNAL, 0);
@@ -376,6 +762,257 @@ static void expect_apple_restored(int fd, bool restore_le, int baseline_error) {
         expect(fd, OHC_DEMO_STAGE_START_LE, 0);
     }
     expect(fd, OHC_DEMO_STAGE_BASELINE_CHECK, baseline_error);
+}
+
+static void configured_or_bluetooth_only(scenario test) {
+    pid_t pid;
+    int fd=start(&pid,test,NULL);
+    expect(fd,OHC_DEMO_STAGE_DAEMON,0);
+    expect(fd,OHC_DEMO_STAGE_OWNER,0);
+    expect(fd,OHC_DEMO_STAGE_OWNER_CONNECTED,0);
+    bool with_input=configured(test);
+    ohc_demo_event denial=expect(fd,OHC_DEMO_STAGE_NEARBY_CONFIG,with_input?ENOTSUP:ENOENT);
+    assert(denial.child_status==(with_input?DEMO_NETWORK_DENIED_PLATFORM:DEMO_NETWORK_DENIED_UNSET));
+    const char stop=OHC_DEMO_STOP_BYTE;
+    assert(!demo_write(fd,&stop,1,demo_now()+1000));
+    expect(fd,OHC_DEMO_STAGE_STOPPING,0);
+    expect(fd,OHC_DEMO_STAGE_PRIVATE_OFF,0);
+    expect_apple_restored(fd,true,0);
+    expect(fd,OHC_DEMO_STAGE_IDLE,0);
+    close(fd);
+    wait_for_exit(pid,0);
+    demo_journal journal;
+    assert(read_journal(&journal)==ENOENT);
+    char log[DIAGNOSTIC_LIMIT+2], stage[48];
+    assert(read_diagnostic(log)>0);
+    snprintf(stage,sizeof(stage),"DEMO_STAGE stage=%u ",(unsigned)OHC_DEMO_STAGE_NEARBY_CONFIG);
+    assert(strstr(log,"outcome=pending-cleared") && !strstr(log,stage));
+    assert(!strstr(log,fixture_ssid) && !strstr(log,fixture_passphrase));
+}
+
+static void hotspot_stop_and_recover(scenario test) {
+    pid_t pid;
+    int fd=start(&pid,test,NULL);
+    expect(fd,OHC_DEMO_STAGE_DAEMON,0);
+    expect(fd,OHC_DEMO_STAGE_OWNER,0);
+    ohc_demo_event owner=expect(fd,OHC_DEMO_STAGE_OWNER_CONNECTED,0);
+    expect(fd,OHC_DEMO_STAGE_NEARBY_CONFIG,ENOTSUP); /* synthetic Owner received ACK */
+    if (test==HOTSPOT_CRASH) {
+        int status=expect(fd,OHC_DEMO_STAGE_OWNER,EPIPE).child_status;
+        assert(WIFEXITED(status) && WEXITSTATUS(status)==42);
+        // App Stop can follow the crash notification while Guard is restoring.
+    }
+    const char stop=OHC_DEMO_STOP_BYTE;
+    assert(!demo_write(fd,&stop,1,demo_now()+1000));
+    expect(fd,OHC_DEMO_STAGE_STOPPING,0);
+    expect(fd,OHC_DEMO_STAGE_PRIVATE_OFF,0);
+    if (test==HOTSPOT_OFF_CUT) {
+        ohc_demo_event event;
+        int fds[2];
+        assert(demo_read_event(fd,&event,fds,demo_now()+5000)==0);
+        close(fd);
+        wait_for_exit(pid,86);
+        demo_journal kept;
+        assert(!read_journal(&kept) && kept.generation==owner.video.generation && kept.private_off);
+        assert(kept.version==2 && kept.hotspot==DEMO_HOTSPOT_OFF_ATTEMPTED);
+        launcher_recovery(HOTSPOT_FRESH_ACTIVE,74,EOWNERDEAD);
+        demo_journal retried;
+        assert(!read_journal(&retried) && !memcmp(&kept,&retried,sizeof(kept)));
+        wait_for_exit(run_guard(HOTSPOT_FRESH,NULL,NULL),0);
+        assert(read_journal(&kept)==ENOENT);
+        return;
+    }
+    if (test==HOTSPOT_NO_BLUETOOTH) {
+        expect(fd,OHC_DEMO_STAGE_HOTSPOT_OFF,0);
+        expect(fd,OHC_DEMO_STAGE_RECOVERY_REQUIRED,EPIPE);
+        expect(fd,OHC_DEMO_STAGE_RECOVERY_REQUIRED,EPIPE);
+        close(fd);
+        wait_for_exit(pid,74);
+        demo_journal kept;
+        assert(!read_journal(&kept) && kept.private_off && kept.hotspot==DEMO_HOTSPOT_OFF_ATTEMPTED);
+        wait_for_exit(run_guard(HOTSPOT_FRESH,NULL,NULL),0);
+        assert(read_journal(&kept)==ENOENT);
+        return;
+    }
+    bool unconfirmed=test!=HOTSPOT_CLEAN;
+    expect(fd,OHC_DEMO_STAGE_HOTSPOT_OFF,unconfirmed?ETIMEDOUT:0);
+    expect_apple_restored(fd,true,0);
+    expect(fd,unconfirmed?OHC_DEMO_STAGE_RECOVERY_REQUIRED:OHC_DEMO_STAGE_IDLE,unconfirmed?ETIMEDOUT:0);
+    close(fd);
+    wait_for_exit(pid,unconfirmed?74:0);
+    demo_journal journal;
+    if (unconfirmed) {
+        assert(!read_journal(&journal) && journal.generation==owner.video.generation && journal.private_off);
+        assert(journal.hotspot==DEMO_HOTSPOT_OFF_ATTEMPTED);
+        /* The recovering process observes OFF/down without issuing OFF again. */
+        wait_for_exit(run_guard(HOTSPOT_FRESH,NULL,NULL),0);
+    }
+    assert(read_journal(&journal)==ENOENT);
+}
+
+static void hotspot_cancel_during_arm(void) {
+    int trigger[2];
+    assert(!pipe(trigger));
+    pid_t pid;
+    int fd=start(&pid,HOTSPOT_CANCEL,trigger);
+    close(trigger[1]);
+    expect(fd,OHC_DEMO_STAGE_DAEMON,0);
+    expect(fd,OHC_DEMO_STAGE_OWNER,0);
+    expect(fd,OHC_DEMO_STAGE_OWNER_CONNECTED,0);
+    char ready;
+    assert(!read_exact(NULL,trigger[0],&ready,1,demo_now()+2000,false) && ready=='!');
+    close(trigger[0]);
+    const char stop=OHC_DEMO_STOP_BYTE;
+    assert(!demo_write(fd,&stop,1,demo_now()+1000));
+    expect(fd,OHC_DEMO_STAGE_STOPPING,0);
+    expect(fd,OHC_DEMO_STAGE_PRIVATE_OFF,0);
+    expect_apple_restored(fd,true,0);
+    expect(fd,OHC_DEMO_STAGE_IDLE,0);
+    close(fd);
+    wait_for_exit(pid,0);
+    demo_journal journal;
+    assert(read_journal(&journal)==ENOENT);
+}
+
+static void hotspot_ack_race(scenario test) {
+    int trigger[2];
+    bool stop=test==HOTSPOT_STOP_BEFORE_ACK;
+    if (stop)assert(!pipe(trigger));
+    pid_t pid;
+    int fd=start(&pid,test,stop?trigger:NULL);
+    if (stop)close(trigger[1]);
+    expect(fd,OHC_DEMO_STAGE_DAEMON,0);
+    expect(fd,OHC_DEMO_STAGE_OWNER,0);
+    ohc_demo_event owner=expect(fd,OHC_DEMO_STAGE_OWNER_CONNECTED,0);
+    if (stop) {
+        char committed;
+        assert(!read_exact(NULL,trigger[0],&committed,1,demo_now()+2000,false) && committed=='!');
+        close(trigger[0]);
+        demo_journal armed;
+        assert(!read_journal(&armed) && armed.version==2 && armed.hotspot==DEMO_HOTSPOT_ARMED);
+        assert(armed.generation==owner.video.generation && !armed.private_off);
+        const char request=OHC_DEMO_STOP_BYTE;
+        assert(!demo_write(fd,&request,1,demo_now()+1000));
+    }
+    expect(fd,OHC_DEMO_STAGE_STOPPING,0);
+    expect(fd,OHC_DEMO_STAGE_PRIVATE_OFF,0);
+    expect(fd,OHC_DEMO_STAGE_HOTSPOT_OFF,EAGAIN);
+    expect_apple_restored(fd,true,0);
+    expect(fd,OHC_DEMO_STAGE_RECOVERY_REQUIRED,EAGAIN);
+    close(fd);
+    wait_for_exit(pid,74);
+    demo_journal kept;
+    assert(!read_journal(&kept) && kept.version==2 && kept.hotspot==DEMO_HOTSPOT_ARMED);
+    assert(kept.private_off && kept.generation==owner.video.generation);
+    wait_for_exit(run_guard(HOTSPOT_FRESH_ARMED_IDLE,NULL,NULL),74);
+    demo_journal retried;
+    assert(!read_journal(&retried) && !memcmp(&kept,&retried,sizeof(kept)));
+    /* Model a later observed active AP under synthetic custody only. */
+    wait_for_exit(run_guard(HOTSPOT_FRESH,NULL,NULL),0);
+    assert(read_journal(&kept)==ENOENT);
+}
+
+static void recover_with_failed_bluetooth_probe(void) {
+    int trace[2];
+    assert(!pipe(trace));
+    pid_t pid=run_guard(HOTSPOT_RECOVER_BT_FAIL,NULL,trace);
+    close(trace[1]);
+    wait_for_exit(pid,74);
+    char output[1024], stage[96];
+    ssize_t size=read(trace[0],output,sizeof(output)-1);
+    assert(size>0);
+    output[size]='\0';
+    assert(read(trace[0],stage,1)==0);
+    close(trace[0]);
+    snprintf(stage,sizeof(stage),"DEMO_STAGE stage=%u errno=0 child_status=0\n",(unsigned)OHC_DEMO_STAGE_HOTSPOT_OFF);
+    assert(strstr(output,stage));
+    snprintf(stage,sizeof(stage),"DEMO_STAGE stage=%u errno=%d child_status=0\n",(unsigned)OHC_DEMO_STAGE_RECOVERY_REQUIRED,EPIPE);
+    assert(strstr(output,stage));
+    fputs(output,stderr);
+}
+
+static void recover_hotspot_despite_bluetooth_failure(void) {
+    /* Start a new Guard with only a durable record, not a live session or Stop. */
+    const demo_journal seed={.magic=0x4f484344,.version=2,.daemon_intent=1,.private_off=1,
+        .generation=19,.hotspot=DEMO_HOTSPOT_ARMED};
+    demo_guard state={.directory=fixture_directory(),.journal=seed};
+    assert(state.directory>=0 && persist(&state));
+    close(state.directory);
+    recover_with_failed_bluetooth_probe();
+    demo_journal kept;
+    assert(!read_journal(&kept) && kept.version==2 && kept.generation==seed.generation);
+    assert(kept.hotspot==DEMO_HOTSPOT_OFF_ATTEMPTED && kept.private_off && kept.daemon_intent);
+
+    char diagnostic[DIAGNOSTIC_LIMIT+2];
+    assert(read_diagnostic(diagnostic)>0);
+    assert(strstr(diagnostic,"DEMO_RESTORE mode=launcher-retry outcome=private-absence-unconfirmed "));
+    /* A second fresh Guard still fails Bluetooth and must only observe OFF/down. */
+    recover_with_failed_bluetooth_probe();
+    pid_t pid;
+    int fd=start(&pid,FENCED_START,NULL);
+    expect(fd,OHC_DEMO_STAGE_RECOVERY_REQUIRED,EOWNERDEAD);
+    close(fd);
+    wait_for_exit(pid,74);
+    demo_journal refused;
+    assert(!read_journal(&refused) && !memcmp(&kept,&refused,sizeof(kept)));
+    wait_for_exit(run_guard(HOTSPOT_FRESH,NULL,NULL),0);
+    assert(read_journal(&kept)==ENOENT);
+    puts("Demo Guard --recover: OFF/down recaptured despite Bluetooth failure; pending fenced Start");
+}
+
+static void journal_launch_recovery(void) {
+    demo_journal record={.magic=0x4f484344,.version=2,.daemon_intent=1,.private_off=1,
+        .generation=9,.hotspot=DEMO_HOTSPOT_ARMED};
+    int directory=fixture_directory();
+    assert(directory>=0);
+    /* Truncated v2, invalid v2 field, and unknown version. None may be
+     * rewritten as an empty/legacy record or touch either observer. */
+    for (unsigned i=0;i<3;i++) {
+        demo_journal invalid=record, kept={0};
+        size_t length=i==0?DEMO_JOURNAL_V1_SIZE:sizeof(invalid);
+        if (i==1)invalid.reserved=1;
+        if (i==2)invalid.version=3;
+        int pending=openat(directory,"pending",O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0600);
+        assert(pending>=0 && write(pending,&invalid,length)==(ssize_t)length && !fsync(pending));
+        close(pending);
+        assert(!fsync(directory));
+        struct stat before,after;
+        assert(!fstatat(directory,"pending",&before,AT_SYMLINK_NOFOLLOW));
+        launcher_recovery(INVALID_RECOVERY,74,EIO);
+        pending=openat(directory,"pending",O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
+        assert(pending>=0 && !fstat(pending,&after));
+        assert(before.st_dev==after.st_dev && before.st_ino==after.st_ino && after.st_size==(off_t)length);
+        assert(read(pending,&kept,sizeof(kept))==(ssize_t)length && !memcmp(&invalid,&kept,length));
+        close(pending);
+        assert(!unlinkat(directory,"pending",0));
+    }
+    demo_guard seed={.directory=directory,.journal=record};
+    seed.journal.hotspot=DEMO_HOTSPOT_OFF_ATTEMPTED;
+    assert(persist(&seed));
+    launcher_recovery(HOTSPOT_FRESH_CLOSED,74,EOWNERDEAD);
+    demo_journal kept;
+    assert(!read_journal(&kept) && !memcmp(&seed.journal,&kept,sizeof(kept)));
+    wait_for_exit(run_guard(HOTSPOT_FRESH,NULL,NULL),0);
+    seed.journal.version=1;
+    seed.journal.hotspot=DEMO_HOTSPOT_NONE;
+    assert(persist(&seed));
+    launcher_recovery(LEGACY_RECOVERY,0,0);
+    assert(read_journal(&kept)==ENOENT);
+    close(directory);
+}
+
+static void malformed_network_input(void) {
+    int control[2];
+    assert(!demo_socketpair(control));
+    pid_t pid=run_guard(FENCED_START,control,NULL);
+    close(control[1]);
+    const char request=OHC_DEMO_START_NETWORK_BYTE;
+    demo_network_input malformed={.state=DEMO_NETWORK_CONFIGURED,.name_len=33,.passphrase_len=1};
+    assert(!demo_write(control[0],&request,1,demo_now()+1000));
+    assert(!demo_write(control[0],&malformed,sizeof(malformed),demo_now()+1000));
+    expect(control[0],OHC_DEMO_STAGE_REJECTED,EPROTO);
+    close(control[0]);
+    wait_for_exit(pid,77);
 }
 
 static void stop_during_start(bool disconnect, scenario test) {
@@ -597,7 +1234,15 @@ static void diagnostic_files(void) {
     assert(event(&events,OHC_DEMO_STAGE_RECOVERY_REQUIRED,EOWNERDEAD,42));
     assert(event(&events,OHC_DEMO_STAGE_CHECKING,0,0));
     assert(event(&events,OHC_DEMO_STAGE_REJECTED,EPERM,7));
-    assert(read_diagnostic(data) > 0);
+    size_t before_denial = read_diagnostic(data);
+    assert(before_denial > 0);
+    int app[2];
+    assert(!demo_socketpair(app));
+    events.app = app[1];
+    assert(event(&events,OHC_DEMO_STAGE_NEARBY_CONFIG,EINVAL,DEMO_NETWORK_DENIED_INVALID));
+    assert(expect(app[0],OHC_DEMO_STAGE_NEARBY_CONFIG,EINVAL).child_status==DEMO_NETWORK_DENIED_INVALID);
+    assert(events.error==EPERM && events.status==7 && read_diagnostic(data)==before_denial);
+    close(app[0]);close(app[1]);events.app=-1;
     assert(strstr(data,"DEMO_STAGE stage=9 errno=0 child_status=0\n"));
     assert(strstr(data,"DEMO_STAGE stage=10 errno=32 child_status=0\n"));
     assert(strstr(data,"DEMO_STAGE stage=13 errno=0 child_status=0\n"));
@@ -654,16 +1299,37 @@ static void diagnostic_files(void) {
 
 int main(int argc, char **argv) {
     assert(argc == 2 || argc == 3);
-    assert(argc == 2 || !strcmp(argv[2], "stop") || !strcmp(argv[2], "restart"));
+    negative_control=argc==3 && !strcmp(argv[2],"negative-control");
+    assert(argc == 2 || negative_control || !strcmp(argv[2], "stop") || !strcmp(argv[2], "restart"));
     char scratch[4096];
     int length = snprintf(scratch, sizeof(scratch), "%s/demo-guard.XXXXXX", argv[1]);
     assert(length > 0 && (size_t)length < sizeof(scratch));
-    state_path = mkdtemp(scratch);
+    assert(mkdtemp(scratch));
+    char absolute[4096];
+    state_path=realpath(scratch,absolute);
     assert(state_path);
     /* Reserve FD 3 for Guard entry, apart from the fixture trigger and control. */
     int reserved = open("/dev/null", O_RDONLY);
     assert(reserved == 3);
-    if (argc == 2 || !strcmp(argv[2], "stop")) {
+    if (argc == 2 || negative_control || !strcmp(argv[2], "stop")) {
+        malformed_network_input();
+        configured_or_bluetooth_only(NETWORK_CONFIGURED);
+        configured_or_bluetooth_only(NETWORK_UNSET);
+        if (!negative_control) puts("Demo Guard forwarded the configured snapshot and preserved unconfigured Bluetooth Start/Stop");
+        configured_or_bluetooth_only(HOTSPOT_DENIED);
+        configured_or_bluetooth_only(HOTSPOT_PREEXISTING);
+        configured_or_bluetooth_only(HOTSPOT_UNKNOWN);
+        hotspot_cancel_during_arm();
+        hotspot_stop_and_recover(HOTSPOT_CLEAN);
+        hotspot_stop_and_recover(HOTSPOT_STICKY);
+        hotspot_stop_and_recover(HOTSPOT_CRASH);
+        hotspot_stop_and_recover(HOTSPOT_NO_BLUETOOTH);
+        hotspot_stop_and_recover(HOTSPOT_OFF_CUT);
+        hotspot_ack_race(HOTSPOT_STOP_BEFORE_ACK);
+        hotspot_ack_race(HOTSPOT_CRASH_BEFORE_ACK);
+        journal_launch_recovery();
+        recover_hotspot_despite_bluetooth_failure();
+        puts("Demo Guard/Launcher: fenced ARM/ACK races, independent hotspot cleanup, v1/v2 recovery and Start refusal passed");
         stop_during_start(false, WAIT_FOR_STOP);
         stop_during_start(true, WAIT_FOR_STOP);
         stop_during_le_unload();
@@ -699,4 +1365,5 @@ int main(int argc, char **argv) {
     assert(!unlinkat(directory, "stack", AT_REMOVEDIR));
     close(directory);
     assert(!rmdir(state_path));
+    puts("DEMO_GUARD_FIXTURES_PASSED");
 }

@@ -1,4 +1,5 @@
 #include "DemoDarwin.h"
+#include "DemoOwnerBoot.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -159,7 +160,7 @@ int demo_read_event(int fd, ohc_demo_event *event, int fds[2], int64_t deadline)
         }
     }
     if (used == sizeof(*event) && !event->reserved &&
-        event->stage >= OHC_DEMO_STAGE_CHECKING && event->stage <= OHC_DEMO_STAGE_START_LE &&
+        event->stage >= OHC_DEMO_STAGE_CHECKING && event->stage <= OHC_DEMO_STAGE_HOTSPOT_OFF &&
         ((event->stage == OHC_DEMO_STAGE_OWNER_CONNECTED) == (fds[0] >= 0 && fds[1] >= 0))) return 1;
     if (fds[0] >= 0) close(fds[0]);
     if (fds[1] >= 0) close(fds[1]);
@@ -167,6 +168,23 @@ int demo_read_event(int fd, ohc_demo_event *event, int fds[2], int64_t deadline)
     shutdown(fd, SHUT_RDWR);
     errno = EPROTO;
     return -1;
+}
+
+int demo_owner_hotspot_arm(int fd,uint64_t generation,int64_t deadline) {
+    const char arm=DEMO_OWNER_HOTSPOT_ARM_BYTE;
+    if(!generation || generation>INT64_MAX)return EINVAL;
+    if(demo_now()>=deadline)return ETIMEDOUT;
+    if(demo_write(fd,&arm,1,deadline) || demo_write(fd,&generation,sizeof(generation),deadline))return errno;
+    int32_t result;
+    size_t used=0;
+    while(used<sizeof(result)) {
+        if(demo_now()>=deadline)return ETIMEDOUT;
+        ssize_t n=receive(fd,(char *)&result+used,sizeof(result)-used,NULL,deadline);
+        if(n<=0)return n?errno:EPIPE;
+        used+=(size_t)n;
+    }
+    if(demo_now()>=deadline)return ETIMEDOUT;
+    return result>=0?result:EPROTO;
 }
 
 int demo_spawn(const char *path, const char *const argv[], const demo_fd_map *map, size_t count, pid_t *child) {

@@ -518,6 +518,11 @@ int main(int argc, char **argv) {
     if (argc == 2 || !strcmp(argv[2], "stop")) {
         stop_during_start(false);
         stop_during_start(true);
+        /* The file safety checks start with an empty diagnostic path. */
+        int directory = fixture_directory();
+        assert(directory >= 0);
+        assert(!unlinkat(directory, DIAGNOSTIC_FILE, 0));
+        close(directory);
         puts("Demo Guard startup Stop and EOF cancellation passed");
     }
     if (argc == 2 || !strcmp(argv[2], "restart")) {
@@ -531,8 +536,10 @@ int main(int argc, char **argv) {
     close(reserved);
     int directory = fixture_directory();
     assert(directory >= 0);
-    if (argc == 2 || !strcmp(argv[2], "restart")) assert(!unlinkat(directory, "pending", 0));
-    assert(!unlinkat(directory, DIAGNOSTIC_FILE, 0));
+    if (argc == 2 || !strcmp(argv[2], "restart")) {
+        assert(!unlinkat(directory, "pending", 0));
+        assert(!unlinkat(directory, DIAGNOSTIC_FILE, 0));
+    }
     assert(!unlinkat(directory, "guard.lock", 0));
     assert(!unlinkat(directory, "p1/start.lock", 0));
     assert(!unlinkat(directory, "p1", AT_REMOVEDIR));

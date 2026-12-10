@@ -1,5 +1,8 @@
+#import <AVFoundation/AVFoundation.h>
 #import <UIKit/UIKit.h>
+#import "../scan-owner/OHCForegroundVideoPipe.h"
 #import "../scan-owner/ScanOwnerForeground.h"
+#import "OHCProjectionSurface.h"
 #import "ScanQRCode.h"
 #include "DemoClient.h"
 #include "DemoUISession.h"
@@ -27,6 +30,8 @@
 
 @implementation DemoViewController {
     ohc_demo_ui_session _ui;
+    OHCProjectionSurface *_projectionSurface;
+    OHCForegroundVideoPipe *_projectionPipe;
 }
 
 - (void)viewDidLoad {
@@ -104,6 +109,62 @@
     self.pairingLabel.text = @"二维码：未就绪\nPIN：未就绪";
 }
 
+- (void)removeProjection {
+    OHCForegroundVideoPipe *pipe = _projectionPipe;
+    _projectionPipe = nil;
+    [_projectionSurface removeFromSuperview];
+    _projectionSurface = nil;
+    [pipe close];
+}
+
+- (void)attachProjectionForGeneration:(uint64_t)generation ownerGeneration:(uint64_t)ownerGeneration {
+    if (_projectionPipe || !demo_ui_can_publish(&_ui, generation, ownerGeneration)) return;
+
+    ohc_video_binding binding = {0};
+    int width = 0, height = 0;
+    int fd = [self.owner takeVideoForGeneration:ownerGeneration binding:&binding maximumWidth:&width maximumHeight:&height];
+    if (fd < 0) return;
+
+    // Each session gets its own layer: an old pipe can still flush while it closes.
+    OHCProjectionSurface *surface = [[OHCProjectionSurface alloc] initWithFrame:CGRectZero];
+    surface.hidden = YES;
+    surface.translatesAutoresizingMaskIntoConstraints = NO;
+    AVSampleBufferDisplayLayer *layer = (AVSampleBufferDisplayLayer *)surface.layer;
+    layer.videoGravity = AVLayerVideoGravityResizeAspect;
+    OHCAppleVideoSink *sink = [[OHCAppleVideoSink alloc] initWithLayer:layer maximumWidth:width maximumHeight:height];
+    __weak DemoViewController *weakSelf = self;
+    __weak OHCScanOwnerForeground *owner = self.owner;
+    // The pipe consumes the taken fd on both successful and failed initialization.
+    OHCForegroundVideoPipe *pipe = [[OHCForegroundVideoPipe alloc] initWithDescriptor:fd binding:binding writer:NO sink:sink
+        authorize:^BOOL(uint64_t g, int64_t deadline) { return [owner authorizesTakenVideoGeneration:g deadline:deadline]; }
+        revoke:^(__unused uint64_t g) {} ownerQueue:dispatch_get_main_queue()
+        result:^(uint64_t g, __unused uint64_t units, __unused uint64_t decoded, uint64_t enqueued, BOOL terminal) {
+            DemoViewController *strongSelf = weakSelf;
+            if (!strongSelf || !strongSelf->_projectionPipe || strongSelf.owner != owner ||
+                !demo_ui_can_publish(&strongSelf->_ui, generation, g)) return;
+            if (terminal || ![owner authorizesTakenVideoGeneration:g deadline:binding.deadline]) {
+                [strongSelf stopPressed:nil];
+            } else if (enqueued) {
+                strongSelf->_projectionSurface.hidden = NO;
+            }
+        }];
+    if (!pipe || ![pipe bindOwnerGeneration:ownerGeneration deadline:binding.deadline
+        profileCommitment:[NSData dataWithBytes:binding.profile length:sizeof(binding.profile)]]) {
+        [pipe close];
+        [self stopPressed:nil];
+        return;
+    }
+    _projectionPipe = pipe;
+    _projectionSurface = surface;
+    [self.videoView addSubview:surface];
+    [NSLayoutConstraint activateConstraints:@[
+        [surface.leadingAnchor constraintEqualToAnchor:self.videoView.leadingAnchor],
+        [surface.trailingAnchor constraintEqualToAnchor:self.videoView.trailingAnchor],
+        [surface.topAnchor constraintEqualToAnchor:self.videoView.topAnchor],
+        [surface.bottomAnchor constraintEqualToAnchor:self.videoView.bottomAnchor],
+    ]];
+}
+
 - (void)adoptOwnerForEvent:(ohc_demo_event)event control:(int)control media:(int)media
         generation:(uint64_t)generation {
     if (!demo_ui_deliver_owner(&_ui, generation, event.video.generation, control, media)) return;
@@ -123,8 +184,13 @@
                 strongSelf.qrView.image = image;
                 strongSelf.qrView.hidden = NO;
                 strongSelf.pairingLabel.text = [NSString stringWithFormat:@"二维码：已就绪\nPIN：%@", pin];
-            } else if ([kind isEqualToString:@"CLEAR_PAIRING"] || [kind isEqualToString:@"WITHDRAWN"]) {
+            } else if ([kind isEqualToString:@"CLEAR_PAIRING"]) {
                 [strongSelf clearPairing];
+            } else if ([kind isEqualToString:@"WITHDRAWN"]) {
+                [strongSelf clearPairing];
+                [strongSelf removeProjection];
+            } else if ([kind isEqualToString:@"NETWORK_CONNECTED"]) {
+                [strongSelf attachProjectionForGeneration:generation ownerGeneration:ownerGeneration];
             }
         });
     };
@@ -133,6 +199,7 @@
 
 - (void)finishSessionWithStatus:(NSString *)status generation:(uint64_t)generation {
     if (!demo_ui_finish(&_ui, generation)) return;
+    [self removeProjection];
     if (self.owner) [self.owner stop];
     self.owner = nil;
     self.startButton.enabled = YES;
@@ -222,6 +289,7 @@
     (void)sender;
     if (!demo_ui_stop(&_ui)) return;
     [self clearPairing];
+    [self removeProjection];
     self.stopButton.enabled = NO;
     self.phaseLabel.text = @"阶段：STOPPING";
     if (self.owner) [self.owner stop];

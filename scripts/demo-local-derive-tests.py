@@ -46,5 +46,7 @@ guard = (ROOT / "theos/demo-local/DemoGuard.c").read_text()
 for fixed in ("/var/jb/usr/bin/launchctl", "/System/Library/LaunchDaemons/com.apple.bluetoothd.plist",
               "/System/Library/LaunchDaemons/com.apple.BlueTool.plist"):
     assert fixed in guard and fixed in p1
-assert 'load?"load":"unload"' in guard
+le_plist = "/System/Library/LaunchDaemons/com.apple.BTServer.le.plist"
+assert le_plist in guard and le_plist not in p1
+assert 'const char *const argv[]={SERVICE,load?"load":"unload",apple_jobs[job].plist,NULL};' in guard
 print("Demo pinned vendor derivative and fixed effect map passed")

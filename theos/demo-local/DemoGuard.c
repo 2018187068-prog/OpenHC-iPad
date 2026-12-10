@@ -23,6 +23,7 @@
 #define SERVICE "/var/jb/usr/bin/launchctl"
 #define APPLE_DAEMON "/System/Library/LaunchDaemons/com.apple.bluetoothd.plist"
 #define APPLE_TOOL "/System/Library/LaunchDaemons/com.apple.BlueTool.plist"
+#define APPLE_LE "/System/Library/LaunchDaemons/com.apple.BTServer.le.plist"
 #define P1_ROOT "/var/jb/var/db/openhc-owner-candidate"
 #define DIAGNOSTIC_FILE "bluetooth-diagnostics.log"
 enum { DIAGNOSTIC_LIMIT=4096, SESSION_DIAGNOSTIC_LIMIT=2048 };
@@ -159,7 +160,7 @@ static int journal_read(demo_guard *g) {
     return ok?0:EIO;
 }
 
-static int sample(demo_guard *g,ohc_demo_bluetooth_sample *out,bool startup) {
+static int sample_until(demo_guard *g,ohc_demo_bluetooth_sample *out,bool startup,int64_t limit) {
     *out=(ohc_demo_bluetooth_sample){.reason=OHC_DEMO_OBS_TRANSPORT};
     int pair[2];
     if(demo_socketpair(pair))return errno;
@@ -170,6 +171,7 @@ static int sample(demo_guard *g,ohc_demo_bluetooth_sample *out,bool startup) {
     close(pair[1]);
     int result=0,status=0;
     int64_t end=demo_now()+6000;
+    if(limit<end)end=limit;
     if(!error)error=read_exact(g,pair[0],&result,sizeof(result),end,startup);
     if(!error)error=read_exact(g,pair[0],out,sizeof(*out),end,startup);
     close(pair[0]);
@@ -180,6 +182,10 @@ static int sample(demo_guard *g,ohc_demo_bluetooth_sample *out,bool startup) {
         return error?error:EIO;
     }
     return result;
+}
+
+static int sample(demo_guard *g,ohc_demo_bluetooth_sample *out,bool startup) {
+    return sample_until(g,out,startup,INT64_MAX);
 }
 
 enum { BLOCK_DAEMON_JOB=1, BLOCK_TOOL_JOB=2, BLOCK_LE_JOB=4, BLOCK_APPLE_PROCESS=8, BLOCK_PRIVATE_PROCESS=16 };
@@ -304,13 +310,21 @@ static bool intent(void *context) {
     return ok;
 }
 
-/* Same fixed BlueTool/bluetoothd argv as ScanNativeFixedCandidate.c.
- * Tests assert parity against that P1 effect map. No App paths/argv enter it. */
-static bool command(demo_guard *g,bool load,bool tool,bool startup) {
-    ohc_demo_stage stage=load?(tool?OHC_DEMO_STAGE_LOAD_TOOL:OHC_DEMO_STAGE_LOAD_DAEMON):
-        (tool?OHC_DEMO_STAGE_UNLOAD_TOOL:OHC_DEMO_STAGE_UNLOAD_DAEMON);
+typedef enum { APPLE_JOB_DAEMON, APPLE_JOB_TOOL, APPLE_JOB_LE } apple_job;
+static const struct {
+    const char *plist;
+    ohc_demo_stage unload, load;
+} apple_jobs[] = {
+    [APPLE_JOB_DAEMON]={APPLE_DAEMON,OHC_DEMO_STAGE_UNLOAD_DAEMON,OHC_DEMO_STAGE_LOAD_DAEMON},
+    [APPLE_JOB_TOOL]={APPLE_TOOL,OHC_DEMO_STAGE_UNLOAD_TOOL,OHC_DEMO_STAGE_LOAD_TOOL},
+    [APPLE_JOB_LE]={APPLE_LE,OHC_DEMO_STAGE_UNLOAD_LE,OHC_DEMO_STAGE_LOAD_LE},
+};
+
+/* The caller selects a fixed system plist and a non-persistent operation. */
+static bool command(demo_guard *g,bool load,apple_job job,bool startup) {
+    ohc_demo_stage stage=load?apple_jobs[job].load:apple_jobs[job].unload;
     if(startup && cancelled(g))return false;
-    const char *const argv[]={SERVICE,load?"load":"unload",tool?APPLE_TOOL:APPLE_DAEMON,NULL};
+    const char *const argv[]={SERVICE,load?"load":"unload",apple_jobs[job].plist,NULL};
     pid_t child=0;int status=0;
     demo_fd_map retained[]={{g->lock,7},{g->p1_lock,8}};
     int error=demo_spawn(SERVICE,argv,retained,2,&child);
@@ -326,8 +340,9 @@ static bool command(demo_guard *g,bool load,bool tool,bool startup) {
 }
 static bool handoff(void *context) {
     demo_guard *g=context;
-    if(!command(g,false,false,true))return false;
-    if(!command(g,false,true,true))return false;
+    if(!command(g,false,APPLE_JOB_DAEMON,true))return false;
+    if(!command(g,false,APPLE_JOB_TOOL,true))return false;
+    if(!command(g,false,APPLE_JOB_LE,true))return false;
     int64_t end=demo_now()+5000;
     ohc_demo_bluetooth_sample s;
     unsigned complete=0,seen=0;
@@ -445,9 +460,12 @@ static bool restore(void *context) {
     int error;
     int64_t absent_deadline=demo_now()+9000;
     do {
-        error=sample(g,&s,false);
+        error=sample_until(g,&s,false,absent_deadline);
         if(!error && s.private_processes==OHC_N_ABSENT)break;
-        if(!g->recovering || (error && error!=EAGAIN))break;
+        /* launchd can transiently return UNKNOWN after an Apple unload.
+         * Retry within the same recovery budget, requiring a full sample. */
+        if(error!=EAGAIN && (error || !g->recovering))break;
+        if(demo_now()>=absent_deadline)break;
         (void)poll(NULL,0,100);
     }while(demo_now()<absent_deadline);
     /* Never load Apple while an independent sample sees a live private stack,
@@ -457,8 +475,11 @@ static bool restore(void *context) {
         event(g,OHC_DEMO_STAGE_RECOVERY_REQUIRED,error?error:EBUSY,0);
         return report_restore(g,"private-absence-unconfirmed",g->error);
     }
-    if(s.tool_job!=OHC_N_PRESENT)(void)command(g,true,true,false);
-    if(s.daemon_job!=OHC_N_PRESENT)(void)command(g,true,false,false);
+    /* The original durable pending record was admitted only from the full
+     * Apple baseline. Restore only its absent jobs, including after a crash. */
+    if(s.tool_job==OHC_N_ABSENT)(void)command(g,true,APPLE_JOB_TOOL,false);
+    if(s.daemon_job==OHC_N_ABSENT)(void)command(g,true,APPLE_JOB_DAEMON,false);
+    if(s.le_job==OHC_N_ABSENT)(void)command(g,true,APPLE_JOB_LE,false);
     int64_t end=demo_now()+6000;
     unsigned complete=0,seen=0;
     do {

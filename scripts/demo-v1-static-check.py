@@ -39,7 +39,8 @@ demo_observer_header = (root / "theos/scan-owner/ScanTargetRecoveryFacts.h").rea
 for needle in ["OHC_DEMO_OBS_PID_CHURN", "OHC_DEMO_OBS_PROCESS_CONFLICT", "OHC_DEMO_OBS_TRANSPORT"]:
     if needle not in demo_observer_header: raise SystemExit("missing fixed Observer reason " + needle)
 demo_guard_fixture = (root / "scripts/demo-local-guard-tests.c").read_text()
-for needle in ["RELEASE_LE_PRESENT", "blockers=0x04", "private-absence-unconfirmed", "RETRY_RELEASE_RECOVERY"]:
+for needle in ["RELEASE_LE_PRESENT", "blockers=0x0c", "private-absence-unconfirmed", "RETRY_RELEASE_RECOVERY",
+               "STOP_DURING_LE_UNLOAD", "FAIL_LE_UNLOAD"]:
     if needle not in demo_guard_fixture: raise SystemExit("missing release/restore fixture " + needle)
 if "ScanOwnerForegroundStartUnavailable.m" in makefile:
     raise SystemExit("Demo must not compile the P1 Mach Start fallback")

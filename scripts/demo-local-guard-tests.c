@@ -62,10 +62,10 @@ static int fixture_spawn(const char *, const char *const[], const demo_fd_map *,
 #undef arc4random_buf
 
 typedef enum { WAIT_FOR_STOP, EXIT_ABNORMALLY, RESTART_RECOVERY, FENCED_START,
-    RELEASE_LE_PRESENT, RETRY_RELEASE_RECOVERY } scenario;
+    RELEASE_LE_PRESENT, RETRY_RELEASE_RECOVERY, STOP_DURING_LE_UNLOAD, FAIL_LE_UNLOAD } scenario;
 static scenario mode;
 static const char *state_path;
-static bool apple_daemon = true, apple_tool = true;
+static bool apple_daemon = true, apple_tool = true, apple_le = true;
 static int crash_trigger = -1;
 static unsigned observations;
 static bool release_diagnosed, restore_diagnosed;
@@ -89,12 +89,14 @@ static void fixture_syslog(int level, const char *format, ...) {
     assert(n > 0 && (size_t)n < sizeof(line));
     if (mode == RELEASE_LE_PRESENT) {
         if (strstr(line, "mode=session check=release ")) {
-            assert(!release_diagnosed && strstr(line, "probe_errno=0 reason=0") && strstr(line, "blockers=0x04"));
+            assert(!release_diagnosed && strstr(line, "probe_errno=0 reason=0") && strstr(line, "blockers=0x0c"));
             release_diagnosed = true;
         } else if (strstr(line, "mode=session check=private-before-restore ")) {
             char expected[64];
             snprintf(expected, sizeof(expected), "probe_errno=%d reason=%u", EAGAIN, (unsigned)OHC_DEMO_OBS_PID_CHURN);
-            assert(strstr(line, expected) && strstr(line, "complete=0 blockers=0x00"));
+            char timed_out[64];
+            snprintf(timed_out, sizeof(timed_out), "probe_errno=%d reason=%u", ETIMEDOUT, (unsigned)OHC_DEMO_OBS_TRANSPORT);
+            assert((strstr(line, expected) || strstr(line, timed_out)) && strstr(line, "complete=0 blockers=0x00"));
         } else if (strstr(line, "mode=session outcome=private-absence-unconfirmed ")) {
             restore_diagnosed = true;
         }
@@ -170,7 +172,7 @@ static int read_journal(demo_journal *journal) {
     return result;
 }
 
-static void fake_child(const char *path, const demo_fd_map *map, size_t count) {
+static void fake_child(const char *path, const char *const argv[], const demo_fd_map *map, size_t count) {
     /* All fixture and Guard fds are allocated in this low range. Close the
      * inherited peer ends so reads genuinely see EOF when Guard closes. */
     for (size_t i = 0; i < count; ++i) assert(map[i].source < 256);
@@ -186,14 +188,17 @@ static void fake_child(const char *path, const demo_fd_map *map, size_t count) {
         ohc_demo_bluetooth_sample sample = {
             .daemon_job = apple_daemon ? OHC_N_PRESENT : OHC_N_ABSENT,
             .tool_job = apple_tool ? OHC_N_PRESENT : OHC_N_ABSENT,
-            .le_job = (apple_daemon || mode == RELEASE_LE_PRESENT) ? OHC_N_PRESENT : OHC_N_ABSENT,
-            .apple_processes = apple_daemon ? OHC_N_PRESENT : OHC_N_ABSENT,
+            .le_job = apple_le ? OHC_N_PRESENT : OHC_N_ABSENT,
+            .apple_processes = (apple_daemon || apple_tool || apple_le) ? OHC_N_PRESENT : OHC_N_ABSENT,
             .private_processes = OHC_N_ABSENT,
         };
         int result = 0;
         if (release_diagnosed) {
             result = EAGAIN;
             sample = (ohc_demo_bluetooth_sample){.reason = OHC_DEMO_OBS_PID_CHURN};
+        } else if (mode == WAIT_FOR_STOP && observations == 3) {
+            result = EAGAIN;
+            sample = (ohc_demo_bluetooth_sample){.reason = OHC_DEMO_OBS_JOB_BEFORE, .job = 1, .launch_status = -1};
         }
         assert(!demo_write(channel, &result, sizeof(result), deadline));
         assert(!demo_write(channel, &sample, sizeof(sample), deadline));
@@ -219,6 +224,13 @@ static void fake_child(const char *path, const demo_fd_map *map, size_t count) {
         assert(read_exact(NULL, channel, &message, 1, deadline, false) == EPIPE);
     } else {
         assert(!strcmp(path, SERVICE));
+        bool le_unload = !strcmp(argv[1], "unload") && !strcmp(argv[2], APPLE_LE);
+        if (mode == STOP_DURING_LE_UNLOAD && le_unload) {
+            signal(SIGTERM, SIG_DFL);
+            assert(write(crash_trigger, "!", 1) == 1);
+            for (;;) pause();
+        }
+        if (mode == FAIL_LE_UNLOAD && le_unload) _exit(42);
     }
     _exit(0);
 }
@@ -234,18 +246,30 @@ static int fixture_spawn(const char *path, const char *const argv[], const demo_
         bool load = !strcmp(argv[1], "load");
         assert(load || !strcmp(argv[1], "unload"));
         assert(!argv[3]);
-        bool daemon = !strcmp(argv[2], APPLE_DAEMON);
-        assert(daemon || !strcmp(argv[2], APPLE_TOOL));
-        bool *job = daemon ? &apple_daemon : &apple_tool;
+        bool *job;
+        if (!strcmp(argv[2], "/System/Library/LaunchDaemons/com.apple.bluetoothd.plist")) job = &apple_daemon;
+        else if (!strcmp(argv[2], "/System/Library/LaunchDaemons/com.apple.BlueTool.plist")) job = &apple_tool;
+        else {
+            assert(!strcmp(argv[2], "/System/Library/LaunchDaemons/com.apple.BTServer.le.plist"));
+            job = &apple_le;
+        }
         assert(*job != load);
-        *job = load;
+        if (load) {
+            assert(observations >= (mode == RETRY_RELEASE_RECOVERY ? 1u : 2u));
+            if (mode == WAIT_FOR_STOP)
+                assert(observations == 4 && journal.daemon_intent && journal.private_off);
+        }
+        /* Failure before the effect and success with no effect both leave LE
+         * present. Stop below models interruption after LE was removed. */
+        if (load || job != &apple_le || (mode != FAIL_LE_UNLOAD && mode != RELEASE_LE_PRESENT))
+            *job = load;
     } else {
         assert(count && map[0].target == 3);
         if (!strcmp(path, OHC_DEMO_OBSERVER)) {
             ++observations;
         } else if (!strcmp(path, OHC_DEMO_DAEMON)) {
             demo_journal journal;
-            assert(mode != RESTART_RECOVERY && mode != RELEASE_LE_PRESENT && !apple_daemon && !apple_tool);
+            assert((mode == WAIT_FOR_STOP || mode == EXIT_ABNORMALLY) && !apple_daemon && !apple_tool && !apple_le);
             assert(!read_journal(&journal) && journal.daemon_intent == 1 && !journal.private_off);
         } else {
             assert(!strcmp(path, OHC_DEMO_OWNER) && mode == EXIT_ABNORMALLY);
@@ -253,7 +277,7 @@ static int fixture_spawn(const char *path, const char *const argv[], const demo_
     }
     *child = fork();
     if (*child < 0) return errno;
-    if (!*child) fake_child(path, map, count);
+    if (!*child) fake_child(path, argv, map, count);
     return 0;
 }
 
@@ -262,10 +286,13 @@ static pid_t run_guard(scenario test, int control[2], int trigger[2]) {
     assert(pid >= 0);
     if (pid) return pid;
     mode = test;
-    if (test == RETRY_RELEASE_RECOVERY) apple_daemon = apple_tool = false;
+    /* A delayed unload can finish between the failed release sample and
+     * the fresh Guard. Recovery must reconstruct all three from pending. */
+    if (test == RETRY_RELEASE_RECOVERY) apple_daemon = apple_tool = apple_le = false;
     if (trigger) {
-        close(trigger[1]);
-        crash_trigger = trigger[0];
+        bool signal_started = test == STOP_DURING_LE_UNLOAD;
+        close(trigger[signal_started ? 0 : 1]);
+        crash_trigger = trigger[signal_started ? 1 : 0];
     }
     if (control) {
         close(control[0]);
@@ -277,7 +304,8 @@ static pid_t run_guard(scenario test, int control[2], int trigger[2]) {
     int result = guard_entry(arguments[1] ? 2 : 1, arguments);
     if (test == RESTART_RECOVERY) assert(observations == 2);
     if (test == RELEASE_LE_PRESENT) assert(release_diagnosed && restore_diagnosed);
-    if (test == RETRY_RELEASE_RECOVERY) assert(observations == 2 && restore_diagnosed);
+    if (test == RETRY_RELEASE_RECOVERY) assert(observations == 2 && apple_daemon && apple_tool && apple_le && restore_diagnosed);
+    if (test == WAIT_FOR_STOP) assert(observations == 5 && apple_daemon && apple_tool && apple_le);
     _exit(result);
 }
 
@@ -287,16 +315,20 @@ static void wait_for_exit(pid_t pid, int expected) {
     assert(WIFEXITED(status) && WEXITSTATUS(status) == expected);
 }
 
-static ohc_demo_event expect(int fd, ohc_demo_stage stage, int error) {
+static ohc_demo_event expect_errno(int fd, ohc_demo_stage stage, int error, int alternate_error) {
     ohc_demo_event event;
     int fds[2];
-    assert(demo_read_event(fd, &event, fds, demo_now()+8000) == 1);
-    assert(event.stage == (uint32_t)stage && event.error == error);
+    assert(demo_read_event(fd, &event, fds, demo_now()+12000) == 1);
+    assert(event.stage == (uint32_t)stage && (event.error == error || event.error == alternate_error));
     for (size_t i = 0; i < 2; ++i) if (fds[i] >= 0) close(fds[i]);
     return event;
 }
 
-static int start(pid_t *pid, scenario test, int trigger[2]) {
+static ohc_demo_event expect(int fd, ohc_demo_stage stage, int error) {
+    return expect_errno(fd, stage, error, error);
+}
+
+static int begin(pid_t *pid, scenario test, int trigger[2]) {
     int control[2];
     assert(!demo_socketpair(control));
     *pid = run_guard(test, control, trigger);
@@ -308,14 +340,23 @@ static int start(pid_t *pid, scenario test, int trigger[2]) {
         expect(control[0], OHC_DEMO_STAGE_JOURNAL, 0);
         expect(control[0], OHC_DEMO_STAGE_UNLOAD_DAEMON, 0);
         expect(control[0], OHC_DEMO_STAGE_UNLOAD_TOOL, 0);
-        expect(control[0], OHC_DEMO_STAGE_RELEASE_CHECK, test == RELEASE_LE_PRESENT ? EAGAIN : 0);
     }
     return control[0];
 }
 
-static void expect_apple_restored(int fd) {
+static int start(pid_t *pid, scenario test, int trigger[2]) {
+    int fd = begin(pid, test, trigger);
+    if (test != FENCED_START) {
+        expect(fd, OHC_DEMO_STAGE_UNLOAD_LE, 0);
+        expect(fd, OHC_DEMO_STAGE_RELEASE_CHECK, test == RELEASE_LE_PRESENT ? EAGAIN : 0);
+    }
+    return fd;
+}
+
+static void expect_apple_restored(int fd, bool restore_le) {
     expect(fd, OHC_DEMO_STAGE_LOAD_TOOL, 0);
     expect(fd, OHC_DEMO_STAGE_LOAD_DAEMON, 0);
+    if (restore_le) expect(fd, OHC_DEMO_STAGE_LOAD_LE, 0);
     expect(fd, OHC_DEMO_STAGE_BASELINE_CHECK, 0);
 }
 
@@ -341,10 +382,46 @@ static void stop_during_start(bool disconnect) {
     expect(fd, OHC_DEMO_STAGE_OWNER, ECANCELED);
     expect(fd, OHC_DEMO_STAGE_STOPPING, 0);
     expect(fd, OHC_DEMO_STAGE_PRIVATE_OFF, 0);
-    expect_apple_restored(fd);
+    expect_apple_restored(fd, true);
     expect(fd, OHC_DEMO_STAGE_IDLE, 0);
     close(fd);
     wait_for_exit(pid, 0);
+    assert(read_journal(&journal) == ENOENT);
+}
+
+static void stop_during_le_unload(void) {
+    int trigger[2];
+    assert(!pipe(trigger));
+    pid_t pid;
+    int fd = begin(&pid, STOP_DURING_LE_UNLOAD, trigger);
+    close(trigger[1]);
+    char started;
+    int64_t deadline = demo_now()+3000;
+    assert(!read_exact(NULL, trigger[0], &started, 1, deadline, false) && started == '!');
+    close(trigger[0]);
+    const char stop = OHC_DEMO_STOP_BYTE;
+    assert(!demo_write(fd, &stop, 1, deadline));
+    expect(fd, OHC_DEMO_STAGE_UNLOAD_LE, ETIMEDOUT);
+    expect(fd, OHC_DEMO_STAGE_STOPPING, 0);
+    expect_apple_restored(fd, true);
+    expect(fd, OHC_DEMO_STAGE_IDLE, 0);
+    close(fd);
+    wait_for_exit(pid, 0);
+    demo_journal journal;
+    assert(read_journal(&journal) == ENOENT);
+}
+
+static void failed_le_unload(void) {
+    pid_t pid;
+    int fd = begin(&pid, FAIL_LE_UNLOAD, NULL);
+    ohc_demo_event failure = expect(fd, OHC_DEMO_STAGE_UNLOAD_LE, EIO);
+    assert(WIFEXITED(failure.child_status) && WEXITSTATUS(failure.child_status) == 42);
+    expect(fd, OHC_DEMO_STAGE_STOPPING, 0);
+    expect_apple_restored(fd, false);
+    expect(fd, OHC_DEMO_STAGE_REJECTED, EIO);
+    close(fd);
+    wait_for_exit(pid, 75);
+    demo_journal journal;
     assert(read_journal(&journal) == ENOENT);
 }
 
@@ -368,7 +445,7 @@ static void crash_and_restart(void) {
     expect(fd, OHC_DEMO_STAGE_PRIVATE_OFF, EPIPE);
     ohc_demo_event status = expect(fd, OHC_DEMO_STAGE_PRIVATE_OFF, EIO);
     assert(status.child_status == dead.child_status);
-    expect_apple_restored(fd);
+    expect_apple_restored(fd, true);
     expect(fd, OHC_DEMO_STAGE_RECOVERY_REQUIRED, EIO);
     close(fd);
     wait_for_exit(pid, 74);
@@ -411,7 +488,7 @@ static void release_rejected_then_recovered(bool file_available) {
     pid_t pid;
     int fd = start(&pid, RELEASE_LE_PRESENT, NULL);
     expect(fd, OHC_DEMO_STAGE_STOPPING, 0);
-    expect(fd, OHC_DEMO_STAGE_RECOVERY_REQUIRED, EAGAIN);
+    expect_errno(fd, OHC_DEMO_STAGE_RECOVERY_REQUIRED, EAGAIN, ETIMEDOUT);
     close(fd);
     wait_for_exit(pid, 74);
     demo_journal journal;
@@ -421,7 +498,7 @@ static void release_rejected_then_recovered(bool file_available) {
     if (file_available) {
         session_size = read_diagnostic(session);
         assert(session_size && session[session_size - 1] == '\n');
-        assert(strstr(session, "DEMO_CHECK mode=session check=release ") && strstr(session, "blockers=0x04\n"));
+        assert(strstr(session, "DEMO_CHECK mode=session check=release ") && strstr(session, "blockers=0x0c\n"));
         assert(strstr(session, "DEMO_RESTORE mode=session outcome=private-absence-unconfirmed "));
         assert(!strstr(session, "mode=launcher-retry"));
     }
@@ -518,6 +595,9 @@ int main(int argc, char **argv) {
     if (argc == 2 || !strcmp(argv[2], "stop")) {
         stop_during_start(false);
         stop_during_start(true);
+        stop_during_le_unload();
+        failed_le_unload();
+        puts("Demo Guard BTServer.le unload, interrupted unload and fixed-baseline rollback passed");
         /* The file safety checks start with an empty diagnostic path. */
         int directory = fixture_directory();
         assert(directory >= 0);

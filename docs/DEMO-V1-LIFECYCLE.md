@@ -57,4 +57,20 @@ cat /var/jb/var/db/openhc-demo-v1/bluetooth-diagnostics.log
 - `restart` 先模拟两项卸载完成但 BTServer.le 仍登记，断言 release 摘要只报告该项，随后原会话因进程清单变化而未能恢复，独立 `--recover` 复采基线并持久清除 `pending`。随后在 `OWNER_CONNECTED` 后让 daemon 子进程以状态 42 退出且不返回 OFF。生产 Guard 记录子进程退出，在临时文件系统保留实际 `pending`。从干净进程执行生产 `--recover` 入口后，即使 Apple 基线样本已确认，仍要求恢复，并拒绝下一次 Start。断言重试未启动任何子进程，且保留原记录及 inode。诊断夹具另核对原会话和重试的摘要顺序、严格 0600、链接及非普通文件拒绝、大小上限和短写回滚。诊断路径被符号链接占用时，原会话仍报告需要恢复，重试仍清除 pending。
 - 进程夹具只替换固定安装路径、签名身份与 Observer、launchctl、Owner、BTdaemon 可执行文件。Guard 入口、socket/描述符传递、子进程退出码、持久化和重启判定走生产代码。夹具不执行真实 Launcher 的 launchd check-in、Apple 观察与蓝牙操作，也不模拟断电后的存储持久性。
 - Windows 主机内的 Linux 虚拟机以非 root 身份运行了生命周期、IPC 和两项 Guard 进程夹具。Windows 本地运行了派生测试，并交叉链接了 Darwin arm64 Guard 进程夹具。Darwin 运行结果、完整 iPhoneOS Objective-C/BTdaemon 链接和包审计由整合 CI 验证。`launch_activate_socket` 在目标 iPadOS 的可用性、有效签名 audit-token 校验、真实控制器独占和 BlueTool OFF/基线均未在本机软件测试证明；阶段 B 在获准设备上验证。
-- 当前复用的 `ScanDeviceNearbyNetworkPlatformUnavailable.m` 在真实 FE36 后拒绝网络平台接续。此切片不宣称设备已出码、实际 Wi‑Fi/TCP 关联或首帧；网络具体平台仍是后续整合点，不能用模拟成功替代。
+
+## 阶段 C：沿用 iPad 自建热点，平台接线仍阻塞
+
+用户已确认 Showcase 在其 iPad 上能用同一台 iPad 的自建热点完成连接。这确认了测试拓扑，不等于验证 Demo 的 HiCar 加入、作用域绑定或恢复。参考固定的 Showcase `ce9d1d50758f67307deb3f00c901a8e82894930c`：
+
+- `README.md`、`REQUIREMENTS.md` 要求具有 Personal Hotspot 的越狱接收端；文档所列 rootless 样机为 iPhone 7 / iOS 15.8.4 / Dopamine。`source/Showcase.m` 的 `showcase_mis_manager`、`startHotspotAttempt` 及 `pollAP` 使用 `MISManager` 请求 ON、通过 MobileWiFi 请求发现，并等 `bridge100` up 后再启动 CarPlay 的蓝牙流程。频段由系统选择；源码还有重试和手动设置分支，用户的连接结果不区分命中了哪个分支。
+- Showcase 在 UI 中配置实际热点的 SSID 和密码（`apSSID` / `apPassword`），不是从 `MISManager` 获得。正常 Stop 根据 App 的 `hotspotStartedByShowcase` 标志撤销发现和关闭其启动的热点；这不是 Demo 已认证会话的网络 capability，也不是 Demo Guard 可独立验证的恢复记录。不要借用 Showcase 的偏好文件、秘密、BTstack 或恢复进程。
+
+Demo 基线 `356317c` 只在同一代次 FE36 交付密钥后检查 MIS OFF 且 `bridge100` down。现有 `ScanHotspotMIS.m` 和 `ScanHotspotLifecycle.c` 能提供受限的 MIS 状态采样及单次 ON/OFF 状态机，但不提供热点凭据、经确认的发现行为或离开 Owner 进程后的恢复。`DemoGuard.c` 的 `pending` 仅记录蓝牙 daemon 意图及 OFF 证据；普通 Stop 和 Launcher 的 `--recover` 都不能代为确认热点 OFF/down。因而保留 `ScanDeviceNearbyNetworkPlatformUnavailable.m`：基线不满足会报 `OPENHC_NEARBY_AFTER_FE36_HOTSPOT_BASELINE_DENIED`，基线满足仍会报 `OPENHC_NEARBY_AFTER_FE36_PLATFORM_DENIED`，两者均不启动热点或宣告网络成功。
+
+接入 provider 并安排首次真机 Start/Stop 前，至少需要：
+
+1. 确认目标机在 Demo root Owner 下的 MIS 路径和常规发现调用，单独确认是否需要 Showcase 使用的 MobileWiFi 发现请求；不引入 Wi-Fi 电源重置或借用已开启的热点。由用户在设备上通过受保护的 Demo 配置提供实际 SSID 和密码，不将值写入源码、日志或工单。
+2. 在请求 ON 前，让现有 Demo Guard 持久记录原代次下的热点清理责任，并让普通 Stop 和独立 `--recover` 都能在 Owner 已退出时做有界清理、实际复采 MIS OFF / `bridge100` down。未确认时保留 `pending`，不得报告 `IDLE`。
+3. 确认目标机的实时热点 BSSID/频率与 `bridge100` IPv4，及配对手机加入后实际使用的 IPv4 分配方式。Nearby 在手机加入前就需要候选 `phoneIp`；不能把猜出的地址当成授权。监听和后续 socket 都必须限定到原接口，接受前后用同一次 FE36 会话报告的站点 MAC、实时热点站点和 `bridge100` 邻居条目核对实际对端。已存在的 `ScanHotspotRadio` / `ScanHotspotNeighbor` 查询可作为候选，仍需在目标机确认，既不能只凭首个 TCP 连接，也不能用 CarPlay 连接结果代替验证。
+
+真机应使用批准的 Demo 签名包及原配对手机，先正常退出 Showcase 并确认热点处于 OFF/down；按同一代次观察 Demo FE36、网络连接，最后按 Stop 并确认蓝牙恢复、热点 OFF/down 和 `pending` 清除。此工作未连接设备、未运行热点，也不宣称 Demo 已建立网络或显示首帧。

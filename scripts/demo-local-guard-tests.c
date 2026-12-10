@@ -6,6 +6,8 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
+#include <stdarg.h>
+#include <syslog.h>
 #include <stdlib.h>
 #include <string.h>
 #if !defined(__APPLE__)
@@ -28,6 +30,7 @@ static int fixture_fstat(int, struct stat *);
 static int fixture_fstatat(int, const char *, struct stat *, int);
 static bool fixture_parent(const char *);
 static bool fixture_peer(int);
+static void fixture_syslog(int, const char *, ...);
 static int fixture_spawn(const char *, const char *const[], const demo_fd_map *, size_t, pid_t *);
 
 #define main guard_entry
@@ -40,6 +43,7 @@ static int fixture_spawn(const char *, const char *const[], const demo_fd_map *,
 #define realpath fixture_realpath
 #define fstat fixture_fstat
 #define fstatat fixture_fstatat
+#define syslog fixture_syslog
 #include "../theos/demo-local/DemoGuard.c"
 #undef main
 #undef demo_state_directory
@@ -51,14 +55,41 @@ static int fixture_spawn(const char *, const char *const[], const demo_fd_map *,
 #undef realpath
 #undef fstat
 #undef fstatat
+#undef syslog
 #undef arc4random_buf
 
-typedef enum { WAIT_FOR_STOP, EXIT_ABNORMALLY, RESTART_RECOVERY, FENCED_START } scenario;
+typedef enum { WAIT_FOR_STOP, EXIT_ABNORMALLY, RESTART_RECOVERY, FENCED_START,
+    RELEASE_LE_PRESENT, RETRY_RELEASE_RECOVERY } scenario;
 static scenario mode;
 static const char *state_path;
 static bool apple_daemon = true, apple_tool = true;
 static int crash_trigger = -1;
 static unsigned observations;
+static bool release_diagnosed, restore_diagnosed;
+
+static void fixture_syslog(int level, const char *format, ...) {
+    assert(level == LOG_NOTICE);
+    char line[320];
+    va_list args;
+    va_start(args, format);
+    int n = vsnprintf(line, sizeof(line), format, args);
+    va_end(args);
+    assert(n > 0 && (size_t)n < sizeof(line));
+    if (mode == RELEASE_LE_PRESENT) {
+        if (strstr(line, "mode=session check=release ")) {
+            assert(!release_diagnosed && strstr(line, "probe_errno=0 reason=0") && strstr(line, "blockers=0x04"));
+            release_diagnosed = true;
+        } else if (strstr(line, "mode=session check=private-before-restore ")) {
+            char expected[64];
+            snprintf(expected, sizeof(expected), "probe_errno=%d reason=%u", EAGAIN, (unsigned)OHC_DEMO_OBS_PID_CHURN);
+            assert(strstr(line, expected) && strstr(line, "complete=0 blockers=0x00"));
+        } else if (strstr(line, "mode=session outcome=private-absence-unconfirmed ")) {
+            restore_diagnosed = true;
+        }
+    } else if (mode == RETRY_RELEASE_RECOVERY && strstr(line, "mode=launcher-retry outcome=pending-cleared errno=0")) {
+        restore_diagnosed = true;
+    }
+}
 
 static int fixture_directory(void) {
     return open(state_path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
@@ -143,11 +174,15 @@ static void fake_child(const char *path, const demo_fd_map *map, size_t count) {
         ohc_demo_bluetooth_sample sample = {
             .daemon_job = apple_daemon ? OHC_N_PRESENT : OHC_N_ABSENT,
             .tool_job = apple_tool ? OHC_N_PRESENT : OHC_N_ABSENT,
-            .le_job = apple_daemon ? OHC_N_PRESENT : OHC_N_ABSENT,
+            .le_job = (apple_daemon || mode == RELEASE_LE_PRESENT) ? OHC_N_PRESENT : OHC_N_ABSENT,
             .apple_processes = apple_daemon ? OHC_N_PRESENT : OHC_N_ABSENT,
             .private_processes = OHC_N_ABSENT,
         };
-        const int result = 0;
+        int result = 0;
+        if (release_diagnosed) {
+            result = EAGAIN;
+            sample = (ohc_demo_bluetooth_sample){.reason = OHC_DEMO_OBS_PID_CHURN};
+        }
         assert(!demo_write(channel, &result, sizeof(result), deadline));
         assert(!demo_write(channel, &sample, sizeof(sample), deadline));
     } else if (!strcmp(path, OHC_DEMO_DAEMON)) {
@@ -198,7 +233,7 @@ static int fixture_spawn(const char *path, const char *const argv[], const demo_
             ++observations;
         } else if (!strcmp(path, OHC_DEMO_DAEMON)) {
             demo_journal journal;
-            assert(mode != RESTART_RECOVERY && !apple_daemon && !apple_tool);
+            assert(mode != RESTART_RECOVERY && mode != RELEASE_LE_PRESENT && !apple_daemon && !apple_tool);
             assert(!read_journal(&journal) && journal.daemon_intent == 1 && !journal.private_off);
         } else {
             assert(!strcmp(path, OHC_DEMO_OWNER) && mode == EXIT_ABNORMALLY);
@@ -215,6 +250,7 @@ static pid_t run_guard(scenario test, int control[2], int trigger[2]) {
     assert(pid >= 0);
     if (pid) return pid;
     mode = test;
+    if (test == RETRY_RELEASE_RECOVERY) apple_daemon = apple_tool = false;
     if (trigger) {
         close(trigger[1]);
         crash_trigger = trigger[0];
@@ -224,9 +260,12 @@ static pid_t run_guard(scenario test, int control[2], int trigger[2]) {
         assert(dup2(control[1], 3) == 3);
         if (control[1] != 3) close(control[1]);
     }
-    char *arguments[] = {"openhc-demo-guard", test == RESTART_RECOVERY ? "--recover" : NULL, NULL};
+    char *arguments[] = {"openhc-demo-guard",
+        (test == RESTART_RECOVERY || test == RETRY_RELEASE_RECOVERY) ? "--recover" : NULL, NULL};
     int result = guard_entry(arguments[1] ? 2 : 1, arguments);
     if (test == RESTART_RECOVERY) assert(observations == 2);
+    if (test == RELEASE_LE_PRESENT) assert(release_diagnosed && restore_diagnosed);
+    if (test == RETRY_RELEASE_RECOVERY) assert(observations == 2 && restore_diagnosed);
     _exit(result);
 }
 
@@ -239,7 +278,7 @@ static void wait_for_exit(pid_t pid, int expected) {
 static ohc_demo_event expect(int fd, ohc_demo_stage stage, int error) {
     ohc_demo_event event;
     int fds[2];
-    assert(demo_read_event(fd, &event, fds, demo_now()+5000) == 1);
+    assert(demo_read_event(fd, &event, fds, demo_now()+8000) == 1);
     assert(event.stage == (uint32_t)stage && event.error == error);
     for (size_t i = 0; i < 2; ++i) if (fds[i] >= 0) close(fds[i]);
     return event;
@@ -257,7 +296,7 @@ static int start(pid_t *pid, scenario test, int trigger[2]) {
         expect(control[0], OHC_DEMO_STAGE_JOURNAL, 0);
         expect(control[0], OHC_DEMO_STAGE_UNLOAD_DAEMON, 0);
         expect(control[0], OHC_DEMO_STAGE_UNLOAD_TOOL, 0);
-        expect(control[0], OHC_DEMO_STAGE_RELEASE_CHECK, 0);
+        expect(control[0], OHC_DEMO_STAGE_RELEASE_CHECK, test == RELEASE_LE_PRESENT ? EAGAIN : 0);
     }
     return control[0];
 }
@@ -340,6 +379,20 @@ static void crash_and_restart(void) {
     close(directory);
 }
 
+static void release_rejected_then_recovered(void) {
+    pid_t pid;
+    int fd = start(&pid, RELEASE_LE_PRESENT, NULL);
+    expect(fd, OHC_DEMO_STAGE_STOPPING, 0);
+    expect(fd, OHC_DEMO_STAGE_RECOVERY_REQUIRED, EAGAIN);
+    close(fd);
+    wait_for_exit(pid, 74);
+    demo_journal journal;
+    assert(!read_journal(&journal) && !journal.daemon_intent && !journal.private_off);
+    pid = run_guard(RETRY_RELEASE_RECOVERY, NULL, NULL);
+    wait_for_exit(pid, 0);
+    assert(read_journal(&journal) == ENOENT);
+}
+
 int main(int argc, char **argv) {
     assert(argc == 2 || argc == 3);
     assert(argc == 2 || !strcmp(argv[2], "stop") || !strcmp(argv[2], "restart"));
@@ -357,6 +410,8 @@ int main(int argc, char **argv) {
         puts("Demo Guard startup Stop and EOF cancellation passed");
     }
     if (argc == 2 || !strcmp(argv[2], "restart")) {
+        release_rejected_then_recovered();
+        puts("Demo Guard LE release blocker and subsequent Launcher recovery diagnostics passed");
         crash_and_restart();
         puts("Demo Guard daemon exit, restart and durable recovery fence passed");
     }

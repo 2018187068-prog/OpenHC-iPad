@@ -18,6 +18,10 @@ required = [
     root / "scripts/demo-v1-apple-verify.sh",
     root / "scripts/demo-v1-audit.py",
     root / "scripts/demo-v1-audit-summary.py",
+    root / "theos/demo-local/DemoGuard.c",
+    root / "theos/scan-owner/ScanTargetRecoveryFacts.h",
+    root / "theos/scan-owner/ScanTargetRecoveryFacts.c",
+    root / "scripts/demo-local-guard-tests.c",
     root / "scripts/demo-v1-ui-tests.sh",
     root / ".github/workflows/demo-v1.yml",
     root / ".github/openhc-demo-v1-recipient.agepub",
@@ -28,6 +32,15 @@ if missing: raise SystemExit("missing: " + ", ".join(missing))
 makefile = (root / "theos/demo-v1/Makefile").read_text()
 for needle in ["ARCHS = arm64", "THEOS_PACKAGE_SCHEME = rootless", "openhc-demo-launcher", "DEMO_V1_BTDAEMON_INSTALL_PATH", "openhc-demo-launcher_CODESIGN_FLAGS = -S", "$(OHC_DEMO_LOCAL_APP)", "$(OHC_DEMO_LOCAL_LAUNCHER)", "$(OHC_DEMO_LOCAL_GUARD)", "$(OHC_DEMO_LOCAL_OBSERVER)", "$(OHC_DEMO_LOCAL_OWNER)", "$(OHC_DEMO_LOCAL_OWNER_FRAMEWORKS)", "$(OHC_DEMO_LOCAL_OWNER_LDFLAGS)", "../scan-owner/ScanOwnerForeground.m", "OHC_DEMO_KEYCHAIN_ACCESS_GROUP"]:
     if needle not in makefile: raise SystemExit("Makefile missing " + needle)
+demo_guard = (root / "theos/demo-local/DemoGuard.c").read_text()
+for needle in ["DEMO_CHECK mode=%s check=%s", "DEMO_RESTORE mode=%s", "BLOCK_LE_JOB=4", "BLOCK_APPLE_PROCESS=8", "BLOCK_PRIVATE_PROCESS=16", "private-absence-unconfirmed", "pending-cleared"]:
+    if needle not in demo_guard: raise SystemExit("missing bounded Demo diagnosis " + needle)
+demo_observer_header = (root / "theos/scan-owner/ScanTargetRecoveryFacts.h").read_text()
+for needle in ["OHC_DEMO_OBS_PID_CHURN", "OHC_DEMO_OBS_PROCESS_CONFLICT", "OHC_DEMO_OBS_TRANSPORT"]:
+    if needle not in demo_observer_header: raise SystemExit("missing fixed Observer reason " + needle)
+demo_guard_fixture = (root / "scripts/demo-local-guard-tests.c").read_text()
+for needle in ["RELEASE_LE_PRESENT", "blockers=0x04", "private-absence-unconfirmed", "RETRY_RELEASE_RECOVERY"]:
+    if needle not in demo_guard_fixture: raise SystemExit("missing release/restore fixture " + needle)
 if "ScanOwnerForegroundStartUnavailable.m" in makefile:
     raise SystemExit("Demo must not compile the P1 Mach Start fallback")
 plist_path = root / "theos/demo-v1/Resources/Info.plist"

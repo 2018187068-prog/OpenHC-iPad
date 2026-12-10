@@ -17,6 +17,7 @@
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <syslog.h>
 
 #define SERVICE "/var/jb/usr/bin/launchctl"
 #define APPLE_DAEMON "/System/Library/LaunchDaemons/com.apple.bluetoothd.plist"
@@ -156,6 +157,7 @@ static int journal_read(demo_guard *g) {
 }
 
 static int sample(demo_guard *g,ohc_demo_bluetooth_sample *out,bool startup) {
+    *out=(ohc_demo_bluetooth_sample){.reason=OHC_DEMO_OBS_TRANSPORT};
     int pair[2];
     if(demo_socketpair(pair))return errno;
     pid_t observer=0;
@@ -170,24 +172,33 @@ static int sample(demo_guard *g,ohc_demo_bluetooth_sample *out,bool startup) {
     close(pair[0]);
     if(!error)error=demo_wait(&observer,&status,end);
     if(observer>0)(void)demo_terminate(&observer,demo_now()+1000);
-    if(error)return error;
-    if(result) {
-        fprintf(stderr,"DEMO_OBSERVATION errno=%d job=%u launch_exit=%d\n",
-            result,out->job,out->launch_status);
-        return result;
+    if(error || (!result && (!WIFEXITED(status) || WEXITSTATUS(status)))) {
+        *out=(ohc_demo_bluetooth_sample){.reason=OHC_DEMO_OBS_TRANSPORT};
+        return error?error:EIO;
     }
-    return WIFEXITED(status) && !WEXITSTATUS(status)?0:EIO;
+    return result;
 }
 
-static bool baseline(const ohc_demo_bluetooth_sample *s) {
-    return s->daemon_job==OHC_N_PRESENT && s->tool_job==OHC_N_PRESENT &&
-        s->le_job==OHC_N_PRESENT && s->apple_processes==OHC_N_PRESENT &&
-        s->private_processes==OHC_N_ABSENT;
+enum { BLOCK_DAEMON_JOB=1, BLOCK_TOOL_JOB=2, BLOCK_LE_JOB=4, BLOCK_APPLE_PROCESS=8, BLOCK_PRIVATE_PROCESS=16 };
+static unsigned blockers(const ohc_demo_bluetooth_sample *s,ohc_native_presence apple) {
+    return (s->daemon_job!=apple?BLOCK_DAEMON_JOB:0) |
+        (s->tool_job!=apple?BLOCK_TOOL_JOB:0) | (s->le_job!=apple?BLOCK_LE_JOB:0) |
+        (s->apple_processes!=apple?BLOCK_APPLE_PROCESS:0) |
+        (s->private_processes!=OHC_N_ABSENT?BLOCK_PRIVATE_PROCESS:0);
 }
-static bool released(const ohc_demo_bluetooth_sample *s) {
-    return s->daemon_job==OHC_N_ABSENT && s->tool_job==OHC_N_ABSENT &&
-        s->le_job==OHC_N_ABSENT && s->apple_processes==OHC_N_ABSENT &&
-        s->private_processes==OHC_N_ABSENT;
+static bool baseline(const ohc_demo_bluetooth_sample *s) {return !blockers(s,OHC_N_PRESENT);}
+
+/* One fixed-field report per check, not per poll. Rejected or incomplete
+ * samples never contribute predicate bits. Keep diagnostics out of App IPC. */
+static void report_sample(const demo_guard *g,const char *check,int error,const ohc_demo_bluetooth_sample *s,
+    unsigned complete,unsigned seen_blockers) {
+    syslog(LOG_NOTICE,"DEMO_CHECK mode=%s check=%s probe_errno=%d reason=%u job=%u launch_exit=%d complete=%u blockers=0x%02x",
+        g->recovering?"launcher-retry":"session",check,error,s->reason,s->job,s->launch_status,complete,seen_blockers);
+}
+static bool report_restore(const demo_guard *g,const char *outcome,int error) {
+    syslog(LOG_NOTICE,"DEMO_RESTORE mode=%s outcome=%s errno=%d",
+        g->recovering?"launcher-retry":"session",outcome,error);
+    return !error;
 }
 
 static bool ready(void *context) {
@@ -204,7 +215,10 @@ static bool ready(void *context) {
     }
     ohc_demo_bluetooth_sample s={0};
     int error=sample(g,&s,true);
-    if(error || !baseline(&s) || cancelled(g)) {g->error=error?error:(g->error?g->error:EAGAIN);return false;}
+    if(error || !baseline(&s) || cancelled(g)) {
+        report_sample(g,"baseline-before",error,&s,!error,error?0:blockers(&s,OHC_N_PRESENT));
+        g->error=error?error:(g->error?g->error:EAGAIN);return false;
+    }
     return true;
 }
 static bool intent(void *context) {
@@ -242,12 +256,23 @@ static bool handoff(void *context) {
     if(!command(g,false,false,true))return false;
     if(!command(g,false,true,true))return false;
     int64_t end=demo_now()+5000;
+    ohc_demo_bluetooth_sample s;
+    unsigned complete=0,seen=0;
+    int error;
     do {
-        ohc_demo_bluetooth_sample s={0};
-        int error=sample(g,&s,true);
-        if(!error && released(&s))return event(g,OHC_DEMO_STAGE_RELEASE_CHECK,0,0);
+        error=sample(g,&s,true);
+        if(!error) {
+            unsigned current=blockers(&s,OHC_N_ABSENT);
+            complete++;
+            seen|=current;
+            if(!current) {
+                report_sample(g,"release",0,&s,complete,seen);
+                return event(g,OHC_DEMO_STAGE_RELEASE_CHECK,0,0);
+            }
+        }
         if(error && error!=EAGAIN) {g->error=error;break;}
     }while(demo_now()<end && !cancelled(g));
+    report_sample(g,"release",error,&s,complete,seen);
     event(g,OHC_DEMO_STAGE_RELEASE_CHECK,g->error?g->error:EAGAIN,0);
     return false;
 }
@@ -355,27 +380,38 @@ static bool restore(void *context) {
     /* Never load Apple while an independent sample sees a live private stack,
      * including an orphan. No persisted PID is ever signalled. */
     if(error || s.private_processes!=OHC_N_ABSENT) {
-        event(g,OHC_DEMO_STAGE_RECOVERY_REQUIRED,error?error:EBUSY,0);return false;
+        report_sample(g,"private-before-restore",error,&s,!error,error?0:BLOCK_PRIVATE_PROCESS);
+        event(g,OHC_DEMO_STAGE_RECOVERY_REQUIRED,error?error:EBUSY,0);
+        return report_restore(g,"private-absence-unconfirmed",g->error);
     }
     if(s.tool_job!=OHC_N_PRESENT)(void)command(g,true,true,false);
     if(s.daemon_job!=OHC_N_PRESENT)(void)command(g,true,false,false);
     int64_t end=demo_now()+6000;
+    unsigned complete=0,seen=0;
     do {
         error=sample(g,&s,false);
-        if(!error && baseline(&s))break;
+        if(!error) {
+            complete++;
+            seen|=blockers(&s,OHC_N_PRESENT);
+            if(baseline(&s))break;
+        }
     }while(demo_now()<end && (!error || error==EAGAIN));
     bool confirmed=!error && baseline(&s);
+    report_sample(g,"baseline-after",error,&s,complete,seen);
     event(g,OHC_DEMO_STAGE_BASELINE_CHECK,confirmed?0:(error?error:EAGAIN),0);
     if(!confirmed || !clean || (g->journal.daemon_intent && !g->journal.private_off)) {
         if(!g->error || g->error==ECANCELED)g->error=EOWNERDEAD;
-        return false;
+        return report_restore(g,!confirmed?"baseline-unconfirmed":"private-cleanup-unconfirmed",g->error);
     }
-    if(unlinkat(g->directory,"pending",0)) {g->error=errno;return false;}
+    if(unlinkat(g->directory,"pending",0)) {
+        g->error=errno;return report_restore(g,"pending-unlink-failed",g->error);
+    }
     if(fsync(g->directory)) {
         int saved=errno;
-        (void)persist(g);g->error=saved;return false;
+        (void)persist(g);g->error=saved;
+        return report_restore(g,"pending-sync-failed",g->error);
     }
-    return true;
+    return report_restore(g,"pending-cleared",0);
 }
 
 static bool startup_pending(demo_guard *g,ohc_demo_result r) {

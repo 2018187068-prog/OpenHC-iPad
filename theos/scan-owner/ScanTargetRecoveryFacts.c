@@ -242,7 +242,7 @@ bool ohc_target_reservation_idle(int64_t end) {
 #ifdef OHC_DEMO_LOCAL_OBSERVER
 int ohc_target_demo_sample(ohc_demo_bluetooth_sample *result, int64_t end) {
     *result = (ohc_demo_bluetooth_sample){0};
-    if(!within(end))return ETIMEDOUT;
+    if(!within(end)) {result->reason=OHC_DEMO_OBS_BUDGET;return ETIMEDOUT;}
     const unsigned observed[]={OHC_T_JOB_DAEMON,OHC_T_JOB_TOOL,OHC_T_JOB_LE,
         OHC_T_JOB_STACK,OHC_T_JOB_LEGACY_RECOVERY,OHC_T_JOB_START};
     job before[sizeof(observed)/sizeof(observed[0])];
@@ -251,23 +251,42 @@ int ohc_target_demo_sample(ohc_demo_bluetooth_sample *result, int64_t end) {
         before[i]=read_job_checked(observed[i],end,&status);
         result->job=i+1;
         result->launch_status=status;
-        if(before[i].registration==OHC_N_UNKNOWN)return EAGAIN;
-        if(i>=3 && before[i].registration!=OHC_N_ABSENT)return EBUSY;
+        if(before[i].registration==OHC_N_UNKNOWN) {result->reason=OHC_DEMO_OBS_JOB_BEFORE;return EAGAIN;}
+        if(i>=3 && before[i].registration!=OHC_N_ABSENT) {result->reason=OHC_DEMO_OBS_JOB_CONFLICT;return EBUSY;}
     }
-    const inventory inv=read_inventory(NULL,end);
+    const char *incomplete=NULL;
+    const inventory inv=read_inventory_checked(NULL,end,&incomplete,NULL);
     result->job=0;
-    if(inv.helpers==OHC_N_PRESENT || inv.reservation_users || inv.mutator)return EBUSY;
-    if(inv.stack==OHC_N_UNKNOWN || inv.helpers==OHC_N_UNKNOWN ||
-       (inv.apple==OHC_N_PRESENT && before[0].running_pid!=inv.daemon_pid))return EAGAIN;
+    result->launch_status=0;
+    if(inv.helpers==OHC_N_PRESENT || inv.reservation_users || inv.mutator) {
+        result->reason=OHC_DEMO_OBS_PROCESS_CONFLICT;return EBUSY;
+    }
+    if(inv.stack==OHC_N_UNKNOWN || inv.helpers==OHC_N_UNKNOWN) {
+        result->reason=OHC_DEMO_OBS_INVENTORY_UNKNOWN;
+        if(incomplete) {
+            if(!strcmp(incomplete,"pid_list_before"))result->reason=OHC_DEMO_OBS_PID_LIST_BEFORE;
+            else if(!strcmp(incomplete,"pid_path_deadline") || !strcmp(incomplete,"pid_path_incomplete"))
+                result->reason=OHC_DEMO_OBS_PID_PATH;
+            else if(!strcmp(incomplete,"pid_list_after"))result->reason=OHC_DEMO_OBS_PID_LIST_AFTER;
+            else if(!strcmp(incomplete,"pid_list_changed"))result->reason=OHC_DEMO_OBS_PID_CHURN;
+        }
+        return EAGAIN;
+    }
+    if(inv.apple==OHC_N_PRESENT && before[0].running_pid!=inv.daemon_pid) {
+        result->reason=OHC_DEMO_OBS_DAEMON_PID_MISMATCH;return EAGAIN;
+    }
     for(unsigned i=0;i<sizeof(observed)/sizeof(observed[0]);i++) {
         int status=-1;
         const job after=read_job_checked(observed[i],end,&status);
         result->job=i+1;
         result->launch_status=status;
         if(after.registration!=before[i].registration || after.running_pid!=before[i].running_pid ||
-           after.activation!=before[i].activation)return EAGAIN;
+           after.activation!=before[i].activation) {
+            result->reason=after.registration==OHC_N_UNKNOWN?OHC_DEMO_OBS_JOB_AFTER_UNKNOWN:OHC_DEMO_OBS_JOB_CHANGED;
+            return EAGAIN;
+        }
     }
-    if(!within(end))return ETIMEDOUT;
+    if(!within(end)) {result->reason=OHC_DEMO_OBS_BUDGET;return ETIMEDOUT;}
     result->job=0;
     result->launch_status=0;
     result->daemon_job=before[0].registration;

@@ -184,7 +184,7 @@
                 if (result < 0) status = @"阶段：读取失败";
                 else if (result == 0) status = @"阶段：连接已结束";
                 else if (event.stage == OHC_DEMO_STAGE_IDLE) status = @"阶段：IDLE";
-                else status = @"阶段：RECOVERY_REQUIRED";
+                else status = @"阶段：RECOVERY_REQUIRED（本次会话未确认恢复）";
                 [self finishSessionWithStatus:status generation:generation];
             }
         });

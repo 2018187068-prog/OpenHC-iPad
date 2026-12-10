@@ -3,9 +3,18 @@
 #include "ScanRecoveryObserverChannel.h"
 
 #ifdef OHC_DEMO_LOCAL_OBSERVER
+/* Internal Observer-to-Guard diagnostic codes; never raw command output. */
+enum {
+    OHC_DEMO_OBS_NONE, OHC_DEMO_OBS_BUDGET, OHC_DEMO_OBS_JOB_BEFORE,
+    OHC_DEMO_OBS_JOB_CONFLICT, OHC_DEMO_OBS_PID_LIST_BEFORE,
+    OHC_DEMO_OBS_PID_PATH, OHC_DEMO_OBS_PID_LIST_AFTER, OHC_DEMO_OBS_PID_CHURN,
+    OHC_DEMO_OBS_PROCESS_CONFLICT, OHC_DEMO_OBS_INVENTORY_UNKNOWN,
+    OHC_DEMO_OBS_DAEMON_PID_MISMATCH, OHC_DEMO_OBS_JOB_AFTER_UNKNOWN,
+    OHC_DEMO_OBS_JOB_CHANGED, OHC_DEMO_OBS_TRANSPORT
+};
 typedef struct {
     uint32_t daemon_job, tool_job, le_job, apple_processes, private_processes;
-    uint32_t job;
+    uint32_t job, reason;
     int32_t launch_status;
 } ohc_demo_bluetooth_sample;
 int ohc_target_demo_sample(ohc_demo_bluetooth_sample *, int64_t not_after);

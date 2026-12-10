@@ -56,6 +56,7 @@ cd "$repo_root"
 mark_stage host-fixtures
 python3 scripts/demo-v1-static-check.py
 bash scripts/demo-local-run-tests.sh
+bash scripts/demo-v1-hotspot-tests.sh
 mark_stage crypto-input
 python3 scripts/prepare-scan-owner-crypto.py "$crypto_zip"
 mark_stage dmsdp-adapter

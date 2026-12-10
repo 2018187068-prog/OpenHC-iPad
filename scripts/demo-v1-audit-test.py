@@ -20,6 +20,8 @@ AUDIT = Path(__file__).with_name("demo-v1-audit.py")
 SUMMARY = Path(__file__).with_name("demo-v1-audit-summary.py")
 APP = "Applications/OpenHCDemo.app/"
 APP_ID = "org.openhc.demo-v1"
+APP_XML = plistlib.dumps({"application-identifier": APP_ID})
+APP_DER = bytes.fromhex("312e302c0c16") + b"application-identifier" + bytes.fromhex("0c12") + APP_ID.encode()
 UNSIGNED_ID = "OpenHCDemo.804c181c.unsigned"
 BT = "usr/libexec/openhc-demo-v1/OpenHC-BTdaemon"
 OWNER = "usr/libexec/openhc-demo-v1/openhc-demo-owner"
@@ -58,8 +60,19 @@ def macho(role, *extra_slots, with_directory=True, primary=None):
     return header + command + marker + signature
 
 
+def entitlement(slot, magic, payload):
+    return slot, struct.pack(">II", magic, 8 + len(payload)) + payload
+
+
+def signed_app(xml=APP_XML, der=None):
+    slots = [(0x1000, code_directory()), entitlement(5, 0xFADE7171, xml)]
+    if der is not None:
+        slots.append(entitlement(7, 0xFADE7172, der))
+    return macho("app", *slots)
+
+
 FILES = {path: macho(path) for path in BINARIES}
-FILES[BINARIES[0]] = macho(BINARIES[0], (0x1000, code_directory()))
+FILES[BINARIES[0]] = signed_app()
 FILES.update({APP + "Info.plist": b"org.openhc.demo-v1 OpenHCDemo", PLIST: b"launchd"})
 ROOTLESS = "var/jb/"
 CONTROL = b"Package: org.openhc.demo-v1\nVersion: 1\nArchitecture: iphoneos-arm64\nMaintainer: Test\nDescription: Synthetic audit fixture\n"
@@ -115,7 +128,7 @@ def check_encrypted_delivery(out, package, manifest_path, summarize):
 
 def fixture(root, name, change, expected_error=None, *, ldid_result=(0, b""),
             device_candidate=False, owner_stdout=OWNER_XML, owner_der_present=False,
-            package_id="org.openhc.demo-v1"):
+            app_stdout=APP_XML, app_der_present=False, package_id="org.openhc.demo-v1"):
     package, out, bt = (root / f"{name}.{ext}" for ext in ("deb", "out", "bt"))
     bt.write_bytes(FILES[BT])
     directories = sorted({str(parent) for path in FILES for parent in PurePosixPath(ROOTLESS + path).parents})
@@ -139,7 +152,11 @@ def fixture(root, name, change, expected_error=None, *, ldid_result=(0, b""),
             rel = next(path for path in BINARIES if binary.as_posix().endswith("/data/" + ROOTLESS + path))
             assert binary.read_bytes() == packaged_files[rel]
             checked_binaries.append(rel)
-            status, stdout = (0, owner_stdout) if device_candidate and rel == OWNER else ldid_result
+            status, stdout = ldid_result
+            if rel == BINARIES[0]:
+                status, stdout = 0, app_stdout
+            elif device_candidate and rel == OWNER:
+                status, stdout = 0, owner_stdout
             return subprocess.CompletedProcess(command, status, stdout=stdout, stderr=b"private fixture diagnostic")
         if DPKG:
             return real_run(command, **kwargs)
@@ -181,7 +198,11 @@ def fixture(root, name, change, expected_error=None, *, ldid_result=(0, b""),
         assert manifest["bt_daemon_input_sha256"] == manifest["payload"][BT]["sha256"]
         assert sorted(checked_binaries) == sorted(BINARIES)
         expected_signing = dict.fromkeys(BINARIES, {"code_directory_present": True, "entitlement_keys": []})
-        expected_signing[BINARIES[0]] = {**expected_signing[BINARIES[0]], "code_directory_identifier": APP_ID}
+        expected_signing[BINARIES[0]] = {
+            "code_directory_present": True, "code_directory_identifier": APP_ID,
+            "entitlement_keys": ["application-identifier"], "application_identifier": APP_ID,
+            "der_entitlements_present": app_der_present,
+        }
         if device_candidate:
             assert manifest["package_id"] == "org.openhc.demo-v1"
             expected_signing[OWNER] = {
@@ -205,7 +226,7 @@ def fixture(root, name, change, expected_error=None, *, ldid_result=(0, b""),
             manifest_path = out / "manifest/demo-v1-manifest.json"
             report = summarize(out, device_candidate=True)
             assert all(f"`/var/jb/{path}`" in report for path in BINARIES)
-            assert report.count("None (XML and DER slots absent)") == len(BINARIES) - 1
+            assert report.count("None (XML and DER slots absent)") == len(BINARIES) - 2
             assert GROUP in report and ("DER verified" if owner_der_present else "DER absent") in report
             assert f"All slots match `{APP_ID}`" in report
             assert manifest["package_sha256"] in report and hashlib.sha256(manifest_path.read_bytes()).hexdigest() in report
@@ -226,7 +247,8 @@ def fixture(root, name, change, expected_error=None, *, ldid_result=(0, b""),
         report = summarize(out)
         assert "PAYLOAD_AUDIT_OK" in report and manifest["package_sha256"] in report
         assert f"All slots match `{APP_ID}`" in report
-        assert report.count("None (XML and DER slots absent)") == len(BINARIES)
+        assert report.count("None (XML and DER slots absent)") == len(BINARIES) - 1
+        assert f"`application-identifier` = `{APP_ID}` (XML verified, DER {'verified' if app_der_present else 'absent'})" in report
         assert all(f"`/var/jb/{path}`" in report for path in BINARIES)
         assert "private fixture" not in report and str(package) not in report
         manifest_path = out / "manifest/demo-v1-manifest.json"
@@ -246,7 +268,10 @@ def fixture(root, name, change, expected_error=None, *, ldid_result=(0, b""),
         permissions[app] = app_evidence
         app_evidence["entitlement_keys"] = ["private fixture entitlement"]
         reject_summary("invalid signing evidence")
-        app_evidence["entitlement_keys"] = []
+        app_evidence["entitlement_keys"] = ["application-identifier"]
+        app_evidence["application_identifier"] = "com.example.other"
+        reject_summary("invalid signing evidence")
+        app_evidence["application_identifier"] = APP_ID
         app_evidence["code_directory_identifier"] = UNSIGNED_ID
         reject_summary("invalid signing evidence")
         app_evidence["code_directory_identifier"] = APP_ID
@@ -255,7 +280,7 @@ def fixture(root, name, change, expected_error=None, *, ldid_result=(0, b""),
         permissions.pop("private fixture path")
         manifest["signing"]["flags"] = "private fixture flag"
         reject_summary("unexpected signing input")
-        manifest["signing"]["flags"] = f"-S (App: -S -I{APP_ID})"
+        manifest["signing"]["flags"] = f"-S (App: -S<AppEntitlements.plist> -I{APP_ID})"
         manifest_path.write_text(json.dumps(manifest))
         delivered.write_bytes(b"wrong package")
         try:
@@ -303,9 +328,6 @@ def main():
         def replace_app(items, data):
             replace_binary(items, BINARIES[0], data)
 
-        def entitlement(slot, magic, payload):
-            return slot, struct.pack(">II", magic, 8 + len(payload)) + payload
-
         def set_owner(items, xml=OWNER_XML, der=None):
             slots = [entitlement(5, 0xFADE7171, xml)]
             if der is not None:
@@ -338,8 +360,19 @@ def main():
             items, macho("app", primary=code_directory(terminated=False))),
             "unterminated App CodeDirectory identifier")
         for slot, magic in [(5, 0xFADE7171), (7, 0xFADE7172), (2, 0xFADE7172)]:
-            fixture(root, f"unexpected-entitlements-{slot}", lambda items: replace_app(
-                items, macho("app", (slot, struct.pack(">II", magic, 8)))), "unexpected embedded signing entitlements")
+            fixture(root, f"unexpected-entitlements-{slot}", lambda items: replace_binary(
+                items, OWNER, macho("owner", (slot, struct.pack(">II", magic, 8)))), "unexpected embedded signing entitlements")
+        fixture(root, "app-missing-entitlement", lambda items: replace_app(items, macho("app")),
+                "missing XML signing entitlements")
+        fixture(root, "app-wrong-application-identifier", lambda items: replace_app(
+            items, signed_app(plistlib.dumps({"application-identifier": "com.example.other"}))),
+            "unexpected entitlement keys or groups")
+        fixture(root, "app-xml-and-der", lambda items: replace_app(items, signed_app(der=APP_DER)),
+                app_der_present=True)
+        fixture(root, "app-conflicting-der", lambda items: replace_app(items, signed_app(der=APP_DER[:-1] + b"x")),
+                "unexpected DER signing entitlements")
+        fixture(root, "app-ldid-disagreement", lambda _: None,
+                "unexpected entitlement keys or groups", app_stdout=plistlib.dumps({}))
         fixture(root, "ldid-read-failed", lambda _: None, "ldid did not confirm", ldid_result=(1, b""))
         fixture(root, "ldid-unexpected-entitlements", lambda _: None, "ldid did not confirm",
                 ldid_result=(0, b"private fixture entitlement"))
@@ -377,10 +410,10 @@ def main():
 
         def sign_app_and_owner(items):
             set_owner(items)
-            replace_app(items, macho("app", entitlement(5, 0xFADE7171, OWNER_XML)))
+            replace_app(items, signed_app(plistlib.dumps({"application-identifier": APP_ID, **OWNER_POLICY})))
 
         fixture(root, "device-extra-app-entitlement", sign_app_and_owner,
-                "unexpected embedded signing entitlements", device_candidate=True)
+                "unexpected entitlement keys or groups", device_candidate=True)
         fixture(root, "public-rejects-device-owner", set_owner, "unexpected embedded signing entitlements")
 
 

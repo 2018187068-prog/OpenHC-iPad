@@ -53,7 +53,9 @@ if info.get("CFBundleIdentifier") != "org.openhc.demo-v1" or info.get("CFBundleE
     raise SystemExit("Info.plist identity mismatch")
 app_id = info["CFBundleIdentifier"]
 demo_local_header = (root / "theos/demo-local/DemoLocal.h").read_text()
-if (f"OpenHCDemo_CODESIGN_FLAGS = -S -I{app_id}" not in makefile.splitlines()
+app_entitlements = plistlib.loads((root / "theos/demo-v1/AppEntitlements.plist").read_bytes())
+if (app_entitlements != {"application-identifier": app_id}
+        or f"OpenHCDemo_CODESIGN_FLAGS = -S$(THEOS_PROJECT_DIR)/AppEntitlements.plist -I{app_id}" not in makefile.splitlines()
         or f'#define OHC_DEMO_APP_ID "{app_id}"' not in demo_local_header.splitlines()):
     raise SystemExit("App signing flags and runtime peer identity must match Info.plist")
 launch_path = root / "theos/demo-v1/layout/Library/LaunchDaemons/org.openhc.demo-v1.launcher.plist"

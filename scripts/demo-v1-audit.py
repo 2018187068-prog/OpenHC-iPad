@@ -6,6 +6,9 @@ import argparse, hashlib, io, json, pathlib, plistlib, stat, struct, subprocess,
 
 APP = "Applications/OpenHCDemo.app/OpenHCDemo"
 APP_ID = "org.openhc.demo-v1"
+APP_POLICY = {"application-identifier": APP_ID}
+APP_ENTITLEMENTS = "theos/demo-v1/AppEntitlements.plist"
+APP_SIGNING_FLAGS = f"App: -S<AppEntitlements.plist> -I{APP_ID}"
 EXPECTED = {
     "Applications/OpenHCDemo.app/Info.plist",
     APP,
@@ -60,20 +63,20 @@ def check_entitlements_xml(path: str, raw: bytes, expected: dict) -> None:
         fail(f"unexpected entitlement keys or groups for {path}")
 
 
-def expected_owner_der(group: str) -> bytes:
-    # The fixed single-group ldid policy fits in short-form DER lengths.
-    # Encode only this shape so any additional keys or groups fail closed.
+def expected_entitlements_der(policy: dict) -> bytes:
+    # The two allowed single-key ldid policies fit in short-form DER lengths.
     def tlv(tag: int, payload: bytes) -> bytes:
         if len(payload) >= 128:
-            fail("Owner test policy does not fit in short-form DER")
+            fail("signing policy does not fit in short-form DER")
         return bytes((tag, len(payload))) + payload
 
-    key = tlv(0x0C, b"keychain-access-groups")
-    groups = tlv(0x30, tlv(0x0C, group.encode("ascii")))
-    return tlv(0x31, tlv(0x30, key + groups))
+    key, value = next(iter(policy.items()))
+    text = lambda string: tlv(0x0C, string.encode("ascii"))
+    encoded_value = text(value) if isinstance(value, str) else tlv(0x30, text(value[0]))
+    return tlv(0x31, tlv(0x30, text(key) + encoded_value))
 
 
-def audit_signing(path: str, binary: pathlib.Path, ldid: pathlib.Path, owner_policy: dict | None) -> dict:
+def audit_signing(path: str, binary: pathlib.Path, ldid: pathlib.Path, policy: dict | None) -> dict:
     # Check the slots independently of ldid's entitlement extraction.
     raw = binary.read_bytes()
     if (len(raw) < 32 or struct.unpack_from("<II", raw) != (0xFEEDFACF, 0x0100000C)
@@ -114,7 +117,7 @@ def audit_signing(path: str, binary: pathlib.Path, ldid: pathlib.Path, owner_pol
         if not 8 <= blob_size <= length - at:
             fail(f"invalid embedded code signature blob for {path}")
         if slot in ENTITLEMENT_MAGIC or blob_magic in ENTITLEMENT_MAGIC.values():
-            if owner_policy is None:
+            if policy is None:
                 fail(f"unexpected embedded signing entitlements for {path}")
             if ENTITLEMENT_MAGIC.get(slot) != blob_magic or slot in entitlement_blobs:
                 fail(f"invalid embedded signing entitlement slot for {path}")
@@ -138,24 +141,25 @@ def audit_signing(path: str, binary: pathlib.Path, ldid: pathlib.Path, owner_pol
     if 0 not in code_directories:
         fail(f"missing primary CodeDirectory for {path}")
     result = subprocess.run([str(ldid), "-e", str(binary)], capture_output=True)
-    if owner_policy is None:
+    if policy is None:
         if result.returncode or result.stdout.strip():
             fail(f"ldid did not confirm empty signing entitlements for {path}")
-        evidence = {"code_directory_present": True, "entitlement_keys": []}
-        if path == APP:
-            evidence["code_directory_identifier"] = APP_ID
-        return evidence
+        return {"code_directory_present": True, "entitlement_keys": []}
     if 5 not in entitlement_blobs:
         fail(f"missing XML signing entitlements for {path}")
-    check_entitlements_xml(path, entitlement_blobs[5], owner_policy)
+    check_entitlements_xml(path, entitlement_blobs[5], policy)
     if result.returncode:
         fail(f"ldid could not inspect signing entitlements for {path}")
-    check_entitlements_xml(path, result.stdout, owner_policy)
-    groups = owner_policy["keychain-access-groups"]
-    if 7 in entitlement_blobs and entitlement_blobs[7] != expected_owner_der(groups[0]):
+    check_entitlements_xml(path, result.stdout, policy)
+    if 7 in entitlement_blobs and entitlement_blobs[7] != expected_entitlements_der(policy):
         fail(f"unexpected DER signing entitlements for {path}")
-    return {"code_directory_present": True, "entitlement_keys": list(owner_policy),
-            "keychain_access_groups": groups, "der_entitlements_present": 7 in entitlement_blobs}
+    evidence = {"code_directory_present": True, "entitlement_keys": list(policy),
+                "der_entitlements_present": 7 in entitlement_blobs}
+    if path == APP:
+        evidence.update(code_directory_identifier=APP_ID, application_identifier=policy["application-identifier"])
+    else:
+        evidence["keychain_access_groups"] = policy["keychain-access-groups"]
+    return evidence
 
 def main() -> int:
     parser = argparse.ArgumentParser()
@@ -235,15 +239,16 @@ def main() -> int:
         bt_hash = sha256(args.bt_daemon.read_bytes())
         installed_bt = files["usr/libexec/openhc-demo-v1/OpenHC-BTdaemon"]["sha256"]
         if bt_hash != installed_bt: fail("installed BTdaemon differs from backend input")
+        policies = {APP: APP_POLICY, OWNER: owner_policy}
         permissions = {
-            path: audit_signing(path, extracted[path], args.ldid, owner_policy if path == OWNER else None)
+            path: audit_signing(path, extracted[path], args.ldid, policies.get(path))
             for path in sorted(EXECUTABLES)
         } if args.ldid else {}
-        signing = {"tool": "ldid", "flags": f"-S (App: -S -I{APP_ID})",
-                   "entitlements_source": "none", "permissions": permissions}
+        signing = {"tool": "ldid", "flags": f"-S ({APP_SIGNING_FLAGS})",
+                   "entitlements_source": APP_ENTITLEMENTS, "permissions": permissions}
         if owner_policy is not None:
-            signing["flags"] = f"-S (App: -S -I{APP_ID}; Owner: -S<plist>)"
-            signing["entitlements_source"] = "theos/demo-v1/OwnerTestingEntitlements.plist"
+            signing["flags"] = f"-S ({APP_SIGNING_FLAGS}; Owner: -S<plist>)"
+            signing["entitlements_source"] += "; theos/demo-v1/OwnerTestingEntitlements.plist"
         args.output.mkdir(parents=True, exist_ok=True)
         manifest = {"format": 2, "package": str(args.deb), "architecture": architecture, "payload": files,
                     "package_sha256": sha256(args.deb.read_bytes()),

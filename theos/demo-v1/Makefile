@@ -11,20 +11,20 @@ override _THEOS_PLATFORM_DPKG_DEB := $(THEOS_PROJECT_DIR)/../../scripts/scan-dem
 include ../demo-local/Sources.mk
 
 APPLICATION_NAME = OpenHCDemo
-OpenHCDemo_FILES = main.m DemoViewController.m \
+OpenHCDemo_FILES = main.m DemoViewController.m DemoHotspotSettings.m \
     ../scan-ui/ScanQRCode.m ../scan-ui/ScanQRBitmap.c ../scan-ui/vendor/qrcodegen/qrcodegen.c \
     ../scan-ui/OHCProjectionSurface.m ../scan-owner/ScanOwnerForeground.m \
     ../scan-owner/OHCForegroundVideoPipe.m ../scan-owner/ScanVideoChannel.c ../OHCAppleVideoSink.m \
     $(OHC_DEMO_LOCAL_APP)
 OpenHCDemo_FRAMEWORKS = UIKit Foundation CoreFoundation CoreGraphics QuartzCore AVFoundation VideoToolbox CoreMedia CoreVideo AudioToolbox Security LocalAuthentication OpenHCBridge
 OpenHCDemo_CFLAGS = -I../demo-local -I../scan-ui -I../scan-owner -F$(OPENHC_BRIDGE_FRAMEWORK_DIR) \
-    -Wall -Wextra -Werror -DOHC_DEMO_KEYCHAIN_ACCESS_GROUP=\"$(OHC_DEMO_KEYCHAIN_ACCESS_GROUP)\"
+    -Wall -Wextra -Werror
 OpenHCDemo_LDFLAGS = -F$(OPENHC_BRIDGE_FRAMEWORK_DIR)
 OpenHCDemo_OBJCFLAGS = -fobjc-arc
 OpenHCDemo_INSTALL_PATH = /Applications
 OpenHCDemo_RESOURCE_DIRS = Resources
-# Theos signs a temporary .unsigned file. Use the runtime peer identity.
-OpenHCDemo_CODESIGN_FLAGS = -S -Iorg.openhc.demo-v1
+# Keep the runtime peer identity and give the App only its own default Keychain group.
+OpenHCDemo_CODESIGN_FLAGS = -S$(THEOS_PROJECT_DIR)/AppEntitlements.plist -Iorg.openhc.demo-v1
 
 TOOL_NAME = openhc-demo-launcher openhc-demo-guard openhc-demo-observer openhc-demo-owner
 openhc-demo-launcher_FILES = $(OHC_DEMO_LOCAL_LAUNCHER)

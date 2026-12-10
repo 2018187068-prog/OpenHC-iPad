@@ -2,6 +2,7 @@
 #import <UIKit/UIKit.h>
 #import "../scan-owner/OHCForegroundVideoPipe.h"
 #import "../scan-owner/ScanOwnerForeground.h"
+#import "DemoHotspotSettings.h"
 #import "OHCProjectionSurface.h"
 #import "ScanQRCode.h"
 #include "DemoClient.h"
@@ -22,6 +23,8 @@
 @property(nonatomic, strong) UIImageView *qrView;
 @property(nonatomic, strong) UIButton *startButton;
 @property(nonatomic, strong) UIButton *stopButton;
+@property(nonatomic, strong) UIButton *hotspotSettingsButton;
+@property(nonatomic, strong) UILabel *hotspotSettingsResult;
 @property(nonatomic, strong) UIView *videoView;
 @property(nonatomic, strong) dispatch_queue_t sessionIO;
 @property(nonatomic) int session; // Accessed only on sessionIO.
@@ -87,7 +90,14 @@
     self.stopButton = stop;
     [buttons addArrangedSubview:start];
     [buttons addArrangedSubview:stop];
+    self.hotspotSettingsButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    [self.hotspotSettingsButton setTitle:@"热点配置" forState:UIControlStateNormal];
+    [self.hotspotSettingsButton addTarget:self action:@selector(hotspotSettingsPressed:) forControlEvents:UIControlEventTouchUpInside];
+    [buttons addArrangedSubview:self.hotspotSettingsButton];
     [stack addArrangedSubview:buttons];
+    self.hotspotSettingsResult = label(nil);
+    self.hotspotSettingsResult.hidden = YES;
+    [stack addArrangedSubview:self.hotspotSettingsResult];
 
     [NSLayoutConstraint activateConstraints:@[
         [stack.leadingAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.leadingAnchor constant:20],
@@ -95,6 +105,84 @@
         [stack.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor constant:20]
     ]];
     self.stopButton.enabled = NO;
+}
+
+- (void)applyHotspotSettings:(OSStatus (^)(void))operation successMessage:(NSString *)successMessage {
+    self.hotspotSettingsButton.enabled = NO;
+    self.hotspotSettingsResult.hidden = YES;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        OSStatus status;
+        @autoreleasepool {
+            status = operation();
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            NSString *message = successMessage;
+            if (status == errSecInteractionNotAllowed) {
+                message = @"请解锁设备后重试热点配置。";
+            } else if (status != errSecSuccess) {
+                message = @"无法读写本应用的热点配置。";
+            }
+            self.hotspotSettingsResult.text = message;
+            self.hotspotSettingsResult.hidden = NO;
+            self.hotspotSettingsButton.enabled = YES;
+        });
+    });
+}
+
+- (void)hotspotSettingsPressed:(__unused UIButton *)sender {
+    UIAlertController *dialog = [UIAlertController alertControllerWithTitle:@"热点配置"
+        message:@"输入你自己的网络名称和口令。保存会替换原有配置；应用不会显示已保存的口令，也不会启动热点。"
+        preferredStyle:UIAlertControllerStyleAlert];
+    void (^configureField)(UITextField *, NSString *, BOOL) = ^(UITextField *field, NSString *label, BOOL secure) {
+        field.placeholder = label;
+        field.accessibilityLabel = label;
+        field.secureTextEntry = secure;
+        field.autocapitalizationType = UITextAutocapitalizationTypeNone;
+        field.autocorrectionType = UITextAutocorrectionTypeNo;
+        field.spellCheckingType = UITextSpellCheckingTypeNo;
+        field.textContentType = @"";
+    };
+    [dialog addTextFieldWithConfigurationHandler:^(UITextField *field) {
+        configureField(field, @"网络名称（SSID）", NO);
+    }];
+    [dialog addTextFieldWithConfigurationHandler:^(UITextField *field) {
+        configureField(field, @"口令", YES);
+    }];
+    UITextField *nameField = dialog.textFields[0];
+    UITextField *passphraseField = dialog.textFields[1];
+    UIAlertAction *save = [UIAlertAction actionWithTitle:@"保存" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+        NSString *name = [nameField.text copy];
+        NSString *passphrase = [passphraseField.text copy];
+        nameField.text = nil;
+        passphraseField.text = nil;
+        [self applyHotspotSettings:^OSStatus{
+            return [DemoHotspotSettings saveNetworkName:name passphrase:passphrase];
+        } successMessage:@"热点配置已保存。"];
+    }];
+    save.enabled = NO;
+    __weak UIAlertAction *weakSave = save;
+    __weak UITextField *weakName = nameField;
+    __weak UITextField *weakPassphrase = passphraseField;
+    void (^updateSave)(UIAction *) = ^(__unused UIAction *action) {
+        weakSave.enabled = weakName.text.length > 0 && weakPassphrase.text.length > 0;
+    };
+    [nameField addAction:[UIAction actionWithTitle:@"" image:nil identifier:nil handler:updateSave] forControlEvents:UIControlEventEditingChanged];
+    [passphraseField addAction:[UIAction actionWithTitle:@"" image:nil identifier:nil handler:updateSave] forControlEvents:UIControlEventEditingChanged];
+    [dialog addAction:save];
+    [dialog addAction:[UIAlertAction actionWithTitle:@"清除已保存配置" style:UIAlertActionStyleDestructive
+        handler:^(__unused UIAlertAction *action) {
+            nameField.text = nil;
+            passphraseField.text = nil;
+            [self applyHotspotSettings:^OSStatus{
+                return [DemoHotspotSettings clearCredentials];
+            } successMessage:@"热点配置已清除。"];
+        }]];
+    [dialog addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel
+        handler:^(__unused UIAlertAction *action) {
+            nameField.text = nil;
+            passphraseField.text = nil;
+        }]];
+    [self presentViewController:dialog animated:YES completion:nil];
 }
 
 - (void)updatePhase:(uint32_t)stage error:(int32_t)error child:(int32_t)child {

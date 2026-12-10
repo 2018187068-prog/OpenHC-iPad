@@ -24,6 +24,8 @@ KEY_FILES = {
 EXECUTABLES = {path for name, path in KEY_FILES.items() if name != "LaunchDaemon plist"}
 APP = KEY_FILES["App"]
 APP_ID = "org.openhc.demo-v1"
+APP_POLICY = "theos/demo-v1/AppEntitlements.plist"
+APP_SIGNING_FLAGS = f"App: -S<AppEntitlements.plist> -I{APP_ID}"
 OWNER = KEY_FILES["Owner"]
 DEVICE_GROUP = "com.gcbond.openhc.p1-development"
 OWNER_POLICY = "theos/demo-v1/OwnerTestingEntitlements.plist"
@@ -53,11 +55,11 @@ def summary(output_dir, *, device_candidate=False, recipient=None, ciphertext=No
         raise ValueError("invalid DEB audit hashes")
     signing = manifest["signing"]
     permissions = signing["permissions"]
-    flags = f"-S (App: -S -I{APP_ID})"
-    source = "none"
+    flags = f"-S ({APP_SIGNING_FLAGS})"
+    source = APP_POLICY
     if device_candidate:
-        flags = f"-S (App: -S -I{APP_ID}; Owner: -S<plist>)"
-        source = OWNER_POLICY
+        flags = f"-S ({APP_SIGNING_FLAGS}; Owner: -S<plist>)"
+        source += f"; {OWNER_POLICY}"
     signing_input = ("ldid", flags, source)
     if (signing["tool"], signing["flags"], signing["entitlements_source"]) != signing_input:
         raise ValueError("unexpected signing input")
@@ -71,7 +73,12 @@ def summary(output_dir, *, device_candidate=False, recipient=None, ciphertext=No
             raise ValueError("invalid signing evidence")
         expected = empty
         if path == APP:
-            expected = {**empty, "code_directory_identifier": APP_ID}
+            der = evidence["der_entitlements_present"]
+            if type(der) is not bool:
+                raise ValueError("invalid signing evidence")
+            expected = {**empty, "code_directory_identifier": APP_ID,
+                        "entitlement_keys": ["application-identifier"], "application_identifier": APP_ID,
+                        "der_entitlements_present": der}
         elif device_candidate and path == OWNER:
             der = evidence["der_entitlements_present"]
             if type(der) is not bool:
@@ -89,7 +96,10 @@ def summary(output_dir, *, device_candidate=False, recipient=None, ciphertext=No
         if path not in EXECUTABLES:
             continue
         detail = "None (XML and DER slots absent)"
-        if device_candidate and path == OWNER:
+        if path == APP:
+            der = "verified" if permissions[path]["der_entitlements_present"] else "absent"
+            detail = f"`application-identifier` = `{APP_ID}` (XML verified, DER {der})"
+        elif device_candidate and path == OWNER:
             der = "verified" if permissions[path]["der_entitlements_present"] else "absent"
             detail = f"`keychain-access-groups` = `[{DEVICE_GROUP}]` (XML verified, DER {der})"
         directory = f"All slots match `{APP_ID}`" if path == APP else "Present"

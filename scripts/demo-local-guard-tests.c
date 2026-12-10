@@ -589,6 +589,24 @@ static void diagnostic_files(void) {
     errno = EAGAIN;
     reset_diagnostic(&g);
     assert(errno == EAGAIN && g.diagnostic_ready);
+    demo_guard events = {.app=-1,.directory=directory,.lock=-1,.diagnostic_ready=true};
+    assert(event(&events,OHC_DEMO_STAGE_STOPPING,0,0));
+    assert(event(&events,OHC_DEMO_STAGE_PRIVATE_OFF,EPIPE,0));
+    assert(event(&events,OHC_DEMO_STAGE_BASELINE_CHECK,0,0));
+    assert(event(&events,OHC_DEMO_STAGE_IDLE,0,0));
+    assert(event(&events,OHC_DEMO_STAGE_RECOVERY_REQUIRED,EOWNERDEAD,42));
+    assert(event(&events,OHC_DEMO_STAGE_CHECKING,0,0));
+    assert(event(&events,OHC_DEMO_STAGE_REJECTED,EPERM,7));
+    assert(read_diagnostic(data) > 0);
+    assert(strstr(data,"DEMO_STAGE stage=9 errno=0 child_status=0\n"));
+    assert(strstr(data,"DEMO_STAGE stage=10 errno=32 child_status=0\n"));
+    assert(strstr(data,"DEMO_STAGE stage=13 errno=0 child_status=0\n"));
+    assert(strstr(data,"DEMO_STAGE stage=14 errno=0 child_status=0\n"));
+    char recovery[96];
+    snprintf(recovery,sizeof(recovery),"DEMO_STAGE stage=15 errno=%d child_status=42\n",EOWNERDEAD);
+    assert(strstr(data,recovery));
+    assert(strstr(data,"DEMO_STAGE stage=16 errno=1 child_status=7\n"));
+    assert(!strstr(data,"DEMO_STAGE stage=1 errno=0 child_status=0\n"));
     const ohc_demo_bluetooth_sample sample = {0};
     report_sample(&g, "release", EAGAIN, &sample, 1, BLOCK_LE_JOB);
     size_t written = read_diagnostic(data);
@@ -603,12 +621,26 @@ static void diagnostic_files(void) {
     assert(!setrlimit(RLIMIT_FSIZE, &original_limit));
     assert(read_diagnostic(data) == written);
 
-    errno = EAGAIN;
     short_diagnostic_write = true;
+    assert(event(&events,OHC_DEMO_STAGE_IDLE,0,0));
+    assert(events.diagnostic_ready && read_diagnostic(data) == written);
+
+    errno = EAGAIN;
     assert(report_restore(&g, "pending-cleared", 0));
     short_diagnostic_write = false;
     assert(errno == EAGAIN && !g.diagnostic_ready && read_diagnostic(data) == written);
     assert(!strstr(data, "DEMO_RESTORE"));
+
+    /* Best-effort stage lines cannot consume the space left for summaries. */
+    target = openat(directory, DIAGNOSTIC_FILE, O_WRONLY | O_NOFOLLOW);
+    off_t stage_cap = SESSION_DIAGNOSTIC_LIMIT - SUMMARY_RESERVE;
+    assert(target >= 0 && !ftruncate(target, stage_cap));
+    close(target);
+    assert(event(&events,OHC_DEMO_STAGE_IDLE,0,0));
+    assert(read_diagnostic(data) == (size_t)stage_cap);
+    assert(report_restore(&events,"pending-cleared",0));
+    assert(read_diagnostic(data) > (size_t)stage_cap);
+    assert(strstr(data + stage_cap,"DEMO_RESTORE mode=session outcome=pending-cleared errno=0\n"));
 
     /* Recovery cannot exceed the cap or truncate an existing session. */
     target = openat(directory, DIAGNOSTIC_FILE, O_WRONLY | O_NOFOLLOW);

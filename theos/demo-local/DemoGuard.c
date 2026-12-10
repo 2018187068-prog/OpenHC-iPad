@@ -26,7 +26,7 @@
 #define APPLE_LE "/System/Library/LaunchDaemons/com.apple.BTServer.le.plist"
 #define P1_ROOT "/var/jb/var/db/openhc-owner-candidate"
 #define DIAGNOSTIC_FILE "bluetooth-diagnostics.log"
-enum { DIAGNOSTIC_LIMIT=4096, SESSION_DIAGNOSTIC_LIMIT=2048 };
+enum { DIAGNOSTIC_LIMIT=4096, SESSION_DIAGNOSTIC_LIMIT=2048, SUMMARY_RESERVE=512 };
 
 typedef struct {
     uint32_t magic, version, daemon_intent, private_off;
@@ -45,16 +45,7 @@ typedef struct {
 static volatile sig_atomic_t interrupted;
 static void on_signal(int sig) {(void)sig;interrupted=1;}
 static void close_fd(int *fd) {if(*fd>=0)close(*fd);*fd=-1;}
-
-static bool event(demo_guard *g,ohc_demo_stage stage,int error,int status) {
-    if(error) {g->error=error;g->status=status;}
-    fprintf(stderr,"DEMO_STAGE stage=%u errno=%d child_status=%d\n",stage,error,status);
-    if(g->app<0)return true;
-    ohc_demo_event e={.stage=stage,.error=error,.child_status=status};
-    if(!demo_send_event(g->app,&e,NULL,demo_now()+1000))return true;
-    g->cancelled=true;
-    return false;
-}
+static bool event(demo_guard *,ohc_demo_stage,int,int);
 
 /* Cancellation is observed during every bounded startup wait. Identity is
  * checked again for each command, including Stop on an established session. */
@@ -237,12 +228,14 @@ static void reset_diagnostic(demo_guard *g) {
 
 /* A fresh session resets the capture. Recovery only appends, with space
  * reserved by the lower session cap. The FD never outlives a report. */
-static void report_diagnostic(demo_guard *g,char *line,int length,size_t capacity) {
+static void report_diagnostic(demo_guard *g,char *line,int length,size_t capacity,bool summary) {
     const int saved=errno;
     if(length>0 && (size_t)length<capacity) {
-        syslog(LOG_NOTICE,"%s",line);
+        if(summary)syslog(LOG_NOTICE,"%s",line);
         if(g->diagnostic_ready) {
-            const off_t limit=g->recovering?DIAGNOSTIC_LIMIT:SESSION_DIAGNOSTIC_LIMIT;
+            /* Stage lines never consume the remaining space reserved for summaries. */
+            const off_t cap=g->recovering?DIAGNOSTIC_LIMIT:SESSION_DIAGNOSTIC_LIMIT;
+            const off_t limit=summary?cap:cap-SUMMARY_RESERVE;
             off_t size;
             int fd=open_diagnostic(g->directory,g->recovering,&size);
             if(fd>=0) {
@@ -252,8 +245,9 @@ static void report_diagnostic(demo_guard *g,char *line,int length,size_t capacit
                     line[length]='\n';
                     ssize_t written=write(fd,line,(size_t)length+1);
                     if(written!=length+1) {
-                        if(written>0)(void)ftruncate(fd,size);
-                        g->diagnostic_ready=false;
+                        /* A dropped stage line must not disable subsequent summaries
+                         * if the file still ends at its previous complete line. */
+                        if((written>0 && ftruncate(fd,size)) || summary)g->diagnostic_ready=false;
                     }
                 }
                 close(fd);
@@ -263,6 +257,33 @@ static void report_diagnostic(demo_guard *g,char *line,int length,size_t capacit
     errno=saved;
 }
 
+static bool diagnostic_event(ohc_demo_stage stage,int error) {
+    return error || stage==OHC_DEMO_STAGE_STOPPING || stage==OHC_DEMO_STAGE_PRIVATE_OFF ||
+        stage==OHC_DEMO_STAGE_BASELINE_CHECK || stage==OHC_DEMO_STAGE_IDLE ||
+        stage==OHC_DEMO_STAGE_RECOVERY_REQUIRED;
+}
+
+static bool event(demo_guard *g,ohc_demo_stage stage,int error,int status) {
+    if(error) {g->error=error;g->status=status;}
+    char line[96];
+    int length=snprintf(line,sizeof(line),"DEMO_STAGE stage=%u errno=%d child_status=%d",stage,error,status);
+    fprintf(stderr,"%s\n",line);
+    if(g->diagnostic_ready && diagnostic_event(stage,error)) {
+        const int saved=errno;
+        /* IDLE (or a late startup rejection) can follow lease release.
+         * Serialize just the append, without extending the Bluetooth lease. */
+        int lock=g->lock<0?secure_lock(g->directory,"guard.lock"):-1;
+        if(g->lock>=0 || lock>=0)report_diagnostic(g,line,length,sizeof(line),false);
+        if(lock>=0)close(lock);
+        errno=saved;
+    }
+    if(g->app<0)return true;
+    ohc_demo_event e={.stage=stage,.error=error,.child_status=status};
+    if(!demo_send_event(g->app,&e,NULL,demo_now()+1000))return true;
+    g->cancelled=true;
+    return false;
+}
+
 /* One fixed-field report per check, not per poll. Rejected or incomplete
  * samples never contribute predicate bits. Keep diagnostics out of App IPC. */
 static void report_sample(demo_guard *g,const char *check,int error,const ohc_demo_bluetooth_sample *s,
@@ -270,13 +291,13 @@ static void report_sample(demo_guard *g,const char *check,int error,const ohc_de
     char line[256];
     int length=snprintf(line,sizeof(line),"DEMO_CHECK mode=%s check=%s probe_errno=%d reason=%u job=%u launch_exit=%d complete=%u blockers=0x%02x",
         g->recovering?"launcher-retry":"session",check,error,s->reason,s->job,s->launch_status,complete,seen_blockers);
-    report_diagnostic(g,line,length,sizeof(line));
+    report_diagnostic(g,line,length,sizeof(line),true);
 }
 static bool report_restore(demo_guard *g,const char *outcome,int error) {
     char line[256];
     int length=snprintf(line,sizeof(line),"DEMO_RESTORE mode=%s outcome=%s errno=%d",
         g->recovering?"launcher-retry":"session",outcome,error);
-    report_diagnostic(g,line,length,sizeof(line));
+    report_diagnostic(g,line,length,sizeof(line),true);
     return !error;
 }
 

@@ -34,7 +34,7 @@ OPENHC_ROOT="$PWD" SDK="$(xcrun --sdk iphoneos --show-sdk-path)" OUT=/absolute/o
 
 `DEMO_CHECKIN stage=<阶段> errno=<数字>` 区分 launchd 符号、激活调用、描述符数量、地址、节点所有者及模式、socket 类型、监听查询和 FD 配置错误。`listen-symbol` 表示查询符号缺失，`listen-probe` 表示调用错误或返回长度不符，`not-listening` 表示查询成功但监听标志未置位。
 
-`DEMO_STAGE` 日志保留具体阶段、errno、子进程 wait status（或 Owner 的 Keychain OSStatus）。在获准真机试验中，从系统日志筛选 `DEMO_CHECK`、`DEMO_RESTORE`。每轮检查最多记录一条摘要，不新增探测，不记录进程路径、PID、原始 launchctl 输出、二维码、PIN、密钥或身份资产。
+`DEMO_STAGE` 日志保留具体阶段、errno、子进程 wait status（或 Owner 的 Keychain OSStatus）。Stop、私有 OFF、基线、IDLE、RECOVERY_REQUIRED 事件以及其他原始非零错误会以 `DEMO_STAGE stage=... errno=... child_status=...` 追加到同一 root 0600 有界诊断文件；原有 `DEMO_CHECK`、`DEMO_RESTORE` 摘要保持不变。在获准真机试验中，从该文件读取并筛选这些固定字段。`stage=9/10/13/14/15` 分别对应 STOPPING、PRIVATE_OFF、BASELINE_CHECK、IDLE 和 RECOVERY_REQUIRED。每轮检查最多记录一条摘要，不新增探测，不记录进程路径、PID、原始 launchctl 输出、二维码、PIN、密钥或身份资产。
 
 - `DEMO_CHECK check=release` 汇报最后一次 Observer 采样的 `probe_errno`、`reason`、`job`、`launch_exit`，以及完成采样数 `complete`。`blockers` 是本轮完整采样中不满足项的并集：`0x01` bluetoothd job、`0x02` BlueTool job、`0x04` BTServer.le job、`0x08` Apple 进程、`0x10` 私有进程、`0x20` 未确认 LE 进程正在运行（仅基线检查）。`complete=0 blockers=0x00` 表示没有完整样本，不能证明全部缺席。`check=baseline-before` 和 `baseline-after` 比较恢复基线，`private-before-restore` 只检查私有栈缺席。
 - `reason` 对应 `ScanTargetRecoveryFacts.h` 的固定枚举：0 为完整采样，1 为观察预算用尽，2/3 为首次 job 查询未确认/冲突，4–8 为进程枚举或冲突，9 为清单未知，10 为 bluetoothd PID 与 job 不一致，11/12 为二次 job 查询未确认/发生变化，13 为 Observer 传输或退出异常。`job` 从 1 到 6 依次为 bluetoothd、BlueTool、BTServer.le、私有 BTstack、旧恢复 job、P1 Start，0 表示没有目标 job。`launch_exit=-1` 表示未取得可用退出码。一次成功卸载或两个进程退出均不确认 BTServer.le 的中间状态。
@@ -47,7 +47,7 @@ ls -ld /var/jb/var/db/openhc-demo-v1 /var/jb/var/db/openhc-demo-v1/bluetooth-dia
 cat /var/jb/var/db/openhc-demo-v1/bluetooth-diagnostics.log
 ```
 
-先确认目录为 root 0700，日志为 root 0600 普通文件，再执行读取。Guard 在经过鉴权并确认无未决 Demo 或 P1 冲突之后开启新记录，Launcher 重试在原会话后追加 `mode=launcher-retry`。原会话最多写入 2 KiB，全文件最多 4 KiB。请在下一次 Start 前保存本次记录，并核对修改时间。诊断以尽力写入为限，缺行或尾部不完整时无法据此确认恢复结果。
+先确认目录为 root 0700，日志为 root 0600 普通文件，再执行读取。Guard 在经过鉴权并确认无未决 Demo 或 P1 冲突之后开启新记录，Launcher 重试在原会话后追加日志，重试摘要带 `mode=launcher-retry`。原会话最多写入 2 KiB，全文件最多 4 KiB；阶段行不会占用各自上限前最后 512 字节的摘要空间。请在下一次 Start 前保存本次记录，并核对修改时间。诊断以尽力写入为限，缺行或尾部不完整时无法据此确认恢复结果。
 
 ## 软件检查与尚未验证项
 

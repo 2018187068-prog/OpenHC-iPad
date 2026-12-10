@@ -66,7 +66,7 @@ static OHCScanOwnerConfiguration *configuration(ohc_video_binding *video,int32_t
     @try {
         OHCBHiSightConfig *profile=[[OHCBHiSightConfig alloc] initWithScreenWidth:1920 screenHeight:1080
             videoWidth:1920 videoHeight:1080 fps:30 dpi:160 gop:nil bitrate:nil
-            touchInput:YES keyInput:NO mediaKeyInput:NO textInput:NO deviceType:0];
+            touchInput:YES keyInput:NO mediaKeyInput:NO textInput:NO deviceType:4];
         OHCBKotlinByteArray *hash=[OHCBOwnerMediaProfile.shared commitmentProfile:profile];
         if(hash.size!=32)return nil;
         for(int32_t i=0;i<hash.size;i++)video->profile[i]=(uint8_t)[hash getIndex:i];

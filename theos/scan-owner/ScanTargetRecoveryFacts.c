@@ -122,6 +122,9 @@ typedef struct {
     ohc_native_presence apple,stack,helpers;
     uint32_t sole_stack, daemon_pid;
     bool mutator, reservation_users;
+#ifdef OHC_DEMO_LOCAL_OBSERVER
+    uint32_t le_pid;
+#endif
 } inventory;
 static int cmp_pid(const void *a,const void *b) {
     uint32_t l=*(const uint32_t *)a,r=*(const uint32_t *)b;
@@ -137,6 +140,10 @@ static inventory read_inventory_checked(const char *private_program,int64_t end,
     uint32_t pids[OHC_T_PID_LIMIT],after[OHC_T_PID_LIMIT],stack_pid=0;
     size_t n=0,m=0,stacks=0,daemons=0;
     uint32_t daemon_pid=0;
+#ifdef OHC_DEMO_LOCAL_OBSERVER
+    uint32_t le_pid=0;
+    size_t le_processes=0;
+#endif
     bool apple=false,helper=false,mutator=false,reservation_users=false,complete=list(pids,&n,end);
     if(!complete) {if(reason)*reason="pid_list_before";return (inventory){0};}
     for(size_t i=0;i<n;i++) {
@@ -149,6 +156,9 @@ static inventory read_inventory_checked(const char *private_program,int64_t end,
         if(!*name){complete=false;continue;}
         if(!strcmp(name,"bluetoothd") || !strcmp(name,"BlueTool") || !strcmp(name,"BTLEServer"))apple=true;
         if(!strcmp(path,programs[OHC_T_JOB_DAEMON])){daemons++;daemon_pid=pids[i];}
+#ifdef OHC_DEMO_LOCAL_OBSERVER
+        if(!strcmp(path,programs[OHC_T_JOB_LE])){le_processes++;le_pid=pids[i];}
+#endif
         if(!strcmp(name,"BTdaemon") || !strcmp(name,"OpenHC-BTdaemon-candidate") ||
 #ifdef OHC_DEMO_LOCAL_OBSERVER
            !strcmp(name,"OpenHC-BTdaemon") ||
@@ -175,9 +185,17 @@ static inventory read_inventory_checked(const char *private_program,int64_t end,
     /* Apple restoration requires the launch-observed bluetoothd process;
      * BlueTool may be idle. Either basename precludes an Apple release, even
      * at an unexpected path; BTServer.le registration is a separate fact. */
-    return (inventory){daemons==1?OHC_N_PRESENT:(!apple?OHC_N_ABSENT:OHC_N_UNKNOWN),
-        stacks?OHC_N_PRESENT:OHC_N_ABSENT,helper?OHC_N_PRESENT:OHC_N_ABSENT,
-        stacks==1?stack_pid:0,daemons==1?daemon_pid:0,mutator,reservation_users};
+    return (inventory){
+        .apple=daemons==1?OHC_N_PRESENT:(!apple?OHC_N_ABSENT:OHC_N_UNKNOWN),
+        .stack=stacks?OHC_N_PRESENT:OHC_N_ABSENT,
+        .helpers=helper?OHC_N_PRESENT:OHC_N_ABSENT,
+        .sole_stack=stacks==1?stack_pid:0,
+        .daemon_pid=daemons==1?daemon_pid:0,
+        .mutator=mutator,.reservation_users=reservation_users,
+#ifdef OHC_DEMO_LOCAL_OBSERVER
+        .le_pid=le_processes==1?le_pid:0,
+#endif
+    };
 }
 static inventory read_inventory(const char *private_program,int64_t end) {
     return read_inventory_checked(private_program,end,NULL,NULL);
@@ -292,6 +310,8 @@ int ohc_target_demo_sample(ohc_demo_bluetooth_sample *result, int64_t end) {
     result->daemon_job=before[0].registration;
     result->tool_job=before[1].registration;
     result->le_job=before[2].registration;
+    result->le_running=before[OHC_T_JOB_LE].running_pid!=0 &&
+        before[OHC_T_JOB_LE].running_pid==inv.le_pid;
     result->apple_processes=inv.apple;
     result->private_processes=inv.stack;
     return 0;

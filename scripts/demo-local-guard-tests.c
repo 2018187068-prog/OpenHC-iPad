@@ -65,7 +65,7 @@ typedef enum { WAIT_FOR_STOP, EXIT_ABNORMALLY, RESTART_RECOVERY, FENCED_START,
     RELEASE_LE_PRESENT, RETRY_RELEASE_RECOVERY, STOP_DURING_LE_UNLOAD, FAIL_LE_UNLOAD } scenario;
 static scenario mode;
 static const char *state_path;
-static bool apple_daemon = true, apple_tool = true, apple_le = true;
+static bool apple_daemon = true, apple_tool = true, apple_le = true, apple_le_running = true;
 static int crash_trigger = -1;
 static unsigned observations;
 static bool release_diagnosed, restore_diagnosed;
@@ -189,7 +189,8 @@ static void fake_child(const char *path, const char *const argv[], const demo_fd
             .daemon_job = apple_daemon ? OHC_N_PRESENT : OHC_N_ABSENT,
             .tool_job = apple_tool ? OHC_N_PRESENT : OHC_N_ABSENT,
             .le_job = apple_le ? OHC_N_PRESENT : OHC_N_ABSENT,
-            .apple_processes = (apple_daemon || apple_tool || apple_le) ? OHC_N_PRESENT : OHC_N_ABSENT,
+            .le_running = apple_le_running,
+            .apple_processes = (apple_daemon || apple_tool || apple_le_running) ? OHC_N_PRESENT : OHC_N_ABSENT,
             .private_processes = OHC_N_ABSENT,
         };
         int result = 0;
@@ -243,26 +244,34 @@ static int fixture_spawn(const char *path, const char *const argv[], const demo_
         assert(mode != RESTART_RECOVERY && count == 2);
         demo_journal journal;
         assert(!read_journal(&journal)); /* The real journal precedes every effect. */
-        bool load = !strcmp(argv[1], "load");
-        assert(load || !strcmp(argv[1], "unload"));
-        assert(!argv[3]);
-        bool *job;
-        if (!strcmp(argv[2], "/System/Library/LaunchDaemons/com.apple.bluetoothd.plist")) job = &apple_daemon;
-        else if (!strcmp(argv[2], "/System/Library/LaunchDaemons/com.apple.BlueTool.plist")) job = &apple_tool;
-        else {
-            assert(!strcmp(argv[2], "/System/Library/LaunchDaemons/com.apple.BTServer.le.plist"));
-            job = &apple_le;
+        if (!strcmp(argv[1], "kickstart")) {
+            assert(!strcmp(argv[2], "system/com.apple.BTServer.le") && !argv[3]);
+            assert(apple_le && !apple_le_running && apple_daemon && apple_tool);
+            apple_le_running = true;
+        } else {
+            bool load = !strcmp(argv[1], "load");
+            assert(load || !strcmp(argv[1], "unload"));
+            assert(!argv[3]);
+            bool *job;
+            if (!strcmp(argv[2], "/System/Library/LaunchDaemons/com.apple.bluetoothd.plist")) job = &apple_daemon;
+            else if (!strcmp(argv[2], "/System/Library/LaunchDaemons/com.apple.BlueTool.plist")) job = &apple_tool;
+            else {
+                assert(!strcmp(argv[2], "/System/Library/LaunchDaemons/com.apple.BTServer.le.plist"));
+                job = &apple_le;
+            }
+            assert(*job != load);
+            if (load) {
+                assert(observations >= (mode == RETRY_RELEASE_RECOVERY ? 1u : 2u));
+                if (mode == WAIT_FOR_STOP)
+                    assert(observations == 4 && journal.daemon_intent && journal.private_off);
+            }
+            /* Failure before the effect and success with no effect both leave LE
+             * present. Stop below models interruption after LE was removed. */
+            if (load || job != &apple_le || (mode != FAIL_LE_UNLOAD && mode != RELEASE_LE_PRESENT)) {
+                *job = load;
+                if (job == &apple_le) apple_le_running = false;
+            }
         }
-        assert(*job != load);
-        if (load) {
-            assert(observations >= (mode == RETRY_RELEASE_RECOVERY ? 1u : 2u));
-            if (mode == WAIT_FOR_STOP)
-                assert(observations == 4 && journal.daemon_intent && journal.private_off);
-        }
-        /* Failure before the effect and success with no effect both leave LE
-         * present. Stop below models interruption after LE was removed. */
-        if (load || job != &apple_le || (mode != FAIL_LE_UNLOAD && mode != RELEASE_LE_PRESENT))
-            *job = load;
     } else {
         assert(count && map[0].target == 3);
         if (!strcmp(path, OHC_DEMO_OBSERVER)) {
@@ -288,7 +297,7 @@ static pid_t run_guard(scenario test, int control[2], int trigger[2]) {
     mode = test;
     /* A delayed unload can finish between the failed release sample and
      * the fresh Guard. Recovery must reconstruct all three from pending. */
-    if (test == RETRY_RELEASE_RECOVERY) apple_daemon = apple_tool = apple_le = false;
+    if (test == RETRY_RELEASE_RECOVERY) apple_daemon = apple_tool = apple_le = apple_le_running = false;
     if (trigger) {
         bool signal_started = test == STOP_DURING_LE_UNLOAD;
         close(trigger[signal_started ? 0 : 1]);
@@ -356,7 +365,10 @@ static int start(pid_t *pid, scenario test, int trigger[2]) {
 static void expect_apple_restored(int fd, bool restore_le) {
     expect(fd, OHC_DEMO_STAGE_LOAD_TOOL, 0);
     expect(fd, OHC_DEMO_STAGE_LOAD_DAEMON, 0);
-    if (restore_le) expect(fd, OHC_DEMO_STAGE_LOAD_LE, 0);
+    if (restore_le) {
+        expect(fd, OHC_DEMO_STAGE_LOAD_LE, 0);
+        expect(fd, OHC_DEMO_STAGE_START_LE, 0);
+    }
     expect(fd, OHC_DEMO_STAGE_BASELINE_CHECK, 0);
 }
 

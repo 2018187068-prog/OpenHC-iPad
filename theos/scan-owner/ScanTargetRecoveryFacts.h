@@ -14,7 +14,7 @@ enum {
 };
 typedef struct {
     uint32_t daemon_job, tool_job, le_job, apple_processes, private_processes;
-    uint32_t job, reason;
+    uint32_t le_running, job, reason;
     int32_t launch_status;
 } ohc_demo_bluetooth_sample;
 int ohc_target_demo_sample(ohc_demo_bluetooth_sample *, int64_t not_after);

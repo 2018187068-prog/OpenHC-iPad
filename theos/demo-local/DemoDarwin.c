@@ -159,7 +159,7 @@ int demo_read_event(int fd, ohc_demo_event *event, int fds[2], int64_t deadline)
         }
     }
     if (used == sizeof(*event) && !event->reserved &&
-        event->stage >= OHC_DEMO_STAGE_CHECKING && event->stage <= OHC_DEMO_STAGE_LOAD_LE &&
+        event->stage >= OHC_DEMO_STAGE_CHECKING && event->stage <= OHC_DEMO_STAGE_START_LE &&
         ((event->stage == OHC_DEMO_STAGE_OWNER_CONNECTED) == (fds[0] >= 0 && fds[1] >= 0))) return 1;
     if (fds[0] >= 0) close(fds[0]);
     if (fds[1] >= 0) close(fds[1]);

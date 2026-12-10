@@ -188,12 +188,13 @@ static int sample(demo_guard *g,ohc_demo_bluetooth_sample *out,bool startup) {
     return sample_until(g,out,startup,INT64_MAX);
 }
 
-enum { BLOCK_DAEMON_JOB=1, BLOCK_TOOL_JOB=2, BLOCK_LE_JOB=4, BLOCK_APPLE_PROCESS=8, BLOCK_PRIVATE_PROCESS=16 };
+enum { BLOCK_DAEMON_JOB=1, BLOCK_TOOL_JOB=2, BLOCK_LE_JOB=4, BLOCK_APPLE_PROCESS=8, BLOCK_PRIVATE_PROCESS=16, BLOCK_LE_RUNNING=32 };
 static unsigned blockers(const ohc_demo_bluetooth_sample *s,ohc_native_presence apple) {
     return (s->daemon_job!=apple?BLOCK_DAEMON_JOB:0) |
         (s->tool_job!=apple?BLOCK_TOOL_JOB:0) | (s->le_job!=apple?BLOCK_LE_JOB:0) |
         (s->apple_processes!=apple?BLOCK_APPLE_PROCESS:0) |
-        (s->private_processes!=OHC_N_ABSENT?BLOCK_PRIVATE_PROCESS:0);
+        (s->private_processes!=OHC_N_ABSENT?BLOCK_PRIVATE_PROCESS:0) |
+        (apple==OHC_N_PRESENT && !s->le_running?BLOCK_LE_RUNNING:0);
 }
 static bool baseline(const ohc_demo_bluetooth_sample *s) {return !blockers(s,OHC_N_PRESENT);}
 
@@ -320,11 +321,8 @@ static const struct {
     [APPLE_JOB_LE]={APPLE_LE,OHC_DEMO_STAGE_UNLOAD_LE,OHC_DEMO_STAGE_LOAD_LE},
 };
 
-/* The caller selects a fixed system plist and a non-persistent operation. */
-static bool command(demo_guard *g,bool load,apple_job job,bool startup) {
-    ohc_demo_stage stage=load?apple_jobs[job].load:apple_jobs[job].unload;
+static bool run_apple_command(demo_guard *g,ohc_demo_stage stage,const char *const argv[],bool startup) {
     if(startup && cancelled(g))return false;
-    const char *const argv[]={SERVICE,load?"load":"unload",apple_jobs[job].plist,NULL};
     pid_t child=0;int status=0;
     demo_fd_map retained[]={{g->lock,7},{g->p1_lock,8}};
     int error=demo_spawn(SERVICE,argv,retained,2,&child);
@@ -338,6 +336,14 @@ static bool command(demo_guard *g,bool load,apple_job job,bool startup) {
     event(g,stage,ok?0:(error?error:EIO),status);
     return ok;
 }
+
+/* The caller selects a fixed system plist and a non-persistent operation. */
+static bool command(demo_guard *g,bool load,apple_job job,bool startup) {
+    ohc_demo_stage stage=load?apple_jobs[job].load:apple_jobs[job].unload;
+    const char *const argv[]={SERVICE,load?"load":"unload",apple_jobs[job].plist,NULL};
+    return run_apple_command(g,stage,argv,startup);
+}
+
 static bool handoff(void *context) {
     demo_guard *g=context;
     if(!command(g,false,APPLE_JOB_DAEMON,true))return false;
@@ -480,6 +486,10 @@ static bool restore(void *context) {
     if(s.tool_job==OHC_N_ABSENT)(void)command(g,true,APPLE_JOB_TOOL,false);
     if(s.daemon_job==OHC_N_ABSENT)(void)command(g,true,APPLE_JOB_DAEMON,false);
     if(s.le_job==OHC_N_ABSENT)(void)command(g,true,APPLE_JOB_LE,false);
+    if(!s.le_running) {
+        const char *const argv[]={SERVICE,"kickstart","system/com.apple.BTServer.le",NULL};
+        (void)run_apple_command(g,OHC_DEMO_STAGE_START_LE,argv,false);
+    }
     int64_t end=demo_now()+6000;
     unsigned complete=0,seen=0;
     do {

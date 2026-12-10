@@ -2,10 +2,10 @@
 OHC_DEMO_LOCAL := ../demo-local
 OHC_DEMO_P1 := ../scan-owner
 OHC_DEMO_LOCAL_LAUNCHER := $(addprefix $(OHC_DEMO_LOCAL)/,DemoLauncher.c DemoDarwin.c)
-OHC_DEMO_LOCAL_GUARD := $(addprefix $(OHC_DEMO_LOCAL)/,DemoGuard.c DemoDarwin.c DemoLifecycle.c DemoHotspotRecovery.c) $(OHC_DEMO_P1)/ScanHotspotLifecycle.c
-OHC_DEMO_LOCAL_OBSERVER := $(addprefix $(OHC_DEMO_LOCAL)/,DemoObserver.c DemoDarwin.c) $(addprefix $(OHC_DEMO_P1)/,ScanTargetRecoveryFacts.c ScanLeaseChannel.c ScanLeaseProtocol.c ScanHotspotMIS.m)
+OHC_DEMO_LOCAL_GUARD := $(addprefix $(OHC_DEMO_LOCAL)/,DemoGuard.c DemoDarwin.c DemoLifecycle.c DemoHotspotRecovery.c)
+OHC_DEMO_LOCAL_OBSERVER := $(addprefix $(OHC_DEMO_LOCAL)/,DemoObserver.c DemoDarwin.c DemoHotspotDiscovery.m) $(addprefix $(OHC_DEMO_P1)/,ScanTargetRecoveryFacts.c ScanLeaseChannel.c ScanLeaseProtocol.c ScanHotspotMIS.m)
 OHC_DEMO_LOCAL_APP := $(OHC_DEMO_LOCAL)/DemoClient.c $(OHC_DEMO_LOCAL)/DemoDarwin.c
-OHC_DEMO_LOCAL_OWNER := $(addprefix $(OHC_DEMO_LOCAL)/,DemoOwner.m DemoDarwin.c) \
+OHC_DEMO_LOCAL_OWNER := $(addprefix $(OHC_DEMO_LOCAL)/,DemoOwner.m DemoDarwin.c DemoNearbyNetwork.m DemoHotspotDiscovery.m) \
     $(addprefix $(OHC_DEMO_P1)/,ScanOwnerRuntime.m ScanOwner.c ScanOwnerPeer.c ScanOwnerOriginal.c \
         ScanOwnerOriginalUnavailable.c ScanNativeAuthorityUnavailable.c ScanNativeRecoveryCandidate.c ScanOwnerConfiguration.m \
         ScanOwnerConfigurationUnavailable.m ScanOwnerIdentityConfiguration.m ScanLocalControllerIdentity.c \

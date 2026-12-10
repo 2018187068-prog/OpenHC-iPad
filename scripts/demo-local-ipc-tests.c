@@ -22,6 +22,15 @@ static void ancillary(int fd,char byte,const int *fds,unsigned count) {
 int main(void) {
     int s[2],a[2],b[2],passed[2];
     ohc_demo_event out,transfer={.stage=OHC_DEMO_STAGE_OWNER_CONNECTED,.video={.generation=774}};
+    assert(!demo_socketpair(s));
+    assert(demo_channel_live(s[0]));
+    int32_t arm_ack=0,received=-1;
+    assert(!demo_write(s[1],&arm_ack,sizeof(arm_ack),demo_now()+100));
+    assert(demo_channel_live(s[0])); /* Readable ACK is not a revoked Owner. */
+    assert(recv(s[0],&received,sizeof(received),0)==sizeof(received) && received==arm_ack);
+    close(s[1]);
+    assert(!demo_channel_live(s[0]));
+    close(s[0]);
     assert(!demo_socketpair(s) && !demo_socketpair(a) && !demo_socketpair(b));
     assert(demo_read_event(s[0],&out,passed,demo_now()+5)==-1 && errno==ETIMEDOUT);
     int fds[]={a[1],b[1]};

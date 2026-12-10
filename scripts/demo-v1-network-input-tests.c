@@ -1,4 +1,4 @@
-#include "DemoNetworkInput.h"
+#include "DemoHotspotNetwork.h"
 #include <assert.h>
 #include <stdio.h>
 
@@ -11,6 +11,7 @@ int main(void) {
     const char secret[]=" synthetic+only-123 ";
     demo_network_pack(&input,name,sizeof(name)-1,secret,sizeof(secret)-1);
     assert(demo_network_valid(&input) && input.state==DEMO_NETWORK_CONFIGURED);
+    assert(demo_hotspot_credentials_valid(&input));
     assert(input.name_len==sizeof(name)-1 && !memcmp(input.name,name,input.name_len));
     assert(input.passphrase_len==sizeof(secret)-1 && !memcmp(input.passphrase,secret,input.passphrase_len));
     input.name[input.name_len]=1;
@@ -23,10 +24,30 @@ int main(void) {
     memset(max_name,'N',sizeof(max_name));memset(max_passphrase,'P',sizeof(max_passphrase));
     demo_network_pack(&input,max_name,sizeof(max_name),max_passphrase,sizeof(max_passphrase));
     assert(demo_network_valid(&input) && input.state==DEMO_NETWORK_CONFIGURED);
+    assert(!demo_hotspot_credentials_valid(&input));
+    memset(max_passphrase,'a',sizeof(max_passphrase));
+    demo_network_pack(&input,max_name,sizeof(max_name),max_passphrase,sizeof(max_passphrase));
+    assert(demo_hotspot_credentials_valid(&input));
     input.passphrase_len=65;
     assert(!demo_network_valid(&input));
+    const char *invalid_names[]={"a##b","a\nb","\"fixture\""};
+    for(unsigned i=0;i<sizeof(invalid_names)/sizeof(*invalid_names);i++) {
+        demo_network_pack(&input,invalid_names[i],strlen(invalid_names[i]),secret,sizeof(secret)-1);
+        assert(demo_network_valid(&input) && !demo_hotspot_credentials_valid(&input));
+    }
+    demo_network_pack(&input,name,sizeof(name)-1,"abc##def",8);
+    assert(!demo_hotspot_credentials_valid(&input));
+    demo_network_pack(&input,name,sizeof(name)-1,"short",5);
+    assert(!demo_hotspot_credentials_valid(&input));
     demo_network_wipe(&input);
     demo_network_input cleared={0};
     assert(!memcmp(&input,&cleared,sizeof(input)));
-    puts("Demo hotspot input: fictional values, absence, malformed input, limits and wipe passed");
+    /* 172.20.10.1/28 offers .2; .2 cannot offer itself. */
+    assert(demo_hotspot_phone_address(0xac140a01,0xfffffff0)==0xac140a02);
+    assert(demo_hotspot_phone_address(0xac140a02,0xfffffff0)==0xac140a03);
+    assert(demo_hotspot_phone_address(0xac140a11,0xfffffff0)==0xac140a12);
+    assert(!demo_hotspot_phone_address(0xac140a0f,0xfffffff0));
+    assert(!demo_hotspot_phone_address(0xac140a01,0xfffffffa));
+    assert(!demo_hotspot_phone_address(0xac140a01,0xfffffffe));
+    puts("Demo hotspot input: private snapshot, Nearby grammar, wipe and offered subnet address passed");
 }

@@ -4,7 +4,7 @@
 #import "../scan-owner/ScanOwnerConfiguration.h"
 #import "../scan-owner/ScanOwnerProtectedTrust.h"
 #import "../scan-owner/ScanDeviceNearbyNetwork.h"
-#include "../scan-owner/ScanHotspotMIS.h"
+#import "DemoNearbyNetwork.h"
 #import "../scan-owner/OHCForegroundVideoPipe.h"
 #import "../OHCAppleSpeakerSink.h"
 #include "DemoDarwin.h"
@@ -29,8 +29,7 @@
 @implementation OHCDemoLease
 - (NSString *)privateRunDirectory {return nil;}
 - (BOOL)live {
-    struct pollfd p={self.guardFD,POLLIN,0};
-    return demo_parent_is(OHC_DEMO_GUARD) && poll(&p,1,0)==0;
+    return demo_parent_is(OHC_DEMO_GUARD) && demo_channel_live(self.guardFD);
 }
 - (void)arm:(uint64_t)g deadline:(int64_t)d result:(void (^)(BOOL))result {
     (void)g;result([self live] && demo_now()<d);
@@ -82,19 +81,12 @@ static NSData *receiverAsset(NSString *group,int32_t *detail) {
         case DEMO_NETWORK_INVALID: denial=DEMO_NETWORK_DENIED_INVALID;break;
         default: break;
     }
-    if(!denial) {
-        if(!ohc_hotspot_mis_baseline_off() || demo_now()>=binding->launch.deadline) {
-            denial=DEMO_NETWORK_DENIED_BASELINE;
-        } else {
-            // A future, validated Demo provider must call demo_owner_hotspot_arm
-            // on this same fd/generation before its first effect. Do not send
-            // ARM or request ON without verifiable custody and network facts.
-            denial=DEMO_NETWORK_DENIED_PLATFORM;
-        }
-    }
-    demo_network_wipe(&_input);
-    (void)demo_write(OHC_DEMO_GUARD_FD,&denial,sizeof(denial),demo_now()+100);
-    return nil;
+    id<OHCNearbyNetwork> network=nil;
+    @try {
+        if(!denial)network=demo_nearby_start(binding,&_input,&denial);
+    } @finally {demo_network_wipe(&_input);}
+    if(denial)(void)demo_write(OHC_DEMO_GUARD_FD,&denial,sizeof(denial),demo_now()+100);
+    return network;
 }
 @end
 

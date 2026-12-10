@@ -249,6 +249,12 @@ static bool process_path(pid_t pid, const char *fixed) {
 }
 #endif
 
+bool demo_channel_live(int fd) {
+    char byte;
+    ssize_t n=recv(fd,&byte,1,MSG_PEEK|MSG_DONTWAIT);
+    return n>0 || (n<0 && (errno==EAGAIN || errno==EWOULDBLOCK));
+}
+
 bool demo_parent_is(const char *expected) {
 #ifdef __APPLE__
     pid_t parent = getppid();

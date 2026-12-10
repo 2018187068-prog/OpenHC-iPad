@@ -155,7 +155,7 @@
 
 - (void)hotspotSettingsPressed:(__unused UIButton *)sender {
     UIAlertController *dialog = [UIAlertController alertControllerWithTitle:@"热点配置"
-        message:@"输入你自己的网络名称和口令。保存会替换原有配置；应用不会显示已保存的口令，也不会启动热点。"
+        message:@"输入这台 iPad 现有的个人热点名称和密码。保存只替换本应用配置，不改动系统热点，也不会立即启动热点。"
         preferredStyle:UIAlertControllerStyleAlert];
     void (^configureField)(UITextField *, NSString *, BOOL) = ^(UITextField *field, NSString *label, BOOL secure) {
         field.placeholder = label;
@@ -382,7 +382,7 @@
         case DEMO_NETWORK_DENIED_INPUT: message = @"认证后：无法读取本应用热点配置"; break;
         case DEMO_NETWORK_DENIED_INVALID: message = @"认证后：热点名称或口令格式无效"; break;
         case DEMO_NETWORK_DENIED_BASELINE: message = @"认证后：无法确认原热点已关闭"; break;
-        case DEMO_NETWORK_DENIED_PLATFORM: message = @"认证后：设备热点后端尚不可用"; break;
+        case DEMO_NETWORK_DENIED_PLATFORM: message = @"认证后：设备无法启动受控热点"; break;
         default: return;
     }
     self.nearbyDenialLabel.text = message;

@@ -1,4 +1,5 @@
 #include "DemoDarwin.h"
+#include "DemoHotspotDiscovery.h"
 #include "../scan-owner/ScanTargetRecoveryFacts.h"
 #include "../scan-owner/ScanHotspotMIS.h"
 #include <errno.h>
@@ -16,6 +17,7 @@ static int hotspot(bool revoke) {
     int result=0;
     if(!ohc_hotspot_mis_platform(&mis))result=ENOTSUP;
     else if(revoke) {
+        (void)demo_hotspot_discovery(false);
         if(!mis.request(mis.context,OHC_HOTSPOT_OFF))result=EIO;
     } else facts=mis.sample(mis.context);
     int64_t end=demo_now()+500;

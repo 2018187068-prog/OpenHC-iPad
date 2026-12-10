@@ -7,6 +7,8 @@ typedef enum {
     DEMO_HOTSPOT_NONE, DEMO_HOTSPOT_ARMED, DEMO_HOTSPOT_OFF_ATTEMPTED
 } demo_hotspot_intent;
 
+#define DEMO_HOTSPOT_QUIET_MS 1000
+
 typedef struct {
     ohc_hotspot_platform platform;
     /* Succeeds only after durable atomic commit; returns an errno otherwise. */
@@ -15,16 +17,11 @@ typedef struct {
     void *context;
 } demo_hotspot_recovery;
 
-/* Shipping fence: MIS proves neither AP ownership nor drain of delayed ON. */
-bool demo_hotspot_effect_custody(void);
-
-/* Caller authenticates the original private Owner and checks generation.
- * effect_custody requires device evidence of ownership and a way to exclude
- * late effects on recovery, not simply the OFF sample. */
-int demo_hotspot_arm(demo_hotspot_intent,int64_t deadline,bool effect_custody,const demo_hotspot_recovery *);
-/* Called after Owner exits, even in a new Guard. Never repeat a possibly
- * delivered OFF. Without effect custody neither intent can clear pending;
- * OFF_ATTEMPTED may still observe, but cannot issue OFF. */
-int demo_hotspot_recover(demo_hotspot_intent,uint64_t generation,int64_t deadline,bool effect_custody,
+/* Guard calls only for the current authenticated Owner's private ARM request.
+ * A successful baseline and durable record assign recovery responsibility. */
+int demo_hotspot_arm(demo_hotspot_intent,int64_t deadline,const demo_hotspot_recovery *);
+/* After Owner exit or with both exclusion locks on --recover. At most one
+ * OFF per attempt, based on live facts and the record of our OFF baseline. */
+int demo_hotspot_recover(demo_hotspot_intent,uint64_t generation,int64_t deadline,
     const demo_hotspot_recovery *);
 #endif

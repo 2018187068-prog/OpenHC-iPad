@@ -204,9 +204,8 @@ static bool testAdmission(const ohc_owner_peer *p) { return p->policy_epoch == 0
 }
 #ifdef OHC_DEMO_LOCAL_OWNER
 - (BOOL)demoGuardCurrent {
-    struct pollfd p={_demoGuard,POLLIN,0};
     return _demoSession && demo_parent_is(OHC_DEMO_GUARD) &&
-        poll(&p,1,0)==0 && ownerNow()<_originalBinding.video.deadline;
+        demo_channel_live(_demoGuard) && ownerNow()<_originalBinding.video.deadline;
 }
 - (BOOL)startDemoGuardDescriptor:(int)guard control:(int)control
     stack:(int)stack binding:(ohc_video_binding)binding {
@@ -533,6 +532,11 @@ disconnect:
         if (self.clearPairing) self.clearPairing(g);
         break;
     case OHC_CANCEL_WORKER:
+#ifdef OHC_DEMO_LOCAL_OWNER
+        /* Local cancellation must also fence an in-flight FE36 factory.
+         * The Guard still owns reaping and all platform recovery. */
+        if(_demoSession)(void)shutdown(_demoGuard,SHUT_RDWR);
+#endif
         [_authTransport cancel];
         /* Revoke private key immediately. Provider cleanup runs on worker, outside this executor,
          * so a slow platform provider cannot block Stop/lease heartbeats. */

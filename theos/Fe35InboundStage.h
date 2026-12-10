@@ -1,0 +1,28 @@
+#ifndef OHC_FE35_INBOUND_STAGE_H
+#define OHC_FE35_INBOUND_STAGE_H
+#include <string.h>
+
+/* Append-only wire codes for the private Demo Owner/Guard channel. */
+enum { OHC_FE35_STAGE_TAG = 0x80 };
+static const char *const ohc_fe35_inbound_stages[] = {
+    "UNCLASSIFIED", "GUARD", "CONNECT", "STATE", "RFCOMM_LISTEN", "RFCOMM_CHANNELS_BUSY",
+    "FE35_SDP", "INCOMING_TIMEOUT", "INCOMING_EVENT_REJECTED",
+    "INCOMING_EVENT_SHAPE", "INCOMING_CID_INVALID", "RFCOMM_ACCEPT",
+    "INCOMING_OPEN", "OPEN_EVENT_REJECTED", "ACCEPT_FAILED",
+    "INCOMING_OPEN_PROFILE", "BRIDGE_START", "CONTROL_STREAM",
+    "BRIDGE_TICK_FAILED", "HANDSHAKE_TIMEOUT", "CONTROL_PACKET_REJECTED",
+    "CONTROL_IO", "CONTROL_PACKET_SHAPE", "BRIDGE_FEED_FAILED",
+    "BRIDGE_EVENT_INVALID", "BRIDGE_EVENT_DISPATCH", "AUTH_STREAM",
+    "CONTROL_DISCONNECTED_EARLY", "SESSION_DEADLINE",
+    "WIFI_AUTH_RELEASE", "WIFI_NEGOTIATION_TCP", "AUTHENTICATED_ENDPOINT_INVALID",
+    "LOCAL_CONTROLLER_ADDRESS"
+};
+enum { OHC_FE35_STAGE_COUNT = sizeof(ohc_fe35_inbound_stages) / sizeof(ohc_fe35_inbound_stages[0]) };
+_Static_assert(OHC_FE35_STAGE_TAG + OHC_FE35_STAGE_COUNT <= 256, "stage codes fit one byte");
+
+static inline unsigned ohc_fe35_inbound_stage_code(const char *stage) {
+    for (unsigned i = 1; i < OHC_FE35_STAGE_COUNT; ++i)
+        if (stage && strcmp(stage, ohc_fe35_inbound_stages[i]) == 0) return i;
+    return 0;
+}
+#endif

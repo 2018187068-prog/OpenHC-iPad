@@ -383,7 +383,11 @@ static void fake_child(const char *path, const char *const argv[], const demo_fd
                 configured(mode)?DEMO_NETWORK_DENIED_PLATFORM:DEMO_NETWORK_DENIED_UNSET;
             assert(!demo_write(channel, &denial, sizeof(denial), deadline));
         }
-        if (mode==HOTSPOT_CRASH)_exit(42);
+        if (mode==HOTSPOT_CRASH) {
+            const uint8_t stage=OHC_FE35_STAGE_TAG+ohc_fe35_inbound_stage_code("INCOMING_OPEN");
+            assert(!demo_write(channel,&stage,sizeof(stage),deadline));
+            _exit(42);
+        }
         char message;
         assert(read_exact(NULL, channel, &message, 1, deadline, false) == EPIPE);
     } else {
@@ -797,6 +801,8 @@ static void hotspot_stop_and_recover(scenario test) {
     if (test==HOTSPOT_CRASH) {
         int status=expect(fd,OHC_DEMO_STAGE_OWNER,EPIPE).child_status;
         assert(WIFEXITED(status) && WEXITSTATUS(status)==42);
+        char log[DIAGNOSTIC_LIMIT+2];
+        assert(read_diagnostic(log)>0 && strstr(log,"DEMO_OWNER_INBOUND stage=INCOMING_OPEN\n"));
         // App Stop can follow the crash notification while Guard is restoring.
     }
     const char stop=OHC_DEMO_STOP_BYTE;

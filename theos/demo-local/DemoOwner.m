@@ -9,17 +9,26 @@
 #import "../OHCAppleSpeakerSink.h"
 #include "DemoDarwin.h"
 #include "DemoOwnerBoot.h"
+#include "../Fe35InboundStage.h"
 #include <errno.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <unistd.h>
 
 #ifndef OHC_DEMO_KEYCHAIN_ACCESS_GROUP
 #define OHC_DEMO_KEYCHAIN_ACCESS_GROUP ""
 #endif
+
+void demo_owner_report_inbound_stage(unsigned stage) {
+    if(stage>=OHC_FE35_STAGE_COUNT)return;
+    const uint8_t code=(uint8_t)(OHC_FE35_STAGE_TAG+stage);
+    /* The Guard socket is already configured with SO_NOSIGPIPE. */
+    (void)send(OHC_DEMO_GUARD_FD,&code,sizeof(code),MSG_DONTWAIT);
+}
 
 /* Guard already owns Bluetooth. These acknowledgements advance only the
  * Owner worker. Restoration stays with the independent Guard after exit. */

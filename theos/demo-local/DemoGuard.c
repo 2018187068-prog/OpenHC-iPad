@@ -3,6 +3,7 @@
 #include "DemoOwnerBoot.h"
 #include "DemoHotspotRecovery.h"
 #include "DemoHotspotNetwork.h"
+#include "../Fe35InboundStage.h"
 /* Only the observer API is enabled here. Its implementation is a separate
  * executable with independent process/launchd observation. */
 #define OHC_DEMO_LOCAL_OBSERVER 1
@@ -42,7 +43,7 @@ typedef struct {
     int app, directory, lock, p1_directory, p1_lock, daemon_channel, owner_channel;
     pid_t daemon, owner;
     int error, status, daemon_status;
-    bool cancelled, recovering, daemon_ready, daemon_reaped, diagnostic_ready;
+    bool cancelled, recovering, daemon_ready, daemon_reaped, diagnostic_ready, inbound_reported;
     int64_t deadline, hotspot_deadline;
     bool hotspot_startup, hotspot_record_failed, hotspot_helper_stuck, network_configured;
     demo_journal journal;
@@ -546,12 +547,22 @@ static bool hotspot_arm_request(demo_guard *g,bool *arm_seen) {
     return !demo_write(g->owner_channel,&error,sizeof(error),end) && !g->hotspot_record_failed;
 }
 
-/* Owner can request recovery custody or report a denial, never send secrets back. */
+/* Owner reports fixed diagnostic codes or requests recovery custody, never secrets. */
 static bool owner_network_report(demo_guard *g,bool *reported,bool *arm_seen) {
     uint8_t code;
     ssize_t n=recv(g->owner_channel,&code,1,0);
     if(!n || (n<0 && (errno==EAGAIN || errno==EWOULDBLOCK || errno==EINTR)))return true;
     if(n<0) {event(g,OHC_DEMO_STAGE_OWNER,errno,0);return false;}
+    if(code>=OHC_FE35_STAGE_TAG && code<OHC_FE35_STAGE_TAG+OHC_FE35_STAGE_COUNT) {
+        if(!g->inbound_reported && g->lock>=0) {
+            g->inbound_reported=true;
+            char line[96];
+            int length=snprintf(line,sizeof(line),"DEMO_OWNER_INBOUND stage=%s",
+                ohc_fe35_inbound_stages[code-OHC_FE35_STAGE_TAG]);
+            report_diagnostic(g,line,length,sizeof(line),false);
+        }
+        return true;
+    }
     if(code==DEMO_OWNER_HOTSPOT_ARM_BYTE && !*reported)
         return g->owner>0 && hotspot_arm_request(g,arm_seen);
     int error;
@@ -728,8 +739,9 @@ int main(int argc,char **argv) {
                 pid_t owner=waitpid(g.owner,&status,WNOHANG);
                 if(owner==g.owner) {
                     g.owner=0;
-                    // A final typed denial may have arrived between recv and waitpid.
-                    if(!reported && !cancelled(&g))(void)owner_network_report(&g,&reported,&arm_seen);
+                    // At most a typed denial and final stage can be queued at exit.
+                    for(unsigned i=0;i<2 && !cancelled(&g);i++)
+                        if(!owner_network_report(&g,&reported,&arm_seen))break;
                     event(&g,OHC_DEMO_STAGE_OWNER,EPIPE,status);break;
                 }
                 pid_t daemon=waitpid(g.daemon,&status,WNOHANG);

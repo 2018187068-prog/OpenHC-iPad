@@ -33,6 +33,10 @@
 #endif
 #include "fe35-control-bridge.h"
 #include "Fe35CleanupCertainty.h"
+#include "Fe35InboundStage.h"
+#ifdef OHC_DEMO_LOCAL_OWNER
+void demo_owner_report_inbound_stage(unsigned stage);
+#endif
 
 static int query(int fd, uint8_t ocf, uint8_t expected, uint8_t *reply, unsigned size);
 static int connect_daemon(const char *path);
@@ -1008,26 +1012,6 @@ static int wifi_stream(int fd,const char *dir,fe35_bridge_handle bridge,fe35_wif
     }
     return -1;
 }
-static const char *inbound_primary_stage(const char *stage) {
-    /* Fixed labels only; never render transport bytes or exception text. */
-    static const char *const labels[] = {
-        "GUARD", "CONNECT", "STATE", "RFCOMM_LISTEN", "RFCOMM_CHANNELS_BUSY",
-        "FE35_SDP", "INCOMING_TIMEOUT", "INCOMING_EVENT_REJECTED",
-        "INCOMING_EVENT_SHAPE", "INCOMING_CID_INVALID", "RFCOMM_ACCEPT",
-        "INCOMING_OPEN", "OPEN_EVENT_REJECTED", "ACCEPT_FAILED",
-        "INCOMING_OPEN_PROFILE", "BRIDGE_START", "CONTROL_STREAM",
-        "BRIDGE_TICK_FAILED", "HANDSHAKE_TIMEOUT", "CONTROL_PACKET_REJECTED",
-        "CONTROL_IO", "CONTROL_PACKET_SHAPE", "BRIDGE_FEED_FAILED",
-        "BRIDGE_EVENT_INVALID", "BRIDGE_EVENT_DISPATCH", "AUTH_STREAM",
-        "CONTROL_DISCONNECTED_EARLY", "SESSION_DEADLINE",
-        "WIFI_AUTH_RELEASE", "WIFI_NEGOTIATION_TCP", "AUTHENTICATED_ENDPOINT_INVALID",
-        "LOCAL_CONTROLLER_ADDRESS"
-    };
-    for (size_t i = 0; i < sizeof(labels) / sizeof(labels[0]); ++i)
-        if (stage && strcmp(stage, labels[i]) == 0) return labels[i];
-    return "UNCLASSIFIED";
-}
-
 #ifdef OPENHC_TRANSPORT_TEST_TIMEOUTS
 /* Hosted Simulator and its synthetic peer are scheduled independently. Give
  * actual responses to ACCEPT/close finite scheduling slack, keeping the
@@ -1380,7 +1364,7 @@ done:;
 #endif
     /* Immutable pre-cleanup observation. Final failure/cleanup certainty below
      * remains independent. No packet-loop IO or protocol/timing changes. */
-    const char *const primary_failure_stage = result ? inbound_primary_stage(stage) : "NONE";
+    const unsigned primary_code = result ? ohc_fe35_inbound_stage_code(stage) : OHC_FE35_STAGE_COUNT;
     int final_cleanup_ok = 0, final_close_ok = 0, cleanup_failure_stage = 0;
     if(tcp>=0 && close(tcp)) {result=1;cleanup_uncertain=1;stage="WIFI_TCP_CLOSE_UNCONFIRMED";}
     if(wifi && !wifi->cancel(wifi->context)) {result=1;cleanup_uncertain=1;stage="WIFI_NETWORK_CLEANUP_UNCONFIRMED";}
@@ -1502,7 +1486,11 @@ done:;
     }
 #endif
     memset(peer,0,sizeof(peer));
-    printf("BTSTACK_FE35_INBOUND_PRIMARY_STAGE=%s\n", primary_failure_stage);
+    printf("BTSTACK_FE35_INBOUND_PRIMARY_STAGE=%s\n",
+        primary_code < OHC_FE35_STAGE_COUNT ? ohc_fe35_inbound_stages[primary_code] : "NONE");
+#ifdef OHC_DEMO_LOCAL_OWNER
+    if (primary_code < OHC_FE35_STAGE_COUNT) demo_owner_report_inbound_stage(primary_code);
+#endif
 #if defined(OPENHC_BTSTACK_TEST) || defined(OPENHC_FE35_SIMULATOR_TEST)
     if (fe35_open_diag.accept_attempted) {
         printf("BTSTACK_FE35_ACCEPT_WRITE before_ms=%lld success_ms=%lld\n",

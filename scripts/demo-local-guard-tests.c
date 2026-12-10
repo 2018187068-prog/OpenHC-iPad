@@ -27,6 +27,7 @@ static int fixture_mkdir(const char *, mode_t);
 static int fixture_open(const char *, int);
 static char *fixture_realpath(const char *, char *);
 static int fixture_fstat(int, struct stat *);
+static ssize_t fixture_write(int, const void *, size_t);
 static int fixture_fstatat(int, const char *, struct stat *, int);
 static bool fixture_parent(const char *);
 static bool fixture_peer(int);
@@ -42,6 +43,7 @@ static int fixture_spawn(const char *, const char *const[], const demo_fd_map *,
 #define open fixture_open
 #define realpath fixture_realpath
 #define fstat fixture_fstat
+#define write fixture_write
 #define fstatat fixture_fstatat
 #define syslog fixture_syslog
 #include "../theos/demo-local/DemoGuard.c"
@@ -54,6 +56,7 @@ static int fixture_spawn(const char *, const char *const[], const demo_fd_map *,
 #undef open
 #undef realpath
 #undef fstat
+#undef write
 #undef fstatat
 #undef syslog
 #undef arc4random_buf
@@ -66,6 +69,15 @@ static bool apple_daemon = true, apple_tool = true;
 static int crash_trigger = -1;
 static unsigned observations;
 static bool release_diagnosed, restore_diagnosed;
+static bool short_diagnostic_write;
+
+static ssize_t fixture_write(int fd, const void *bytes, size_t size) {
+    if (short_diagnostic_write) {
+        assert(size > 5 && !memcmp(bytes, "DEMO_", 5));
+        size /= 2;
+    }
+    return write(fd, bytes, size);
+}
 
 static void fixture_syslog(int level, const char *format, ...) {
     assert(level == LOG_NOTICE);
@@ -379,7 +391,23 @@ static void crash_and_restart(void) {
     close(directory);
 }
 
-static void release_rejected_then_recovered(void) {
+static size_t read_diagnostic(char *output) {
+    int directory = fixture_directory();
+    assert(directory >= 0);
+    int fd = openat(directory, DIAGNOSTIC_FILE, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    assert(fd >= 0);
+    struct stat st;
+    assert(!fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_uid == geteuid());
+    assert((st.st_mode & 07777) == 0600 && st.st_nlink == 1);
+    ssize_t n = read(fd, output, DIAGNOSTIC_LIMIT + 1);
+    assert(n >= 0 && n <= DIAGNOSTIC_LIMIT && n == st.st_size);
+    output[n] = 0;
+    close(fd);
+    close(directory);
+    return (size_t)n;
+}
+
+static void release_rejected_then_recovered(bool file_available) {
     pid_t pid;
     int fd = start(&pid, RELEASE_LE_PRESENT, NULL);
     expect(fd, OHC_DEMO_STAGE_STOPPING, 0);
@@ -388,9 +416,92 @@ static void release_rejected_then_recovered(void) {
     wait_for_exit(pid, 74);
     demo_journal journal;
     assert(!read_journal(&journal) && !journal.daemon_intent && !journal.private_off);
+    char session[DIAGNOSTIC_LIMIT + 2], recovered[DIAGNOSTIC_LIMIT + 2];
+    size_t session_size = 0;
+    if (file_available) {
+        session_size = read_diagnostic(session);
+        assert(session_size && session[session_size - 1] == '\n');
+        assert(strstr(session, "DEMO_CHECK mode=session check=release ") && strstr(session, "blockers=0x04\n"));
+        assert(strstr(session, "DEMO_RESTORE mode=session outcome=private-absence-unconfirmed "));
+        assert(!strstr(session, "mode=launcher-retry"));
+    }
     pid = run_guard(RETRY_RELEASE_RECOVERY, NULL, NULL);
     wait_for_exit(pid, 0);
     assert(read_journal(&journal) == ENOENT);
+    if (file_available) {
+        assert(read_diagnostic(recovered) > session_size && !memcmp(recovered, session, session_size));
+        assert(strstr(recovered + session_size, "DEMO_CHECK mode=launcher-retry check=baseline-after "));
+        assert(strstr(recovered + session_size, "DEMO_RESTORE mode=launcher-retry outcome=pending-cleared errno=0\n"));
+    }
+}
+
+static void diagnostic_files(void) {
+    int directory = fixture_directory();
+    assert(directory >= 0);
+    demo_guard g = {.directory = directory};
+    assert(!mkdirat(directory, DIAGNOSTIC_FILE, 0700));
+    reset_diagnostic(&g);
+    assert(!g.diagnostic_ready && !unlinkat(directory, DIAGNOSTIC_FILE, AT_REMOVEDIR));
+    char fifo[4096];
+    int len = snprintf(fifo, sizeof(fifo), "%s/%s", state_path, DIAGNOSTIC_FILE);
+    assert(len > 0 && (size_t)len < sizeof(fifo) && !mkfifo(fifo, 0600));
+    reset_diagnostic(&g);
+    assert(!g.diagnostic_ready && !unlinkat(directory, DIAGNOSTIC_FILE, 0));
+
+    int target = openat(directory, "sentinel", O_CREAT | O_EXCL | O_RDWR, 0600);
+    assert(target >= 0 && write(target, "keep", 4) == 4);
+    assert(!linkat(directory, "sentinel", directory, DIAGNOSTIC_FILE, 0));
+    reset_diagnostic(&g);
+    assert(!g.diagnostic_ready && !unlinkat(directory, DIAGNOSTIC_FILE, 0));
+    assert(!renameat(directory, "sentinel", directory, DIAGNOSTIC_FILE));
+    assert(!fchmod(target, 0644));
+    reset_diagnostic(&g);
+    assert(!g.diagnostic_ready);
+    assert(!fchmod(target, 0600) && !renameat(directory, DIAGNOSTIC_FILE, directory, "sentinel"));
+
+    /* An unsafe diagnostic path must leave a complete Start failure and
+     * successful Launcher recovery trace intact, including pending cleanup. */
+    assert(!symlinkat("sentinel", directory, DIAGNOSTIC_FILE));
+    release_rejected_then_recovered(false);
+    struct stat st;
+    assert(!fstatat(directory, DIAGNOSTIC_FILE, &st, AT_SYMLINK_NOFOLLOW) && S_ISLNK(st.st_mode));
+    char data[DIAGNOSTIC_LIMIT + 2];
+    assert(lseek(target, 0, SEEK_SET) == 0 && read(target, data, sizeof(data)) == 4 && !memcmp(data, "keep", 4));
+    close(target);
+    assert(!unlinkat(directory, "sentinel", 0) && !unlinkat(directory, DIAGNOSTIC_FILE, 0));
+
+    errno = EAGAIN;
+    reset_diagnostic(&g);
+    assert(errno == EAGAIN && g.diagnostic_ready);
+    const ohc_demo_bluetooth_sample sample = {0};
+    report_sample(&g, "release", EAGAIN, &sample, 1, BLOCK_LE_JOB);
+    size_t written = read_diagnostic(data);
+    assert(written > 0);
+    /* A diagnostic must never hit the soft file limit and raise SIGXFSZ. */
+    struct rlimit original_limit;
+    assert(!getrlimit(RLIMIT_FSIZE, &original_limit));
+    struct rlimit reduced_limit = original_limit;
+    reduced_limit.rlim_cur = written;
+    assert(!setrlimit(RLIMIT_FSIZE, &reduced_limit));
+    assert(report_restore(&g, "pending-cleared", 0));
+    assert(!setrlimit(RLIMIT_FSIZE, &original_limit));
+    assert(read_diagnostic(data) == written);
+
+    errno = EAGAIN;
+    short_diagnostic_write = true;
+    assert(report_restore(&g, "pending-cleared", 0));
+    short_diagnostic_write = false;
+    assert(errno == EAGAIN && !g.diagnostic_ready && read_diagnostic(data) == written);
+    assert(!strstr(data, "DEMO_RESTORE"));
+
+    /* Recovery cannot exceed the cap or truncate an existing session. */
+    target = openat(directory, DIAGNOSTIC_FILE, O_WRONLY | O_NOFOLLOW);
+    assert(target >= 0 && !ftruncate(target, DIAGNOSTIC_LIMIT - 1));
+    close(target);
+    g = (demo_guard){.directory = directory, .recovering = true, .diagnostic_ready = true};
+    assert(!report_restore(&g, "baseline-unconfirmed", EAGAIN));
+    assert(read_diagnostic(data) == DIAGNOSTIC_LIMIT - 1 && strstr(data, "check=release "));
+    close(directory);
 }
 
 int main(int argc, char **argv) {
@@ -410,7 +521,9 @@ int main(int argc, char **argv) {
         puts("Demo Guard startup Stop and EOF cancellation passed");
     }
     if (argc == 2 || !strcmp(argv[2], "restart")) {
-        release_rejected_then_recovered();
+        diagnostic_files();
+        release_rejected_then_recovered(true);
+        puts("Demo Guard diagnostic file permissions, link rejection, cap and short-write isolation passed");
         puts("Demo Guard LE release blocker and subsequent Launcher recovery diagnostics passed");
         crash_and_restart();
         puts("Demo Guard daemon exit, restart and durable recovery fence passed");
@@ -419,6 +532,7 @@ int main(int argc, char **argv) {
     int directory = fixture_directory();
     assert(directory >= 0);
     if (argc == 2 || !strcmp(argv[2], "restart")) assert(!unlinkat(directory, "pending", 0));
+    assert(!unlinkat(directory, DIAGNOSTIC_FILE, 0));
     assert(!unlinkat(directory, "guard.lock", 0));
     assert(!unlinkat(directory, "p1/start.lock", 0));
     assert(!unlinkat(directory, "p1", AT_REMOVEDIR));

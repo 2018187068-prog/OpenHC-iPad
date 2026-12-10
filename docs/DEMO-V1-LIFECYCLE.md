@@ -40,12 +40,21 @@ OPENHC_ROOT="$PWD" SDK="$(xcrun --sdk iphoneos --show-sdk-path)" OUT=/absolute/o
 - `reason` 对应 `ScanTargetRecoveryFacts.h` 的固定枚举：0 为完整采样，1 为观察预算用尽，2/3 为首次 job 查询未确认/冲突，4–8 为进程枚举或冲突，9 为清单未知，10 为 bluetoothd PID 与 job 不一致，11/12 为二次 job 查询未确认/发生变化，13 为 Observer 传输或退出异常。`job` 从 1 到 6 依次为 bluetoothd、BlueTool、BTServer.le、私有 BTstack、旧恢复 job、P1 Start，0 表示没有目标 job。`launch_exit=-1` 表示未取得可用退出码。一次成功卸载或两个进程退出均不确认 BTServer.le 的中间状态。
 - `DEMO_RESTORE mode=session` 是原会话的恢复结论。`RECOVERY_REQUIRED` 终止该 App 会话，当时并未确认恢复。Launcher 回收 Guard 后会另起 `--recover`；`mode=launcher-retry outcome=pending-cleared errno=0` 才表示该次重试独立确认了基线并持久化清除 `pending`。它不更新已结束的 App 会话。两条结论属于不同时间，不矛盾。
 
+在已授权的 root SSH 会话中，等本次 Start 及 Launcher 恢复重试结束后，用以下命令核对文件和读取摘要：
+
+```sh
+ls -ld /var/jb/var/db/openhc-demo-v1 /var/jb/var/db/openhc-demo-v1/bluetooth-diagnostics.log
+cat /var/jb/var/db/openhc-demo-v1/bluetooth-diagnostics.log
+```
+
+先确认目录为 root 0700，日志为 root 0600 普通文件，再执行读取。Guard 在经过鉴权并确认无未决 Demo 或 P1 冲突之后开启新记录，Launcher 重试在原会话后追加 `mode=launcher-retry`。原会话最多写入 2 KiB，全文件最多 4 KiB。请在下一次 Start 前保存本次记录，并核对修改时间。诊断以尽力写入为限，缺行或尾部不完整时无法据此确认恢复结果。
+
 ## 软件检查与尚未验证项
 
 - `sh scripts/demo-local-run-tests.sh` 在 Linux 或 macOS 运行生命周期、分段帧/描述符及 Guard 进程夹具。可用 `sh scripts/demo-local-run-tests.sh stop` 或 `sh scripts/demo-local-run-tests.sh restart` 单独选择 Guard 场景。`python3 scripts/demo-local-derive-tests.py` 核实固定 vendor 派生与 BlueTool 固定 effect 路径。
 - Launcher 夹具向生产校验交付临时 Unix socket，覆盖监听前后的状态、拒绝阶段及失败时关闭返回的描述符。macOS 夹具使用真实 `proc_pidfdinfo`，Linux 夹具使用本机 `SO_ACCEPTCONN` 查询。夹具替代 launchd 调用和节点所有者字段。
 - `stop` 分别在私有 daemon 尚未回复启动 ACK 时发送 Stop 和关闭请求写端。生产 Guard 必须取消启动，独立收到 OFF、确认恢复后才发布 `IDLE`，且删除实际 `pending` 文件。
-- `restart` 先模拟两项卸载完成但 BTServer.le 仍登记，断言 release 摘要只报告该项，随后原会话因进程清单变化而未能恢复，独立 `--recover` 复采基线并持久清除 `pending`。随后在 `OWNER_CONNECTED` 后让 daemon 子进程以状态 42 退出且不返回 OFF。生产 Guard 记录子进程退出，在临时文件系统保留实际 `pending`。从干净进程执行生产 `--recover` 入口后，即使 Apple 基线样本已确认，仍要求恢复，并拒绝下一次 Start。断言重试未启动任何子进程，且保留原记录及 inode。
+- `restart` 先模拟两项卸载完成但 BTServer.le 仍登记，断言 release 摘要只报告该项，随后原会话因进程清单变化而未能恢复，独立 `--recover` 复采基线并持久清除 `pending`。随后在 `OWNER_CONNECTED` 后让 daemon 子进程以状态 42 退出且不返回 OFF。生产 Guard 记录子进程退出，在临时文件系统保留实际 `pending`。从干净进程执行生产 `--recover` 入口后，即使 Apple 基线样本已确认，仍要求恢复，并拒绝下一次 Start。断言重试未启动任何子进程，且保留原记录及 inode。诊断夹具另核对原会话和重试的摘要顺序、严格 0600、链接及非普通文件拒绝、大小上限和短写回滚。诊断路径被符号链接占用时，原会话仍报告需要恢复，重试仍清除 pending。
 - 进程夹具只替换固定安装路径、签名身份与 Observer、launchctl、Owner、BTdaemon 可执行文件。Guard 入口、socket/描述符传递、子进程退出码、持久化和重启判定走生产代码。夹具不执行真实 Launcher 的 launchd check-in、Apple 观察与蓝牙操作，也不模拟断电后的存储持久性。
 - Windows 主机内的 Linux 虚拟机以非 root 身份运行了生命周期、IPC 和两项 Guard 进程夹具。Windows 本地运行了派生测试，并交叉链接了 Darwin arm64 Guard 进程夹具。Darwin 运行结果、完整 iPhoneOS Objective-C/BTdaemon 链接和包审计由整合 CI 验证。`launch_activate_socket` 在目标 iPadOS 的可用性、有效签名 audit-token 校验、真实控制器独占和 BlueTool OFF/基线均未在本机软件测试证明；阶段 B 在获准设备上验证。
 - 当前复用的 `ScanDeviceNearbyNetworkPlatformUnavailable.m` 在真实 FE36 后拒绝网络平台接续。此切片不宣称设备已出码、实际 Wi‑Fi/TCP 关联或首帧；网络具体平台仍是后续整合点，不能用模拟成功替代。

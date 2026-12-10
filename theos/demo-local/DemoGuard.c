@@ -13,6 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/file.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
@@ -23,6 +24,8 @@
 #define APPLE_DAEMON "/System/Library/LaunchDaemons/com.apple.bluetoothd.plist"
 #define APPLE_TOOL "/System/Library/LaunchDaemons/com.apple.BlueTool.plist"
 #define P1_ROOT "/var/jb/var/db/openhc-owner-candidate"
+#define DIAGNOSTIC_FILE "bluetooth-diagnostics.log"
+enum { DIAGNOSTIC_LIMIT=4096, SESSION_DIAGNOSTIC_LIMIT=2048 };
 
 typedef struct {
     uint32_t magic, version, daemon_intent, private_off;
@@ -33,7 +36,7 @@ typedef struct {
     int app, directory, lock, p1_directory, p1_lock, daemon_channel, owner_channel;
     pid_t daemon, owner;
     int error, status, daemon_status;
-    bool cancelled, recovering, daemon_ready, daemon_reaped;
+    bool cancelled, recovering, daemon_ready, daemon_reaped, diagnostic_ready;
     int64_t deadline;
     demo_journal journal;
 } demo_guard;
@@ -188,16 +191,85 @@ static unsigned blockers(const ohc_demo_bluetooth_sample *s,ohc_native_presence 
 }
 static bool baseline(const ohc_demo_bluetooth_sample *s) {return !blockers(s,OHC_N_PRESENT);}
 
+static bool diagnostic_file_ok(const struct stat *st) {
+    return S_ISREG(st->st_mode) && st->st_uid==0 && st->st_nlink==1 && (st->st_mode&07777)==0600;
+}
+
+/* Call under the existing Guard lock, using its verified private directory FD. */
+static int open_diagnostic(int directory,bool create,off_t *size) {
+    const int flags=O_WRONLY|O_APPEND|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK;
+    int fd=-1;
+    struct stat named,opened;
+    if(!fstatat(directory,DIAGNOSTIC_FILE,&named,AT_SYMLINK_NOFOLLOW)) {
+        if(!diagnostic_file_ok(&named))return -1;
+        fd=openat(directory,DIAGNOSTIC_FILE,flags);
+    }else if(create && errno==ENOENT) {
+        fd=openat(directory,DIAGNOSTIC_FILE,flags|O_CREAT|O_EXCL,0600);
+    }
+    if(fd<0)return -1;
+    if(fstat(fd,&opened) || !diagnostic_file_ok(&opened) ||
+       fstatat(directory,DIAGNOSTIC_FILE,&named,AT_SYMLINK_NOFOLLOW) ||
+       !diagnostic_file_ok(&named) || opened.st_dev!=named.st_dev || opened.st_ino!=named.st_ino) {
+        close(fd);return -1;
+    }
+    *size=opened.st_size;
+    return fd;
+}
+
+static void reset_diagnostic(demo_guard *g) {
+    const int saved=errno;
+    off_t size;
+    int fd=open_diagnostic(g->directory,true,&size);
+    g->diagnostic_ready=false;
+    if(fd>=0) {
+        g->diagnostic_ready=!ftruncate(fd,0);
+        close(fd);
+    }
+    errno=saved;
+}
+
+/* A fresh session resets the capture. Recovery only appends, with space
+ * reserved by the lower session cap. The FD never outlives a report. */
+static void report_diagnostic(demo_guard *g,char *line,int length,size_t capacity) {
+    const int saved=errno;
+    if(length>0 && (size_t)length<capacity) {
+        syslog(LOG_NOTICE,"%s",line);
+        if(g->diagnostic_ready) {
+            const off_t limit=g->recovering?DIAGNOSTIC_LIMIT:SESSION_DIAGNOSTIC_LIMIT;
+            off_t size;
+            int fd=open_diagnostic(g->directory,g->recovering,&size);
+            if(fd>=0) {
+                struct rlimit file_limit;
+                if(size>=0 && size<=limit && length+1<=limit-size &&
+                   !getrlimit(RLIMIT_FSIZE,&file_limit) && (rlim_t)(size+length+1)<=file_limit.rlim_cur) {
+                    line[length]='\n';
+                    ssize_t written=write(fd,line,(size_t)length+1);
+                    if(written!=length+1) {
+                        if(written>0)(void)ftruncate(fd,size);
+                        g->diagnostic_ready=false;
+                    }
+                }
+                close(fd);
+            }
+        }
+    }
+    errno=saved;
+}
+
 /* One fixed-field report per check, not per poll. Rejected or incomplete
  * samples never contribute predicate bits. Keep diagnostics out of App IPC. */
-static void report_sample(const demo_guard *g,const char *check,int error,const ohc_demo_bluetooth_sample *s,
+static void report_sample(demo_guard *g,const char *check,int error,const ohc_demo_bluetooth_sample *s,
     unsigned complete,unsigned seen_blockers) {
-    syslog(LOG_NOTICE,"DEMO_CHECK mode=%s check=%s probe_errno=%d reason=%u job=%u launch_exit=%d complete=%u blockers=0x%02x",
+    char line[256];
+    int length=snprintf(line,sizeof(line),"DEMO_CHECK mode=%s check=%s probe_errno=%d reason=%u job=%u launch_exit=%d complete=%u blockers=0x%02x",
         g->recovering?"launcher-retry":"session",check,error,s->reason,s->job,s->launch_status,complete,seen_blockers);
+    report_diagnostic(g,line,length,sizeof(line));
 }
-static bool report_restore(const demo_guard *g,const char *outcome,int error) {
-    syslog(LOG_NOTICE,"DEMO_RESTORE mode=%s outcome=%s errno=%d",
+static bool report_restore(demo_guard *g,const char *outcome,int error) {
+    char line[256];
+    int length=snprintf(line,sizeof(line),"DEMO_RESTORE mode=%s outcome=%s errno=%d",
         g->recovering?"launcher-retry":"session",outcome,error);
+    report_diagnostic(g,line,length,sizeof(line));
     return !error;
 }
 
@@ -213,6 +285,7 @@ static bool ready(void *context) {
             g->error=EBUSY;return false;
         }
     }
+    reset_diagnostic(g);
     ohc_demo_bluetooth_sample s={0};
     int error=sample(g,&s,true);
     if(error || !baseline(&s) || cancelled(g)) {
@@ -444,6 +517,7 @@ int main(int argc,char **argv) {
         }
         int error=journal_read(&g);
         if(!error) {
+            g.diagnostic_ready=true;
             if(!restore(&g)) {event(&g,OHC_DEMO_STAGE_RECOVERY_REQUIRED,g.error?g.error:EOWNERDEAD,g.status);result=74;}
         }else if(error!=ENOENT) {event(&g,OHC_DEMO_STAGE_RECOVERY_REQUIRED,error,0);result=74;}
         release(&g);

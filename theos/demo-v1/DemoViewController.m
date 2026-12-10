@@ -39,6 +39,7 @@
 @property(nonatomic, strong) UIButton *hotspotSettingsButton;
 @property(nonatomic, strong) UILabel *hotspotSettingsResult;
 @property(nonatomic, strong) UILabel *nearbyDenialLabel;
+@property(nonatomic, copy) NSString *lastConnectionMilestone;
 @property(nonatomic, strong) UIView *videoView;
 @property(nonatomic, strong) dispatch_queue_t sessionIO;
 @property(nonatomic, strong) dispatch_queue_t settingsIO;
@@ -296,12 +297,18 @@
                 strongSelf.qrView.image = image;
                 strongSelf.qrView.hidden = NO;
                 strongSelf.pairingLabel.text = [NSString stringWithFormat:@"二维码：已就绪\nPIN：%@", pin];
+                strongSelf.lastConnectionMilestone = @"二维码已就绪";
+            } else if ([kind isEqualToString:@"CONTROL_CONNECTED"]) {
+                strongSelf.lastConnectionMilestone = @"蓝牙控制已连接";
+            } else if ([kind isEqualToString:@"FE36_AUTHENTICATED"]) {
+                strongSelf.lastConnectionMilestone = @"手机认证已完成";
             } else if ([kind isEqualToString:@"CLEAR_PAIRING"]) {
                 [strongSelf clearPairing];
             } else if ([kind isEqualToString:@"WITHDRAWN"]) {
                 [strongSelf clearPairing];
                 [strongSelf removeProjection];
             } else if ([kind isEqualToString:@"NETWORK_CONNECTED"]) {
+                strongSelf.lastConnectionMilestone = @"网络已连接";
                 [strongSelf attachProjectionForGeneration:generation ownerGeneration:ownerGeneration];
             }
         });
@@ -317,7 +324,9 @@
     self.owner = nil;
     self.startButton.enabled = YES;
     self.stopButton.enabled = NO;
-    self.phaseLabel.text = status;
+    self.phaseLabel.text = self.lastConnectionMilestone
+        ? [NSString stringWithFormat:@"%@\n最后确认：%@", status, self.lastConnectionMilestone]
+        : status;
     [self clearPairing];
 }
 
@@ -393,6 +402,7 @@
     (void)sender;
     uint64_t generation = demo_ui_begin(&_ui);
     if (!generation) return;
+    self.lastConnectionMilestone = nil;
     self.nearbyDenialLabel.hidden = YES;
     [self clearPairing];
     self.startButton.enabled = NO;

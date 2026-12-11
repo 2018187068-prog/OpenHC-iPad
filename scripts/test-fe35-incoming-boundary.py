@@ -86,12 +86,17 @@ def run_case(executable, case, mode):
                     # Prequeued event provides a deterministic before-deadline
                     # control, without changing the C deadline or mocking time.
                     notifications = b''
+                    features = (event(0x0b, b'\x00\x78\x56' + bytes(8)) +
+                                event(0x23, b'\x00\x78\x56\x01\x01' + bytes(8)))
                     if case == 'prequeued_open':
                         notifications = event(0x6e, b'') + event(0x04, bytes(9) + b'\x01')
                         notifications += event(0x0f, b'\x00\x01\x09\x04')
                         notifications += event(0x61, b'\x01')
                         notifications += event(0x03, bytes.fromhex('0078560000000000000100'))
-                    conn.sendall(ack + notifications + incoming if attempted_accept else ack)
+                        notifications += features
+                    if case == 'missing_clean':
+                        notifications = features
+                    conn.sendall(ack + notifications + (incoming if attempted_accept else b''))
                     evidence.stage('control_sdp_ack_after')
                     if case == 'incoming_unknown_code':
                         # Send only the event header: rejected event parameters
@@ -108,7 +113,7 @@ def run_case(executable, case, mode):
                                        struct.pack('<H', 0x5678) + bytes([16]) +
                                        struct.pack('<HHB', 0x2345, 512, 1))
                         if case == 'prequeued_open':
-                            conn.sendall(opened)
+                            conn.sendall(notifications + opened)
                             kind, channel, body = peer.read_packet(conn)
                             assert (kind, channel, body) == (7, 0x2345, b'\x7f\x80\x80\x80')
                             conn.sendall(event(0x81, struct.pack('<H', 0x2345)))
@@ -116,6 +121,10 @@ def run_case(executable, case, mode):
                             conn.sendall(event(0x81, struct.pack('<H', 0x2345)))
                         elif case == 'open_partial_body_timeout':
                             conn.sendall(opened[:11])  # complete headers, three body bytes
+                        elif case == 'open_no_header_timeout':
+                            conn.sendall(features)
+                        elif case == 'open_failed':
+                            conn.sendall(features + event(0x80, b'\x0d' + opened[9:-1]))
                         elif case == 'open_eof':
                             conn.shutdown(socket.SHUT_WR)  # client still sends cleanup
                         elif case == 'open_rejected':
@@ -158,12 +167,15 @@ def run_case(executable, case, mode):
             assert proc.stdout.count('BTSTACK_TEST_BRIDGE_CLOSE_CALLED\n') == 1
             stage = ('INCOMING_EVENT_CODE_REJECTED' if case == 'incoming_unknown_code' else
                      'CONTROL_DISCONNECTED_EARLY' if case == 'prequeued_open' else
-                     'OPEN_EVENT_REJECTED' if case == 'open_rejected' else
+                     'OPEN_EVENT_CODE_REJECTED' if case == 'open_rejected' else
+                     'OPEN_RESULT_FAILED' if case == 'open_failed' else
                      'RFCOMM_ACCEPT' if mode == 5 else
                      'INCOMING_OPEN' if reached_open else 'INCOMING_TIMEOUT')
             assert 'BTSTACK_FE35_INBOUND_PRIMARY_STAGE=' + stage + '\n' in proc.stdout
             headers = re.findall(r'^BTSTACK_FE35_REJECTED_EVENT (.*)$', proc.stdout, re.M)
-            assert headers == (['code=153 param_length=3'] if case == 'incoming_unknown_code' else []), (case, headers)
+            assert headers == {'incoming_unknown_code': ['code=153 param_length=3'],
+                               'open_rejected': ['code=153 param_length=15'],
+                               'open_failed': ['code=128 status=13']}.get(case, []), (case, headers)
             certificate = evidence.finish(proc.stdout, not thread.is_alive())
             assert certificate['native_records'] == certificate['cleanup_records'] == 1
             start, deadline, end, received, cleanup_start, cleanup_end, status, confirmed = certificate['native_ms']
@@ -183,13 +195,15 @@ def run_case(executable, case, mode):
                 fields = {key: int(value) for key, value in (item.split('=') for item in records[0].split())}
                 assert before <= success <= fields['start_ms'] <= fields['deadline_ms'] <= fields['start_ms'] + 150
                 assert fields['start_ms'] <= fields['end_ms'] <= cleanup_start
-                assert fields['attempts'] == 1
+                assert fields['attempts'] == {'prequeued_open': 8, 'open_no_header_timeout': 3,
+                                              'open_failed': 3}.get(case, 1)
                 expected_open = {
                     'prequeued_open': (0, 3, 15, 15, 0, 4, 128, 1),
                     'open_no_header_timeout': (-1, 1, 0, 6, 1, 0, 0, 0),
                     'open_partial_body_timeout': (-1, 3, 3, 15, 1, 0, 0, 0),
                     'open_eof': (-1, 1, 0, 6, fields['reason'], 0, 0, 0),
                     'open_rejected': (-2, 2, 2, 2, 0, 0, 0, 0),
+                    'open_failed': (0, 3, 14, 14, 0, 4, 128, 0),
                 }[case]
                 assert tuple(fields[k] for k in ('received','subread','bytes','wanted','reason','type','event','opened')) == expected_open, (case, fields)
                 if case == 'open_eof':
@@ -288,7 +302,7 @@ def diagnostic_regression():
 def run_suite(executable, output=None):
     diagnostic_regression()
     cases = [('incoming_unknown_code',0), ('prequeued_open',0), ('open_no_header_timeout',0), ('open_partial_body_timeout',0),
-             ('open_eof',0), ('open_rejected',0), ('missing_clean',0), ('late_clean',0),
+             ('open_eof',0), ('open_rejected',0), ('open_failed',0), ('missing_clean',0), ('late_clean',0),
              ('late_barrier_eof',0), ('original_strict_late',0),
              ('barrier_wrong_channel',0), ('barrier_timeout',0),
              ('remove_handle_send_failure',1), ('remove_channel_send_failure',2),

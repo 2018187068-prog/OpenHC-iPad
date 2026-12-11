@@ -584,8 +584,10 @@ static bool owner_network_report(demo_guard *g,bool *reported,bool *arm_seen) {
             g->inbound_reported=true;
             char line[128];
             int length=has_header ? snprintf(line,sizeof(line),
-                "DEMO_OWNER_INBOUND stage=%s code=%u param_length=%u",
-                ohc_fe35_inbound_stages[stage],(unsigned)header[0],(unsigned)header[1]) :
+                "DEMO_OWNER_INBOUND stage=%s code=%u %s=%u",
+                ohc_fe35_inbound_stages[stage],(unsigned)header[0],
+                stage==ohc_fe35_inbound_stage_code("OPEN_RESULT_FAILED")?"status":"param_length",
+                (unsigned)header[1]) :
                 snprintf(line,sizeof(line),"DEMO_OWNER_INBOUND stage=%s",ohc_fe35_inbound_stages[stage]);
             report_diagnostic(g,line,length,sizeof(line),false);
         }

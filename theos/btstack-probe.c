@@ -386,10 +386,17 @@ static int receive_transport_packet_detail(int fd, uint16_t expected_cid, uint16
         fe36_diag.stage=2;
 #endif
         if (transfer_guarded(fd, event_header, 2, 0, deadline, run_dir)) return -1;
-        /* Only the inbound listener may skip BTstack's empty send notification. */
+        /* Only the inbound listener skips these controller notifications. */
         if (rejection && *size == 2 && event_header[0] == 0x6e && event_header[1] == 0) {
             memcpy(body, event_header, sizeof(event_header));
             return 0;
+        }
+        /* BTstack handles the HCI Connection Request. Consume its parameters
+         * without using them; only the later RFCOMM request can trigger accept. */
+        if (rejection && *size == 12 && event_header[0] == 0x04 && event_header[1] == 10) {
+            uint8_t ignored[10];
+            memcpy(body, event_header, sizeof(event_header));
+            return transfer_guarded(fd, ignored, sizeof(ignored), 0, deadline, run_dir);
         }
         if (rejection) *rejection = "INCOMING_EVENT_CODE_REJECTED";
         if (event_header[0] != 0x60 && event_header[0] != 0x80 &&

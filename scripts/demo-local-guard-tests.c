@@ -1303,9 +1303,12 @@ static void owner_completion_diagnostic(void) {
     assert(!demo_socketpair(pair));
     int directory=fixture_directory();
     assert(directory>=0);
-    demo_guard g={.owner_channel=pair[0],.directory=directory,.diagnostic_ready=true};
+    demo_guard g={.app=-1,.lock=directory,.owner_channel=pair[0],.directory=directory,
+        .diagnostic_ready=true,.recovering=true};
     reset_diagnostic(&g);
     assert(g.diagnostic_ready);
+    bool reported=false,arm_seen=false;
+    assert(owner_network_report(&g,&reported,&arm_seen)); /* No bytes at the last live poll. */
     assert(demo_channel_live(pair[1]));
     demo_owner_fence_guard_reads(pair[1]);
     assert(!demo_channel_live(pair[1]));
@@ -1316,14 +1319,13 @@ static void owner_completion_diagnostic(void) {
         (uint8_t)(bits>>24),(uint8_t)(bits>>16),(uint8_t)(bits>>8),(uint8_t)bits
     };
     const uint8_t stage=OHC_FE35_STAGE_TAG+ohc_fe35_inbound_stage_code("INCOMING_OPEN");
+    const uint8_t denial=DEMO_NETWORK_DENIED_UNSET;
+    assert(!demo_write(pair[1],&denial,sizeof(denial),demo_now()+250));
     assert(!demo_write(pair[1],&stage,sizeof(stage),demo_now()+250));
     assert(!demo_write(pair[1],wire,sizeof(wire),demo_now()+250));
     close(pair[1]);
-    bool reported=false,arm_seen=false;
-    g.lock=directory;
-    assert(owner_network_report(&g,&reported,&arm_seen));
-    assert(owner_network_report(&g,&reported,&arm_seen));
-    assert(g.owner_result_reported);
+    owner_exit_reports(&g,&reported,&arm_seen);
+    assert(reported && g.inbound_reported && g.owner_result_reported);
     char output[1024];
     assert(read_diagnostic(output)>0);
     assert(strstr(output,"DEMO_OWNER_INBOUND stage=INCOMING_OPEN\n"));

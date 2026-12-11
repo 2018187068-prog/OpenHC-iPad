@@ -598,6 +598,13 @@ static bool owner_network_report(demo_guard *g,bool *reported,bool *arm_seen) {
     return event(g,OHC_DEMO_STAGE_NEARBY_CONFIG,error,code);
 }
 
+static void owner_exit_reports(demo_guard *g,bool *reported,bool *arm_seen) {
+    g->owner=0;
+    /* A denial, inbound stage and completion can all follow the last poll. */
+    for(unsigned i=0;i<3 && !cancelled(g);i++)
+        if(!owner_network_report(g,reported,arm_seen))break;
+}
+
 static bool restore(void *context) {
     demo_guard *g=context;
     demo_network_wipe(&g->network);
@@ -757,10 +764,7 @@ int main(int argc,char **argv) {
                 int status;
                 pid_t owner=waitpid(g.owner,&status,WNOHANG);
                 if(owner==g.owner) {
-                    g.owner=0;
-                    // At most a typed denial and final stage can be queued at exit.
-                    for(unsigned i=0;i<2 && !cancelled(&g);i++)
-                        if(!owner_network_report(&g,&reported,&arm_seen))break;
+                    owner_exit_reports(&g,&reported,&arm_seen);
                     event(&g,OHC_DEMO_STAGE_OWNER,EPIPE,status);break;
                 }
                 pid_t daemon=waitpid(g.daemon,&status,WNOHANG);

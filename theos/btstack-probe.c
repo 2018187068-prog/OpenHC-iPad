@@ -393,10 +393,11 @@ static int receive_transport_packet_detail(int fd, uint16_t expected_cid, uint16
         }
         /* These stack notifications cannot trigger accept; only the later
          * RFCOMM request can. */
-        if (rejection && ((event_header[0] == 0x04 && *size == 12 && event_header[1] == 10) ||
+        if (rejection && ((event_header[0] == 0x03 && *size == 13 && event_header[1] == 11) ||
+                          (event_header[0] == 0x04 && *size == 12 && event_header[1] == 10) ||
                           (event_header[0] == 0x0f && *size == 6 && event_header[1] == 4) ||
                           (event_header[0] == 0x61 && *size == 3 && event_header[1] == 1))) {
-            uint8_t ignored[10];
+            uint8_t ignored[11];
             memcpy(body, event_header, sizeof(event_header));
             return transfer_guarded(fd, ignored, *size - 2, 0, deadline, run_dir);
         }

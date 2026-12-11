@@ -397,6 +397,9 @@ static int receive_transport_packet_detail(int fd, uint16_t expected_cid, uint16
                           (event_header[0] == 0x04 && *size == 12 && event_header[1] == 10) ||
 #if defined(OHC_DEMO_LOCAL_OWNER) || defined(OPENHC_BTSTACK_TEST) || defined(OPENHC_FE35_SIMULATOR_TEST)
                           (event_header[0] == 0x0b && *size == 13 && event_header[1] == 11) ||
+                          (event_header[0] == 0x14 && *size == 8 && event_header[1] == 6) ||
+                          (event_header[0] == 0x1b && *size == 5 && event_header[1] == 3) ||
+                          (event_header[0] == 0x1d && *size == 7 && event_header[1] == 5) ||
                           (event_header[0] == 0x23 && *size == 15 && event_header[1] == 13) ||
 #endif
                           (event_header[0] == 0x0f && *size == 6 && event_header[1] == 4) ||

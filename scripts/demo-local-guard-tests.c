@@ -1318,7 +1318,10 @@ static void owner_completion_diagnostic(void) {
         DEMO_OWNER_RESULT_BYTE,1,0,
         (uint8_t)(bits>>24),(uint8_t)(bits>>16),(uint8_t)(bits>>8),(uint8_t)bits
     };
-    const uint8_t stage=OHC_FE35_STAGE_TAG+ohc_fe35_inbound_stage_code("INCOMING_OPEN");
+    const uint8_t stage[]={
+        OHC_FE35_STAGE_TAG+ohc_fe35_inbound_stage_code("INCOMING_EVENT_CODE_REJECTED"),
+        0x99, 3
+    };
     const uint8_t denial=DEMO_NETWORK_DENIED_UNSET;
     assert(!demo_write(pair[1],&denial,sizeof(denial),demo_now()+250));
     assert(!demo_write(pair[1],&stage,sizeof(stage),demo_now()+250));
@@ -1328,7 +1331,7 @@ static void owner_completion_diagnostic(void) {
     assert(reported && g.inbound_reported && g.owner_result_reported);
     char output[1024];
     assert(read_diagnostic(output)>0);
-    assert(strstr(output,"DEMO_OWNER_INBOUND stage=INCOMING_OPEN\n"));
+    assert(strstr(output,"DEMO_OWNER_INBOUND stage=INCOMING_EVENT_CODE_REJECTED code=153 param_length=3\n"));
     assert(strstr(output,"DEMO_OWNER_RESULT returned=1 cleanup_confirmed=0 status=-37\n"));
     close(pair[0]);
     assert(!unlinkat(directory,DIAGNOSTIC_FILE,0));

@@ -35,7 +35,7 @@
 #include "Fe35CleanupCertainty.h"
 #include "Fe35InboundStage.h"
 #ifdef OHC_DEMO_LOCAL_OWNER
-void demo_owner_report_inbound_stage(unsigned stage);
+void demo_owner_report_inbound_stage(unsigned stage, const uint8_t rejected_header[2]);
 #endif
 
 static int query(int fd, uint8_t ocf, uint8_t expected, uint8_t *reply, unsigned size);
@@ -367,7 +367,7 @@ static int send_btstack_packet(int fd, uint16_t type, uint16_t channel,
 static int receive_transport_packet_detail(int fd, uint16_t expected_cid, uint16_t *type,
                                            uint16_t *channel, uint8_t *body, size_t *size,
                                            int64_t deadline, const char *run_dir,
-                                           const char **rejection) {
+                                           const char **rejection, uint8_t rejected_header[2]) {
     uint8_t header[6];
 #if defined(OPENHC_BTSTACK_TEST) || defined(OPENHC_FE35_SIMULATOR_TEST)
     fe36_diag.stage=1;
@@ -388,7 +388,10 @@ static int receive_transport_packet_detail(int fd, uint16_t expected_cid, uint16
         if (transfer_guarded(fd, event_header, 2, 0, deadline, run_dir)) return -1;
         if (rejection) *rejection = "INCOMING_EVENT_CODE_REJECTED";
         if (event_header[0] != 0x60 && event_header[0] != 0x80 &&
-            event_header[0] != 0x81 && event_header[0] != 0x82) return -2;
+            event_header[0] != 0x81 && event_header[0] != 0x82) {
+            if (rejected_header) memcpy(rejected_header, event_header, sizeof(event_header));
+            return -2;
+        }
         body[0] = event_header[0];
         body[1] = event_header[1];
         if (rejection) *rejection = "INCOMING_EVENT_LENGTH_REJECTED";
@@ -420,7 +423,7 @@ static int receive_transport_packet(int fd, uint16_t expected_cid, uint16_t *typ
                                     uint16_t *channel, uint8_t *body, size_t *size,
                                     int64_t deadline, const char *run_dir) {
     return receive_transport_packet_detail(fd, expected_cid, type, channel, body, size,
-                                           deadline, run_dir, NULL);
+                                           deadline, run_dir, NULL, NULL);
 }
 
 static int addr_from_text(const char *text, uint8_t reversed[6]) {
@@ -1108,6 +1111,7 @@ static int transport_inbound(int authenticated_fd, int64_t original_deadline,
 #endif
     if (cleanup_confirmed) *cleanup_confirmed = false;
     unsigned status = 0;
+    uint8_t rejected_header[2] = {0};
     const char *stage = "GUARD";
     if (current_scan || (scan && (!scan->notify || scan->generation <= 0)) ||
         (auth && (!scan || !auth->context || !auth->step || !auth->commit || !auth->cancel)) ||
@@ -1205,7 +1209,8 @@ static int transport_inbound(int authenticated_fd, int64_t original_deadline,
         for (unsigned n = 0; n < 64; ++n) {
             const char *rejection = "INCOMING_EVENT_REJECTED";
             int received = receive_transport_packet_detail(fd, 0, &packet_type, &packet_channel,
-                                                           body, &size, deadline, run_dir, &rejection);
+                                                           body, &size, deadline, run_dir, &rejection,
+                                                           rejected_header);
 #if defined(OPENHC_BTSTACK_TEST) || defined(OPENHC_FE35_SIMULATOR_TEST)
             incoming_end = now_ms();
             incoming_received = received;
@@ -1501,9 +1506,12 @@ done:;
     printf("BTSTACK_FE35_INBOUND_PRIMARY_STAGE=%s\n",
         primary_code < OHC_FE35_STAGE_COUNT ? ohc_fe35_inbound_stages[primary_code] : "NONE");
 #ifdef OHC_DEMO_LOCAL_OWNER
-    if (primary_code < OHC_FE35_STAGE_COUNT) demo_owner_report_inbound_stage(primary_code);
+    if (primary_code < OHC_FE35_STAGE_COUNT) demo_owner_report_inbound_stage(primary_code, rejected_header);
 #endif
 #if defined(OPENHC_BTSTACK_TEST) || defined(OPENHC_FE35_SIMULATOR_TEST)
+    if (ohc_fe35_inbound_has_rejected_header(primary_code))
+        printf("BTSTACK_FE35_REJECTED_EVENT code=%u param_length=%u\n",
+               (unsigned)rejected_header[0], (unsigned)rejected_header[1]);
     if (fe35_open_diag.accept_attempted) {
         printf("BTSTACK_FE35_ACCEPT_WRITE before_ms=%lld success_ms=%lld\n",
                (long long)fe35_open_diag.accept_before,

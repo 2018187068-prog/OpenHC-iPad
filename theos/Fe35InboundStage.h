@@ -26,4 +26,8 @@ static inline unsigned ohc_fe35_inbound_stage_code(const char *stage) {
         if (stage && strcmp(stage, ohc_fe35_inbound_stages[i]) == 0) return i;
     return 0;
 }
+
+static inline int ohc_fe35_inbound_has_rejected_header(unsigned stage) {
+    return stage == ohc_fe35_inbound_stage_code("INCOMING_EVENT_CODE_REJECTED");
+}
 #endif

@@ -87,6 +87,10 @@ def run_case(executable, case, mode):
                     # control, without changing the C deadline or mocking time.
                     conn.sendall(ack + incoming if attempted_accept else ack)
                     evidence.stage('control_sdp_ack_after')
+                    if case == 'incoming_unknown_code':
+                        # Send only the event header: rejected event parameters
+                        # must not be read before cleanup begins.
+                        conn.sendall(event(0x99, b'xyz')[:8])
                     if case.startswith('late_'):
                         time.sleep(.35)  # deliberately exceeds original test150ms
                         evidence.stage('incoming_send_before')
@@ -141,16 +145,19 @@ def run_case(executable, case, mode):
             assert not thread.is_alive(), case
             assert not errors, (case, errors, proc.stdout, proc.stderr)
             assert proc.returncode == 0, (case, proc.returncode, proc.stdout, proc.stderr)
-            cleanup = case in ('prequeued_open', 'missing_clean', 'late_clean')
+            cleanup = case in ('incoming_unknown_code', 'prequeued_open', 'missing_clean', 'late_clean')
             assert re.findall(r'^FE35_INCOMING_C_COMPLETION=(.*)$', proc.stdout, re.M) == ['1,' + str(int(cleanup)) + ',1'], (case, proc.stdout)
             assert 'FE35_INCOMING_C_CALLBACKS=1,1,1\n' in proc.stdout
             assert 'FE35_INCOMING_C_FAULTS=' + str(int(mode != 0)) + '\n' in proc.stdout
             assert proc.stdout.count('BTSTACK_TEST_BRIDGE_CLOSE_CALLED\n') == 1
-            stage = ('CONTROL_DISCONNECTED_EARLY' if case == 'prequeued_open' else
+            stage = ('INCOMING_EVENT_CODE_REJECTED' if case == 'incoming_unknown_code' else
+                     'CONTROL_DISCONNECTED_EARLY' if case == 'prequeued_open' else
                      'OPEN_EVENT_REJECTED' if case == 'open_rejected' else
                      'RFCOMM_ACCEPT' if mode == 5 else
                      'INCOMING_OPEN' if reached_open else 'INCOMING_TIMEOUT')
             assert 'BTSTACK_FE35_INBOUND_PRIMARY_STAGE=' + stage + '\n' in proc.stdout
+            headers = re.findall(r'^BTSTACK_FE35_REJECTED_EVENT (.*)$', proc.stdout, re.M)
+            assert headers == (['code=153 param_length=3'] if case == 'incoming_unknown_code' else []), (case, headers)
             certificate = evidence.finish(proc.stdout, not thread.is_alive())
             assert certificate['native_records'] == certificate['cleanup_records'] == 1
             start, deadline, end, received, cleanup_start, cleanup_end, status, confirmed = certificate['native_ms']
@@ -192,7 +199,10 @@ def run_case(executable, case, mode):
                 assert certificate['cleanup_facts'] == [int(case != 'open_eof'),1,0,0,1,0,0,0,0,
                                                         10 if case == 'open_eof' else 0]
             else:
-                assert received == -1 and end >= deadline
+                if case == 'incoming_unknown_code':
+                    assert received == -2 and end < deadline
+                else:
+                    assert received == -1 and end >= deadline
                 failure = {1:8, 2:9, 3:10, 4:11}.get(mode, 0 if cleanup else 10)
                 expected = [int(cleanup or mode == 4), int(mode != 4),0,0,0,0,0,0,0,failure]
                 assert certificate['cleanup_facts'] == expected, (case,certificate)
@@ -271,7 +281,7 @@ def diagnostic_regression():
 
 def run_suite(executable, output=None):
     diagnostic_regression()
-    cases = [('prequeued_open',0), ('open_no_header_timeout',0), ('open_partial_body_timeout',0),
+    cases = [('incoming_unknown_code',0), ('prequeued_open',0), ('open_no_header_timeout',0), ('open_partial_body_timeout',0),
              ('open_eof',0), ('open_rejected',0), ('missing_clean',0), ('late_clean',0),
              ('late_barrier_eof',0), ('original_strict_late',0),
              ('barrier_wrong_channel',0), ('barrier_timeout',0),

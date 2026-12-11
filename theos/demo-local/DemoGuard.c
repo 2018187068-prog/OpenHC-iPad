@@ -573,11 +573,20 @@ static bool owner_network_report(demo_guard *g,bool *reported,bool *arm_seen) {
         return true;
     }
     if(code>=OHC_FE35_STAGE_TAG && code<OHC_FE35_STAGE_TAG+OHC_FE35_STAGE_COUNT) {
+        const unsigned stage=code-OHC_FE35_STAGE_TAG;
+        const bool has_header=ohc_fe35_inbound_has_rejected_header(stage);
+        uint8_t header[2];
+        if(has_header) {
+            int error=read_exact(g,g->owner_channel,header,sizeof(header),demo_now()+1000,false);
+            if(error) {event(g,OHC_DEMO_STAGE_OWNER,error,0);return false;}
+        }
         if(!g->inbound_reported && g->lock>=0) {
             g->inbound_reported=true;
-            char line[96];
-            int length=snprintf(line,sizeof(line),"DEMO_OWNER_INBOUND stage=%s",
-                ohc_fe35_inbound_stages[code-OHC_FE35_STAGE_TAG]);
+            char line[128];
+            int length=has_header ? snprintf(line,sizeof(line),
+                "DEMO_OWNER_INBOUND stage=%s code=%u param_length=%u",
+                ohc_fe35_inbound_stages[stage],(unsigned)header[0],(unsigned)header[1]) :
+                snprintf(line,sizeof(line),"DEMO_OWNER_INBOUND stage=%s",ohc_fe35_inbound_stages[stage]);
             report_diagnostic(g,line,length,sizeof(line),false);
         }
         return true;

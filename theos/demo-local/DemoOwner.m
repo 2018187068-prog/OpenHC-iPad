@@ -23,9 +23,14 @@
 #define OHC_DEMO_KEYCHAIN_ACCESS_GROUP ""
 #endif
 
-void demo_owner_report_inbound_stage(unsigned stage) {
+void demo_owner_report_inbound_stage(unsigned stage, const uint8_t rejected_header[2]) {
     if(stage>=OHC_FE35_STAGE_COUNT)return;
     const uint8_t code=(uint8_t)(OHC_FE35_STAGE_TAG+stage);
+    if(ohc_fe35_inbound_has_rejected_header(stage)) {
+        const uint8_t wire[]={code,rejected_header[0],rejected_header[1]};
+        (void)demo_write(OHC_DEMO_GUARD_FD,wire,sizeof(wire),demo_now()+250);
+        return;
+    }
     /* The Guard socket is already configured with SO_NOSIGPIPE. */
     (void)send(OHC_DEMO_GUARD_FD,&code,sizeof(code),MSG_DONTWAIT);
 }

@@ -89,6 +89,7 @@ def run_case(executable, case, mode):
                     if case == 'prequeued_open':
                         notifications = event(0x6e, b'') + event(0x04, bytes(9) + b'\x01')
                         notifications += event(0x0f, b'\x00\x01\x09\x04')
+                        notifications += event(0x61, b'\x01')
                     conn.sendall(ack + notifications + incoming if attempted_accept else ack)
                     evidence.stage('control_sdp_ack_after')
                     if case == 'incoming_unknown_code':

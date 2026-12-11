@@ -1292,6 +1292,30 @@ static void diagnostic_files(void) {
     close(directory);
 }
 
+static void owner_completion_diagnostic(void) {
+    int pair[2];
+    assert(!demo_socketpair(pair));
+    int directory=fixture_directory();
+    assert(directory>=0);
+    demo_guard g={.owner_channel=pair[0],.directory=directory,.diagnostic_ready=true};
+    const int32_t expected=-37;
+    const uint32_t bits=(uint32_t)expected;
+    const uint8_t wire[DEMO_OWNER_RESULT_WIRE_SIZE]={
+        DEMO_OWNER_RESULT_BYTE,1,0,
+        (uint8_t)(bits>>24),(uint8_t)(bits>>16),(uint8_t)(bits>>8),(uint8_t)bits
+    };
+    assert(write(pair[1],wire,sizeof(wire))==(ssize_t)sizeof(wire));
+    bool reported=false,arm_seen=false;
+    assert(owner_network_report(&g,&reported,&arm_seen));
+    assert(g.owner_result_reported);
+    char output[1024];
+    assert(read_diagnostic(output)>0);
+    assert(strstr(output,"DEMO_OWNER_RESULT returned=1 cleanup_confirmed=0 status=-37\n"));
+    close(pair[0]);close(pair[1]);
+    assert(!unlinkat(directory,DIAGNOSTIC_FILE,0));
+    close(directory);
+}
+
 int main(int argc, char **argv) {
     assert(argc == 2 || argc == 3);
     negative_control=argc==3 && !strcmp(argv[2],"negative-control");
@@ -1338,6 +1362,7 @@ int main(int argc, char **argv) {
     }
     if (argc == 2 || !strcmp(argv[2], "restart")) {
         diagnostic_files();
+        owner_completion_diagnostic();
         release_rejected_then_recovered(true);
         le_registered_but_stopped();
         puts("Demo Guard retains pending until BTServer.le is independently observed running");

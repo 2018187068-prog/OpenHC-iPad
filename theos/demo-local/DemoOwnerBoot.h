@@ -21,4 +21,8 @@ typedef struct {
  * deadline, Guard channel and current OFF/down baseline before requesting ON. */
 #define DEMO_OWNER_HOTSPOT_ARM_BYTE 'H'
 int demo_owner_hotspot_arm(int fd,uint64_t generation,int64_t deadline);
+
+/* Bounded completion report over the existing private Owner/Guard socket. */
+#define DEMO_OWNER_RESULT_BYTE 'R'
+#define DEMO_OWNER_RESULT_WIRE_SIZE 7
 #endif

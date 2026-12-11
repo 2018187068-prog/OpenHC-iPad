@@ -188,6 +188,12 @@ int main(int argc,char **argv) {
         runtime.finished=^(fe35_scan_completion completion,BOOL delegated) {
             (void)delegated;
             fprintf(stderr,"DEMO_OWNER_FINISHED returned=%d status=%d\n",completion.returned,completion.status);
+            const uint32_t status=(uint32_t)completion.status;
+            const uint8_t report[DEMO_OWNER_RESULT_WIRE_SIZE]={
+                DEMO_OWNER_RESULT_BYTE,completion.returned?1:0,completion.cleanup_confirmed?1:0,
+                (uint8_t)(status>>24),(uint8_t)(status>>16),(uint8_t)(status>>8),(uint8_t)status
+            };
+            (void)demo_write(OHC_DEMO_GUARD_FD,report,sizeof(report),demo_now()+250);
         };
         dispatch_source_t timer=dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER,0,0,dispatch_get_main_queue());
         dispatch_source_set_timer(timer,dispatch_time(DISPATCH_TIME_NOW,0),20*NSEC_PER_MSEC,NSEC_PER_MSEC);

@@ -44,6 +44,7 @@ typedef struct {
     pid_t daemon, owner;
     int error, status, daemon_status;
     bool cancelled, recovering, daemon_ready, daemon_reaped, diagnostic_ready, inbound_reported;
+    bool owner_result_reported;
     int64_t deadline, hotspot_deadline;
     bool hotspot_startup, hotspot_record_failed, hotspot_helper_stuck, network_configured;
     demo_journal journal;
@@ -553,6 +554,24 @@ static bool owner_network_report(demo_guard *g,bool *reported,bool *arm_seen) {
     ssize_t n=recv(g->owner_channel,&code,1,0);
     if(!n || (n<0 && (errno==EAGAIN || errno==EWOULDBLOCK || errno==EINTR)))return true;
     if(n<0) {event(g,OHC_DEMO_STAGE_OWNER,errno,0);return false;}
+    if(code==DEMO_OWNER_RESULT_BYTE) {
+        uint8_t wire[DEMO_OWNER_RESULT_WIRE_SIZE-1];
+        int error=read_exact(g,g->owner_channel,wire,sizeof(wire),demo_now()+1000,false);
+        if(error || g->owner_result_reported || wire[0]>1 || wire[1]>1) {
+            event(g,OHC_DEMO_STAGE_OWNER,error?error:EPROTO,0);return false;
+        }
+        g->owner_result_reported=true;
+        uint32_t bits=((uint32_t)wire[2]<<24)|((uint32_t)wire[3]<<16)|
+            ((uint32_t)wire[4]<<8)|wire[5];
+        int32_t status;
+        memcpy(&status,&bits,sizeof(status));
+        char line[96];
+        int length=snprintf(line,sizeof(line),
+            "DEMO_OWNER_RESULT returned=%u cleanup_confirmed=%u status=%d",
+            wire[0],wire[1],status);
+        report_diagnostic(g,line,length,sizeof(line),false);
+        return true;
+    }
     if(code>=OHC_FE35_STAGE_TAG && code<OHC_FE35_STAGE_TAG+OHC_FE35_STAGE_COUNT) {
         if(!g->inbound_reported && g->lock>=0) {
             g->inbound_reported=true;

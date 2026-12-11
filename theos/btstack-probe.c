@@ -386,6 +386,11 @@ static int receive_transport_packet_detail(int fd, uint16_t expected_cid, uint16
         fe36_diag.stage=2;
 #endif
         if (transfer_guarded(fd, event_header, 2, 0, deadline, run_dir)) return -1;
+        /* Only the inbound listener may skip BTstack's empty send notification. */
+        if (rejection && *size == 2 && event_header[0] == 0x6e && event_header[1] == 0) {
+            memcpy(body, event_header, sizeof(event_header));
+            return 0;
+        }
         if (rejection) *rejection = "INCOMING_EVENT_CODE_REJECTED";
         if (event_header[0] != 0x60 && event_header[0] != 0x80 &&
             event_header[0] != 0x81 && event_header[0] != 0x82) {

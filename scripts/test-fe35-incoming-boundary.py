@@ -85,7 +85,8 @@ def run_case(executable, case, mode):
                     evidence.stage('control_sdp_ack_before')
                     # Prequeued event provides a deterministic before-deadline
                     # control, without changing the C deadline or mocking time.
-                    conn.sendall(ack + incoming if attempted_accept else ack)
+                    notification = event(0x6e, b'') if case == 'prequeued_open' else b''
+                    conn.sendall(ack + notification + incoming if attempted_accept else ack)
                     evidence.stage('control_sdp_ack_after')
                     if case == 'incoming_unknown_code':
                         # Send only the event header: rejected event parameters

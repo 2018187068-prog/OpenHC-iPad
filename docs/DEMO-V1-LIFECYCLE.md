@@ -36,6 +36,8 @@ OPENHC_ROOT="$PWD" SDK="$(xcrun --sdk iphoneos --show-sdk-path)" OUT=/absolute/o
 
 `DEMO_STAGE` 日志保留具体阶段、errno、子进程 wait status（或 Owner 的 Keychain OSStatus）。Stop、私有 OFF、基线、IDLE、RECOVERY_REQUIRED 事件以及其他原始非零错误会以 `DEMO_STAGE stage=... errno=... child_status=...` 追加到同一 root 0600 有界诊断文件；原有 `DEMO_CHECK`、`DEMO_RESTORE` 摘要保持不变。在获准真机试验中，从该文件读取并筛选这些固定字段。`stage=9/10/13/14/15` 分别对应 STOPPING、PRIVATE_OFF、BASELINE_CHECK、IDLE 和 RECOVERY_REQUIRED。每轮检查最多记录一条摘要，不新增探测，不记录进程路径、PID、原始 launchctl 输出、二维码、PIN、密钥或身份资产。
 
+Owner 的 FE35 worker 正常返回时，Guard 另记录固定数值摘要 `DEMO_OWNER_RESULT returned=... cleanup_confirmed=... status=...`。这用于区分 worker 的协议结果与 Owner 进程退出状态；不记录协议包或认证材料。
+
 - `DEMO_CHECK check=release` 汇报最后一次 Observer 采样的 `probe_errno`、`reason`、`job`、`launch_exit`，以及完成采样数 `complete`。`blockers` 是本轮完整采样中不满足项的并集：`0x01` bluetoothd job、`0x02` BlueTool job、`0x04` BTServer.le job、`0x08` Apple 进程、`0x10` 私有进程、`0x20` 未确认 LE 进程正在运行（仅基线检查）。`complete=0 blockers=0x00` 表示没有完整样本，不能证明全部缺席。`check=baseline-before` 和 `baseline-after` 比较恢复基线，`private-before-restore` 只检查私有栈缺席。
 - `reason` 对应 `ScanTargetRecoveryFacts.h` 的固定枚举：0 为完整采样，1 为观察预算用尽，2/3 为首次 job 查询未确认/冲突，4–8 为进程枚举或冲突，9 为清单未知，10 为 bluetoothd PID 与 job 不一致，11/12 为二次 job 查询未确认/发生变化，13 为 Observer 传输或退出异常。`job` 从 1 到 6 依次为 bluetoothd、BlueTool、BTServer.le、私有 BTstack、旧恢复 job、P1 Start，0 表示没有目标 job。`launch_exit=-1` 表示未取得可用退出码。一次成功卸载或两个进程退出均不确认 BTServer.le 的中间状态。
 - `DEMO_RESTORE mode=session` 是原会话的恢复结论。`RECOVERY_REQUIRED` 终止该 App 会话，当时并未确认恢复。Launcher 回收 Guard 后会另起 `--recover`；`mode=launcher-retry outcome=pending-cleared errno=0` 才表示该次重试独立确认了基线并持久化清除 `pending`。它不更新已结束的 App 会话。两条结论属于不同时间，不矛盾。

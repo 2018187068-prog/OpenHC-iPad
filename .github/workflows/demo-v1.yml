@@ -167,6 +167,7 @@ jobs:
             status=0
           else
             status=$?
+            tail -n 100 "$RUNNER_TEMP/demo-v1-public-full.log" >&2
           fi
           stage=$(cat "$DEMO_V1_STAGE_FILE")
           case "$stage" in

@@ -364,9 +364,10 @@ static int send_btstack_packet(int fd, uint16_t type, uint16_t channel,
 }
 
 /* Returns 0 for an allowlisted event/data frame, -2 for a rejected frame. */
-static int receive_transport_packet(int fd, uint16_t expected_cid, uint16_t *type,
-                                    uint16_t *channel, uint8_t *body, size_t *size,
-                                    int64_t deadline, const char *run_dir) {
+static int receive_transport_packet_detail(int fd, uint16_t expected_cid, uint16_t *type,
+                                           uint16_t *channel, uint8_t *body, size_t *size,
+                                           int64_t deadline, const char *run_dir,
+                                           const char **rejection) {
     uint8_t header[6];
 #if defined(OPENHC_BTSTACK_TEST) || defined(OPENHC_FE35_SIMULATOR_TEST)
     fe36_diag.stage=1;
@@ -375,6 +376,7 @@ static int receive_transport_packet(int fd, uint16_t expected_cid, uint16_t *typ
     *type = (uint16_t)le16(header);
     *channel = (uint16_t)le16(header + 2);
     *size = le16(header + 4);
+    if (rejection) *rejection = "INCOMING_PACKET_ENVELOPE_REJECTED";
     if (*size > 1024) return -2;
     if (*type == 7) {
         if ((expected_cid != UINT16_MAX && *channel != expected_cid) || !*channel || *size > 512) return -2;
@@ -384,10 +386,12 @@ static int receive_transport_packet(int fd, uint16_t expected_cid, uint16_t *typ
         fe36_diag.stage=2;
 #endif
         if (transfer_guarded(fd, event_header, 2, 0, deadline, run_dir)) return -1;
+        if (rejection) *rejection = "INCOMING_EVENT_CODE_REJECTED";
         if (event_header[0] != 0x60 && event_header[0] != 0x80 &&
             event_header[0] != 0x81 && event_header[0] != 0x82) return -2;
         body[0] = event_header[0];
         body[1] = event_header[1];
+        if (rejection) *rejection = "INCOMING_EVENT_LENGTH_REJECTED";
         if (event_header[1] != *size - 2 &&
             !(event_header[0] == 0x80 && *size == 17 && event_header[1] == 16)) return -2;
         if ((event_header[0] == 0x60 && *size != 3) ||
@@ -410,6 +414,13 @@ static int receive_transport_packet(int fd, uint16_t expected_cid, uint16_t *typ
     fe36_diag.stage=3;
 #endif
     return transfer_guarded(fd, body, *size, 0, deadline, run_dir);
+}
+
+static int receive_transport_packet(int fd, uint16_t expected_cid, uint16_t *type,
+                                    uint16_t *channel, uint8_t *body, size_t *size,
+                                    int64_t deadline, const char *run_dir) {
+    return receive_transport_packet_detail(fd, expected_cid, type, channel, body, size,
+                                           deadline, run_dir, NULL);
 }
 
 static int addr_from_text(const char *text, uint8_t reversed[6]) {
@@ -1192,13 +1203,14 @@ static int transport_inbound(int authenticated_fd, int64_t original_deadline,
 #endif
         int found = 0;
         for (unsigned n = 0; n < 64; ++n) {
-            int received = receive_transport_packet(fd, 0, &packet_type, &packet_channel,
-                                                    body, &size, deadline, run_dir);
+            const char *rejection = "INCOMING_EVENT_REJECTED";
+            int received = receive_transport_packet_detail(fd, 0, &packet_type, &packet_channel,
+                                                           body, &size, deadline, run_dir, &rejection);
 #if defined(OPENHC_BTSTACK_TEST) || defined(OPENHC_FE35_SIMULATOR_TEST)
             incoming_end = now_ms();
             incoming_received = received;
 #endif
-            if (received) { if (received == -2) stage = "INCOMING_EVENT_REJECTED"; goto done; }
+            if (received) { if (received == -2) stage = rejection; goto done; }
             if (packet_type != 4 || body[0] != 0x82) continue;
             if (size != 11 || body[8] != owned_channel) { stage = "INCOMING_EVENT_SHAPE"; goto done; }
             cid = (uint16_t)le16(body + 9);

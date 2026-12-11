@@ -535,7 +535,9 @@ disconnect:
 #ifdef OHC_DEMO_LOCAL_OWNER
         /* Local cancellation must also fence an in-flight FE36 factory.
          * The Guard still owns reaping and all platform recovery. */
-        if(_demoSession)(void)shutdown(_demoGuard,SHUT_RDWR);
+        /* Fence local reads immediately, but keep the write side available
+         * for the final stage and completion reports to the Guard. */
+        if(_demoSession)demo_owner_fence_guard_reads(_demoGuard);
 #endif
         [_authTransport cancel];
         /* Revoke private key immediately. Provider cleanup runs on worker, outside this executor,

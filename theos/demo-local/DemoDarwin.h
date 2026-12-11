@@ -39,6 +39,7 @@ int demo_wait(pid_t *child, int *status, int64_t deadline);
 int demo_terminate(pid_t *child, int64_t deadline);
 /* Readable ARM ACK bytes are not a revocation; EOF is. Does not consume data. */
 bool demo_channel_live(int fd);
+void demo_owner_fence_guard_reads(int fd);
 bool demo_parent_is(const char *expected);
 bool demo_app_peer(int fd);
 int demo_state_directory(void);

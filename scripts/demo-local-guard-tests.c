@@ -1306,20 +1306,29 @@ static void owner_completion_diagnostic(void) {
     demo_guard g={.owner_channel=pair[0],.directory=directory,.diagnostic_ready=true};
     reset_diagnostic(&g);
     assert(g.diagnostic_ready);
+    assert(demo_channel_live(pair[1]));
+    demo_owner_fence_guard_reads(pair[1]);
+    assert(!demo_channel_live(pair[1]));
     const int32_t expected=-37;
     const uint32_t bits=(uint32_t)expected;
     const uint8_t wire[DEMO_OWNER_RESULT_WIRE_SIZE]={
         DEMO_OWNER_RESULT_BYTE,1,0,
         (uint8_t)(bits>>24),(uint8_t)(bits>>16),(uint8_t)(bits>>8),(uint8_t)bits
     };
-    assert(write(pair[1],wire,sizeof(wire))==(ssize_t)sizeof(wire));
+    const uint8_t stage=OHC_FE35_STAGE_TAG+ohc_fe35_inbound_stage_code("INCOMING_OPEN");
+    assert(!demo_write(pair[1],&stage,sizeof(stage),demo_now()+250));
+    assert(!demo_write(pair[1],wire,sizeof(wire),demo_now()+250));
+    close(pair[1]);
     bool reported=false,arm_seen=false;
+    g.lock=directory;
+    assert(owner_network_report(&g,&reported,&arm_seen));
     assert(owner_network_report(&g,&reported,&arm_seen));
     assert(g.owner_result_reported);
     char output[1024];
     assert(read_diagnostic(output)>0);
+    assert(strstr(output,"DEMO_OWNER_INBOUND stage=INCOMING_OPEN\n"));
     assert(strstr(output,"DEMO_OWNER_RESULT returned=1 cleanup_confirmed=0 status=-37\n"));
-    close(pair[0]);close(pair[1]);
+    close(pair[0]);
     assert(!unlinkat(directory,DIAGNOSTIC_FILE,0));
     close(directory);
 }

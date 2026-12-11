@@ -249,6 +249,10 @@ static bool process_path(pid_t pid, const char *fixed) {
 }
 #endif
 
+void demo_owner_fence_guard_reads(int fd) {
+    (void)shutdown(fd,SHUT_RD);
+}
+
 bool demo_channel_live(int fd) {
     char byte;
     ssize_t n=recv(fd,&byte,1,MSG_PEEK|MSG_DONTWAIT);

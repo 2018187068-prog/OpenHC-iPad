@@ -402,6 +402,8 @@ static int receive_transport_packet_detail(int fd, uint16_t expected_cid, uint16
                           (event_header[0] == 0x1d && *size == 7 && event_header[1] == 5) ||
                           (event_header[0] == 0x23 && *size == 15 && event_header[1] == 13) ||
                           (event_header[0] == 0x38 && *size == 6 && event_header[1] == 4) ||
+                          /* BTstack enforces the link security level in L2CAP. */
+                          (event_header[0] == 0xe0 && *size == 5 && event_header[1] == 3) ||
 #endif
                           (event_header[0] == 0x0f && *size == 6 && event_header[1] == 4) ||
                           (event_header[0] == 0x61 && *size == 3 && event_header[1] == 1))) {

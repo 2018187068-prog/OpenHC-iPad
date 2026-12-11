@@ -98,6 +98,7 @@ def run_case(executable, case, mode):
                         notifications += event(0x1d, b'\x00\x78\x56\x18\xcc')
                         notifications += event(0x14, b'\x00\x78\x56\x00\x00\x00')
                         notifications += event(0x38, b'\x78\x56\x00\x7d')
+                        notifications += event(0xe0, b'\x78\x56\x02')
                     if case == 'missing_clean':
                         notifications = features
                     conn.sendall(ack + notifications + (incoming if attempted_accept else b''))
@@ -199,7 +200,7 @@ def run_case(executable, case, mode):
                 fields = {key: int(value) for key, value in (item.split('=') for item in records[0].split())}
                 assert before <= success <= fields['start_ms'] <= fields['deadline_ms'] <= fields['start_ms'] + 150
                 assert fields['start_ms'] <= fields['end_ms'] <= cleanup_start
-                assert fields['attempts'] == {'prequeued_open': 12, 'open_no_header_timeout': 3,
+                assert fields['attempts'] == {'prequeued_open': 13, 'open_no_header_timeout': 3,
                                               'open_failed': 3}.get(case, 1)
                 expected_open = {
                     'prequeued_open': (0, 3, 15, 15, 0, 4, 128, 1),

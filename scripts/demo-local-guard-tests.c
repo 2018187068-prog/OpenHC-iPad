@@ -1131,12 +1131,18 @@ static size_t read_diagnostic(char *output) {
     struct stat st;
     assert(!fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_uid == geteuid());
     assert((st.st_mode & 07777) == 0600 && st.st_nlink == 1);
-    ssize_t n = read(fd, output, DIAGNOSTIC_LIMIT + 1);
-    assert(n >= 0 && n <= DIAGNOSTIC_LIMIT && n == st.st_size);
+    assert(st.st_size >= 0 && st.st_size <= DIAGNOSTIC_LIMIT);
+    size_t n = 0;
+    while (n < (size_t)st.st_size) {
+        ssize_t count = read(fd, output + n, (size_t)st.st_size - n);
+        if (count < 0 && errno == EINTR) continue;
+        assert(count > 0);
+        n += (size_t)count;
+    }
     output[n] = 0;
     close(fd);
     close(directory);
-    return (size_t)n;
+    return n;
 }
 
 static void le_registered_but_stopped(void) {

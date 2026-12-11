@@ -1298,6 +1298,8 @@ static void owner_completion_diagnostic(void) {
     int directory=fixture_directory();
     assert(directory>=0);
     demo_guard g={.owner_channel=pair[0],.directory=directory,.diagnostic_ready=true};
+    reset_diagnostic(&g);
+    assert(g.diagnostic_ready);
     const int32_t expected=-37;
     const uint32_t bits=(uint32_t)expected;
     const uint8_t wire[DEMO_OWNER_RESULT_WIRE_SIZE]={

@@ -320,6 +320,93 @@ def wifi_handoff_cases(executable):
             yield dict(case=case, native_stdout=stdout)
 
 
+def auth_handoff_case(executable, mode):
+    control_cid, auth_cid = 0x2345, 0x2346
+    wrong_cid = mode == 'auth-barrier-wrong-cid'
+    native_mode = 'auth-handoff' if wrong_cid else mode
+    address = bytes.fromhex('010203040506')
+    with tempfile.TemporaryDirectory(prefix='oh-auth-handoff-') as directory, socket.socket() as server:
+        guard = Path(directory)
+        (guard / 'ready').write_text('READY\n', encoding='ascii')
+        (guard / 'deadline').write_text(str(int(time.time()) + 120) + '\n', encoding='ascii')
+        server.bind(('127.0.0.1', 0))
+        server.listen(1)
+        server.settimeout(8)
+        daemon = 'tcp:' + str(server.getsockname()[1])
+        with subprocess.Popen([str(executable), daemon, directory, native_mode], stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, text=True) as proc:
+            with server.accept()[0] as conn:
+                conn.settimeout(6)
+
+                def register_service(channel, uuid, handle):
+                    peer.register_channel(conn, channel, 0)
+                    kind, envelope, body = peer.read_packet(conn)
+                    assert (kind, envelope, body[:3]) == (1, 0, bytes([0x30, 0xf4, len(body) - 3]))
+                    peer.assert_service_record(body[3:], uuid, channel)
+                    peer.send_event(conn, 0x90, struct.pack('<BI', 0, handle))
+
+                def open_channel(channel, cid):
+                    peer.send_event(conn, 0x82, address + struct.pack('<BH', channel, cid))
+                    peer.read_command(conn, 0x44, struct.pack('<H', cid))
+                    peer.send_event(conn, 0x80, b'\x00' + address + struct.pack('<HBHHB', 0x5678, channel, cid, 512, 1))
+
+                peer.read_command(conn, 1, b'')
+                peer.send_event(conn, 0x60, b'\x02')
+                register_service(16, b'\x19\xfe\x35', 0x10001)
+                open_channel(16, control_cid)
+                assert peer.read_packet(conn) == (7, control_cid, b'\x7f\x80\x80\x80')
+                peer.send_packet(conn, 7, control_cid, b'\x7f')
+                peer.register_channel(conn, 16, 0x71)
+                register_service(17, bytes.fromhex('1c0000fe3600001000800000805f9b34fb'), 0x10002)
+                assert peer.read_packet(conn) == (7, control_cid, b'\x7f\x80\x80\x81\x04')
+                open_channel(17, auth_cid)
+                peer.send_packet(conn, 7, auth_cid, b'\x01')
+                peer.read_command(conn, 0x41, struct.pack('<HB', auth_cid, 0))
+                peer.send_packet(conn, 7, control_cid, b'\x7f\x84')
+                peer.send_event(conn, 0x81, struct.pack('<H', auth_cid))
+                peer.read_command(conn, 0x31, struct.pack('<I', 0x10002))
+                peer.read_command(conn, 0x43, bytes([17, 0]))
+                peer.read_command(conn, 1, b'')
+                peer.send_packet(conn, 7, auth_cid if wrong_cid else control_cid, b'\x81\x80')
+                if wrong_cid:
+                    peer.expect_cleanup(conn, expected_auth_channel=17, expected_auth_handle=0x10002)
+                else:
+                    peer.send_event(conn, 0x60, b'\x02')
+                    if mode == 'auth-handoff':
+                        # The stub replies only after receiving both fragments in order.
+                        assert peer.read_packet(conn) == (7, control_cid, b'\x7f\x80\x80\x80')
+                        peer.send_event(conn, 0x81, struct.pack('<H', control_cid))
+                    peer.expect_cleanup(conn)
+                stdout, stderr = proc.communicate(timeout=6)
+    status = {'auth-handoff': '1,1,1,1,2', 'auth-commit-failure': '1,1,1,0,0',
+              'auth-barrier-wrong-cid': '1,0,0,0,0'}[mode]
+    expected = 'FE35_AUTH_HANDOFF=' + status
+    assert proc.returncode == 0 and expected in stdout.splitlines(), (mode, expected, stdout, stderr)
+    if wrong_cid:
+        assert 'BTSTACK_FE35_INBOUND_PRIMARY_STAGE=WIFI_AUTH_LISTENER_RELEASE' in stdout.splitlines()
+    return dict(case=mode, native_stdout=stdout)
+
+
+def tcp_control_case(executable, cid):
+    with socket.socket() as server, socket.socket() as tcp_server:
+        for listener in (server, tcp_server):
+            listener.bind(('127.0.0.1', 0))
+            listener.listen(1)
+            listener.settimeout(8)
+        daemon, tcp_address = ('tcp:' + str(listener.getsockname()[1]) for listener in (server, tcp_server))
+        with subprocess.Popen([str(executable), daemon, 'tcp-control', tcp_address], stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, text=True) as proc:
+            with server.accept()[0] as conn, tcp_server.accept()[0] as tcp:
+                conn.sendall(event(0x83, struct.pack('<HB', cid, 0)) + event(0x81, struct.pack('<H', 0x2345)))
+                tcp.sendall(b'\x01')
+                stdout, stderr = proc.communicate(timeout=6)
+    same_cid = cid == 0x2345
+    mode = 'tcp-control-line-status' if same_cid else 'tcp-control-wrong-cid'
+    expected = 'FE35_TCP_CONTROL=' + ('-1,1,1,0,1' if same_cid else '-1,0,0,1,0')
+    assert proc.returncode == 0 and expected in stdout.splitlines(), (mode, expected, stdout, stderr)
+    return dict(case=mode, native_stdout=stdout)
+
+
 def diagnostic_regression():
     left, right = socket.socketpair()
     try:
@@ -393,7 +480,12 @@ def run_suite(executable, output=None):
     for case, mode in cases:
         rows.append(run_case(executable, case, mode))
         print('FE35_INCOMING_PRODUCTION_C_SOCKET_CASE_OK=' + case)
-    for row in wifi_handoff_cases(executable):
+    handoff = [*wifi_handoff_cases(executable),
+               auth_handoff_case(executable, 'auth-handoff'),
+               auth_handoff_case(executable, 'auth-commit-failure'),
+               auth_handoff_case(executable, 'auth-barrier-wrong-cid'),
+               tcp_control_case(executable, 0x2345), tcp_control_case(executable, 0x2346)]
+    for row in handoff:
         rows.append(row)
         print('FE35_INCOMING_PRODUCTION_C_SOCKET_CASE_OK=' + row['case'])
     if output:

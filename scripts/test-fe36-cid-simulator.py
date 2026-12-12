@@ -380,6 +380,11 @@ def with_remote_close_cleanup(drive, daemon, evidence, cleanup, observe):
         raise
 
 
+def wifi_resource_request(h, channel):
+    value = h.ea(channel) + h.ea(3) + h.ea(0)
+    return h.ea(1) + h.ea(len(value)) + value
+
+
 def wifi_negotiate(conn, h, guard, case, phase, remote_close=None, key_receipt=None):
     """Actual Nearby wire packets; injected loopback network, no WiFi hardware effects."""
     cid = 0x2345
@@ -438,8 +443,10 @@ def wifi_negotiate(conn, h, guard, case, phase, remote_close=None, key_receipt=N
         send(4, tlv(1, b'\x83'))  # missing required capability TLV
         return
     channel = 8 if case == 'wifi_unsupported' else 3
-    request = tlv(1, h.ea(channel) + tlv(3))
-    send(4, request)
+    request = wifi_resource_request(h, channel)
+    # The live setup case has already sent this request across the two auth release waits.
+    if case != 'wifi_live_dmsdp_setup':
+        send(4, request)
     if case == 'wifi_pending':
         # Safe typed state marker is flushed by the actual C loop only after the common
         # pending-request event. No arbitrary delay or new protocol/owner deadline.
@@ -551,6 +558,8 @@ def live_control(tcp, daemon, h, guard, case, control_cid, phase, receiver_key=N
     phase('live-tcp-initiator-read')
     h.check(read_tcp_frame(tcp, h) == (0, 0, tlv(1,b'\x02')+tlv(3,device)+tlv(5,b'\x01')),
             'live TCP pinned initiator')
+    if case == 'wifi_live_dmsdp_setup':
+        h.send_event(daemon, 0x83, struct.pack('<HB', control_cid, 0))
     # Actual upstream framing/cipher, deliberately fragmented then coalesced.
     def send(outer, payload):
         tcp.sendall(h.encrypted_frame(outer, payload, bytes.fromhex('e1e2e3e4e5e6e7e8')))
@@ -1149,6 +1158,9 @@ def _run_prepared_case(args, h, case, isolation, request, timing, resources, evi
         key_receipt.listen(1)
         key_receipt.settimeout(8)
         (guard / 'test-key-port').write_text(str(key_receipt.getsockname()[1]), encoding='ascii')
+    initial_wifi_frame = None
+    if case == 'wifi_live_dmsdp_setup':
+        initial_wifi_frame = h.encrypted_frame(4, wifi_resource_request(h, 3), bytes(range(0xe1, 0xe9)))
     errors, step = [], ['accept']
     diagnostics = []
     timings = []
@@ -1344,6 +1356,7 @@ def _run_prepared_case(args, h, case, isolation, request, timing, resources, evi
                 h.send_event(conn, 0x08, b'\x00\x78\x56\x01')
                 h.send_packet(conn, 4, auth_cid, b'\x87\x01\x8d')
                 h.send_event(conn, 0x83, struct.pack('<HB', control_cid, 0))
+                h.send_packet(conn, 7, control_cid, initial_wifi_frame[:17])
             h.send_event(conn, 0x81, struct.pack('<H', auth_cid))
             command(conn, 0x31, struct.pack('<I', 0x10002))
             command(conn, 0x43, bytes([17, 0]))
@@ -1351,6 +1364,8 @@ def _run_prepared_case(args, h, case, isolation, request, timing, resources, evi
             if case == 'wifi_live_dmsdp_setup':
                 h.send_event(conn, 0x1b, b'\x78\x56\x05')
                 h.send_packet(conn, 4, control_cid, b'\x87\x01\x8d')
+                for at in range(17, len(initial_wifi_frame), 17):
+                    h.send_packet(conn, 7, control_cid, initial_wifi_frame[at:at + 17])
             h.send_event(conn, 0x60, bytes([2]))
             if case == 'wifi_live_dmsdp_setup':
                 h.send_event(conn, 0x83, struct.pack('<HB', control_cid, 0))

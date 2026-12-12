@@ -769,28 +769,69 @@ static int receive_wifi_packet(int fd,uint16_t cid,uint16_t *type,uint16_t *chan
 #endif
 }
 
-static int listener_barrier(int fd,uint16_t control_cid) {
+/* Each wait already limits the packet count; retain the original RFCOMM fragments. */
+enum { WIFI_AUTH_CLOSE_PACKETS = 64, WIFI_AUTH_BARRIER_PACKETS = 32 };
+typedef struct {
+    size_t size;
+    uint8_t bytes[512];
+} wifi_auth_fragment;
+typedef struct {
+    uint16_t mtu;
+    size_t count;
+    wifi_auth_fragment fragments[WIFI_AUTH_CLOSE_PACKETS + WIFI_AUTH_BARRIER_PACKETS];
+} wifi_auth_data;
+
+#if defined(OHC_DEMO_LOCAL_OWNER) || defined(OPENHC_BTSTACK_TEST) || defined(OPENHC_FE35_SIMULATOR_TEST)
+static int hold_wifi_auth_fragment(wifi_auth_data *early, const uint8_t *body, size_t size) {
+    if(!size || size>early->mtu || early->count>=sizeof(early->fragments)/sizeof(early->fragments[0])) return -1;
+    wifi_auth_fragment *fragment=&early->fragments[early->count++];
+    fragment->size=size;
+    memcpy(fragment->bytes,body,size);
+    return 0;
+}
+
+static int wait_wifi_auth_close(int fd,const char *dir,uint16_t auth_cid,uint16_t control_cid,
+    uint8_t *packet_meta,wifi_auth_data *early) {
+    int64_t deadline=now_ms()+4000;
+    for(unsigned i=0;i<WIFI_AUTH_CLOSE_PACKETS;i++) {
+        uint8_t body[1024];uint16_t type,channel;size_t size;
+        int notification=0;
+        int rc=receive_transport_packet_detail(fd,control_cid,&type,&channel,body,&size,
+            deadline,dir,NULL,NULL,auth_cid,control_cid,&notification,packet_meta);
+        if(rc) return rc;
+        if(notification) continue;
+        if(type==4 && body[0]==0x81 && le16(body+2)==auth_cid) return 0;
+        if(type==7 && !hold_wifi_auth_fragment(early,body,size)) continue;
+        return -2;
+    }
+    return -1;
+}
+#endif
+
+static int listener_barrier(int fd,uint16_t control_cid,wifi_auth_data *early) {
 #if defined(OHC_DEMO_LOCAL_OWNER) || defined(OPENHC_BTSTACK_TEST) || defined(OPENHC_FE35_SIMULATOR_TEST)
     if(control_cid) {
         int64_t deadline=now_ms()+4000;
         uint8_t body[1024];uint16_t type,channel;size_t size;
         if(command(fd,1,NULL,0,deadline))return -1;
-        for(unsigned i=0;i<32;i++) {
+        for(unsigned i=0;i<WIFI_AUTH_BARRIER_PACKETS;i++) {
             int rc=receive_wifi_packet(fd,control_cid,&type,&channel,body,&size,deadline,NULL);
             if(rc<0)return -1;
             if(rc>0)continue;
+            if(type==7 && channel==control_cid && early && !hold_wifi_auth_fragment(early,body,size)) continue;
             return type==4 && !channel && size==3 && body[0]==0x60 && body[2]==2 ? 0 : -1;
         }
         return -1;
     }
 #else
-    (void)control_cid;
+    (void)control_cid;(void)early;
 #endif
     uint8_t barrier[3];
     return query(fd,1,0x60,barrier,sizeof(barrier));
 }
 
-static int close_auth_listener(int fd, uint8_t channel, uint32_t handle, int *failure_stage, uint16_t control_cid) {
+static int close_auth_listener(int fd, uint8_t channel, uint32_t handle, int *failure_stage,
+                               uint16_t control_cid, wifi_auth_data *early) {
     int64_t deadline = now_ms() + 4000;
     if (handle) {
         uint8_t params[] = {(uint8_t)handle, (uint8_t)(handle >> 8),
@@ -808,7 +849,7 @@ static int close_auth_listener(int fd, uint8_t channel, uint32_t handle, int *fa
         }
     }
     if (channel || handle) {
-        if (listener_barrier(fd,control_cid)) {
+        if (listener_barrier(fd,control_cid,early)) {
             if (failure_stage && !*failure_stage) *failure_stage = 3;
             return -1;
         }
@@ -850,7 +891,7 @@ static int dispatch_bridge_batch(int fd, uint16_t cid, uint16_t mtu, fe35_bridge
                 }
             }
         } else if (strcmp(event.kind, "CLOSE_AUTH_LISTENER") == 0) {
-            if (close_auth_listener(fd, *auth_channel, *auth_handle, NULL, 0)) result = -1;
+            if (close_auth_listener(fd, *auth_channel, *auth_handle, NULL, 0, NULL)) result = -1;
             else { *auth_channel = 0; *auth_handle = 0; memset(auth_uuid, 0, 16); }
         } else if (strncmp(event.kind, "ERROR", 5) == 0 ||
                    strcmp(event.kind, "CONTROL_ABORTED") == 0 ||
@@ -1073,12 +1114,14 @@ static int tcp_control_stream(int fd,int tcp,const char *dir,fe35_wifi_transport
         /* The daemon and original owner still have priority over simultaneous TCP input. */
         if(p[0].revents) {
             uint8_t body[1024];uint16_t type,channel;size_t size;
-            if(receive_transport_packet(fd,UINT16_MAX,&type,&channel,body,&size,now_ms()+4000,dir)) {
-                *uncertain=1;return -1;
-            }
+            int64_t deadline=now_ms()+4000;
+            int rc=*disconnected ? receive_transport_packet(fd,UINT16_MAX,&type,&channel,body,&size,deadline,dir) :
+                receive_wifi_packet(fd,cid,&type,&channel,body,&size,deadline,dir);
+            if(rc<0) {*uncertain=1;return -1;}
+            if(rc>0 && !channel && body[0]==0x83) continue;
             /* Pinned WirelessReceiverSession: remote FE35 close after phoneOnWifi is
              * settled. Keep TCP and lease; do not proactively close FE35 on join. */
-            if(type==4 && channel==0 && size==4 && body[0]==0x81 && le16(body+2)==cid && !*disconnected) {
+            if(!rc && type==4 && channel==0 && size==4 && body[0]==0x81 && le16(body+2)==cid && !*disconnected) {
                 *disconnected=1;*settled=1;continue;
             }
             memset(body,0,sizeof(body));*uncertain=1;return -1;
@@ -1109,8 +1152,10 @@ static int tcp_control_stream(int fd,int tcp,const char *dir,fe35_wifi_transport
     }
 }
 static int wifi_stream(int fd,const char *dir,fe35_bridge_handle bridge,fe35_wifi_transport *wifi,
-                         uint16_t cid,uint16_t mtu,int *tcp,int *disconnected,int *settled,int *uncertain) {
+                         uint16_t cid,uint16_t mtu,int *tcp,int *disconnected,int *settled,int *uncertain,
+                         wifi_auth_data *early) {
     int listener=-1,wants_listen=0,wait_tcp=0,accepted=0,reported_listen=0;
+    size_t next_fragment=0;
     uint32_t peer=0;
     int64_t last=now_ms();
     if(wifi_batch(fd,cid,mtu,wifi->step(wifi->context,FE35_WIFI_BEGIN,bridge,last,-1,&listener,&peer),
@@ -1129,20 +1174,27 @@ static int wifi_stream(int fd,const char *dir,fe35_bridge_handle bridge,fe35_wif
             if(listener<0) return -1;
         }
         struct pollfd p[2]={{fd,POLLIN,0},{wait_tcp?listener:-1,POLLIN,0}};
-        int ready=poll(p,2,20);if(ready<0) {if(errno==EINTR)continue;return -1;}
-        /* Bluetooth cancellation/EOF always wins over an accept ready in the same poll. */
-        if(p[0].revents) {
-            uint8_t body[1024];uint16_t type,channel;size_t size;
-            int rc=receive_wifi_packet(fd,cid,&type,&channel,body,&size,now+4000,dir);
-            if(rc<0)return -1;
-            if(rc>0)continue;
-            if(type==4) {
-                if(body[0]==0x81 && le16(body+2)==cid) *disconnected=1;
-                else *uncertain=1;
-                return -1; /* before accepted TCP, FE35 EOF is fatal */
+        bool replaying=early && next_fragment<early->count;
+        if(!replaying && poll(p,2,20)<0) {if(errno==EINTR)continue;return -1;}
+        /* Drain earlier RFCOMM bytes first. Bluetooth still wins over a ready TCP accept. */
+        if(replaying || p[0].revents) {
+            uint8_t body[1024],*data=body;
+            uint16_t type,channel;size_t size;
+            if(replaying) {
+                wifi_auth_fragment *fragment=&early->fragments[next_fragment++];
+                data=fragment->bytes;size=fragment->size;
+            } else {
+                int rc=receive_wifi_packet(fd,cid,&type,&channel,body,&size,now+4000,dir);
+                if(rc<0)return -1;
+                if(rc>0)continue;
+                if(type==4) {
+                    if(body[0]==0x81 && le16(body+2)==cid) *disconnected=1;
+                    else *uncertain=1;
+                    return -1; /* before accepted TCP, FE35 EOF is fatal */
+                }
+                if(type!=7 || channel!=cid || !size || size>mtu) {*uncertain=1;return -1;}
             }
-            if(type!=7 || channel!=cid || !size || size>mtu) {*uncertain=1;return -1;}
-            fe35_bridge_batch batch=fe35_bridge_feed(bridge,body,size);memset(body,0,sizeof(body));
+            fe35_bridge_batch batch=fe35_bridge_feed(bridge,data,size);memset(data,0,replaying?size:sizeof(body));
             if(wifi_batch(fd,cid,mtu,batch,&wants_listen,&wait_tcp,&accepted,now+4000,dir)) return -1;
             continue; /* re-poll original owner before accepting TCP */
         }
@@ -1556,30 +1608,25 @@ static int transport_inbound(int authenticated_fd, int64_t original_deadline,
         stage="WIFI_AUTH_RELEASE";
         uint8_t params[]={(uint8_t)auth_cid,(uint8_t)(auth_cid>>8),0};
         if(!auth_cid || command(fd,0x41,params,sizeof(params),now_ms()+4000)) {result=1;goto done;}
+        wifi_auth_data *pending=NULL;
 #if defined(OHC_DEMO_LOCAL_OWNER) || defined(OPENHC_BTSTACK_TEST) || defined(OPENHC_FE35_SIMULATOR_TEST)
+        /* This queue lives only across release, commit and negotiation of this owner. */
+        wifi_auth_data early={.mtu=control_mtu};
+        pending=&early;
         stage="WIFI_AUTH_CLOSE_WAIT";
-        int64_t close_deadline=now_ms()+4000;
-        for(unsigned i=0;i<64;i++) {
-            int notification=0;
-            int received=receive_transport_packet_detail(fd,0,&packet_type,&packet_channel,body,&size,
-                close_deadline,run_dir,NULL,NULL,auth_cid,cid,&notification,packet_meta);
-            if(received==-1)break;
-            if(!received && notification)continue;
-            if(!received && packet_type==4 && body[0]==0x81 && le16(body+2)==auth_cid) {
-                auth_disconnected=1;
-                break;
-            }
-            stage="WIFI_AUTH_CLOSE_PACKET_REJECTED";
-            break;
+        int closed=wait_wifi_auth_close(fd,run_dir,auth_cid,cid,packet_meta,&early);
+        if(closed) {
+            if(closed==-2) stage="WIFI_AUTH_CLOSE_PACKET_REJECTED";
+            result=1;cleanup_uncertain=1;goto done;
         }
-        if(!auth_disconnected) {result=1;cleanup_uncertain=1;goto done;}
+        auth_disconnected=1;
         stage="WIFI_AUTH_LISTENER_RELEASE";
 #else
         if(receive_transport_packet(fd,auth_cid,&packet_type,&packet_channel,body,&size,now_ms()+4000,run_dir) ||
             packet_type!=4 || body[0]!=0x81 || le16(body+2)!=auth_cid) {result=1;cleanup_uncertain=1;goto done;}
         auth_disconnected=1;
 #endif
-        if(close_auth_listener(fd,auth_channel,auth_handle,NULL,cid)) {result=1;cleanup_uncertain=1;goto done;}
+        if(close_auth_listener(fd,auth_channel,auth_handle,NULL,cid,pending)) {result=1;cleanup_uncertain=1;goto done;}
         auth_channel=0;auth_handle=0;
         /* This is private one-shot transfer into the continuing owner, not final success. */
 #if defined(OHC_DEMO_LOCAL_OWNER) || defined(OPENHC_BTSTACK_TEST) || defined(OPENHC_FE35_SIMULATOR_TEST)
@@ -1587,7 +1634,8 @@ static int transport_inbound(int authenticated_fd, int64_t original_deadline,
 #endif
         if(scan_poll() || auth->commit(auth->context,1,now_ms()) || scan_poll()) {result=1;goto done;}
         stage="WIFI_NEGOTIATION_TCP";
-        if(wifi_stream(fd,run_dir,bridge,wifi,cid,control_mtu,&tcp,&disconnected,&tcp_control_settled,&cleanup_uncertain)) result=1;
+        if(wifi_stream(fd,run_dir,bridge,wifi,cid,control_mtu,&tcp,&disconnected,&tcp_control_settled,
+                       &cleanup_uncertain,pending)) result=1;
     }
 done:;
 #if defined(OPENHC_BTSTACK_TEST) || defined(OPENHC_FE35_SIMULATOR_TEST)
@@ -1641,7 +1689,7 @@ done:;
         }
         if (auth_channel || auth_handle) {
             int listener_failure_stage = 0;
-            if (close_auth_listener(fd, auth_channel, auth_handle, &listener_failure_stage, 0)) {
+            if (close_auth_listener(fd, auth_channel, auth_handle, &listener_failure_stage, 0, NULL)) {
                 cleanup_ok = 0;
                 if (!cleanup_failure_stage) cleanup_failure_stage = listener_failure_stage;
             }

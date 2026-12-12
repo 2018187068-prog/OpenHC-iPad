@@ -51,6 +51,9 @@ static int incoming_test_close(int fd) {
 #undef send
 #undef close
 #endif
+#include "../theos/fe35-control-bridge.h"
+static fe35_bridge_batch incoming_test_feed(fe35_bridge_handle bridge, const uint8_t *data, size_t size);
+#define fe35_bridge_feed incoming_test_feed
 #define send incoming_test_send
 #define close incoming_test_close
 #define main incoming_unused_probe_main
@@ -58,6 +61,7 @@ static int incoming_test_close(int fd) {
 #undef main
 #undef send
 #undef close
+#undef fe35_bridge_feed
 static int notifications[3];
 static int observe(void *context, int64_t generation, const char *kind, int channel, int64_t now) {
     (void)context; (void)generation; (void)channel; (void)now;
@@ -89,7 +93,7 @@ static int run_wifi_handoff(const char *daemon, const char *mode) {
     auth_strict_exchange = 1;
     if (!strcmp(mode, "listener-release")) {
         int stage = 0;
-        int result = close_auth_listener(fd, 17, 0x10002, &stage, control_cid);
+        int result = close_auth_listener(fd, 17, 0x10002, &stage, control_cid, NULL);
         printf("FE35_LISTENER_RELEASE=%d,%d\n", result, stage);
     } else {
         uint16_t type, channel;
@@ -107,6 +111,77 @@ static int run_wifi_handoff(const char *daemon, const char *mode) {
     return incoming_test_close(fd) ? 7 : 0;
 }
 
+/* Use the existing bridge stub until the real transport begins Wi-Fi. */
+static int commit_calls, wifi_started, feed_calls;
+static fe35_bridge_batch incoming_test_feed(fe35_bridge_handle bridge, const uint8_t *data, size_t size) {
+    if (!wifi_started) return fe35_bridge_feed(bridge, data, size);
+    static const uint8_t fragments[][2] = {{0x7f, 0x84}, {0x81, 0x80}};
+    size_t index = (size_t)feed_calls++;
+    if (index >= sizeof(fragments)/sizeof(fragments[0]) || size != sizeof(fragments[0]) ||
+        memcmp(data, fragments[index], size)) return NULL;
+    return index == 1 ? fe35_bridge_start(bridge, now_ms()) : fe35_bridge_tick(bridge, now_ms());
+}
+
+static int synthetic_auth(void *context, enum fe36_io_event event, int64_t incarnation,
+    const uint8_t *data, size_t size, int64_t now, fe36_io_send send_auth, void *writer) {
+    (void)context; (void)incarnation; (void)now; (void)send_auth; (void)writer;
+    if (event != FE36_IO_DATA) return 0;
+    return size == 1 && data[0] == 1 ? 1 : -1;
+}
+
+static int synthetic_commit(void *context, int64_t incarnation, int64_t now) {
+    (void)incarnation; (void)now;
+    commit_calls++;
+    return *(int *)context;
+}
+
+static void synthetic_cancel_auth(void *context) { (void)context; }
+static bool synthetic_cancel_wifi(void *context) { (void)context; return true; }
+
+static fe35_bridge_batch synthetic_wifi(void *context, enum fe35_wifi_io event, fe35_bridge_handle bridge,
+    int64_t now, int tcp, int *listener, uint32_t *peer) {
+    (void)tcp; (void)listener; (void)peer;
+    if (event == FE35_WIFI_BEGIN) {
+        if (commit_calls != 1 || *(int *)context) return NULL;
+        wifi_started++;
+    }
+    return fe35_bridge_tick(bridge, now);
+}
+
+static int run_auth_handoff(const char *daemon, const char *run_dir, int fail_commit) {
+    fe35_bridge_input input = {.root_key_size=16, .const_a_size=16, .const_b_size=16};
+    strcpy(input.device_id, "synthetic-device");
+    fe35_bridge_handle bridge = fe35_bridge_create(&input);
+    if (!bridge) return 4;
+    fe35_scan_transport scan = {.generation=1, .stop_fd=-1, .notify=observe};
+    fe36_auth_transport auth = {.context=&fail_commit, .step=synthetic_auth, .commit=synthetic_commit,
+                                .cancel=synthetic_cancel_auth};
+    fe35_wifi_transport wifi = {.context=&fail_commit, .step=synthetic_wifi, .cancel=synthetic_cancel_wifi};
+    bool confirmed = false;
+    int result = transport_inbound(-1, 0, NULL, daemon, run_dir, bridge, &scan, &confirmed, &auth, &wifi);
+    printf("FE35_AUTH_HANDOFF=%d,%d,%d,%d,%d\n", result, confirmed, commit_calls, wifi_started, feed_calls);
+    return 0;
+}
+
+static fe35_bridge_batch observe_tcp(void *context, int fd, const uint8_t *data, size_t size, int64_t now) {
+    (void)fd;
+    if (data && size == 1 && data[0] == 1) *(int *)context = 1;
+    return data ? NULL : fe35_bridge_tick(NULL, now);
+}
+
+static int run_tcp_control(const char *daemon, const char *tcp_daemon) {
+    int fd = connect_daemon(daemon);
+    if (fd < 0) return 6;
+    int tcp = connect_daemon(tcp_daemon);
+    if (tcp < 0) { incoming_test_close(fd); return 6; }
+    int disconnected = 0, settled = 0, uncertain = 0, tcp_seen = 0;
+    fe35_wifi_transport wifi = {.context=&tcp_seen, .tcp_step=observe_tcp};
+    int result = tcp_control_stream(fd, tcp, NULL, &wifi, 0x2345, &disconnected, &settled, &uncertain);
+    printf("FE35_TCP_CONTROL=%d,%d,%d,%d,%d\n", result, disconnected, settled, uncertain, tcp_seen);
+    int tcp_closed = incoming_test_close(tcp);
+    return incoming_test_close(fd) || tcp_closed ? 7 : 0;
+}
+
 int main(int argc, char **argv) {
     if (argc != 4 && (argc != 3 ||
         (strcmp(argv[2], "listener-release") && strcmp(argv[2], "wifi-receive")))) return 2;
@@ -114,7 +189,12 @@ int main(int argc, char **argv) {
     WSADATA wsa;
     if (WSAStartup(MAKEWORD(2, 2), &wsa)) return 3;
 #endif
-    int result = argc == 4 ? run_incoming(argv[1], argv[2], argv[3]) : run_wifi_handoff(argv[1], argv[2]);
+    int result;
+    if (argc == 4 && !strcmp(argv[2], "tcp-control")) result = run_tcp_control(argv[1], argv[3]);
+    else if (argc == 4 && (!strcmp(argv[3], "auth-handoff") || !strcmp(argv[3], "auth-commit-failure")))
+        result = run_auth_handoff(argv[1], argv[2], !strcmp(argv[3], "auth-commit-failure"));
+    else if (argc == 4) result = run_incoming(argv[1], argv[2], argv[3]);
+    else result = run_wifi_handoff(argv[1], argv[2]);
 #ifdef OPENHC_WINDOWS_SOCKET_TEST
     if (WSACleanup()) return 5;
 #endif

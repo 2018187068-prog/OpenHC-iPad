@@ -575,20 +575,33 @@ static bool owner_network_report(demo_guard *g,bool *reported,bool *arm_seen) {
     if(code>=OHC_FE35_STAGE_TAG && code<OHC_FE35_STAGE_TAG+OHC_FE35_STAGE_COUNT) {
         const unsigned stage=code-OHC_FE35_STAGE_TAG;
         const bool has_header=ohc_fe35_inbound_has_rejected_header(stage);
-        uint8_t header[2];
+        const bool has_meta=ohc_fe35_inbound_has_packet_meta(stage);
+        uint8_t header[2],meta[OHC_FE35_PACKET_META_SIZE];
         if(has_header) {
             int error=read_exact(g,g->owner_channel,header,sizeof(header),demo_now()+1000,false);
             if(error) {event(g,OHC_DEMO_STAGE_OWNER,error,0);return false;}
         }
+        if(has_meta) {
+            int error=read_exact(g,g->owner_channel,meta,sizeof(meta),demo_now()+1000,false);
+            if(error) {event(g,OHC_DEMO_STAGE_OWNER,error,0);return false;}
+        }
         if(!g->inbound_reported && g->lock>=0) {
             g->inbound_reported=true;
-            char line[128];
+            char line[192];
             int length=has_header ? snprintf(line,sizeof(line),
                 "DEMO_OWNER_INBOUND stage=%s code=%u %s=%u",
                 ohc_fe35_inbound_stages[stage],(unsigned)header[0],
                 stage==ohc_fe35_inbound_stage_code("OPEN_RESULT_FAILED")?"status":"param_length",
                 (unsigned)header[1]) :
                 snprintf(line,sizeof(line),"DEMO_OWNER_INBOUND stage=%s",ohc_fe35_inbound_stages[stage]);
+            if(has_meta && length>=0 && (size_t)length<sizeof(line)) {
+                const unsigned type=(unsigned)meta[0]|((unsigned)meta[1]<<8);
+                const unsigned size=(unsigned)meta[2]|((unsigned)meta[3]<<8);
+                const unsigned event_code=(unsigned)meta[4]|((unsigned)meta[5]<<8);
+                int extra=snprintf(line+length,sizeof(line)-(size_t)length,
+                    " type=%u size=%u event=%u",type,size,event_code);
+                length=extra<0?extra:length+extra;
+            }
             report_diagnostic(g,line,length,sizeof(line),false);
         }
         return true;

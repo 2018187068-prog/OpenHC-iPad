@@ -23,16 +23,25 @@
 #define OHC_DEMO_KEYCHAIN_ACCESS_GROUP ""
 #endif
 
-void demo_owner_report_inbound_stage(unsigned stage, const uint8_t rejected_header[2]) {
+void demo_owner_report_inbound_stage(unsigned stage, const uint8_t rejected_header[2],
+                                     const uint8_t packet_meta[OHC_FE35_PACKET_META_SIZE]) {
     if(stage>=OHC_FE35_STAGE_COUNT)return;
-    const uint8_t code=(uint8_t)(OHC_FE35_STAGE_TAG+stage);
+    uint8_t wire[3+OHC_FE35_PACKET_META_SIZE]={(uint8_t)(OHC_FE35_STAGE_TAG+stage)};
+    size_t length=1;
     if(ohc_fe35_inbound_has_rejected_header(stage)) {
-        const uint8_t wire[]={code,rejected_header[0],rejected_header[1]};
-        (void)demo_write(OHC_DEMO_GUARD_FD,wire,sizeof(wire),demo_now()+250);
+        memcpy(wire+length,rejected_header,2);
+        length+=2;
+    }
+    if(ohc_fe35_inbound_has_packet_meta(stage)) {
+        memcpy(wire+length,packet_meta,OHC_FE35_PACKET_META_SIZE);
+        length+=OHC_FE35_PACKET_META_SIZE;
+    }
+    if(length>1) {
+        (void)demo_write(OHC_DEMO_GUARD_FD,wire,length,demo_now()+250);
         return;
     }
     /* The Guard socket is already configured with SO_NOSIGPIPE. */
-    (void)send(OHC_DEMO_GUARD_FD,&code,sizeof(code),MSG_DONTWAIT);
+    (void)send(OHC_DEMO_GUARD_FD,wire,1,MSG_DONTWAIT);
 }
 
 /* Guard already owns Bluetooth. These acknowledgements advance only the

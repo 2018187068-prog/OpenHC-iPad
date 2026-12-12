@@ -35,7 +35,8 @@
 #include "Fe35CleanupCertainty.h"
 #include "Fe35InboundStage.h"
 #ifdef OHC_DEMO_LOCAL_OWNER
-void demo_owner_report_inbound_stage(unsigned stage, const uint8_t rejected_header[2]);
+void demo_owner_report_inbound_stage(unsigned stage, const uint8_t rejected_header[2],
+                                     const uint8_t packet_meta[OHC_FE35_PACKET_META_SIZE]);
 #endif
 
 static int query(int fd, uint8_t ocf, uint8_t expected, uint8_t *reply, unsigned size);
@@ -363,13 +364,46 @@ static int send_btstack_packet(int fd, uint16_t type, uint16_t channel,
     return transfer_guarded(fd, (uint8_t *)body, size, 1, deadline, run_dir);
 }
 
-/* Returns 0 for an allowlisted event/data frame, -2 for a rejected frame. */
+/* Pinned BTstack daemon forwards controller events on channel zero. These
+ * asynchronous notifications do not advance the Demo connection or handshake.
+ * RFCOMM notifications instead use the envelope CID (0x87 through 0x89), or carry
+ * their CID in the event (0x83). See hci.c, classic/rfcomm.c and daemon.c. */
+static int controller_notification_size(uint8_t event, int demo) {
+    switch (event) {
+        case 0x03: return 13; /* Connection Complete */
+        case 0x04: return 12; /* Connection Request */
+        case 0x0f: return 6;  /* Command Status */
+        case 0x61: return 3;  /* Number of connections changed */
+        case 0x6e: return 2;  /* Stack send notification */
+        default: break;
+    }
+    if (!demo) return 0;
+    switch (event) {
+        case 0x06: return 5;  /* Authentication Complete (controller, not OpenHC) */
+        case 0x08: return 6;  /* Encryption Change */
+        case 0x0b: return 13; /* Read Remote Supported Features Complete */
+        case 0x12: return 10; /* Role Change */
+        case 0x14: return 8;  /* Mode Change */
+        case 0x1b: return 5;  /* Max Slots Change */
+        case 0x1d: return 7;  /* Connection Packet Type Changed */
+        case 0x23: return 15; /* Read Remote Extended Features Complete */
+        case 0x38: return 6;  /* Link Supervision Timeout Changed */
+        case 0xe0: return 5;  /* GAP Security Level */
+        default: return 0;
+    }
+}
+
+/* Returns 0 for a validated frame, -2 for a rejected frame. notification is
+ * set only after consuming a valid process notification; it cannot be mistaken
+ * for an application frame or stream state transition. */
 static int receive_transport_packet_detail(int fd, uint16_t expected_cid, uint16_t *type,
                                            uint16_t *channel, uint8_t *body, size_t *size,
                                            int64_t deadline, const char *run_dir,
                                            const char **rejection, uint8_t rejected_header[2],
-                                           uint16_t notification_cid) {
+                                           uint16_t notification_cid, int *notification,
+                                           uint8_t packet_meta[OHC_FE35_PACKET_META_SIZE]) {
     uint8_t header[6];
+    if (notification) *notification = 0;
 #if defined(OPENHC_BTSTACK_TEST) || defined(OPENHC_FE35_SIMULATOR_TEST)
     fe36_diag.stage=1;
 #endif
@@ -377,6 +411,12 @@ static int receive_transport_packet_detail(int fd, uint16_t expected_cid, uint16
     *type = (uint16_t)le16(header);
     *channel = (uint16_t)le16(header + 2);
     *size = le16(header + 4);
+    if (packet_meta) {
+        memcpy(packet_meta, header, 2);     /* packet type, never channel/CID */
+        memcpy(packet_meta + 2, header + 4, 2); /* frame length */
+        packet_meta[4] = 0;
+        packet_meta[5] = 1; /* event unavailable: 256 */
+    }
     if (rejection) *rejection = "INCOMING_PACKET_ENVELOPE_REJECTED";
     if (*size > 1024) return -2;
     if (*type == 7) {
@@ -384,11 +424,13 @@ static int receive_transport_packet_detail(int fd, uint16_t expected_cid, uint16
     } else if (*type == 4 && notification_cid && *channel == notification_cid && *size >= 2 && *size <= 9) {
         /* The pinned BTstack puts these RFCOMM notifications on the channel CID. */
         if (transfer_guarded(fd, body, 2, 0, deadline, run_dir)) return -1;
+        if (packet_meta) { packet_meta[4] = body[0]; packet_meta[5] = 0; }
         if (!((body[0] == 0x87 && *size == 3 && body[1] == 1) ||
               (body[0] == 0x88 && *size == 9 && body[1] == 7) ||
               (body[0] == 0x89 && *size == 4 && body[1] == 2))) return -2;
         if (transfer_guarded(fd, body + 2, *size - 2, 0, deadline, run_dir)) return -1;
         if (body[0] == 0x89 && le16(body + 2) != notification_cid) return -2;
+        if (notification) *notification = 1;
         return 0;
     } else if (*type == 4 && *channel == 0 && *size >= 2) {
         uint8_t event_header[2];
@@ -396,41 +438,32 @@ static int receive_transport_packet_detail(int fd, uint16_t expected_cid, uint16
         fe36_diag.stage=2;
 #endif
         if (transfer_guarded(fd, event_header, 2, 0, deadline, run_dir)) return -1;
-        /* Only the two inbound RFCOMM waits skip controller notifications. */
-        if (rejection && *size == 2 && event_header[0] == 0x6e && event_header[1] == 0) {
-            memcpy(body, event_header, sizeof(event_header));
-            return 0;
-        }
-        /* These stack notifications cannot trigger accept; only the later
-         * RFCOMM request can. */
-        if (rejection && ((event_header[0] == 0x03 && *size == 13 && event_header[1] == 11) ||
-                          (event_header[0] == 0x04 && *size == 12 && event_header[1] == 10) ||
-#if defined(OHC_DEMO_LOCAL_OWNER) || defined(OPENHC_BTSTACK_TEST) || defined(OPENHC_FE35_SIMULATOR_TEST)
-                          (event_header[0] == 0x0b && *size == 13 && event_header[1] == 11) ||
-                          (event_header[0] == 0x14 && *size == 8 && event_header[1] == 6) ||
-                          (event_header[0] == 0x1b && *size == 5 && event_header[1] == 3) ||
-                          (event_header[0] == 0x1d && *size == 7 && event_header[1] == 5) ||
-                          (event_header[0] == 0x23 && *size == 15 && event_header[1] == 13) ||
-                          (event_header[0] == 0x38 && *size == 6 && event_header[1] == 4) ||
-                          /* BTstack enforces the link security level in L2CAP. */
-                          (event_header[0] == 0xe0 && *size == 5 && event_header[1] == 3) ||
-#endif
-                          (event_header[0] == 0x0f && *size == 6 && event_header[1] == 4) ||
-                          (event_header[0] == 0x61 && *size == 3 && event_header[1] == 1))) {
+        if (packet_meta) { packet_meta[4] = event_header[0]; packet_meta[5] = 0; }
+        if (rejected_header) memcpy(rejected_header, event_header, sizeof(event_header));
+        int note_size = (rejection || notification) ?
+            controller_notification_size(event_header[0], notification != NULL) : 0;
+        if (note_size || (notification_cid && event_header[0] == 0x83)) {
+            int line_status = !note_size;
+            if (line_status) note_size = 5;
+            if (*size != (size_t)note_size || event_header[1] != note_size - 2) {
+                if (rejection) *rejection = "INCOMING_EVENT_LENGTH_REJECTED";
+                return -2;
+            }
             uint8_t ignored[13];
             memcpy(body, event_header, sizeof(event_header));
-            return transfer_guarded(fd, ignored, *size - 2, 0, deadline, run_dir);
+            if (transfer_guarded(fd, ignored, *size - 2, 0, deadline, run_dir)) return -1;
+            if (line_status && le16(ignored) != notification_cid) return -2;
+            if (notification) *notification = 1;
+            return 0;
         }
         if (rejection) *rejection = "INCOMING_EVENT_CODE_REJECTED";
         if (event_header[0] != 0x60 && event_header[0] != 0x80 &&
             event_header[0] != 0x81 && event_header[0] != 0x82) {
-            if (rejected_header) memcpy(rejected_header, event_header, sizeof(event_header));
             return -2;
         }
         body[0] = event_header[0];
         body[1] = event_header[1];
         if (rejection) *rejection = "INCOMING_EVENT_LENGTH_REJECTED";
-        if (rejected_header) memcpy(rejected_header, event_header, sizeof(event_header));
         if (event_header[1] != *size - 2 &&
             !(event_header[0] == 0x80 && *size == 17 && event_header[1] == 16)) return -2;
         if ((event_header[0] == 0x60 && *size != 3) ||
@@ -459,7 +492,7 @@ static int receive_transport_packet(int fd, uint16_t expected_cid, uint16_t *typ
                                     uint16_t *channel, uint8_t *body, size_t *size,
                                     int64_t deadline, const char *run_dir) {
     return receive_transport_packet_detail(fd, expected_cid, type, channel, body, size,
-                                           deadline, run_dir, NULL, NULL, 0);
+                                           deadline, run_dir, NULL, NULL, 0, NULL, NULL);
 }
 
 static int addr_from_text(const char *text, uint8_t reversed[6]) {
@@ -1148,6 +1181,9 @@ static int transport_inbound(int authenticated_fd, int64_t original_deadline,
     if (cleanup_confirmed) *cleanup_confirmed = false;
     unsigned status = 0;
     uint8_t rejected_header[2] = {0};
+#if defined(OHC_DEMO_LOCAL_OWNER) || defined(OPENHC_BTSTACK_TEST) || defined(OPENHC_FE35_SIMULATOR_TEST)
+    uint8_t packet_meta[OHC_FE35_PACKET_META_SIZE] = {0};
+#endif
     const char *stage = "GUARD";
     if (current_scan || (scan && (!scan->notify || scan->generation <= 0)) ||
         (auth && (!scan || !auth->context || !auth->step || !auth->commit || !auth->cancel)) ||
@@ -1244,14 +1280,25 @@ static int transport_inbound(int authenticated_fd, int64_t original_deadline,
         int found = 0;
         for (unsigned n = 0; n < 64; ++n) {
             const char *rejection = "INCOMING_EVENT_REJECTED";
+#if defined(OHC_DEMO_LOCAL_OWNER) || defined(OPENHC_BTSTACK_TEST) || defined(OPENHC_FE35_SIMULATOR_TEST)
+            int notification = 0;
+#endif
             int received = receive_transport_packet_detail(fd, 0, &packet_type, &packet_channel,
                                                            body, &size, deadline, run_dir, &rejection,
-                                                           rejected_header, 0);
+                                                           rejected_header, 0,
+#if defined(OHC_DEMO_LOCAL_OWNER) || defined(OPENHC_BTSTACK_TEST) || defined(OPENHC_FE35_SIMULATOR_TEST)
+                                                           &notification, packet_meta);
+#else
+                                                           NULL, NULL);
+#endif
 #if defined(OPENHC_BTSTACK_TEST) || defined(OPENHC_FE35_SIMULATOR_TEST)
             incoming_end = now_ms();
             incoming_received = received;
 #endif
             if (received) { if (received == -2) stage = rejection; goto done; }
+#if defined(OHC_DEMO_LOCAL_OWNER) || defined(OPENHC_BTSTACK_TEST) || defined(OPENHC_FE35_SIMULATOR_TEST)
+            if (notification) continue;
+#endif
             if (packet_type != 4 || body[0] != 0x82) continue;
             if (size != 11 || body[8] != owned_channel) { stage = "INCOMING_EVENT_SHAPE"; goto done; }
             cid = (uint16_t)le16(body + 9);
@@ -1291,9 +1338,10 @@ static int transport_inbound(int authenticated_fd, int64_t original_deadline,
         for (unsigned n = 0; n < 64; ++n) {
 #if defined(OHC_DEMO_LOCAL_OWNER) || defined(OPENHC_BTSTACK_TEST) || defined(OPENHC_FE35_SIMULATOR_TEST)
             const char *rejection = NULL;
+            int notification = 0;
             int received = receive_transport_packet_detail(fd, 0, &packet_type, &packet_channel,
                                                            body, &size, deadline, run_dir, &rejection,
-                                                           rejected_header, cid);
+                                                           rejected_header, cid, &notification, packet_meta);
 #else
             int received = receive_transport_packet(fd, 0, &packet_type, &packet_channel,
                                                     body, &size, deadline, run_dir);
@@ -1322,6 +1370,13 @@ static int transport_inbound(int authenticated_fd, int64_t original_deadline,
 #endif
                 goto done;
             }
+#if defined(OHC_DEMO_LOCAL_OWNER) || defined(OPENHC_BTSTACK_TEST) || defined(OPENHC_FE35_SIMULATOR_TEST)
+            if (notification) continue;
+            if (packet_type == 4 && body[0] == 0x81 && le16(body + 2) == cid) {
+                stage = "INCOMING_OPEN_CLOSED";
+                goto done;
+            }
+#endif
             if (packet_type != 4 || body[0] != 0x80) continue;
 #if defined(OHC_DEMO_LOCAL_OWNER) || defined(OPENHC_BTSTACK_TEST) || defined(OPENHC_FE35_SIMULATOR_TEST)
             if (body[2] != 0) {
@@ -1378,10 +1433,11 @@ static int transport_inbound(int authenticated_fd, int64_t original_deadline,
             int64_t receive_deadline = now_ms() + 1000;
             if (receive_deadline > session_deadline) receive_deadline = session_deadline;
 #if defined(OHC_DEMO_LOCAL_OWNER) || defined(OPENHC_BTSTACK_TEST) || defined(OPENHC_FE35_SIMULATOR_TEST)
+            int notification = 0;
             int received = receive_transport_packet_detail(fd, cid, &packet_type, &packet_channel,
                                                            body, &size, receive_deadline, run_dir,
-                                                           NULL, NULL, cid);
-            if (!received && packet_type == 4 && packet_channel == cid) continue;
+                                                           NULL, NULL, cid, &notification, packet_meta);
+            if (!received && notification) continue;
 #else
             int received = receive_transport_packet(fd, cid, &packet_type, &packet_channel,
                                                     body, &size, receive_deadline, run_dir);
@@ -1580,7 +1636,7 @@ done:;
     printf("BTSTACK_FE35_INBOUND_PRIMARY_STAGE=%s\n",
         primary_code < OHC_FE35_STAGE_COUNT ? ohc_fe35_inbound_stages[primary_code] : "NONE");
 #ifdef OHC_DEMO_LOCAL_OWNER
-    if (primary_code < OHC_FE35_STAGE_COUNT) demo_owner_report_inbound_stage(primary_code, rejected_header);
+    if (primary_code < OHC_FE35_STAGE_COUNT) demo_owner_report_inbound_stage(primary_code, rejected_header, packet_meta);
 #endif
 #if defined(OPENHC_BTSTACK_TEST) || defined(OPENHC_FE35_SIMULATOR_TEST)
     if (ohc_fe35_inbound_has_rejected_header(primary_code))
@@ -1588,6 +1644,10 @@ done:;
                (unsigned)rejected_header[0],
                primary_code == ohc_fe35_inbound_stage_code("OPEN_RESULT_FAILED") ? "status" : "param_length",
                (unsigned)rejected_header[1]);
+    if (ohc_fe35_inbound_has_packet_meta(primary_code))
+        printf("BTSTACK_FE35_REJECTED_PACKET type=%u size=%u event=%u\n",
+               (unsigned)le16(packet_meta), (unsigned)le16(packet_meta + 2),
+               (unsigned)le16(packet_meta + 4));
     if (fe35_open_diag.accept_attempted) {
         printf("BTSTACK_FE35_ACCEPT_WRITE before_ms=%lld success_ms=%lld\n",
                (long long)fe35_open_diag.accept_before,

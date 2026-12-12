@@ -99,6 +99,9 @@ def run_case(executable, case, mode):
                         notifications += event(0x14, b'\x00\x78\x56\x00\x00\x00')
                         notifications += event(0x38, b'\x78\x56\x00\x7d')
                         notifications += event(0xe0, b'\x78\x56\x02')
+                        notifications += event(0x06, b'\x00\x78\x56')
+                        notifications += event(0x08, b'\x00\x78\x56\x01')
+                        notifications += event(0x12, b'\x00' + bytes(7))
                     if case == 'missing_clean':
                         notifications = features
                     conn.sendall(ack + notifications + (incoming if attempted_accept else b''))
@@ -118,10 +121,12 @@ def run_case(executable, case, mode):
                                        struct.pack('<H', 0x5678) + bytes([16]) +
                                        struct.pack('<HHB', 0x2345, 512, 1))
                         if case == 'prequeued_open':
-                            channel_notifications = (event(0x87, b'\x8d', 0x2345) +
+                            channel_notifications = (event(0x83, struct.pack('<HB', 0x2345, 0)) +
+                                                     event(0x87, b'\x8d', 0x2345) +
                                                      event(0x88, bytes(7), 0x2345) +
                                                      event(0x89, struct.pack('<H', 0x2345), 0x2345))
-                            conn.sendall(notifications + channel_notifications + opened + channel_notifications)
+                            conn.sendall(notifications + channel_notifications + opened +
+                                         channel_notifications + notifications)
                             kind, channel, body = peer.read_packet(conn)
                             assert (kind, channel, body) == (7, 0x2345, b'\x7f\x80\x80\x80')
                             conn.sendall(event(0x81, struct.pack('<H', 0x2345)))
@@ -135,6 +140,12 @@ def run_case(executable, case, mode):
                             conn.sendall(opened[:7] + b'\x0e')
                         elif case == 'open_wrong_envelope':
                             conn.sendall(event(0x87, b'\x8d', 0x2346)[:6])
+                        elif case == 'open_wrong_note_cid':
+                            conn.sendall(event(0x83, struct.pack('<HB', 0x2346, 0)))
+                        elif case == 'open_malformed_note':
+                            conn.sendall(event(0x06, bytes(2))[:8])
+                        elif case == 'open_closed':
+                            conn.sendall(event(0x81, struct.pack('<H', 0x2345)))
                         elif case == 'open_failed':
                             conn.sendall(features + event(0x80, b'\x0d' + opened[9:-1]))
                         elif case == 'open_eof':
@@ -180,8 +191,9 @@ def run_case(executable, case, mode):
             stage = ('INCOMING_EVENT_CODE_REJECTED' if case == 'incoming_unknown_code' else
                      'CONTROL_DISCONNECTED_EARLY' if case == 'prequeued_open' else
                      'OPEN_EVENT_CODE_REJECTED' if case == 'open_rejected' else
-                     'OPEN_EVENT_LENGTH_REJECTED' if case == 'open_bad_length' else
-                     'OPEN_PACKET_ENVELOPE_REJECTED' if case == 'open_wrong_envelope' else
+                     'OPEN_EVENT_LENGTH_REJECTED' if case in ('open_bad_length', 'open_malformed_note') else
+                     'OPEN_PACKET_ENVELOPE_REJECTED' if case in ('open_wrong_envelope', 'open_wrong_note_cid') else
+                     'INCOMING_OPEN_CLOSED' if case == 'open_closed' else
                      'OPEN_RESULT_FAILED' if case == 'open_failed' else
                      'RFCOMM_ACCEPT' if mode == 5 else
                      'INCOMING_OPEN' if reached_open else 'INCOMING_TIMEOUT')
@@ -190,7 +202,15 @@ def run_case(executable, case, mode):
             assert headers == {'incoming_unknown_code': ['code=153 param_length=3'],
                                'open_rejected': ['code=153 param_length=15'],
                                'open_bad_length': ['code=128 param_length=14'],
+                               'open_malformed_note': ['code=6 param_length=2'],
                                'open_failed': ['code=128 status=13']}.get(case, []), (case, headers)
+            packets = re.findall(r'^BTSTACK_FE35_REJECTED_PACKET (.*)$', proc.stdout, re.M)
+            assert packets == {'incoming_unknown_code': ['type=4 size=5 event=153'],
+                               'open_rejected': ['type=4 size=17 event=153'],
+                               'open_bad_length': ['type=4 size=17 event=128'],
+                               'open_wrong_envelope': ['type=4 size=3 event=256'],
+                               'open_wrong_note_cid': ['type=4 size=5 event=131'],
+                               'open_malformed_note': ['type=4 size=4 event=6']}.get(case, []), (case, packets)
             certificate = evidence.finish(proc.stdout, not thread.is_alive())
             assert certificate['native_records'] == certificate['cleanup_records'] == 1
             start, deadline, end, received, cleanup_start, cleanup_end, status, confirmed = certificate['native_ms']
@@ -210,7 +230,7 @@ def run_case(executable, case, mode):
                 fields = {key: int(value) for key, value in (item.split('=') for item in records[0].split())}
                 assert before <= success <= fields['start_ms'] <= fields['deadline_ms'] <= fields['start_ms'] + 150
                 assert fields['start_ms'] <= fields['end_ms'] <= cleanup_start
-                assert fields['attempts'] == {'prequeued_open': 16, 'open_no_header_timeout': 3,
+                assert fields['attempts'] == {'prequeued_open': 20, 'open_no_header_timeout': 3,
                                               'open_failed': 3}.get(case, 1)
                 expected_open = {
                     'prequeued_open': (0, 3, 15, 15, 0, 4, 128, 1),
@@ -220,6 +240,9 @@ def run_case(executable, case, mode):
                     'open_rejected': (-2, 2, 2, 2, 0, 0, 0, 0),
                     'open_bad_length': (-2, 2, 2, 2, 0, 0, 0, 0),
                     'open_wrong_envelope': (-2, 1, 6, 6, 0, 0, 0, 0),
+                    'open_wrong_note_cid': (-2, 2, 3, 3, 0, 0, 0, 0),
+                    'open_malformed_note': (-2, 2, 2, 2, 0, 0, 0, 0),
+                    'open_closed': (0, 3, 2, 2, 0, 4, 129, 0),
                     'open_failed': (0, 3, 14, 14, 0, 4, 128, 0),
                 }[case]
                 assert tuple(fields[k] for k in ('received','subread','bytes','wanted','reason','type','event','opened')) == expected_open, (case, fields)
@@ -320,6 +343,7 @@ def run_suite(executable, output=None):
     diagnostic_regression()
     cases = [('incoming_unknown_code',0), ('prequeued_open',0), ('open_no_header_timeout',0), ('open_partial_body_timeout',0),
              ('open_eof',0), ('open_rejected',0), ('open_bad_length',0), ('open_wrong_envelope',0),
+             ('open_wrong_note_cid',0), ('open_malformed_note',0), ('open_closed',0),
              ('open_failed',0), ('missing_clean',0), ('late_clean',0),
              ('late_barrier_eof',0), ('original_strict_late',0),
              ('barrier_wrong_channel',0), ('barrier_timeout',0),

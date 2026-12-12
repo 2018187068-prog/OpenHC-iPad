@@ -3,7 +3,7 @@
 #include <string.h>
 
 /* Append-only wire codes for the private Demo Owner/Guard channel. */
-enum { OHC_FE35_STAGE_TAG = 0x80 };
+enum { OHC_FE35_STAGE_TAG = 0x80, OHC_FE35_PACKET_META_SIZE = 6 };
 static const char *const ohc_fe35_inbound_stages[] = {
     "UNCLASSIFIED", "GUARD", "CONNECT", "STATE", "RFCOMM_LISTEN", "RFCOMM_CHANNELS_BUSY",
     "FE35_SDP", "INCOMING_TIMEOUT", "INCOMING_EVENT_REJECTED",
@@ -18,7 +18,7 @@ static const char *const ohc_fe35_inbound_stages[] = {
     "LOCAL_CONTROLLER_ADDRESS", "INCOMING_PACKET_ENVELOPE_REJECTED",
     "INCOMING_EVENT_CODE_REJECTED", "INCOMING_EVENT_LENGTH_REJECTED",
     "OPEN_EVENT_CODE_REJECTED", "OPEN_RESULT_FAILED",
-    "OPEN_EVENT_LENGTH_REJECTED", "OPEN_PACKET_ENVELOPE_REJECTED"
+    "OPEN_EVENT_LENGTH_REJECTED", "OPEN_PACKET_ENVELOPE_REJECTED", "INCOMING_OPEN_CLOSED"
 };
 enum { OHC_FE35_STAGE_COUNT = sizeof(ohc_fe35_inbound_stages) / sizeof(ohc_fe35_inbound_stages[0]) };
 _Static_assert(OHC_FE35_STAGE_TAG + OHC_FE35_STAGE_COUNT <= 256, "stage codes fit one byte");
@@ -33,6 +33,16 @@ static inline int ohc_fe35_inbound_has_rejected_header(unsigned stage) {
     return stage == ohc_fe35_inbound_stage_code("INCOMING_EVENT_CODE_REJECTED") ||
            stage == ohc_fe35_inbound_stage_code("OPEN_EVENT_CODE_REJECTED") ||
            stage == ohc_fe35_inbound_stage_code("OPEN_EVENT_LENGTH_REJECTED") ||
+           stage == ohc_fe35_inbound_stage_code("INCOMING_EVENT_LENGTH_REJECTED") ||
            stage == ohc_fe35_inbound_stage_code("OPEN_RESULT_FAILED");
+}
+/* Diagnostic wire only: LE16 type, LE16 size, LE16 event (256 if unread).
+ * No CID, peer address, or packet body crosses the Owner/Guard boundary. */
+static inline int ohc_fe35_inbound_has_packet_meta(unsigned stage) {
+    return (ohc_fe35_inbound_has_rejected_header(stage) &&
+            stage != ohc_fe35_inbound_stage_code("OPEN_RESULT_FAILED")) ||
+           stage == ohc_fe35_inbound_stage_code("INCOMING_PACKET_ENVELOPE_REJECTED") ||
+           stage == ohc_fe35_inbound_stage_code("OPEN_PACKET_ENVELOPE_REJECTED") ||
+           stage == ohc_fe35_inbound_stage_code("CONTROL_PACKET_REJECTED");
 }
 #endif

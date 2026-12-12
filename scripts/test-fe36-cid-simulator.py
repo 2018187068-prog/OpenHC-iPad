@@ -1340,6 +1340,10 @@ def _run_prepared_case(args, h, case, isolation, request, timing, resources, evi
         if case in WIFI_CASES + LIVE_CASES:
             phase('wifi-auth-cid-confirmed-release')
             command(conn, 0x41, struct.pack('<HB', auth_cid, 0))
+            if case == 'wifi_live_dmsdp_setup':
+                h.send_event(conn, 0x08, b'\x00\x78\x56\x01')
+                h.send_packet(conn, 4, auth_cid, b'\x87\x01\x8d')
+                h.send_event(conn, 0x83, struct.pack('<HB', control_cid, 0))
             h.send_event(conn, 0x81, struct.pack('<H', auth_cid))
             command(conn, 0x31, struct.pack('<I', 0x10002))
             command(conn, 0x43, bytes([17, 0]))

@@ -1517,12 +1517,35 @@ static int transport_inbound(int authenticated_fd, int64_t original_deadline,
         stage="WIFI_AUTH_RELEASE";
         uint8_t params[]={(uint8_t)auth_cid,(uint8_t)(auth_cid>>8),0};
         if(!auth_cid || command(fd,0x41,params,sizeof(params),now_ms()+4000)) {result=1;goto done;}
+#if defined(OHC_DEMO_LOCAL_OWNER) || defined(OPENHC_BTSTACK_TEST) || defined(OPENHC_FE35_SIMULATOR_TEST)
+        stage="WIFI_AUTH_CLOSE_WAIT";
+        int64_t close_deadline=now_ms()+4000;
+        for(unsigned i=0;i<64;i++) {
+            int notification=0;
+            int received=receive_transport_packet_detail(fd,0,&packet_type,&packet_channel,body,&size,
+                close_deadline,run_dir,NULL,NULL,auth_cid,cid,&notification,packet_meta);
+            if(received==-1)break;
+            if(!received && notification)continue;
+            if(!received && packet_type==4 && body[0]==0x81 && le16(body+2)==auth_cid) {
+                auth_disconnected=1;
+                break;
+            }
+            stage="WIFI_AUTH_CLOSE_PACKET_REJECTED";
+            break;
+        }
+        if(!auth_disconnected) {result=1;cleanup_uncertain=1;goto done;}
+        stage="WIFI_AUTH_LISTENER_RELEASE";
+#else
         if(receive_transport_packet(fd,auth_cid,&packet_type,&packet_channel,body,&size,now_ms()+4000,run_dir) ||
             packet_type!=4 || body[0]!=0x81 || le16(body+2)!=auth_cid) {result=1;cleanup_uncertain=1;goto done;}
         auth_disconnected=1;
+#endif
         if(close_auth_listener(fd,auth_channel,auth_handle,NULL)) {result=1;cleanup_uncertain=1;goto done;}
         auth_channel=0;auth_handle=0;
         /* This is private one-shot transfer into the continuing owner, not final success. */
+#if defined(OHC_DEMO_LOCAL_OWNER) || defined(OPENHC_BTSTACK_TEST) || defined(OPENHC_FE35_SIMULATOR_TEST)
+        stage="WIFI_AUTH_COMMIT";
+#endif
         if(scan_poll() || auth->commit(auth->context,1,now_ms()) || scan_poll()) {result=1;goto done;}
         stage="WIFI_NEGOTIATION_TCP";
         if(wifi_stream(fd,run_dir,bridge,wifi,cid,control_mtu,&tcp,&disconnected,&tcp_control_settled,&cleanup_uncertain)) result=1;

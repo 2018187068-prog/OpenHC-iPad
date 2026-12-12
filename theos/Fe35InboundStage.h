@@ -20,7 +20,9 @@ static const char *const ohc_fe35_inbound_stages[] = {
     "OPEN_EVENT_CODE_REJECTED", "OPEN_RESULT_FAILED",
     "OPEN_EVENT_LENGTH_REJECTED", "OPEN_PACKET_ENVELOPE_REJECTED", "INCOMING_OPEN_CLOSED",
     "AUTH_WAIT_INCOMING", "AUTH_WAIT_OPEN", "AUTH_EXCHANGE", "AUTH_INCOMING_PACKET_REJECTED",
-    "AUTH_OPEN_PACKET_REJECTED", "AUTH_DATA_PACKET_REJECTED"
+    "AUTH_OPEN_PACKET_REJECTED", "AUTH_DATA_PACKET_REJECTED",
+    "WIFI_AUTH_CLOSE_WAIT", "WIFI_AUTH_CLOSE_PACKET_REJECTED", "WIFI_AUTH_LISTENER_RELEASE",
+    "WIFI_AUTH_COMMIT"
 };
 enum { OHC_FE35_STAGE_COUNT = sizeof(ohc_fe35_inbound_stages) / sizeof(ohc_fe35_inbound_stages[0]) };
 _Static_assert(OHC_FE35_STAGE_TAG + OHC_FE35_STAGE_COUNT <= 256, "stage codes fit one byte");
@@ -48,6 +50,7 @@ static inline int ohc_fe35_inbound_has_packet_meta(unsigned stage) {
            stage == ohc_fe35_inbound_stage_code("CONTROL_PACKET_REJECTED") ||
            stage == ohc_fe35_inbound_stage_code("AUTH_INCOMING_PACKET_REJECTED") ||
            stage == ohc_fe35_inbound_stage_code("AUTH_OPEN_PACKET_REJECTED") ||
-           stage == ohc_fe35_inbound_stage_code("AUTH_DATA_PACKET_REJECTED");
+           stage == ohc_fe35_inbound_stage_code("AUTH_DATA_PACKET_REJECTED") ||
+           stage == ohc_fe35_inbound_stage_code("WIFI_AUTH_CLOSE_PACKET_REJECTED");
 }
 #endif

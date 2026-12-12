@@ -83,7 +83,7 @@ typedef enum { WAIT_FOR_STOP, EXIT_ABNORMALLY, RESTART_RECOVERY, FENCED_START,
     LE_NOT_RUNNING, RETRY_LE, NETWORK_UNSET, NETWORK_CONFIGURED,
     HOTSPOT_CLEAN, HOTSPOT_STICKY, HOTSPOT_CRASH, HOTSPOT_NO_BLUETOOTH, HOTSPOT_OFF_CUT,
     HOTSPOT_STOP_BEFORE_ACK, HOTSPOT_CRASH_BEFORE_ACK, HOTSPOT_CANCEL,
-    HOTSPOT_PREEXISTING, HOTSPOT_UNKNOWN,
+    HOTSPOT_PREEXISTING, HOTSPOT_UNKNOWN, HOTSPOT_BASELINE_TIMEOUT,
     HOTSPOT_FRESH, HOTSPOT_FRESH_ACTIVE, HOTSPOT_FRESH_UNKNOWN,
     HOTSPOT_RECOVER_BT_FAIL, INVALID_RECOVERY, LEGACY_RECOVERY } scenario;
 static scenario mode;
@@ -92,8 +92,9 @@ static const char fixture_passphrase[]="fixture-only-123";
 
 static bool hotspot_session(scenario test) {return test>=HOTSPOT_CLEAN && test<=HOTSPOT_CRASH_BEFORE_ACK;}
 static bool before_ack(scenario test) {return test==HOTSPOT_STOP_BEFORE_ACK || test==HOTSPOT_CRASH_BEFORE_ACK;}
+static bool hotspot_baseline_denied(scenario test) {return test>=HOTSPOT_PREEXISTING && test<=HOTSPOT_BASELINE_TIMEOUT;}
 static bool configured(scenario test) {
-    return test==NETWORK_CONFIGURED || (test>=HOTSPOT_CLEAN && test<=HOTSPOT_UNKNOWN);
+    return test==NETWORK_CONFIGURED || (test>=HOTSPOT_CLEAN && test<=HOTSPOT_BASELINE_TIMEOUT);
 }
 static bool network_scenario(scenario test) {return test==NETWORK_UNSET || configured(test);}
 static bool fresh_hotspot(scenario test) {return test>=HOTSPOT_FRESH && test<=HOTSPOT_RECOVER_BT_FAIL;}
@@ -277,6 +278,11 @@ static void fake_child(const char *path, const char *const argv[], const demo_fd
                 assert(write(crash_trigger, "!", 1)==1);
                 for (;;) pause(); // Stop can now arrive while ARM waits for the sample.
             }
+            if (mode==HOTSPOT_BASELINE_TIMEOUT) {
+                assert(!strcmp(argv[1],"--hotspot-sample") && journal.version==1 && !journal.hotspot);
+                signal(SIGTERM, SIG_DFL);
+                for (;;) pause(); // Let the real Guard's Observer read deadline expire.
+            }
             if (negative_control && mode==HOTSPOT_UNKNOWN) {
                 fputs("negative control: injecting hotspot observer assertion\n",stderr);
                 assert(!"injected hotspot observer failure");
@@ -288,7 +294,8 @@ static void fake_child(const char *path, const char *const argv[], const demo_fd
                 if ((journal.hotspot==DEMO_HOTSPOT_ARMED && !before_ack(mode)) ||
                     mode==HOTSPOT_PREEXISTING || (mode==HOTSPOT_FRESH_ACTIVE && !hotspot_off_calls))
                     facts=(ohc_hotspot_facts){OHC_HOTSPOT_ON,OHC_HOTSPOT_BRIDGE_UP};
-                if (mode==HOTSPOT_UNKNOWN || mode==HOTSPOT_FRESH_UNKNOWN)facts=(ohc_hotspot_facts){0};
+                if (mode==HOTSPOT_UNKNOWN)facts.state=OHC_HOTSPOT_UNKNOWN;
+                if (mode==HOTSPOT_FRESH_UNKNOWN)facts=(ohc_hotspot_facts){0};
                 if (journal.hotspot==DEMO_HOTSPOT_OFF_ATTEMPTED && (mode==HOTSPOT_STICKY || mode==HOTSPOT_CRASH))
                     facts=(ohc_hotspot_facts){OHC_HOTSPOT_OFF,OHC_HOTSPOT_BRIDGE_UP};
                 replied=!demo_write(channel,&facts,sizeof(facts),deadline);
@@ -365,7 +372,7 @@ static void fake_child(const char *path, const char *const argv[], const demo_fd
             }
             _exit(42);
         }
-        if (mode==HOTSPOT_PREEXISTING || mode==HOTSPOT_UNKNOWN) {
+        if (hotspot_baseline_denied(mode)) {
             int denial=mode==HOTSPOT_PREEXISTING?EBUSY:EAGAIN;
             assert(demo_owner_hotspot_arm(channel,boot.video.generation,deadline)==denial);
             demo_journal durable;
@@ -379,7 +386,7 @@ static void fake_child(const char *path, const char *const argv[], const demo_fd
             assert(durable.hotspot==DEMO_HOTSPOT_ARMED);
         }
         if (network_scenario(mode)) {
-            const uint8_t denial=(mode==HOTSPOT_PREEXISTING || mode==HOTSPOT_UNKNOWN)?DEMO_NETWORK_DENIED_BASELINE:
+            const uint8_t denial=hotspot_baseline_denied(mode)?DEMO_NETWORK_DENIED_BASELINE:
                 configured(mode)?DEMO_NETWORK_DENIED_PLATFORM:DEMO_NETWORK_DENIED_UNSET;
             assert(!demo_write(channel, &denial, sizeof(denial), deadline));
         }
@@ -528,7 +535,7 @@ static int fixture_spawn(const char *path, const char *const argv[], const demo_
         ((mode==HOTSPOT_NO_BLUETOOTH && observations>2) || mode==HOTSPOT_RECOVER_BT_FAIL))tracked.exit_code=42;
     if (!strcmp(path,OHC_DEMO_OBSERVER) && argv[1]) {
         tracked.hotspot_probe=true;
-        tracked.may_cancel=mode==HOTSPOT_CANCEL;
+        tracked.may_cancel=mode==HOTSPOT_CANCEL || mode==HOTSPOT_BASELINE_TIMEOUT;
     }
     fixture_children[fixture_child_count++]=tracked;
     if (hotspot_session(mode) && !strcmp(path,OHC_DEMO_OWNER))hotspot_owner=*child;
@@ -583,7 +590,7 @@ static pid_t run_guard(scenario test, int control[2], int trigger[2]) {
     }
     else if (before_ack(test)) assert(hotspot_samples>=3 && !hotspot_off_calls && apple_le_running);
     else if (hotspot_session(test)) assert(hotspot_off_calls==1 && apple_le_running);
-    if (test==HOTSPOT_CANCEL || test==HOTSPOT_PREEXISTING || test==HOTSPOT_UNKNOWN)
+    if (test==HOTSPOT_CANCEL || hotspot_baseline_denied(test))
         assert(hotspot_samples==1 && !hotspot_off_calls && apple_le_running);
     if (test==NETWORK_CONFIGURED || test==NETWORK_UNSET || test==LEGACY_RECOVERY)
         assert(!hotspot_samples && !hotspot_off_calls);
@@ -770,7 +777,7 @@ static void configured_or_bluetooth_only(scenario test) {
     expect(fd,OHC_DEMO_STAGE_OWNER,0);
     expect(fd,OHC_DEMO_STAGE_OWNER_CONNECTED,0);
     bool with_input=configured(test);
-    bool baseline_denied=test==HOTSPOT_PREEXISTING || test==HOTSPOT_UNKNOWN;
+    bool baseline_denied=hotspot_baseline_denied(test);
     ohc_demo_event denial=expect(fd,OHC_DEMO_STAGE_NEARBY_CONFIG,baseline_denied?EAGAIN:with_input?ENOTSUP:ENOENT);
     assert(denial.child_status==(baseline_denied?DEMO_NETWORK_DENIED_BASELINE:
         with_input?DEMO_NETWORK_DENIED_PLATFORM:DEMO_NETWORK_DENIED_UNSET));
@@ -789,6 +796,22 @@ static void configured_or_bluetooth_only(scenario test) {
     snprintf(stage,sizeof(stage),"DEMO_STAGE stage=%u ",(unsigned)OHC_DEMO_STAGE_NEARBY_CONFIG);
     assert(strstr(log,"outcome=pending-cleared") && !strstr(log,stage));
     assert(!strstr(log,fixture_ssid) && !strstr(log,fixture_passphrase));
+    const char *baseline=strstr(log,"DEMO_HOTSPOT_BASELINE ");
+    if (baseline_denied) {
+        assert(baseline && "missing hotspot baseline failure facts");
+        int arm_error=0, probe_error=0, used=0;
+        unsigned mis=0, bridge=0;
+        long long elapsed=-1;
+        assert(sscanf(baseline,"DEMO_HOTSPOT_BASELINE arm_errno=%d observer_errno=%d mis=%u bridge=%u elapsed_ms=%lld%n",
+            &arm_error,&probe_error,&mis,&bridge,&elapsed,&used)==5 && baseline[used]=='\n');
+        assert(arm_error==(test==HOTSPOT_PREEXISTING?EBUSY:EAGAIN));
+        assert(probe_error==(test==HOTSPOT_BASELINE_TIMEOUT?ETIMEDOUT:0));
+        assert(mis==(test==HOTSPOT_PREEXISTING?OHC_HOTSPOT_ON:OHC_HOTSPOT_UNKNOWN));
+        assert(bridge==(test==HOTSPOT_PREEXISTING?OHC_HOTSPOT_BRIDGE_UP:
+            test==HOTSPOT_UNKNOWN?OHC_HOTSPOT_BRIDGE_DOWN:OHC_HOTSPOT_BRIDGE_UNKNOWN));
+        assert(elapsed>=(test==HOTSPOT_BASELINE_TIMEOUT?750:0));
+        assert(!strstr(baseline+used,"DEMO_HOTSPOT_BASELINE "));
+    } else assert(!baseline);
 }
 
 static void hotspot_stop_and_recover(scenario test) {
@@ -850,6 +873,8 @@ static void hotspot_stop_and_recover(scenario test) {
         wait_for_exit(run_guard(HOTSPOT_FRESH,NULL,NULL),0);
     }
     assert(read_journal(&journal)==ENOENT);
+    char log[DIAGNOSTIC_LIMIT+2];
+    assert(read_diagnostic(log)>0 && !strstr(log,"DEMO_HOTSPOT_BASELINE "));
 }
 
 static void hotspot_cancel_during_arm(void) {
@@ -1359,6 +1384,7 @@ int main(int argc, char **argv) {
         if (!negative_control) puts("Demo Guard forwarded the configured snapshot and preserved unconfigured Bluetooth Start/Stop");
         configured_or_bluetooth_only(HOTSPOT_PREEXISTING);
         configured_or_bluetooth_only(HOTSPOT_UNKNOWN);
+        configured_or_bluetooth_only(HOTSPOT_BASELINE_TIMEOUT);
         hotspot_cancel_during_arm();
         hotspot_stop_and_recover(HOTSPOT_CLEAN);
         hotspot_stop_and_recover(HOTSPOT_STICKY);

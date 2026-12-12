@@ -40,6 +40,13 @@ typedef struct {
 _Static_assert(DEMO_JOURNAL_V1_SIZE==24 && sizeof(demo_journal)==32,"Demo journal layout");
 
 typedef struct {
+    bool sampled;
+    int observer_error;
+    int64_t elapsed_ms;
+    ohc_hotspot_facts facts;
+} hotspot_baseline_sample;
+
+typedef struct {
     int app, directory, lock, p1_directory, p1_lock, daemon_channel, owner_channel;
     pid_t daemon, owner;
     int error, status, daemon_status;
@@ -47,6 +54,7 @@ typedef struct {
     bool owner_result_reported;
     int64_t deadline, hotspot_deadline;
     bool hotspot_startup, hotspot_record_failed, hotspot_helper_stuck, network_configured;
+    hotspot_baseline_sample hotspot_baseline; /* Startup diagnostic only, not durable. */
     demo_journal journal;
     demo_network_input network; /* Session memory only; never part of pending. */
 } demo_guard;
@@ -504,9 +512,17 @@ static int hotspot_observer(demo_guard *g,ohc_hotspot_facts *facts) {
 }
 static int64_t hotspot_now(void *unused) {(void)unused;return demo_now();}
 static ohc_hotspot_facts hotspot_sample(void *context) {
-    ohc_hotspot_facts facts;
-    if(hotspot_observer(context,&facts) || (unsigned)facts.state>OHC_HOTSPOT_ON ||
-        (unsigned)facts.bridge>OHC_HOTSPOT_BRIDGE_UP)return (ohc_hotspot_facts){0};
+    demo_guard *g=context;
+    const int64_t begin=g->hotspot_startup?demo_now():-1;
+    ohc_hotspot_facts facts={0};
+    int error=hotspot_observer(g,&facts);
+    if(error || (unsigned)facts.state>OHC_HOTSPOT_ON || (unsigned)facts.bridge>OHC_HOTSPOT_BRIDGE_UP)
+        facts=(ohc_hotspot_facts){0};
+    if(g->hotspot_startup) {
+        const int64_t end=demo_now();
+        g->hotspot_baseline=(hotspot_baseline_sample){.sampled=true,.observer_error=error,
+            .elapsed_ms=begin>=0 && end>=begin?end-begin:-1,.facts=facts};
+    }
     return facts;
 }
 static bool hotspot_request(void *context,ohc_hotspot_state wanted) {
@@ -544,8 +560,16 @@ static bool hotspot_arm_request(demo_guard *g,bool *arm_seen) {
     demo_hotspot_recovery backend=hotspot_backend(g);
     error=demo_hotspot_arm(g->journal.hotspot,end,&backend);
     g->hotspot_startup=false;
-    if(cancelled(g) || demo_now()>=end)return false;
-    return !demo_write(g->owner_channel,&error,sizeof(error),end) && !g->hotspot_record_failed;
+    bool replied=!cancelled(g) && demo_now()<end &&
+        !demo_write(g->owner_channel,&error,sizeof(error),end) && !g->hotspot_record_failed;
+    const hotspot_baseline_sample *sample=&g->hotspot_baseline;
+    if(error && sample->sampled && (sample->facts.state!=OHC_HOTSPOT_OFF || sample->facts.bridge!=OHC_HOTSPOT_BRIDGE_DOWN)) {
+        char line[160];
+        int length=snprintf(line,sizeof(line),"DEMO_HOTSPOT_BASELINE arm_errno=%d observer_errno=%d mis=%u bridge=%u elapsed_ms=%lld",
+            error,sample->observer_error,(unsigned)sample->facts.state,(unsigned)sample->facts.bridge,(long long)sample->elapsed_ms);
+        report_diagnostic(g,line,length,sizeof(line),false);
+    }
+    return replied;
 }
 
 /* Owner reports fixed diagnostic codes or requests recovery custody, never secrets. */

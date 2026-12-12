@@ -54,7 +54,14 @@ static bool digits(const char *s, uint32_t *value) {
 static job read_job_checked(unsigned which,int64_t end,int *status) {
     const job unknown={0};
     ohc_t_job_output r={0};
+#ifdef OHC_DEMO_LOCAL_OBSERVER
+    /* On slower iPads launchd can take longer to answer immediately after
+     * unloading Bluetooth jobs. Keep the enclosing sample deadline and
+     * require the same complete output and before/after inventory checks. */
+    end=slice(end,300);
+#else
     end=slice(end,120);
+#endif
     if(!within(end) || !ohc_t_os_job(which,end,&r) || !within(end))return unknown;
     if(status)*status=r.status;
     if(!r.size || r.size>=sizeof(r.bytes) || memchr(r.bytes,'\0',r.size) || r.bytes[r.size-1]!='\n')return unknown;

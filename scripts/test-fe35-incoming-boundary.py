@@ -391,7 +391,7 @@ def auth_handoff_case(executable, mode):
                     peer.expect_cleanup(conn, include_disconnect=not wrong_close_cid)
                 stdout, stderr = proc.communicate(timeout=6)
     status, stage = {
-        'auth-handoff': ('1,1,1,1,2', 'WIFI_FE35_CLOSED'),
+        'auth-handoff': ('1,1,1,1,2', 'WIFI_FE35_CLOSED_BEFORE_LISTEN'),
         'auth-commit-failure': ('1,1,1,0,0', 'WIFI_AUTH_COMMIT'),
         'auth-barrier-wrong-cid': ('1,0,0,0,0', 'WIFI_AUTH_LISTENER_RELEASE'),
         'auth-close-wrong-cid': ('1,0,0,0,0', 'WIFI_AUTH_CLOSE_PACKET_REJECTED'),
@@ -404,6 +404,16 @@ def auth_handoff_case(executable, mode):
     assert proc.returncode == 0 and expected in stdout.splitlines(), (mode, expected, stdout, stderr)
     assert re.findall(r'^BTSTACK_FE35_INBOUND_PRIMARY_STAGE=(.*)$', stdout, re.M) == [stage], (mode, stage, stdout)
     return dict(case=mode, native_stdout=stdout)
+
+
+def wifi_close_stage_cases(executable):
+    proc = subprocess.run([str(executable), 'tcp:0', 'wifi-close-stages'], capture_output=True,
+                          text=True, check=False)
+    expected = ('FE35_WIFI_CLOSE_STAGES=' +
+                'WIFI_FE35_CLOSED_BEFORE_LISTEN,WIFI_FE35_CLOSED_LISTENING,'
+                'WIFI_FE35_CLOSED_TCP_WAIT,WIFI_FE35_CLOSED_TCP_READY')
+    assert proc.returncode == 0 and expected in proc.stdout.splitlines(), (expected, proc.stdout, proc.stderr)
+    return dict(case='wifi-close-stage-readiness', native_stdout=proc.stdout)
 
 
 def tcp_control_case(executable, cid):
@@ -508,6 +518,7 @@ def run_suite(executable, output=None):
                auth_handoff_case(executable, 'wifi-network-failure'),
                auth_handoff_case(executable, 'wifi-fe35-packet-rejected'),
                auth_handoff_case(executable, 'wifi-fe35-process-failure'),
+               wifi_close_stage_cases(executable),
                tcp_control_case(executable, 0x2345), tcp_control_case(executable, 0x2346)]
     for row in handoff:
         rows.append(row)

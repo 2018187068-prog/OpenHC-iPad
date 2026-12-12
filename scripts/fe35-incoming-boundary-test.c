@@ -150,6 +150,78 @@ static fe35_bridge_batch synthetic_wifi(void *context, enum fe35_wifi_io event, 
     return fe35_bridge_tick(bridge, now);
 }
 
+static int run_wifi_close_stages(void) {
+    int control_listener = socket(AF_INET, SOCK_STREAM, 0);
+    int tcp_listener = socket(AF_INET, SOCK_STREAM, 0);
+    if (control_listener < 0 || tcp_listener < 0) {
+        if (control_listener >= 0) incoming_test_close(control_listener);
+        if (tcp_listener >= 0) incoming_test_close(tcp_listener);
+        return 8;
+    }
+    struct sockaddr_in control_address = {0}, tcp_address = {0};
+    control_address.sin_family = tcp_address.sin_family = AF_INET;
+    control_address.sin_addr.s_addr = tcp_address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    socklen_t control_address_size = sizeof(control_address), tcp_address_size = sizeof(tcp_address);
+    if (bind(control_listener, (struct sockaddr *)&control_address, control_address_size) ||
+        listen(control_listener, 1) ||
+        getsockname(control_listener, (struct sockaddr *)&control_address, &control_address_size) ||
+        bind(tcp_listener, (struct sockaddr *)&tcp_address, tcp_address_size) ||
+        listen(tcp_listener, 1) ||
+        getsockname(tcp_listener, (struct sockaddr *)&tcp_address, &tcp_address_size)) {
+        incoming_test_close(control_listener);
+        incoming_test_close(tcp_listener);
+        return 8;
+    }
+    int control_peer = socket(AF_INET, SOCK_STREAM, 0);
+    int tcp_peer = socket(AF_INET, SOCK_STREAM, 0);
+    if (control_peer < 0 || tcp_peer < 0 ||
+        connect(control_peer, (struct sockaddr *)&control_address, control_address_size) ||
+        connect(tcp_peer, (struct sockaddr *)&tcp_address, tcp_address_size)) {
+        if (control_peer >= 0) incoming_test_close(control_peer);
+        if (tcp_peer >= 0) incoming_test_close(tcp_peer);
+        incoming_test_close(control_listener);
+        incoming_test_close(tcp_listener);
+        return 8;
+    }
+    int control_fd = (int)accept(control_listener, NULL, NULL);
+    static const uint8_t close_event[] = {4, 0, 0, 0, 4, 0, 0x81, 2, 0x45, 0x23};
+    if (control_fd < 0 || send(control_peer, (const char *)close_event, sizeof(close_event), 0) != sizeof(close_event)) {
+        if (control_fd >= 0) incoming_test_close(control_fd);
+        incoming_test_close(control_peer);
+        incoming_test_close(tcp_peer);
+        incoming_test_close(control_listener);
+        incoming_test_close(tcp_listener);
+        return 8;
+    }
+    struct pollfd ready[2] = {{control_fd, POLLIN, 0}, {tcp_listener, POLLIN, 0}};
+    int polled = poll(ready, 2, 1000);
+    int simultaneous_readiness = polled == 2 && (ready[0].revents & POLLIN) &&
+        (ready[1].revents & POLLIN);
+    uint16_t type = 0, channel = 0;
+    uint8_t body[16] = {0};
+    size_t body_size = 0;
+    int close_packet = simultaneous_readiness ? receive_wifi_packet(control_fd, 0x2345, &type, &channel,
+        body, &body_size, now_ms() + 1000, NULL) : -1;
+    int valid_close = close_packet == 0 && type == 4 && channel == 0 && body_size == 4 &&
+        body[0] == 0x81 && body[1] == 2 && body[2] == 0x45 && body[3] == 0x23;
+    printf("FE35_WIFI_CLOSE_STAGES=%s,%s,%s,%s\n",
+        wifi_fe35_closed_stage(0, 0, 0, 0),
+        wifi_fe35_closed_stage(1, 1, 0, 0),
+        wifi_fe35_closed_stage(1, 1, 1, 0),
+        wifi_fe35_closed_stage(1, 1, 1, simultaneous_readiness));
+    unsigned recognized = ohc_fe35_inbound_stage_code("WIFI_FE35_CLOSED_BEFORE_LISTEN") &&
+        ohc_fe35_inbound_stage_code("WIFI_FE35_CLOSED_LISTENING") &&
+        ohc_fe35_inbound_stage_code("WIFI_FE35_CLOSED_TCP_WAIT") &&
+        ohc_fe35_inbound_stage_code("WIFI_FE35_CLOSED_TCP_READY");
+    int close_failed = 0;
+    close_failed |= incoming_test_close(control_fd);
+    close_failed |= incoming_test_close(control_peer);
+    close_failed |= incoming_test_close(tcp_peer);
+    close_failed |= incoming_test_close(control_listener);
+    close_failed |= incoming_test_close(tcp_listener);
+    return !simultaneous_readiness || !valid_close || !recognized || close_failed ? 8 : 0;
+}
+
 static int run_auth_handoff(const char *daemon, const char *run_dir, char *mode) {
     fe35_bridge_input input = {.root_key_size=16, .const_a_size=16, .const_b_size=16};
     strcpy(input.device_id, "synthetic-device");
@@ -186,13 +258,15 @@ static int run_tcp_control(const char *daemon, const char *tcp_daemon) {
 
 int main(int argc, char **argv) {
     if (argc != 4 && (argc != 3 ||
-        (strcmp(argv[2], "listener-release") && strcmp(argv[2], "wifi-receive")))) return 2;
+        (strcmp(argv[2], "listener-release") && strcmp(argv[2], "wifi-receive") &&
+         strcmp(argv[2], "wifi-close-stages")))) return 2;
 #ifdef OPENHC_WINDOWS_SOCKET_TEST
     WSADATA wsa;
     if (WSAStartup(MAKEWORD(2, 2), &wsa)) return 3;
 #endif
     int result;
-    if (argc == 4 && !strcmp(argv[2], "tcp-control")) result = run_tcp_control(argv[1], argv[3]);
+    if (argc == 3 && !strcmp(argv[2], "wifi-close-stages")) result = run_wifi_close_stages();
+    else if (argc == 4 && !strcmp(argv[2], "tcp-control")) result = run_tcp_control(argv[1], argv[3]);
     else if (argc == 4 && (!strcmp(argv[3], "auth-handoff") || !strcmp(argv[3], "auth-commit-failure") ||
                            !strcmp(argv[3], "wifi-begin-failure") || !strcmp(argv[3], "wifi-network-failure")))
         result = run_auth_handoff(argv[1], argv[2], argv[3]);

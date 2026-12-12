@@ -1156,6 +1156,15 @@ static int wifi_failure(const char **stage,const char *failure) {
     return -1;
 }
 
+static const char *wifi_fe35_closed_stage(int wants_listen,int reported_listen,
+                                           int wait_tcp,int listener_readable) {
+    if(!wants_listen) return "WIFI_FE35_CLOSED_BEFORE_LISTEN";
+    if(reported_listen && !wait_tcp) return "WIFI_FE35_CLOSED_LISTENING";
+    if(wait_tcp && listener_readable) return "WIFI_FE35_CLOSED_TCP_READY";
+    if(wait_tcp) return "WIFI_FE35_CLOSED_TCP_WAIT";
+    return "WIFI_FE35_CLOSED_LISTEN_REQUESTED";
+}
+
 static int wifi_stream(int fd,const char *dir,fe35_bridge_handle bridge,fe35_wifi_transport *wifi,
                          uint16_t cid,uint16_t mtu,int *tcp,int *disconnected,int *settled,int *uncertain,
                          wifi_auth_data *early,const char **stage) {
@@ -1199,7 +1208,8 @@ static int wifi_stream(int fd,const char *dir,fe35_bridge_handle bridge,fe35_wif
                 if(type==4) {
                     if(body[0]==0x81 && le16(body+2)==cid) {
                         *disconnected=1;
-                        return wifi_failure(stage,"WIFI_FE35_CLOSED"); /* before accepted TCP, FE35 EOF is fatal */
+                        return wifi_failure(stage,wifi_fe35_closed_stage(wants_listen,reported_listen,
+                            wait_tcp,(p[1].revents&POLLIN)!=0)); /* before accepted TCP, FE35 EOF is fatal */
                     }
                     *uncertain=1;
                     return wifi_failure(stage,"WIFI_FE35_PACKET_REJECTED");

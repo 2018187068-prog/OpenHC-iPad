@@ -128,6 +128,10 @@ def run_case(executable, case, mode):
                             conn.sendall(opened[:11])  # complete headers, three body bytes
                         elif case == 'open_no_header_timeout':
                             conn.sendall(features)
+                        elif case == 'open_bad_length':
+                            conn.sendall(opened[:7] + b'\x0e')
+                        elif case == 'open_wrong_envelope':
+                            conn.sendall(opened[:2] + b'\x01\x00' + opened[4:6])
                         elif case == 'open_failed':
                             conn.sendall(features + event(0x80, b'\x0d' + opened[9:-1]))
                         elif case == 'open_eof':
@@ -173,6 +177,8 @@ def run_case(executable, case, mode):
             stage = ('INCOMING_EVENT_CODE_REJECTED' if case == 'incoming_unknown_code' else
                      'CONTROL_DISCONNECTED_EARLY' if case == 'prequeued_open' else
                      'OPEN_EVENT_CODE_REJECTED' if case == 'open_rejected' else
+                     'OPEN_EVENT_LENGTH_REJECTED' if case == 'open_bad_length' else
+                     'OPEN_PACKET_ENVELOPE_REJECTED' if case == 'open_wrong_envelope' else
                      'OPEN_RESULT_FAILED' if case == 'open_failed' else
                      'RFCOMM_ACCEPT' if mode == 5 else
                      'INCOMING_OPEN' if reached_open else 'INCOMING_TIMEOUT')
@@ -180,6 +186,7 @@ def run_case(executable, case, mode):
             headers = re.findall(r'^BTSTACK_FE35_REJECTED_EVENT (.*)$', proc.stdout, re.M)
             assert headers == {'incoming_unknown_code': ['code=153 param_length=3'],
                                'open_rejected': ['code=153 param_length=15'],
+                               'open_bad_length': ['code=128 param_length=14'],
                                'open_failed': ['code=128 status=13']}.get(case, []), (case, headers)
             certificate = evidence.finish(proc.stdout, not thread.is_alive())
             assert certificate['native_records'] == certificate['cleanup_records'] == 1
@@ -208,6 +215,8 @@ def run_case(executable, case, mode):
                     'open_partial_body_timeout': (-1, 3, 3, 15, 1, 0, 0, 0),
                     'open_eof': (-1, 1, 0, 6, fields['reason'], 0, 0, 0),
                     'open_rejected': (-2, 2, 2, 2, 0, 0, 0, 0),
+                    'open_bad_length': (-2, 2, 2, 2, 0, 0, 0, 0),
+                    'open_wrong_envelope': (-2, 1, 6, 6, 0, 0, 0, 0),
                     'open_failed': (0, 3, 14, 14, 0, 4, 128, 0),
                 }[case]
                 assert tuple(fields[k] for k in ('received','subread','bytes','wanted','reason','type','event','opened')) == expected_open, (case, fields)
@@ -307,7 +316,8 @@ def diagnostic_regression():
 def run_suite(executable, output=None):
     diagnostic_regression()
     cases = [('incoming_unknown_code',0), ('prequeued_open',0), ('open_no_header_timeout',0), ('open_partial_body_timeout',0),
-             ('open_eof',0), ('open_rejected',0), ('open_failed',0), ('missing_clean',0), ('late_clean',0),
+             ('open_eof',0), ('open_rejected',0), ('open_bad_length',0), ('open_wrong_envelope',0),
+             ('open_failed',0), ('missing_clean',0), ('late_clean',0),
              ('late_barrier_eof',0), ('original_strict_late',0),
              ('barrier_wrong_channel',0), ('barrier_timeout',0),
              ('remove_handle_send_failure',1), ('remove_channel_send_failure',2),

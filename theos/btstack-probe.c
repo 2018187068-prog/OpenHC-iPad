@@ -420,6 +420,7 @@ static int receive_transport_packet_detail(int fd, uint16_t expected_cid, uint16
         body[0] = event_header[0];
         body[1] = event_header[1];
         if (rejection) *rejection = "INCOMING_EVENT_LENGTH_REJECTED";
+        if (rejected_header) memcpy(rejected_header, event_header, sizeof(event_header));
         if (event_header[1] != *size - 2 &&
             !(event_header[0] == 0x80 && *size == 17 && event_header[1] == 16)) return -2;
         if ((event_header[0] == 0x60 && *size != 3) ||
@@ -1298,8 +1299,14 @@ static int transport_inbound(int authenticated_fd, int64_t original_deadline,
             if (received) {
                 if (received == -2)
 #if defined(OHC_DEMO_LOCAL_OWNER) || defined(OPENHC_BTSTACK_TEST) || defined(OPENHC_FE35_SIMULATOR_TEST)
-                    stage = !strcmp(rejection, "INCOMING_EVENT_CODE_REJECTED") ?
-                            "OPEN_EVENT_CODE_REJECTED" : "OPEN_EVENT_REJECTED";
+                {
+                    if (!strcmp(rejection, "INCOMING_EVENT_CODE_REJECTED"))
+                        stage = "OPEN_EVENT_CODE_REJECTED";
+                    else if (!strcmp(rejection, "INCOMING_EVENT_LENGTH_REJECTED"))
+                        stage = "OPEN_EVENT_LENGTH_REJECTED";
+                    else
+                        stage = "OPEN_PACKET_ENVELOPE_REJECTED";
+                }
 #else
                     stage = "OPEN_EVENT_REJECTED";
 #endif

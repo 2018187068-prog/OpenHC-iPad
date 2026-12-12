@@ -17,7 +17,8 @@ static const char *const ohc_fe35_inbound_stages[] = {
     "WIFI_AUTH_RELEASE", "WIFI_NEGOTIATION_TCP", "AUTHENTICATED_ENDPOINT_INVALID",
     "LOCAL_CONTROLLER_ADDRESS", "INCOMING_PACKET_ENVELOPE_REJECTED",
     "INCOMING_EVENT_CODE_REJECTED", "INCOMING_EVENT_LENGTH_REJECTED",
-    "OPEN_EVENT_CODE_REJECTED", "OPEN_RESULT_FAILED"
+    "OPEN_EVENT_CODE_REJECTED", "OPEN_RESULT_FAILED",
+    "OPEN_EVENT_LENGTH_REJECTED", "OPEN_PACKET_ENVELOPE_REJECTED"
 };
 enum { OHC_FE35_STAGE_COUNT = sizeof(ohc_fe35_inbound_stages) / sizeof(ohc_fe35_inbound_stages[0]) };
 _Static_assert(OHC_FE35_STAGE_TAG + OHC_FE35_STAGE_COUNT <= 256, "stage codes fit one byte");
@@ -31,6 +32,7 @@ static inline unsigned ohc_fe35_inbound_stage_code(const char *stage) {
 static inline int ohc_fe35_inbound_has_rejected_header(unsigned stage) {
     return stage == ohc_fe35_inbound_stage_code("INCOMING_EVENT_CODE_REJECTED") ||
            stage == ohc_fe35_inbound_stage_code("OPEN_EVENT_CODE_REJECTED") ||
+           stage == ohc_fe35_inbound_stage_code("OPEN_EVENT_LENGTH_REJECTED") ||
            stage == ohc_fe35_inbound_stage_code("OPEN_RESULT_FAILED");
 }
 #endif

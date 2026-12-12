@@ -16,11 +16,12 @@ typedef struct {
 } demo_owner_boot;
 
 /* Valid only after the original Owner reaches its authenticated FE36 factory.
- * Wire: one arm tag followed by the original generation; one int32 errno ACK.
- * Zero assigns durable Guard recovery; the Owner still checks the original
- * deadline, Guard channel and current OFF/down baseline before requesting ON. */
+ * Wire: one arm tag followed by the original generation; one int32 ACK.
+ * Zero assigns durable Guard recovery; -1 borrows an existing ON/up hotspot
+ * without recovery custody; positive values are errors. */
 #define DEMO_OWNER_HOTSPOT_ARM_BYTE 'H'
-int demo_owner_hotspot_arm(int fd,uint64_t generation,int64_t deadline);
+#define DEMO_OWNER_HOTSPOT_BORROWED_ACK (-1)
+int demo_owner_hotspot_arm(int fd,uint64_t generation,int64_t deadline,bool *borrowed);
 
 /* Bounded completion report over the existing private Owner/Guard socket. */
 #define DEMO_OWNER_RESULT_BYTE 'R'

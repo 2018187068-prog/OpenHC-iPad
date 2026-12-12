@@ -170,8 +170,9 @@ int demo_read_event(int fd, ohc_demo_event *event, int fds[2], int64_t deadline)
     return -1;
 }
 
-int demo_owner_hotspot_arm(int fd,uint64_t generation,int64_t deadline) {
+int demo_owner_hotspot_arm(int fd,uint64_t generation,int64_t deadline,bool *borrowed) {
     const char arm=DEMO_OWNER_HOTSPOT_ARM_BYTE;
+    *borrowed=false;
     if(!generation || generation>INT64_MAX)return EINVAL;
     if(demo_now()>=deadline)return ETIMEDOUT;
     if(demo_write(fd,&arm,1,deadline) || demo_write(fd,&generation,sizeof(generation),deadline))return errno;
@@ -184,6 +185,7 @@ int demo_owner_hotspot_arm(int fd,uint64_t generation,int64_t deadline) {
         used+=(size_t)n;
     }
     if(demo_now()>=deadline)return ETIMEDOUT;
+    if(result==DEMO_OWNER_HOTSPOT_BORROWED_ACK) {*borrowed=true;return 0;}
     return result>=0?result:EPROTO;
 }
 

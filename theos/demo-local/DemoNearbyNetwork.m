@@ -4,6 +4,7 @@
 #include "DemoOwnerBoot.h"
 #include "DemoHotspotDiscovery.h"
 #include "DemoHotspotNetwork.h"
+#include "DemoHotspotRecovery.h"
 #include "../NearbyReceiverSockets.h"
 #include "../scan-owner/ScanHotspotMIS.h"
 #include "../scan-owner/ScanHotspotNeighbor.h"
@@ -63,7 +64,7 @@ static bool request_armed_on(void *ctx,ohc_hotspot_state wanted) {
 @interface OHCDemoNearbyNetwork : NSObject <OHCNearbyNetwork>
 - (instancetype)initWithBinding:(const ohc_native_binding *)binding mis:(ohc_hotspot_platform)mis
     name:(NSString *)name passphrase:(NSString *)passphrase;
-- (BOOL)startAfterArm;
+- (BOOL)startAfterArm:(BOOL)borrowed;
 @end
 
 /* Owned by the serialized original Nearby worker. Guard alone owns platform
@@ -78,7 +79,7 @@ static bool request_armed_on(void *ctx,ohc_hotspot_state wanted) {
     ohc_hotspot_radio _radio;
     uint8_t _station[6];
     int _listener;
-    BOOL _closed,_closeCertain,_bound,_discoveryRequested;
+    BOOL _closed,_closeCertain,_bound,_discoveryRequested,_borrowed;
 }
 - (instancetype)initWithBinding:(const ohc_native_binding *)binding mis:(ohc_hotspot_platform)mis
     name:(NSString *)name passphrase:(NSString *)passphrase {
@@ -88,7 +89,11 @@ static bool request_armed_on(void *ctx,ohc_hotspot_state wanted) {
     }
     return self;
 }
-- (BOOL)startAfterArm {
+- (BOOL)startAfterArm:(BOOL)borrowed {
+    _borrowed=borrowed;
+    if(_borrowed) {
+        return live_until(_deadline) && demo_hotspot_borrow(&_life,_generation,_deadline,&_mis) && live_until(_deadline);
+    }
     demo_start_platform context={_mis,_deadline};
     const ohc_hotspot_platform guarded={start_now,start_sample,request_armed_on,&context};
     if(!ohc_hotspot_start(&_life,_generation,_deadline,&guarded))return NO;
@@ -98,12 +103,12 @@ static bool request_armed_on(void *ctx,ohc_hotspot_state wanted) {
 - (OHCBWifiNetworkConfig *)poll {
     int64_t now=demo_now();
     if(_closed || now<0 || now>=_deadline)return nil;
-    if(now>=_nextDiscovery) {
+    if(!_borrowed && now>=_nextDiscovery) {
         if(!live_until(_deadline) || !demo_hotspot_discovery(true))return nil;
         _nextDiscovery=now+5000;
         _discoveryRequested=YES;
     }
-    if(_info || !_discoveryRequested)return _info;
+    if(_info || (!_borrowed && !_discoveryRequested))return _info;
     if(!read_bridge(&_bridge) || !ohc_hotspot_radio_read(&_radio) || !ohc_hotspot_ready(&_life,&_mis) ||
        !live_until(_deadline))return nil;
     NSString *car=ipv4(_bridge.local),*phone=ipv4(_bridge.phone);
@@ -189,13 +194,14 @@ id<OHCNearbyNetwork> demo_nearby_start(const ohc_native_binding *binding,const d
     *denial=DEMO_NETWORK_DENIED_PLATFORM;
     ohc_hotspot_platform mis;
     if(!live_until(binding->launch.deadline) || !ohc_hotspot_mis_platform(&mis) || !demo_hotspot_discovery_available())return nil;
-    int error=demo_owner_hotspot_arm(OHC_DEMO_GUARD_FD,binding->launch.generation,binding->launch.deadline);
+    bool borrowed;
+    int error=demo_owner_hotspot_arm(OHC_DEMO_GUARD_FD,binding->launch.generation,binding->launch.deadline,&borrowed);
     if(error) {
         if(error==EBUSY || error==EAGAIN)*denial=DEMO_NETWORK_DENIED_BASELINE;
         return nil;
     }
     OHCDemoNearbyNetwork *network=[[OHCDemoNearbyNetwork alloc] initWithBinding:binding mis:mis name:name passphrase:passphrase];
-    if(![network startAfterArm])return nil;
+    if(![network startAfterArm:borrowed])return nil;
     *denial=0;
     return network;
 }

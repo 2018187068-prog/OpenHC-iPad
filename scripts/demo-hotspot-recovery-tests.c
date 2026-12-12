@@ -54,18 +54,29 @@ static void yield(void *context,int64_t deadline) {
 int main(void) {
     fixture f={.now=10,.facts=active};
     demo_hotspot_recovery r={.platform={now,sample,request,&f},.record=record,.pause=yield,.context=&f};
+    bool borrowed=false;
     assert(!demo_hotspot_recover(DEMO_HOTSPOT_NONE,0,0,NULL));
-    assert(demo_hotspot_arm(f.persisted,20,NULL)==ENOTSUP && !f.observations);
-    assert(demo_hotspot_arm(f.persisted,20,&r)==EBUSY);
-    assert(!demo_hotspot_recover(f.persisted,7,20,&r) && !f.on && !f.off && f.observations==1);
+    assert(demo_hotspot_arm(f.persisted,20,NULL,&borrowed)==ENOTSUP && !borrowed && !f.observations);
+    assert(!demo_hotspot_arm(f.persisted,20,&r,&borrowed) && borrowed && !f.persisted);
+    ohc_hotspot_lifecycle reused={0};
+    assert(demo_hotspot_borrow(&reused,7,20,&r.platform) && reused.phase==OHC_HOTSPOT_READY);
+    assert(!demo_hotspot_recover(f.persisted,7,20,&r) && !f.on && !f.off && f.observations==2);
+    f.facts=idle; /* Dropped after Guard's ACK: Owner may not fall back to ON. */
+    assert(!demo_hotspot_borrow(&reused,7,20,&r.platform) && !f.on && !f.off);
+    f.facts=active;
+    assert(!demo_hotspot_borrow(&reused,7,10,&r.platform) && !f.on && !f.off);
+    f.facts=(ohc_hotspot_facts){OHC_HOTSPOT_ON,OHC_HOTSPOT_BRIDGE_DOWN};
+    assert(demo_hotspot_arm(f.persisted,20,&r,&borrowed)==EBUSY && !borrowed && !f.persisted);
+    f.facts=(ohc_hotspot_facts){OHC_HOTSPOT_OFF,OHC_HOTSPOT_BRIDGE_UP};
+    assert(demo_hotspot_arm(f.persisted,20,&r,&borrowed)==EBUSY && !borrowed && !f.persisted);
     f.facts=(ohc_hotspot_facts){0};
-    assert(demo_hotspot_arm(f.persisted,20,&r)==EAGAIN && !f.persisted);
+    assert(demo_hotspot_arm(f.persisted,20,&r,&borrowed)==EAGAIN && !borrowed && !f.persisted);
     f.facts=idle;
     f.write_error=EIO;
-    assert(demo_hotspot_arm(f.persisted,20,&r)==EIO && !f.persisted && !f.on);
+    assert(demo_hotspot_arm(f.persisted,20,&r,&borrowed)==EIO && !borrowed && !f.persisted && !f.on);
     f.write_error=0;
-    assert(!demo_hotspot_arm(f.persisted,20,&r) && f.persisted==DEMO_HOTSPOT_ARMED && !f.on);
-    assert(demo_hotspot_arm(f.persisted,20,&r)==EALREADY);
+    assert(!demo_hotspot_arm(f.persisted,20,&r,&borrowed) && !borrowed && f.persisted==DEMO_HOTSPOT_ARMED && !f.on);
+    assert(demo_hotspot_arm(f.persisted,20,&r,&borrowed)==EALREADY && !borrowed);
     assert(demo_hotspot_recover(f.persisted,0,20,&r)==EINVAL && !f.off);
 
     /* Losing the ACK does not provoke OFF when nothing comes up. */
@@ -95,5 +106,5 @@ int main(void) {
     /* A delayed ON that lands inside the quiet interval still gets OFF. */
     f=(fixture){.now=10,.persisted=DEMO_HOTSPOT_ARMED,.facts=idle,.late_on=610,.complete_off=true};
     assert(!demo_hotspot_recover(f.persisted,8,3000,&r) && f.off==1 && f.now>=1610);
-    puts("Demo hotspot recovery: ARM/OFF fences, quiet confirmation, unknown pending and fresh OFF retry passed");
+    puts("Demo hotspot recovery: read-only borrowing, ARM/OFF fences, quiet confirmation and fresh OFF retry passed");
 }

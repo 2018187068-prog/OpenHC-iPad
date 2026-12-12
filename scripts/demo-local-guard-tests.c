@@ -83,7 +83,7 @@ typedef enum { WAIT_FOR_STOP, EXIT_ABNORMALLY, RESTART_RECOVERY, FENCED_START,
     LE_NOT_RUNNING, RETRY_LE, NETWORK_UNSET, NETWORK_CONFIGURED,
     HOTSPOT_CLEAN, HOTSPOT_STICKY, HOTSPOT_CRASH, HOTSPOT_NO_BLUETOOTH, HOTSPOT_OFF_CUT,
     HOTSPOT_STOP_BEFORE_ACK, HOTSPOT_CRASH_BEFORE_ACK, HOTSPOT_CANCEL,
-    HOTSPOT_PREEXISTING, HOTSPOT_UNKNOWN, HOTSPOT_BASELINE_TIMEOUT,
+    HOTSPOT_PREEXISTING, HOTSPOT_BORROW_CRASH, HOTSPOT_CONFLICT, HOTSPOT_UNKNOWN, HOTSPOT_BASELINE_TIMEOUT,
     HOTSPOT_FRESH, HOTSPOT_FRESH_ACTIVE, HOTSPOT_FRESH_UNKNOWN,
     HOTSPOT_RECOVER_BT_FAIL, INVALID_RECOVERY, LEGACY_RECOVERY } scenario;
 static scenario mode;
@@ -92,7 +92,8 @@ static const char fixture_passphrase[]="fixture-only-123";
 
 static bool hotspot_session(scenario test) {return test>=HOTSPOT_CLEAN && test<=HOTSPOT_CRASH_BEFORE_ACK;}
 static bool before_ack(scenario test) {return test==HOTSPOT_STOP_BEFORE_ACK || test==HOTSPOT_CRASH_BEFORE_ACK;}
-static bool hotspot_baseline_denied(scenario test) {return test>=HOTSPOT_PREEXISTING && test<=HOTSPOT_BASELINE_TIMEOUT;}
+static bool hotspot_borrowed(scenario test) {return test==HOTSPOT_PREEXISTING || test==HOTSPOT_BORROW_CRASH;}
+static bool hotspot_baseline_denied(scenario test) {return test>=HOTSPOT_CONFLICT && test<=HOTSPOT_BASELINE_TIMEOUT;}
 static bool configured(scenario test) {
     return test==NETWORK_CONFIGURED || (test>=HOTSPOT_CLEAN && test<=HOTSPOT_BASELINE_TIMEOUT);
 }
@@ -292,8 +293,9 @@ static void fake_child(const char *path, const char *const argv[], const demo_fd
             if (replied && !strcmp(argv[1],"--hotspot-sample")) {
                 ohc_hotspot_facts facts={OHC_HOTSPOT_OFF,OHC_HOTSPOT_BRIDGE_DOWN};
                 if ((journal.hotspot==DEMO_HOTSPOT_ARMED && !before_ack(mode)) ||
-                    mode==HOTSPOT_PREEXISTING || (mode==HOTSPOT_FRESH_ACTIVE && !hotspot_off_calls))
+                    hotspot_borrowed(mode) || (mode==HOTSPOT_FRESH_ACTIVE && !hotspot_off_calls))
                     facts=(ohc_hotspot_facts){OHC_HOTSPOT_ON,OHC_HOTSPOT_BRIDGE_UP};
+                if (mode==HOTSPOT_CONFLICT)facts.state=OHC_HOTSPOT_ON;
                 if (mode==HOTSPOT_UNKNOWN)facts.state=OHC_HOTSPOT_UNKNOWN;
                 if (mode==HOTSPOT_FRESH_UNKNOWN)facts=(ohc_hotspot_facts){0};
                 if (journal.hotspot==DEMO_HOTSPOT_OFF_ATTEMPTED && (mode==HOTSPOT_STICKY || mode==HOTSPOT_CRASH))
@@ -356,8 +358,9 @@ static void fake_child(const char *path, const char *const argv[], const demo_fd
         } else assert(input.network.state == DEMO_NETWORK_UNSET);
         demo_owner_boot boot = {.video=input.video};
         assert(!demo_write(channel, &boot, sizeof(boot), deadline));
+        bool borrowed=false;
         if (mode==HOTSPOT_CANCEL || mode==HOTSPOT_STOP_BEFORE_ACK) {
-            assert(demo_owner_hotspot_arm(channel,boot.video.generation,deadline)==EPIPE);
+            assert(demo_owner_hotspot_arm(channel,boot.video.generation,deadline,&borrowed)==EPIPE && !borrowed);
             _exit(0);
         }
         if (mode==HOTSPOT_CRASH_BEFORE_ACK) {
@@ -372,15 +375,17 @@ static void fake_child(const char *path, const char *const argv[], const demo_fd
             }
             _exit(42);
         }
-        if (hotspot_baseline_denied(mode)) {
-            int denial=mode==HOTSPOT_PREEXISTING?EBUSY:EAGAIN;
-            assert(demo_owner_hotspot_arm(channel,boot.video.generation,deadline)==denial);
+        if (hotspot_baseline_denied(mode) || hotspot_borrowed(mode)) {
+            int denial=mode==HOTSPOT_CONFLICT?EBUSY:hotspot_baseline_denied(mode)?EAGAIN:0;
+            assert(demo_owner_hotspot_arm(channel,boot.video.generation,deadline,&borrowed)==denial);
+            assert(borrowed==hotspot_borrowed(mode));
             demo_journal durable;
             assert(!read_journal(&durable) && durable.version==1 && durable.hotspot==DEMO_HOTSPOT_NONE);
+            if (mode==HOTSPOT_BORROW_CRASH)_exit(42);
         }
         if (hotspot_session(mode)) {
             // Synthetic Owner: tests the private request/ACK, not FE36 authentication.
-            assert(!demo_owner_hotspot_arm(channel,boot.video.generation,deadline));
+            assert(!demo_owner_hotspot_arm(channel,boot.video.generation,deadline,&borrowed) && !borrowed);
             demo_journal durable;
             assert(!read_journal(&durable) && durable.version==2 && durable.generation==boot.video.generation);
             assert(durable.hotspot==DEMO_HOTSPOT_ARMED);
@@ -530,7 +535,7 @@ static int fixture_spawn(const char *path, const char *const argv[], const demo_
         if (mode==STOP_DURING_LE_UNLOAD)tracked.may_cancel=true;
     }
     if (!strcmp(path,OHC_DEMO_DAEMON) && mode==EXIT_ABNORMALLY)tracked.exit_code=42;
-    if (!strcmp(path,OHC_DEMO_OWNER) && (mode==HOTSPOT_CRASH || mode==HOTSPOT_CRASH_BEFORE_ACK))tracked.exit_code=42;
+    if (!strcmp(path,OHC_DEMO_OWNER) && (mode==HOTSPOT_CRASH || mode==HOTSPOT_CRASH_BEFORE_ACK || mode==HOTSPOT_BORROW_CRASH))tracked.exit_code=42;
     if (!strcmp(path,OHC_DEMO_OBSERVER) && !argv[1] &&
         ((mode==HOTSPOT_NO_BLUETOOTH && observations>2) || mode==HOTSPOT_RECOVER_BT_FAIL))tracked.exit_code=42;
     if (!strcmp(path,OHC_DEMO_OBSERVER) && argv[1]) {
@@ -590,7 +595,7 @@ static pid_t run_guard(scenario test, int control[2], int trigger[2]) {
     }
     else if (before_ack(test)) assert(hotspot_samples>=3 && !hotspot_off_calls && apple_le_running);
     else if (hotspot_session(test)) assert(hotspot_off_calls==1 && apple_le_running);
-    if (test==HOTSPOT_CANCEL || hotspot_baseline_denied(test))
+    if (test==HOTSPOT_CANCEL || hotspot_baseline_denied(test) || hotspot_borrowed(test))
         assert(hotspot_samples==1 && !hotspot_off_calls && apple_le_running);
     if (test==NETWORK_CONFIGURED || test==NETWORK_UNSET || test==LEGACY_RECOVERY)
         assert(!hotspot_samples && !hotspot_off_calls);
@@ -778,11 +783,16 @@ static void configured_or_bluetooth_only(scenario test) {
     expect(fd,OHC_DEMO_STAGE_OWNER_CONNECTED,0);
     bool with_input=configured(test);
     bool baseline_denied=hotspot_baseline_denied(test);
-    ohc_demo_event denial=expect(fd,OHC_DEMO_STAGE_NEARBY_CONFIG,baseline_denied?EAGAIN:with_input?ENOTSUP:ENOENT);
-    assert(denial.child_status==(baseline_denied?DEMO_NETWORK_DENIED_BASELINE:
-        with_input?DEMO_NETWORK_DENIED_PLATFORM:DEMO_NETWORK_DENIED_UNSET));
-    const char stop=OHC_DEMO_STOP_BYTE;
-    assert(!demo_write(fd,&stop,1,demo_now()+1000));
+    if (test==HOTSPOT_BORROW_CRASH) {
+        int status=expect(fd,OHC_DEMO_STAGE_OWNER,EPIPE).child_status;
+        assert(WIFEXITED(status) && WEXITSTATUS(status)==42);
+    } else {
+        ohc_demo_event denial=expect(fd,OHC_DEMO_STAGE_NEARBY_CONFIG,baseline_denied?EAGAIN:with_input?ENOTSUP:ENOENT);
+        assert(denial.child_status==(baseline_denied?DEMO_NETWORK_DENIED_BASELINE:
+            with_input?DEMO_NETWORK_DENIED_PLATFORM:DEMO_NETWORK_DENIED_UNSET));
+        const char stop=OHC_DEMO_STOP_BYTE;
+        assert(!demo_write(fd,&stop,1,demo_now()+1000));
+    }
     expect(fd,OHC_DEMO_STAGE_STOPPING,0);
     expect(fd,OHC_DEMO_STAGE_PRIVATE_OFF,0);
     expect_apple_restored(fd,true,0);
@@ -804,11 +814,10 @@ static void configured_or_bluetooth_only(scenario test) {
         long long elapsed=-1;
         assert(sscanf(baseline,"DEMO_HOTSPOT_BASELINE arm_errno=%d observer_errno=%d mis=%u bridge=%u elapsed_ms=%lld%n",
             &arm_error,&probe_error,&mis,&bridge,&elapsed,&used)==5 && baseline[used]=='\n');
-        assert(arm_error==(test==HOTSPOT_PREEXISTING?EBUSY:EAGAIN));
+        assert(arm_error==(test==HOTSPOT_CONFLICT?EBUSY:EAGAIN));
         assert(probe_error==(test==HOTSPOT_BASELINE_TIMEOUT?ETIMEDOUT:0));
-        assert(mis==(test==HOTSPOT_PREEXISTING?OHC_HOTSPOT_ON:OHC_HOTSPOT_UNKNOWN));
-        assert(bridge==(test==HOTSPOT_PREEXISTING?OHC_HOTSPOT_BRIDGE_UP:
-            test==HOTSPOT_UNKNOWN?OHC_HOTSPOT_BRIDGE_DOWN:OHC_HOTSPOT_BRIDGE_UNKNOWN));
+        assert(mis==(test==HOTSPOT_CONFLICT?OHC_HOTSPOT_ON:OHC_HOTSPOT_UNKNOWN));
+        assert(bridge==(test==HOTSPOT_BASELINE_TIMEOUT?OHC_HOTSPOT_BRIDGE_UNKNOWN:OHC_HOTSPOT_BRIDGE_DOWN));
         assert(elapsed>=(test==HOTSPOT_BASELINE_TIMEOUT?750:0));
         assert(!strstr(baseline+used,"DEMO_HOTSPOT_BASELINE "));
     } else assert(!baseline);
@@ -1383,6 +1392,8 @@ int main(int argc, char **argv) {
         configured_or_bluetooth_only(NETWORK_UNSET);
         if (!negative_control) puts("Demo Guard forwarded the configured snapshot and preserved unconfigured Bluetooth Start/Stop");
         configured_or_bluetooth_only(HOTSPOT_PREEXISTING);
+        configured_or_bluetooth_only(HOTSPOT_BORROW_CRASH);
+        configured_or_bluetooth_only(HOTSPOT_CONFLICT);
         configured_or_bluetooth_only(HOTSPOT_UNKNOWN);
         configured_or_bluetooth_only(HOTSPOT_BASELINE_TIMEOUT);
         hotspot_cancel_during_arm();

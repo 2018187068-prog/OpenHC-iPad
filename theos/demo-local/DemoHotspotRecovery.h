@@ -18,8 +18,17 @@ typedef struct {
 } demo_hotspot_recovery;
 
 /* Guard calls only for the current authenticated Owner's private ARM request.
- * A successful baseline and durable record assign recovery responsibility. */
-int demo_hotspot_arm(demo_hotspot_intent,int64_t deadline,const demo_hotspot_recovery *);
+ * ON/up is read-only; OFF/down requires a durable record before owned ON. */
+int demo_hotspot_arm(demo_hotspot_intent,int64_t deadline,const demo_hotspot_recovery *,bool *borrowed);
+
+/* Owner revalidates the borrowed hotspot with the normal readiness predicate,
+ * without reaching the lifecycle's start or stop operations. */
+static inline bool demo_hotspot_borrow(ohc_hotspot_lifecycle *life,int64_t generation,int64_t deadline,
+    const ohc_hotspot_platform *platform) {
+    if(generation<=0)return false;
+    *life=(ohc_hotspot_lifecycle){.generation=generation,.deadline=deadline,.phase=OHC_HOTSPOT_READY};
+    return ohc_hotspot_ready(life,platform);
+}
 /* After Owner exit or with both exclusion locks on --recover. At most one
  * OFF per attempt, based on live facts and the record of our OFF baseline. */
 int demo_hotspot_recover(demo_hotspot_intent,uint64_t generation,int64_t deadline,

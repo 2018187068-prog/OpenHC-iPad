@@ -558,10 +558,12 @@ static bool hotspot_arm_request(demo_guard *g,bool *arm_seen) {
     *arm_seen=true;
     g->hotspot_startup=true;g->hotspot_deadline=end;
     demo_hotspot_recovery backend=hotspot_backend(g);
-    error=demo_hotspot_arm(g->journal.hotspot,end,&backend);
+    bool borrowed;
+    error=demo_hotspot_arm(g->journal.hotspot,end,&backend,&borrowed);
     g->hotspot_startup=false;
+    int32_t reply=borrowed?DEMO_OWNER_HOTSPOT_BORROWED_ACK:error;
     bool replied=!cancelled(g) && demo_now()<end &&
-        !demo_write(g->owner_channel,&error,sizeof(error),end) && !g->hotspot_record_failed;
+        !demo_write(g->owner_channel,&reply,sizeof(reply),end) && !g->hotspot_record_failed;
     const hotspot_baseline_sample *sample=&g->hotspot_baseline;
     if(error && sample->sampled && (sample->facts.state!=OHC_HOTSPOT_OFF || sample->facts.bridge!=OHC_HOTSPOT_BRIDGE_DOWN)) {
         char line[160];

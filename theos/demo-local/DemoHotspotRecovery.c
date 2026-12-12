@@ -9,13 +9,15 @@ static bool current(const ohc_hotspot_platform *p,int64_t deadline) {
     return now>=0 && now<deadline;
 }
 
-int demo_hotspot_arm(demo_hotspot_intent intent,int64_t deadline,const demo_hotspot_recovery *r) {
+int demo_hotspot_arm(demo_hotspot_intent intent,int64_t deadline,const demo_hotspot_recovery *r,bool *borrowed) {
+    *borrowed=false;
     if(intent!=DEMO_HOTSPOT_NONE)return EALREADY;
     if(!usable(r))return ENOTSUP;
     const ohc_hotspot_platform *p=&r->platform;
     if(!current(p,deadline))return ETIMEDOUT;
     const ohc_hotspot_facts f=p->sample(p->context);
     if(!current(p,deadline))return ETIMEDOUT;
+    if(f.state==OHC_HOTSPOT_ON && f.bridge==OHC_HOTSPOT_BRIDGE_UP) {*borrowed=true;return 0;}
     if(f.state==OHC_HOTSPOT_ON || f.bridge==OHC_HOTSPOT_BRIDGE_UP)return EBUSY;
     if(f.state!=OHC_HOTSPOT_OFF || f.bridge!=OHC_HOTSPOT_BRIDGE_DOWN)return EAGAIN;
     int error=r->record(r->context,DEMO_HOTSPOT_ARMED);

@@ -324,7 +324,7 @@ def auth_handoff_case(executable, mode):
     wrong_close_cid = mode == 'auth-close-wrong-cid'
     wrong_barrier_cid = mode == 'auth-barrier-wrong-cid'
     control_cid, auth_cid = (0xffff if wrong_close_cid else 0x2345), 0x2346
-    native_mode = 'auth-handoff' if wrong_close_cid or wrong_barrier_cid else mode
+    native_mode = mode if mode in ('auth-commit-failure', 'wifi-begin-failure', 'wifi-network-failure') else 'auth-handoff'
     address = bytes.fromhex('010203040506')
     with tempfile.TemporaryDirectory(prefix='oh-auth-handoff-') as directory, socket.socket() as server:
         guard = Path(directory)
@@ -363,7 +363,8 @@ def auth_handoff_case(executable, mode):
                 open_channel(17, auth_cid)
                 peer.send_packet(conn, 7, auth_cid, b'\x01')
                 peer.read_command(conn, 0x41, struct.pack('<HB', auth_cid, 0))
-                peer.send_packet(conn, 7, auth_cid if wrong_close_cid else control_cid, b'\x7f\x84')
+                first_fragment = b'\x00\x00' if mode == 'wifi-fe35-process-failure' else b'\x7f\x84'
+                peer.send_packet(conn, 7, auth_cid if wrong_close_cid else control_cid, first_fragment)
                 peer.send_event(conn, 0x81, struct.pack('<H', auth_cid))
                 if wrong_close_cid:
                     # Rejection leaves the auth CID owned by normal failure cleanup.
@@ -381,19 +382,27 @@ def auth_handoff_case(executable, mode):
                         # The stub replies only after receiving both fragments in order.
                         assert peer.read_packet(conn) == (7, control_cid, b'\x7f\x80\x80\x80')
                         peer.send_event(conn, 0x81, struct.pack('<H', control_cid))
+                    elif mode == 'wifi-fe35-packet-rejected':
+                        assert peer.read_packet(conn) == (7, control_cid, b'\x7f\x80\x80\x80')
+                        peer.send_packet(conn, 0xff, 0, b'')
                     if wrong_close_cid:
                         peer.read_command(conn, 0x41, struct.pack('<HB', control_cid, 0))
                         peer.send_event(conn, 0x81, struct.pack('<H', control_cid))
                     peer.expect_cleanup(conn, include_disconnect=not wrong_close_cid)
                 stdout, stderr = proc.communicate(timeout=6)
-    status = {'auth-handoff': '1,1,1,1,2', 'auth-commit-failure': '1,1,1,0,0',
-              'auth-barrier-wrong-cid': '1,0,0,0,0', 'auth-close-wrong-cid': '1,0,0,0,0'}[mode]
+    status, stage = {
+        'auth-handoff': ('1,1,1,1,2', 'WIFI_FE35_CLOSED'),
+        'auth-commit-failure': ('1,1,1,0,0', 'WIFI_AUTH_COMMIT'),
+        'auth-barrier-wrong-cid': ('1,0,0,0,0', 'WIFI_AUTH_LISTENER_RELEASE'),
+        'auth-close-wrong-cid': ('1,0,0,0,0', 'WIFI_AUTH_CLOSE_PACKET_REJECTED'),
+        'wifi-begin-failure': ('1,1,1,0,0', 'WIFI_BEGIN'),
+        'wifi-network-failure': ('1,1,1,1,0', 'WIFI_NETWORK'),
+        'wifi-fe35-packet-rejected': ('1,1,1,1,2', 'WIFI_FE35_PACKET_REJECTED'),
+        'wifi-fe35-process-failure': ('1,1,1,1,1', 'WIFI_FE35_PROCESS'),
+    }[mode]
     expected = 'FE35_AUTH_HANDOFF=' + status
     assert proc.returncode == 0 and expected in stdout.splitlines(), (mode, expected, stdout, stderr)
-    if wrong_barrier_cid:
-        assert 'BTSTACK_FE35_INBOUND_PRIMARY_STAGE=WIFI_AUTH_LISTENER_RELEASE' in stdout.splitlines()
-    if wrong_close_cid:
-        assert 'BTSTACK_FE35_INBOUND_PRIMARY_STAGE=WIFI_AUTH_CLOSE_PACKET_REJECTED' in stdout.splitlines()
+    assert re.findall(r'^BTSTACK_FE35_INBOUND_PRIMARY_STAGE=(.*)$', stdout, re.M) == [stage], (mode, stage, stdout)
     return dict(case=mode, native_stdout=stdout)
 
 
@@ -495,6 +504,10 @@ def run_suite(executable, output=None):
                auth_handoff_case(executable, 'auth-commit-failure'),
                auth_handoff_case(executable, 'auth-barrier-wrong-cid'),
                auth_handoff_case(executable, 'auth-close-wrong-cid'),
+               auth_handoff_case(executable, 'wifi-begin-failure'),
+               auth_handoff_case(executable, 'wifi-network-failure'),
+               auth_handoff_case(executable, 'wifi-fe35-packet-rejected'),
+               auth_handoff_case(executable, 'wifi-fe35-process-failure'),
                tcp_control_case(executable, 0x2345), tcp_control_case(executable, 0x2346)]
     for row in handoff:
         rows.append(row)

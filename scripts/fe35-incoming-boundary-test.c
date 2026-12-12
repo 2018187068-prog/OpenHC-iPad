@@ -132,7 +132,7 @@ static int synthetic_auth(void *context, enum fe36_io_event event, int64_t incar
 static int synthetic_commit(void *context, int64_t incarnation, int64_t now) {
     (void)incarnation; (void)now;
     commit_calls++;
-    return *(int *)context;
+    return !strcmp(context, "auth-commit-failure");
 }
 
 static void synthetic_cancel_auth(void *context) { (void)context; }
@@ -142,21 +142,23 @@ static fe35_bridge_batch synthetic_wifi(void *context, enum fe35_wifi_io event, 
     int64_t now, int tcp, int *listener, uint32_t *peer) {
     (void)tcp; (void)listener; (void)peer;
     if (event == FE35_WIFI_BEGIN) {
-        if (commit_calls != 1 || *(int *)context) return NULL;
+        if (commit_calls != 1 || !strcmp(context, "wifi-begin-failure")) return NULL;
         wifi_started++;
+    } else if (event == FE35_WIFI_NETWORK && !strcmp(context, "wifi-network-failure")) {
+        return NULL;
     }
     return fe35_bridge_tick(bridge, now);
 }
 
-static int run_auth_handoff(const char *daemon, const char *run_dir, int fail_commit) {
+static int run_auth_handoff(const char *daemon, const char *run_dir, char *mode) {
     fe35_bridge_input input = {.root_key_size=16, .const_a_size=16, .const_b_size=16};
     strcpy(input.device_id, "synthetic-device");
     fe35_bridge_handle bridge = fe35_bridge_create(&input);
     if (!bridge) return 4;
     fe35_scan_transport scan = {.generation=1, .stop_fd=-1, .notify=observe};
-    fe36_auth_transport auth = {.context=&fail_commit, .step=synthetic_auth, .commit=synthetic_commit,
+    fe36_auth_transport auth = {.context=mode, .step=synthetic_auth, .commit=synthetic_commit,
                                 .cancel=synthetic_cancel_auth};
-    fe35_wifi_transport wifi = {.context=&fail_commit, .step=synthetic_wifi, .cancel=synthetic_cancel_wifi};
+    fe35_wifi_transport wifi = {.context=mode, .step=synthetic_wifi, .cancel=synthetic_cancel_wifi};
     bool confirmed = false;
     int result = transport_inbound(-1, 0, NULL, daemon, run_dir, bridge, &scan, &confirmed, &auth, &wifi);
     printf("FE35_AUTH_HANDOFF=%d,%d,%d,%d,%d\n", result, confirmed, commit_calls, wifi_started, feed_calls);
@@ -191,8 +193,9 @@ int main(int argc, char **argv) {
 #endif
     int result;
     if (argc == 4 && !strcmp(argv[2], "tcp-control")) result = run_tcp_control(argv[1], argv[3]);
-    else if (argc == 4 && (!strcmp(argv[3], "auth-handoff") || !strcmp(argv[3], "auth-commit-failure")))
-        result = run_auth_handoff(argv[1], argv[2], !strcmp(argv[3], "auth-commit-failure"));
+    else if (argc == 4 && (!strcmp(argv[3], "auth-handoff") || !strcmp(argv[3], "auth-commit-failure") ||
+                           !strcmp(argv[3], "wifi-begin-failure") || !strcmp(argv[3], "wifi-network-failure")))
+        result = run_auth_handoff(argv[1], argv[2], argv[3]);
     else if (argc == 4) result = run_incoming(argv[1], argv[2], argv[3]);
     else result = run_wifi_handoff(argv[1], argv[2]);
 #ifdef OPENHC_WINDOWS_SOCKET_TEST

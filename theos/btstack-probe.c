@@ -752,7 +752,45 @@ static int open_auth_listener(int fd, const uint8_t uuid[16], uint8_t *channel_o
     return *handle_out >= 0x10000 ? 0 : -1;
 }
 
-static int close_auth_listener(int fd, uint8_t channel, uint32_t handle, int *failure_stage) {
+/* During the Wi-Fi handoff only FE35 remains live. Never skip application
+ * data, an unexpected close, or a notification for the retired auth CID. */
+static int receive_wifi_packet(int fd,uint16_t cid,uint16_t *type,uint16_t *channel,
+    uint8_t *body,size_t *size,int64_t deadline,const char *dir) {
+#if defined(OHC_DEMO_LOCAL_OWNER) || defined(OPENHC_BTSTACK_TEST) || defined(OPENHC_FE35_SIMULATOR_TEST)
+    /* A notification returns to the poll loop immediately so a ready TCP
+     * connection never waits for a second Bluetooth packet. */
+    int note=0;
+    int rc=receive_transport_packet_detail(fd,UINT16_MAX,type,channel,body,size,
+        deadline,dir,NULL,NULL,cid,0,&note,NULL);
+    return rc ? rc : note;
+#else
+    (void)cid;
+    return receive_transport_packet(fd,UINT16_MAX,type,channel,body,size,deadline,dir);
+#endif
+}
+
+static int listener_barrier(int fd,uint16_t control_cid) {
+#if defined(OHC_DEMO_LOCAL_OWNER) || defined(OPENHC_BTSTACK_TEST) || defined(OPENHC_FE35_SIMULATOR_TEST)
+    if(control_cid) {
+        int64_t deadline=now_ms()+4000;
+        uint8_t body[1024];uint16_t type,channel;size_t size;
+        if(command(fd,1,NULL,0,deadline))return -1;
+        for(unsigned i=0;i<32;i++) {
+            int rc=receive_wifi_packet(fd,control_cid,&type,&channel,body,&size,deadline,NULL);
+            if(rc<0)return -1;
+            if(rc>0)continue;
+            return type==4 && !channel && size==3 && body[0]==0x60 && body[2]==2 ? 0 : -1;
+        }
+        return -1;
+    }
+#else
+    (void)control_cid;
+#endif
+    uint8_t barrier[3];
+    return query(fd,1,0x60,barrier,sizeof(barrier));
+}
+
+static int close_auth_listener(int fd, uint8_t channel, uint32_t handle, int *failure_stage, uint16_t control_cid) {
     int64_t deadline = now_ms() + 4000;
     if (handle) {
         uint8_t params[] = {(uint8_t)handle, (uint8_t)(handle >> 8),
@@ -770,8 +808,7 @@ static int close_auth_listener(int fd, uint8_t channel, uint32_t handle, int *fa
         }
     }
     if (channel || handle) {
-        uint8_t barrier[3];
-        if (query(fd, 1, 0x60, barrier, sizeof(barrier))) {
+        if (listener_barrier(fd,control_cid)) {
             if (failure_stage && !*failure_stage) *failure_stage = 3;
             return -1;
         }
@@ -813,7 +850,7 @@ static int dispatch_bridge_batch(int fd, uint16_t cid, uint16_t mtu, fe35_bridge
                 }
             }
         } else if (strcmp(event.kind, "CLOSE_AUTH_LISTENER") == 0) {
-            if (close_auth_listener(fd, *auth_channel, *auth_handle, NULL)) result = -1;
+            if (close_auth_listener(fd, *auth_channel, *auth_handle, NULL, 0)) result = -1;
             else { *auth_channel = 0; *auth_handle = 0; memset(auth_uuid, 0, 16); }
         } else if (strncmp(event.kind, "ERROR", 5) == 0 ||
                    strcmp(event.kind, "CONTROL_ABORTED") == 0 ||
@@ -1096,7 +1133,9 @@ static int wifi_stream(int fd,const char *dir,fe35_bridge_handle bridge,fe35_wif
         /* Bluetooth cancellation/EOF always wins over an accept ready in the same poll. */
         if(p[0].revents) {
             uint8_t body[1024];uint16_t type,channel;size_t size;
-            if(receive_transport_packet(fd,UINT16_MAX,&type,&channel,body,&size,now+4000,dir)) return -1;
+            int rc=receive_wifi_packet(fd,cid,&type,&channel,body,&size,now+4000,dir);
+            if(rc<0)return -1;
+            if(rc>0)continue;
             if(type==4) {
                 if(body[0]==0x81 && le16(body+2)==cid) *disconnected=1;
                 else *uncertain=1;
@@ -1540,7 +1579,7 @@ static int transport_inbound(int authenticated_fd, int64_t original_deadline,
             packet_type!=4 || body[0]!=0x81 || le16(body+2)!=auth_cid) {result=1;cleanup_uncertain=1;goto done;}
         auth_disconnected=1;
 #endif
-        if(close_auth_listener(fd,auth_channel,auth_handle,NULL)) {result=1;cleanup_uncertain=1;goto done;}
+        if(close_auth_listener(fd,auth_channel,auth_handle,NULL,cid)) {result=1;cleanup_uncertain=1;goto done;}
         auth_channel=0;auth_handle=0;
         /* This is private one-shot transfer into the continuing owner, not final success. */
 #if defined(OHC_DEMO_LOCAL_OWNER) || defined(OPENHC_BTSTACK_TEST) || defined(OPENHC_FE35_SIMULATOR_TEST)
@@ -1602,7 +1641,7 @@ done:;
         }
         if (auth_channel || auth_handle) {
             int listener_failure_stage = 0;
-            if (close_auth_listener(fd, auth_channel, auth_handle, &listener_failure_stage)) {
+            if (close_auth_listener(fd, auth_channel, auth_handle, &listener_failure_stage, 0)) {
                 cleanup_ok = 0;
                 if (!cleanup_failure_stage) cleanup_failure_stage = listener_failure_stage;
             }

@@ -1348,7 +1348,12 @@ def _run_prepared_case(args, h, case, isolation, request, timing, resources, evi
             command(conn, 0x31, struct.pack('<I', 0x10002))
             command(conn, 0x43, bytes([17, 0]))
             command(conn, 1, b'')
+            if case == 'wifi_live_dmsdp_setup':
+                h.send_event(conn, 0x1b, b'\x78\x56\x05')
+                h.send_packet(conn, 4, control_cid, b'\x87\x01\x8d')
             h.send_event(conn, 0x60, bytes([2]))
+            if case == 'wifi_live_dmsdp_setup':
+                h.send_event(conn, 0x83, struct.pack('<HB', control_cid, 0))
             remote_close = RemoteCloseEvidence() if case == 'wifi_live_remote_close' else None
             if remote_close is None:
                 wifi_negotiate(conn, h, guard, case, phase, key_receipt=key_receipt)

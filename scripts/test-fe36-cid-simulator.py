@@ -558,7 +558,7 @@ def live_control(tcp, daemon, h, guard, case, control_cid, phase, receiver_key=N
     phase('live-tcp-initiator-read')
     h.check(read_tcp_frame(tcp, h) == (0, 0, tlv(1,b'\x02')+tlv(3,device)+tlv(5,b'\x01')),
             'live TCP pinned initiator')
-    if case == 'wifi_live_dmsdp_setup':
+    if case == 'wifi_live_dmsdp_setup' and daemon is not None:
         h.send_event(daemon, 0x83, struct.pack('<HB', control_cid, 0))
     # Actual upstream framing/cipher, deliberately fragmented then coalesced.
     def send(outer, payload):

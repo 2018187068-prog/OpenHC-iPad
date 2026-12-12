@@ -801,7 +801,7 @@ static int wait_wifi_auth_close(int fd,const char *dir,uint16_t auth_cid,uint16_
         if(rc) return rc;
         if(notification) continue;
         if(type==4 && body[0]==0x81 && le16(body+2)==auth_cid) return 0;
-        if(type==7 && !hold_wifi_auth_fragment(early,body,size)) continue;
+        if(type==7 && channel==control_cid && !hold_wifi_auth_fragment(early,body,size)) continue;
         return -2;
     }
     return -1;

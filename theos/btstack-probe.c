@@ -367,7 +367,8 @@ static int send_btstack_packet(int fd, uint16_t type, uint16_t channel,
 static int receive_transport_packet_detail(int fd, uint16_t expected_cid, uint16_t *type,
                                            uint16_t *channel, uint8_t *body, size_t *size,
                                            int64_t deadline, const char *run_dir,
-                                           const char **rejection, uint8_t rejected_header[2]) {
+                                           const char **rejection, uint8_t rejected_header[2],
+                                           uint16_t notification_cid) {
     uint8_t header[6];
 #if defined(OPENHC_BTSTACK_TEST) || defined(OPENHC_FE35_SIMULATOR_TEST)
     fe36_diag.stage=1;
@@ -380,6 +381,15 @@ static int receive_transport_packet_detail(int fd, uint16_t expected_cid, uint16
     if (*size > 1024) return -2;
     if (*type == 7) {
         if ((expected_cid != UINT16_MAX && *channel != expected_cid) || !*channel || *size > 512) return -2;
+    } else if (*type == 4 && notification_cid && *channel == notification_cid && *size >= 2 && *size <= 9) {
+        /* The pinned BTstack puts these RFCOMM notifications on the channel CID. */
+        if (transfer_guarded(fd, body, 2, 0, deadline, run_dir)) return -1;
+        if (!((body[0] == 0x87 && *size == 3 && body[1] == 1) ||
+              (body[0] == 0x88 && *size == 9 && body[1] == 7) ||
+              (body[0] == 0x89 && *size == 4 && body[1] == 2))) return -2;
+        if (transfer_guarded(fd, body + 2, *size - 2, 0, deadline, run_dir)) return -1;
+        if (body[0] == 0x89 && le16(body + 2) != notification_cid) return -2;
+        return 0;
     } else if (*type == 4 && *channel == 0 && *size >= 2) {
         uint8_t event_header[2];
 #if defined(OPENHC_BTSTACK_TEST) || defined(OPENHC_FE35_SIMULATOR_TEST)
@@ -449,7 +459,7 @@ static int receive_transport_packet(int fd, uint16_t expected_cid, uint16_t *typ
                                     uint16_t *channel, uint8_t *body, size_t *size,
                                     int64_t deadline, const char *run_dir) {
     return receive_transport_packet_detail(fd, expected_cid, type, channel, body, size,
-                                           deadline, run_dir, NULL, NULL);
+                                           deadline, run_dir, NULL, NULL, 0);
 }
 
 static int addr_from_text(const char *text, uint8_t reversed[6]) {
@@ -1236,7 +1246,7 @@ static int transport_inbound(int authenticated_fd, int64_t original_deadline,
             const char *rejection = "INCOMING_EVENT_REJECTED";
             int received = receive_transport_packet_detail(fd, 0, &packet_type, &packet_channel,
                                                            body, &size, deadline, run_dir, &rejection,
-                                                           rejected_header);
+                                                           rejected_header, 0);
 #if defined(OPENHC_BTSTACK_TEST) || defined(OPENHC_FE35_SIMULATOR_TEST)
             incoming_end = now_ms();
             incoming_received = received;
@@ -1281,9 +1291,9 @@ static int transport_inbound(int authenticated_fd, int64_t original_deadline,
         for (unsigned n = 0; n < 64; ++n) {
 #if defined(OHC_DEMO_LOCAL_OWNER) || defined(OPENHC_BTSTACK_TEST) || defined(OPENHC_FE35_SIMULATOR_TEST)
             const char *rejection = NULL;
-            int received = receive_transport_packet_detail(fd, cid, &packet_type, &packet_channel,
+            int received = receive_transport_packet_detail(fd, 0, &packet_type, &packet_channel,
                                                            body, &size, deadline, run_dir, &rejection,
-                                                           rejected_header);
+                                                           rejected_header, cid);
 #else
             int received = receive_transport_packet(fd, 0, &packet_type, &packet_channel,
                                                     body, &size, deadline, run_dir);
@@ -1367,8 +1377,15 @@ static int transport_inbound(int authenticated_fd, int64_t original_deadline,
         for (unsigned n = 0; n < 512 && now_ms() < session_deadline; ++n) {
             int64_t receive_deadline = now_ms() + 1000;
             if (receive_deadline > session_deadline) receive_deadline = session_deadline;
+#if defined(OHC_DEMO_LOCAL_OWNER) || defined(OPENHC_BTSTACK_TEST) || defined(OPENHC_FE35_SIMULATOR_TEST)
+            int received = receive_transport_packet_detail(fd, cid, &packet_type, &packet_channel,
+                                                           body, &size, receive_deadline, run_dir,
+                                                           NULL, NULL, cid);
+            if (!received && packet_type == 4 && packet_channel == cid) continue;
+#else
             int received = receive_transport_packet(fd, cid, &packet_type, &packet_channel,
                                                     body, &size, receive_deadline, run_dir);
+#endif
             if (received == -1) {
                 fe35_bridge_batch tick = fe35_bridge_tick(bridge, now_ms());
                 if (!tick) { stage = "BRIDGE_TICK_FAILED"; goto done; }

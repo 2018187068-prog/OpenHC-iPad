@@ -193,10 +193,13 @@ static int run_wifi_close_stages(void) {
         incoming_test_close(tcp_listener);
         return 8;
     }
-    struct pollfd ready[2] = {{control_fd, POLLIN, 0}, {tcp_listener, POLLIN, 0}};
-    int polled = poll(ready, 2, 1000);
-    int simultaneous_readiness = polled == 2 && (ready[0].revents & POLLIN) &&
-        (ready[1].revents & POLLIN);
+    /* Wait for both before sampling: poll can wake for either fd alone.
+     * Neither readiness check consumes the queued event or connection. */
+    int64_t readiness_deadline = now_ms() + 1000;
+    struct pollfd observed[2] = {{control_fd, POLLIN, 0}, {tcp_listener, POLLIN, 0}};
+    int simultaneous_readiness = !ready(control_fd, POLLIN, readiness_deadline) &&
+        !ready(tcp_listener, POLLIN, readiness_deadline) && poll(observed, 2, 0) == 2 &&
+        (observed[0].revents & POLLIN) && (observed[1].revents & POLLIN);
     uint16_t type = 0, channel = 0;
     uint8_t body[16] = {0};
     size_t body_size = 0;

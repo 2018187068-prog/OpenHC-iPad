@@ -400,7 +400,7 @@ static int receive_transport_packet_detail(int fd, uint16_t expected_cid, uint16
                                            uint16_t *channel, uint8_t *body, size_t *size,
                                            int64_t deadline, const char *run_dir,
                                            const char **rejection, uint8_t rejected_header[2],
-                                           uint16_t notification_cid, int *notification,
+                                           uint16_t notification_cid, uint16_t other_notification_cid, int *notification,
                                            uint8_t packet_meta[OHC_FE35_PACKET_META_SIZE]) {
     uint8_t header[6];
     if (notification) *notification = 0;
@@ -421,7 +421,7 @@ static int receive_transport_packet_detail(int fd, uint16_t expected_cid, uint16
     if (*size > 1024) return -2;
     if (*type == 7) {
         if ((expected_cid != UINT16_MAX && *channel != expected_cid) || !*channel || *size > 512) return -2;
-    } else if (*type == 4 && notification_cid && *channel == notification_cid && *size >= 2 && *size <= 9) {
+    } else if (*type == 4 && *channel && (*channel == notification_cid || *channel == other_notification_cid) && *size >= 2 && *size <= 9) {
         /* The pinned BTstack puts these RFCOMM notifications on the channel CID. */
         if (transfer_guarded(fd, body, 2, 0, deadline, run_dir)) return -1;
         if (packet_meta) { packet_meta[4] = body[0]; packet_meta[5] = 0; }
@@ -429,7 +429,7 @@ static int receive_transport_packet_detail(int fd, uint16_t expected_cid, uint16
               (body[0] == 0x88 && *size == 9 && body[1] == 7) ||
               (body[0] == 0x89 && *size == 4 && body[1] == 2))) return -2;
         if (transfer_guarded(fd, body + 2, *size - 2, 0, deadline, run_dir)) return -1;
-        if (body[0] == 0x89 && le16(body + 2) != notification_cid) return -2;
+        if (body[0] == 0x89 && le16(body + 2) != *channel) return -2;
         if (notification) *notification = 1;
         return 0;
     } else if (*type == 4 && *channel == 0 && *size >= 2) {
@@ -442,7 +442,7 @@ static int receive_transport_packet_detail(int fd, uint16_t expected_cid, uint16
         if (rejected_header) memcpy(rejected_header, event_header, sizeof(event_header));
         int note_size = (rejection || notification) ?
             controller_notification_size(event_header[0], notification != NULL) : 0;
-        if (note_size || (notification_cid && event_header[0] == 0x83)) {
+        if (note_size || ((notification_cid || other_notification_cid) && event_header[0] == 0x83)) {
             int line_status = !note_size;
             if (line_status) note_size = 5;
             if (*size != (size_t)note_size || event_header[1] != note_size - 2) {
@@ -452,7 +452,10 @@ static int receive_transport_packet_detail(int fd, uint16_t expected_cid, uint16
             uint8_t ignored[13];
             memcpy(body, event_header, sizeof(event_header));
             if (transfer_guarded(fd, ignored, *size - 2, 0, deadline, run_dir)) return -1;
-            if (line_status && le16(ignored) != notification_cid) return -2;
+            if (line_status) {
+                uint16_t cid = (uint16_t)le16(ignored);
+                if (!cid || (cid != notification_cid && cid != other_notification_cid)) return -2;
+            }
             if (notification) *notification = 1;
             return 0;
         }
@@ -492,7 +495,7 @@ static int receive_transport_packet(int fd, uint16_t expected_cid, uint16_t *typ
                                     uint16_t *channel, uint8_t *body, size_t *size,
                                     int64_t deadline, const char *run_dir) {
     return receive_transport_packet_detail(fd, expected_cid, type, channel, body, size,
-                                           deadline, run_dir, NULL, NULL, 0, NULL, NULL);
+                                           deadline, run_dir, NULL, NULL, 0, 0, NULL, NULL);
 }
 
 static int addr_from_text(const char *text, uint8_t reversed[6]) {
@@ -870,19 +873,37 @@ static int auth_send(void *context,const uint8_t *bytes,size_t size) {
 static int auth_stream(int fd,const char *run_dir,fe36_auth_transport *auth,
     fe35_bridge_handle bridge,uint16_t control_cid,uint16_t control_mtu,uint8_t *listener,uint32_t *listener_handle,
     uint8_t uuid[16],const uint8_t peer[6],uint16_t acl,
-    uint16_t *auth_cid,int *auth_opened,int *auth_disconnected,int *control_disconnected,int *uncertain) {
+    uint16_t *auth_cid,int *auth_opened,int *auth_disconnected,int *control_disconnected,int *uncertain,
+    const char **stage,uint8_t *packet_meta) {
     uint8_t body[1024]; uint16_t type,channel,mtu=0; size_t size;
     int connected=0; int64_t start=now_ms(),last=start,deadline=start+30000;
 #ifdef OPENHC_TRANSPORT_TEST_TIMEOUTS
     deadline=start+2500;
 #endif
     auth_writer writer={fd,0,0,deadline,run_dir};
+#if defined(OHC_DEMO_LOCAL_OWNER) || defined(OPENHC_BTSTACK_TEST) || defined(OPENHC_FE35_SIMULATOR_TEST)
+    *stage="AUTH_WAIT_INCOMING";
+#else
+    (void)stage;(void)packet_meta;
+#endif
     for(unsigned packets=0;packets<4096;packets++) {
         int64_t now=now_ms();
         if(now<last || now>=deadline || scan_poll()) return -1;
         last=now;
         if(connected && auth->step(auth->context,FE36_IO_TICK,1,NULL,0,now,auth_send,&writer)<0) return -1;
+#if defined(OHC_DEMO_LOCAL_OWNER) || defined(OPENHC_BTSTACK_TEST) || defined(OPENHC_FE35_SIMULATOR_TEST)
+        int notification=0;
+        int received=receive_transport_packet_detail(fd,UINT16_MAX,&type,&channel,body,&size,
+            deadline,run_dir,NULL,NULL,control_cid,*auth_cid,&notification,packet_meta);
+        if(received==-2) {
+            *stage=connected?"AUTH_DATA_PACKET_REJECTED":
+                (*auth_cid?"AUTH_OPEN_PACKET_REJECTED":"AUTH_INCOMING_PACKET_REJECTED");
+        }
+        if(received) return -1;
+        if(notification) continue;
+#else
         if(receive_transport_packet(fd,UINT16_MAX,&type,&channel,body,&size,deadline,run_dir)) return -1;
+#endif
         if(type==4) {
             if(body[0]==0x82) {
                 /* Unknown/duplicate/control-CID reuse/other peer never accepted. */
@@ -890,6 +911,9 @@ static int auth_stream(int fd,const char *run_dir,fe36_auth_transport *auth,
                 if(*auth_cid || body[8]!=*listener || !candidate || candidate==control_cid ||
                     memcmp(body+2,peer,6)) { *uncertain=1; return -1; }
                 *auth_cid=candidate;
+#if defined(OHC_DEMO_LOCAL_OWNER) || defined(OPENHC_BTSTACK_TEST) || defined(OPENHC_FE35_SIMULATOR_TEST)
+                *stage="AUTH_WAIT_OPEN";
+#endif
                 uint8_t params[]={(uint8_t)candidate,(uint8_t)(candidate>>8)};
                 if(command(fd,0x44,params,sizeof(params),deadline)) return -1;
             } else if(body[0]==0x80) {
@@ -898,6 +922,9 @@ static int auth_stream(int fd,const char *run_dir,fe36_auth_transport *auth,
                     le16(body+12)!=*auth_cid || body[16]!=1 || memcmp(body+3,peer,6) ||
                     le16(body+9)!=acl || !(mtu=(uint16_t)le16(body+14)) || mtu>512) return -1;
                 *auth_opened=connected=1; writer.cid=*auth_cid; writer.mtu=mtu;
+#if defined(OHC_DEMO_LOCAL_OWNER) || defined(OPENHC_BTSTACK_TEST) || defined(OPENHC_FE35_SIMULATOR_TEST)
+                *stage="AUTH_EXCHANGE";
+#endif
                 if(auth->step(auth->context,FE36_IO_CONNECTED,1,NULL,0,now_ms(),auth_send,&writer)) return -1;
             } else if(body[0]==0x81) {
                 if(le16(body+2)!=control_cid && (!*auth_cid || le16(body+2)!=*auth_cid)) *uncertain=1;
@@ -1181,9 +1208,7 @@ static int transport_inbound(int authenticated_fd, int64_t original_deadline,
     if (cleanup_confirmed) *cleanup_confirmed = false;
     unsigned status = 0;
     uint8_t rejected_header[2] = {0};
-#if defined(OHC_DEMO_LOCAL_OWNER) || defined(OPENHC_BTSTACK_TEST) || defined(OPENHC_FE35_SIMULATOR_TEST)
     uint8_t packet_meta[OHC_FE35_PACKET_META_SIZE] = {0};
-#endif
     const char *stage = "GUARD";
     if (current_scan || (scan && (!scan->notify || scan->generation <= 0)) ||
         (auth && (!scan || !auth->context || !auth->step || !auth->commit || !auth->cancel)) ||
@@ -1285,7 +1310,7 @@ static int transport_inbound(int authenticated_fd, int64_t original_deadline,
 #endif
             int received = receive_transport_packet_detail(fd, 0, &packet_type, &packet_channel,
                                                            body, &size, deadline, run_dir, &rejection,
-                                                           rejected_header, 0,
+                                                           rejected_header, 0, 0,
 #if defined(OHC_DEMO_LOCAL_OWNER) || defined(OPENHC_BTSTACK_TEST) || defined(OPENHC_FE35_SIMULATOR_TEST)
                                                            &notification, packet_meta);
 #else
@@ -1341,7 +1366,7 @@ static int transport_inbound(int authenticated_fd, int64_t original_deadline,
             int notification = 0;
             int received = receive_transport_packet_detail(fd, 0, &packet_type, &packet_channel,
                                                            body, &size, deadline, run_dir, &rejection,
-                                                           rejected_header, cid, &notification, packet_meta);
+                                                           rejected_header, cid, 0, &notification, packet_meta);
 #else
             int received = receive_transport_packet(fd, 0, &packet_type, &packet_channel,
                                                     body, &size, deadline, run_dir);
@@ -1436,7 +1461,7 @@ static int transport_inbound(int authenticated_fd, int64_t original_deadline,
             int notification = 0;
             int received = receive_transport_packet_detail(fd, cid, &packet_type, &packet_channel,
                                                            body, &size, receive_deadline, run_dir,
-                                                           NULL, NULL, cid, &notification, packet_meta);
+                                                           NULL, NULL, cid, 0, &notification, packet_meta);
             if (!received && notification) continue;
 #else
             int received = receive_transport_packet(fd, cid, &packet_type, &packet_channel,
@@ -1480,7 +1505,7 @@ static int transport_inbound(int authenticated_fd, int64_t original_deadline,
             if(auth && auth_channel && listener_ready) {
                 stage="AUTH_STREAM"; auth_strict_exchange=1;
                 if(auth_stream(fd,run_dir,auth,bridge,cid,control_mtu,&auth_channel,&auth_handle,auth_uuid,peer,acl,&auth_cid,
-                    &auth_opened,&auth_disconnected,&disconnected,&cleanup_uncertain)) goto done;
+                    &auth_opened,&auth_disconnected,&disconnected,&cleanup_uncertain,&stage,packet_meta)) goto done;
                 auth_verified=1; break;
             }
         }

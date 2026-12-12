@@ -1250,16 +1250,23 @@ def _run_prepared_case(args, h, case, isolation, request, timing, resources, evi
         incoming_peer = bytes([0x77]) * 6 if case == 'wrong_peer' else peer
         incoming_cid = control_cid if case == 'control_cid_reuse' else auth_cid
         incoming_channel = 18 if case == 'wrong_listener' else 17
+        if case in ('success', 'wifi_live_dmsdp_setup'):
+            h.send_event(conn, 0x06, b'\x00\x78\x56')
+            h.send_packet(conn, 4, control_cid, b'\x87\x01\x8d')
         h.send_event(conn, 0x82, incoming_peer + bytes([incoming_channel]) + struct.pack('<H', incoming_cid))
         if case in ('wrong_peer', 'control_cid_reuse', 'wrong_listener'):
             cleanup(conn, owned_auth=False)
             return
         h.read_command(conn, 0x44, struct.pack('<H', auth_cid))
+        if case in ('success', 'wifi_live_dmsdp_setup'):
+            h.send_packet(conn, 4, auth_cid, b'\x87\x01\x8d')
         open_peer = bytes([0x78]) * 6 if case == 'wrong_open_peer' else peer
         open_cid = auth_cid + 1 if case == 'wrong_cid' else auth_cid
         mtu = 0 if case == 'malformed_open' else 37
         h.send_event(conn, 0x80, bytes([0]) + open_peer + struct.pack('<H', 0x5678) +
                      bytes([17]) + struct.pack('<HHB', open_cid, mtu, 1))
+        if case in ('success', 'wifi_live_dmsdp_setup'):
+            h.send_event(conn, 0x83, struct.pack('<HB', auth_cid, 0))
         if case in ('wrong_open_peer', 'wrong_cid', 'malformed_open'):
             cleanup(conn)
             return

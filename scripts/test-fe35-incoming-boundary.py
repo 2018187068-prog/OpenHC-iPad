@@ -280,6 +280,46 @@ def run_case(executable, case, mode):
             server.close()
 
 
+def wifi_handoff_cases(executable):
+    controller = event(0x1b, b'\x78\x56\x05')
+    modem = event(0x87, b'\x8d', channel=0x2345)
+    wrong_cid = event(0x87, b'\x8d', channel=0x3456)
+    cases = (
+        ('controller', controller, True, '0,0', '1,0,1'),
+        ('modem', modem, True, '0,0', '1,0,1'),
+        ('notification_only', modem, False, '-1,3', '1,-1,0'),
+        ('wrong_cid', wrong_cid, True, '-1,3', '-2,-2,0'),
+    )
+    for label, note, complete, release_result, wifi_result in cases:
+        for mode in ('listener-release', 'wifi-receive'):
+            case = mode + '_' + label
+            with socket.socket() as server:
+                server.bind(('127.0.0.1', 0))
+                server.listen(1)
+                server.settimeout(8)
+                daemon = 'tcp:' + str(server.getsockname()[1])
+                with subprocess.Popen([str(executable), daemon, mode], stdout=subprocess.PIPE,
+                                      stderr=subprocess.PIPE, text=True) as proc:
+                    with server.accept()[0] as conn:
+                        conn.settimeout(6)
+                        if mode == 'listener-release':
+                            peer.read_command(conn, 0x31, struct.pack('<I', 0x10002))
+                            peer.read_command(conn, 0x43, bytes([17, 0]))
+                            peer.read_command(conn, 1, b'')
+                            followup = event(0x60, b'\x02')
+                            expected = 'FE35_LISTENER_RELEASE=' + release_result
+                        else:
+                            followup = struct.pack('<HHHB', 7, 0x2345, 1, 1)
+                            expected = 'FE35_WIFI_RECEIVE=' + wifi_result
+                        conn.sendall(note + (followup if complete else b''))
+                        if not complete:
+                            conn.shutdown(socket.SHUT_WR)
+                        stdout, stderr = proc.communicate(timeout=6)
+                assert proc.returncode == 0, (case, proc.returncode, stdout, stderr)
+                assert expected in stdout.splitlines(), (case, expected, stdout, stderr)
+            yield dict(case=case, native_stdout=stdout)
+
+
 def diagnostic_regression():
     left, right = socket.socketpair()
     try:
@@ -353,6 +393,9 @@ def run_suite(executable, output=None):
     for case, mode in cases:
         rows.append(run_case(executable, case, mode))
         print('FE35_INCOMING_PRODUCTION_C_SOCKET_CASE_OK=' + case)
+    for row in wifi_handoff_cases(executable):
+        rows.append(row)
+        print('FE35_INCOMING_PRODUCTION_C_SOCKET_CASE_OK=' + row['case'])
     if output:
         Path(output).write_text(json.dumps(dict(boundary='actual-production-C-real-loopback;injected-bridge-owner-and-five-syscall-faults;not-device',
                                                results=rows), indent=2) + '\n', encoding='ascii')

@@ -66,13 +66,8 @@ static int observe(void *context, int64_t generation, const char *kind, int chan
     if (!strcmp(kind, "SDP_READY")) notifications[2]++;
     return 0; /* Injected owner callback, no cancellation or timing emulation. */
 }
-int main(int argc, char **argv) {
-    if (argc != 4) return 2;
-#ifdef OPENHC_WINDOWS_SOCKET_TEST
-    WSADATA wsa;
-    if (WSAStartup(MAKEWORD(2, 2), &wsa)) return 3;
-#endif
-    fault_mode = atoi(argv[3]);
+static int run_incoming(const char *daemon, const char *run_dir, const char *fault) {
+    fault_mode = atoi(fault);
     if (fault_mode < 0 || fault_mode > 5) return 2;
     fe35_bridge_input input = {.root_key_size=16, .const_a_size=16, .const_b_size=16};
     strcpy(input.device_id, "synthetic-exception");
@@ -80,12 +75,48 @@ int main(int argc, char **argv) {
     if (!bridge) return 4;
     fe35_scan_transport scan = {.generation=1, .stop_fd=-1, .notify=observe};
     bool confirmed = false;
-    int result = transport_inbound(-1, 0, NULL, argv[1], argv[2], bridge, &scan, &confirmed, NULL, NULL);
+    int result = transport_inbound(-1, 0, NULL, daemon, run_dir, bridge, &scan, &confirmed, NULL, NULL);
     printf("FE35_INCOMING_C_COMPLETION=1,%d,%d\n", confirmed, result);
     printf("FE35_INCOMING_C_CALLBACKS=%d,%d,%d\n", notifications[0],notifications[1],notifications[2]);
     printf("FE35_INCOMING_C_FAULTS=%d\n", fault_count);
+    return 0; /* Python independently checks protocol status and cleanup. */
+}
+
+static int run_wifi_handoff(const char *daemon, const char *mode) {
+    const uint16_t control_cid = 0x2345;
+    int fd = connect_daemon(daemon);
+    if (fd < 0) return 6;
+    auth_strict_exchange = 1;
+    if (!strcmp(mode, "listener-release")) {
+        int stage = 0;
+        int result = close_auth_listener(fd, 17, 0x10002, &stage, control_cid);
+        printf("FE35_LISTENER_RELEASE=%d,%d\n", result, stage);
+    } else {
+        uint16_t type, channel;
+        uint8_t body[1024];
+        size_t size;
+        int64_t deadline = now_ms() + 4000;
+        int first = receive_wifi_packet(fd, control_cid, &type, &channel, body, &size, deadline, NULL);
+        int result = first;
+        if (first == 1) {
+            result = receive_wifi_packet(fd, control_cid, &type, &channel, body, &size, deadline, NULL);
+        }
+        int data_matches = result == 0 && type == 7 && channel == control_cid && size == 1 && body[0] == 1;
+        printf("FE35_WIFI_RECEIVE=%d,%d,%d\n", first, result, data_matches);
+    }
+    return incoming_test_close(fd) ? 7 : 0;
+}
+
+int main(int argc, char **argv) {
+    if (argc != 4 && (argc != 3 ||
+        (strcmp(argv[2], "listener-release") && strcmp(argv[2], "wifi-receive")))) return 2;
+#ifdef OPENHC_WINDOWS_SOCKET_TEST
+    WSADATA wsa;
+    if (WSAStartup(MAKEWORD(2, 2), &wsa)) return 3;
+#endif
+    int result = argc == 4 ? run_incoming(argv[1], argv[2], argv[3]) : run_wifi_handoff(argv[1], argv[2]);
 #ifdef OPENHC_WINDOWS_SOCKET_TEST
     if (WSACleanup()) return 5;
 #endif
-    return 0; /* Python independently checks protocol status and cleanup. */
+    return result;
 }

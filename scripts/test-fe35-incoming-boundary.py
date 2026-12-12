@@ -118,7 +118,8 @@ def run_case(executable, case, mode):
                                        struct.pack('<H', 0x5678) + bytes([16]) +
                                        struct.pack('<HHB', 0x2345, 512, 1))
                         if case == 'prequeued_open':
-                            conn.sendall(notifications + opened)
+                            pre_open_data = struct.pack('<HHH', 7, 0x2345, 4) + b'\x01\x02\x03\x04'
+                            conn.sendall(notifications + pre_open_data + opened)
                             kind, channel, body = peer.read_packet(conn)
                             assert (kind, channel, body) == (7, 0x2345, b'\x7f\x80\x80\x80')
                             conn.sendall(event(0x81, struct.pack('<H', 0x2345)))
@@ -207,7 +208,7 @@ def run_case(executable, case, mode):
                 fields = {key: int(value) for key, value in (item.split('=') for item in records[0].split())}
                 assert before <= success <= fields['start_ms'] <= fields['deadline_ms'] <= fields['start_ms'] + 150
                 assert fields['start_ms'] <= fields['end_ms'] <= cleanup_start
-                assert fields['attempts'] == {'prequeued_open': 13, 'open_no_header_timeout': 3,
+                assert fields['attempts'] == {'prequeued_open': 14, 'open_no_header_timeout': 3,
                                               'open_failed': 3}.get(case, 1)
                 expected_open = {
                     'prequeued_open': (0, 3, 15, 15, 0, 4, 128, 1),

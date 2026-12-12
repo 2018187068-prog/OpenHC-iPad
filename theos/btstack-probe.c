@@ -1281,7 +1281,7 @@ static int transport_inbound(int authenticated_fd, int64_t original_deadline,
         for (unsigned n = 0; n < 64; ++n) {
 #if defined(OHC_DEMO_LOCAL_OWNER) || defined(OPENHC_BTSTACK_TEST) || defined(OPENHC_FE35_SIMULATOR_TEST)
             const char *rejection = NULL;
-            int received = receive_transport_packet_detail(fd, 0, &packet_type, &packet_channel,
+            int received = receive_transport_packet_detail(fd, cid, &packet_type, &packet_channel,
                                                            body, &size, deadline, run_dir, &rejection,
                                                            rejected_header);
 #else

@@ -19,6 +19,10 @@ NS_ASSUME_NONNULL_BEGIN
 - (NSString *)acceptedPeerIPv4;
 - (BOOL)close;
 @optional
+#ifdef OHC_DEMO_LOCAL_OWNER
+/* Latest diagnostic sample. Zero means no stage is available. */
+- (unsigned)demoReadinessStage;
+#endif
 /* Device phase boundary. Called once only after FE36 authentication and
  * private session-key handoff. May acquire the original network provider,
  * never renew the lease. Failure stops the same session before advertising. */

@@ -50,6 +50,12 @@
 - (OHCBWifiNetworkConfig *)poll { return _ready && [self current]?[_platform poll]:nil; }
 - (int)openListener { return _ready && [self current]?[_platform openListener]:-1; }
 - (NSString *)acceptedPeerIPv4 { return _ready && [self current]?[_platform acceptedPeerIPv4]:@""; }
+#ifdef OHC_DEMO_LOCAL_OWNER
+- (unsigned)demoReadinessStage {
+    if(!_ready || ![self current] || ![_platform respondsToSelector:@selector(demoReadinessStage)])return 0;
+    return [_platform demoReadinessStage];
+}
+#endif
 - (BOOL)close {
     if(_closed)return _closeCertain;
     _closed=YES;_ready=NO;

@@ -104,6 +104,11 @@ jobs:
           grep -q 'onControlSdpReadyGeneration:' "$header"
           grep -q 'onTransportEventGeneration:' "$header"
           grep -q 'takeAuthHandoffGeneration:' "$header"
+          xcrun --sdk macosx clang -fobjc-arc -Wall -Wextra -Werror -DOHC_DEMO_LOCAL_OWNER \
+            -iframework bridge/build/bin/iosArm64/releaseFramework -framework Foundation \
+            scripts/deferred-device-nearby-darwin-tests.m theos/scan-owner/ScanDeviceNearbyNetwork.m \
+            -o "$RUNNER_TEMP/deferred-demo-network"
+          "$RUNNER_TEMP/deferred-demo-network"
           cp "$header" artifacts/iosArm64/OpenHCBridge-ObjC-API.h
           cp -R bridge/build/bin/iosArm64/releaseFramework/OpenHCBridge.framework artifacts/iosArm64/
           bash scripts/verify-apple-artifact.sh artifacts/iosArm64/OpenHCBridge.framework 2>&1 | tee artifacts/logs/framework-inspection.log

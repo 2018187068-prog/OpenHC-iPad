@@ -16,9 +16,47 @@ id<OHCNearbyNetwork> ohc_device_nearby_network_platform(const ohc_native_binding
 }
 bool ohc_device_nearby_network_interface(id<OHCNearbyNetwork> network) { return network!=nil; }
 
+#ifdef OHC_DEMO_LOCAL_OWNER
+#include "../theos/Fe35InboundStage.h"
+
+@interface OHCReadinessFixture : NSObject <OHCNearbyNetwork>
+@property(nonatomic) unsigned stage;
+@end
+@implementation OHCReadinessFixture
+- (OHCBWifiNetworkConfig *)poll { return nil; }
+- (int)openListener { return -1; }
+- (NSString *)acceptedPeerIPv4 { return @""; }
+- (BOOL)close { return YES; }
+- (unsigned)demoReadinessStage { return self.stage; }
+@end
+
+static void test_demo_readiness(const ohc_native_binding *pin) {
+    OHCReadinessFixture *provider=[OHCReadinessFixture new];
+    provider.stage=ohc_fe35_inbound_stage_code("WIFI_BRIDGE_ADDRESS_NOT_READY");
+    __block unsigned factoryCalls=0;
+    id<OHCNearbyNetwork> network=ohc_device_nearby_network_with_factory(pin,
+        ^id<OHCNearbyNetwork>(const ohc_native_binding *binding) {
+            assert(binding->launch.generation==7 && binding->launch.deadline==200);
+            factoryCalls++;
+            return provider;
+        });
+    assert(network && [network respondsToSelector:@selector(demoReadinessStage)]);
+    assert([network demoReadinessStage]==0 && factoryCalls==0);
+    assert([network beginAuthenticatedGeneration:7 deadline:200] && factoryCalls==1);
+    assert(provider.stage && [network demoReadinessStage]==provider.stage);
+    provider.stage=ohc_fe35_inbound_stage_code("WIFI_NETWORK_READY_NEGOTIATION");
+    assert(provider.stage && [network demoReadinessStage]==provider.stage && factoryCalls==1);
+    assert([network close] && [network demoReadinessStage]==0);
+}
+#endif
+
 int main(void) {
     @autoreleasepool {
         const ohc_native_binding pin={.launch={.generation=7,.deadline=200},.video={.generation=7,.deadline=200}};
+#ifdef OHC_DEMO_LOCAL_OWNER
+        test_demo_readiness(&pin);
+        puts("DEFERRED_DEMO_READINESS_FORWARDING_OK");
+#endif
         id<OHCNearbyNetwork> preScan=ohc_device_nearby_network(&pin);
         assert(preScan && !samples && !acquisitions && ![preScan poll] && [preScan openListener]==-1);
         assert([preScan close] && [preScan close] && !samples && !acquisitions);

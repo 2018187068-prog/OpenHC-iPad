@@ -1160,16 +1160,10 @@ static int wifi_failure(const char **stage,const char *failure) {
 static const char *wifi_fe35_closed_stage(int wants_listen,int reported_listen,
                                            int wait_tcp,int listener_readable,unsigned network_stage) {
     if(!wait_tcp && !wants_listen) {
-        if(network_stage==ohc_fe35_inbound_stage_code("WIFI_BRIDGE_ADDRESS_NOT_READY"))
-            return "WIFI_BRIDGE_ADDRESS_NOT_READY";
-        if(network_stage==ohc_fe35_inbound_stage_code("WIFI_RADIO_PARAMETERS_UNAVAILABLE"))
-            return "WIFI_RADIO_PARAMETERS_UNAVAILABLE";
-        if(network_stage==ohc_fe35_inbound_stage_code("WIFI_HOTSPOT_STATE_NOT_READY"))
-            return "WIFI_HOTSPOT_STATE_NOT_READY";
-        if(network_stage==ohc_fe35_inbound_stage_code("WIFI_NETWORK_READY_NEGOTIATION"))
-            return "WIFI_NETWORK_READY_NEGOTIATION";
-        if(network_stage==ohc_fe35_inbound_stage_code("WIFI_NETWORK_READINESS_UNKNOWN"))
-            return "WIFI_NETWORK_READINESS_UNKNOWN";
+        /* The append-only stage table keeps all network readiness results together. */
+        if(network_stage>=ohc_fe35_inbound_stage_code("WIFI_BRIDGE_ADDRESS_NOT_READY") &&
+           network_stage<=ohc_fe35_inbound_stage_code("WIFI_RADIO_CLOSE_FAILED"))
+            return ohc_fe35_inbound_stages[network_stage];
     }
     if(!wants_listen) return "WIFI_FE35_CLOSED_BEFORE_LISTEN";
     if(reported_listen && !wait_tcp) return "WIFI_FE35_CLOSED_LISTENING";

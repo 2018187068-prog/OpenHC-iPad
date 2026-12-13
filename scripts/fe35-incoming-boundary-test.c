@@ -223,6 +223,19 @@ static int run_wifi_close_stages(void) {
             ohc_fe35_inbound_stage_code("WIFI_NETWORK_READY_NEGOTIATION")),
         wifi_fe35_closed_stage(0, 0, 0, 0,
             ohc_fe35_inbound_stage_code("WIFI_NETWORK_READINESS_UNKNOWN")));
+    printf("FE35_WIFI_RADIO_DIAGNOSTICS=%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n",
+        wifi_fe35_closed_stage(0, 0, 0, 0, ohc_fe35_inbound_stage_code("WIFI_RADIO_INTERFACE_MISSING")),
+        wifi_fe35_closed_stage(0, 0, 0, 0, ohc_fe35_inbound_stage_code("WIFI_RADIO_OPEN_FAILED")),
+        wifi_fe35_closed_stage(0, 0, 0, 0, ohc_fe35_inbound_stage_code("WIFI_RADIO_MODE_QUERY_FAILED")),
+        wifi_fe35_closed_stage(0, 0, 0, 0, ohc_fe35_inbound_stage_code("WIFI_RADIO_MODE_INVALID")),
+        wifi_fe35_closed_stage(0, 0, 0, 0, ohc_fe35_inbound_stage_code("WIFI_RADIO_BSSID_QUERY_FAILED")),
+        wifi_fe35_closed_stage(0, 0, 0, 0, ohc_fe35_inbound_stage_code("WIFI_RADIO_BSSID_INVALID")),
+        wifi_fe35_closed_stage(0, 0, 0, 0, ohc_fe35_inbound_stage_code("WIFI_RADIO_CHANNEL_QUERY_FAILED")),
+        wifi_fe35_closed_stage(0, 0, 0, 0, ohc_fe35_inbound_stage_code("WIFI_RADIO_CHANNEL_INVALID")),
+        wifi_fe35_closed_stage(0, 0, 0, 0, ohc_fe35_inbound_stage_code("WIFI_RADIO_BAND_UNSUPPORTED")),
+        wifi_fe35_closed_stage(0, 0, 0, 0, ohc_fe35_inbound_stage_code("WIFI_RADIO_INTERFACE_CHANGED")),
+        wifi_fe35_closed_stage(0, 0, 0, 0, ohc_fe35_inbound_stage_code("WIFI_RADIO_SAMPLE_INCONSISTENT")),
+        wifi_fe35_closed_stage(0, 0, 0, 0, ohc_fe35_inbound_stage_code("WIFI_RADIO_CLOSE_FAILED")));
     unsigned recognized = ohc_fe35_inbound_stage_code("WIFI_FE35_CLOSED_BEFORE_LISTEN") &&
         ohc_fe35_inbound_stage_code("WIFI_FE35_CLOSED_LISTENING") &&
         ohc_fe35_inbound_stage_code("WIFI_FE35_CLOSED_TCP_WAIT") &&
@@ -231,7 +244,19 @@ static int run_wifi_close_stages(void) {
         ohc_fe35_inbound_stage_code("WIFI_RADIO_PARAMETERS_UNAVAILABLE") &&
         ohc_fe35_inbound_stage_code("WIFI_HOTSPOT_STATE_NOT_READY") &&
         ohc_fe35_inbound_stage_code("WIFI_NETWORK_READY_NEGOTIATION") &&
-        ohc_fe35_inbound_stage_code("WIFI_NETWORK_READINESS_UNKNOWN");
+        ohc_fe35_inbound_stage_code("WIFI_NETWORK_READINESS_UNKNOWN") &&
+        ohc_fe35_inbound_stage_code("WIFI_RADIO_INTERFACE_MISSING") &&
+        ohc_fe35_inbound_stage_code("WIFI_RADIO_OPEN_FAILED") &&
+        ohc_fe35_inbound_stage_code("WIFI_RADIO_MODE_QUERY_FAILED") &&
+        ohc_fe35_inbound_stage_code("WIFI_RADIO_MODE_INVALID") &&
+        ohc_fe35_inbound_stage_code("WIFI_RADIO_BSSID_QUERY_FAILED") &&
+        ohc_fe35_inbound_stage_code("WIFI_RADIO_BSSID_INVALID") &&
+        ohc_fe35_inbound_stage_code("WIFI_RADIO_CHANNEL_QUERY_FAILED") &&
+        ohc_fe35_inbound_stage_code("WIFI_RADIO_CHANNEL_INVALID") &&
+        ohc_fe35_inbound_stage_code("WIFI_RADIO_BAND_UNSUPPORTED") &&
+        ohc_fe35_inbound_stage_code("WIFI_RADIO_INTERFACE_CHANGED") &&
+        ohc_fe35_inbound_stage_code("WIFI_RADIO_SAMPLE_INCONSISTENT") &&
+        ohc_fe35_inbound_stage_code("WIFI_RADIO_CLOSE_FAILED");
     int close_failed = 0;
     close_failed |= incoming_test_close(control_fd);
     close_failed |= incoming_test_close(control_peer);

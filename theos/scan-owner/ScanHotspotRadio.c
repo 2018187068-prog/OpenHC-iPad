@@ -76,31 +76,49 @@ static unsigned frequency(unsigned channel,unsigned flags) {
 static bool same(const ohc_hotspot_radio *a,const ohc_hotspot_radio *b) {
     return a->interface_index==b->interface_index && a->frequency_mhz==b->frequency_mhz && !memcmp(a->bssid,b->bssid,6);
 }
-static bool read_on(int fd,ohc_hotspot_radio *out) {
+static bool read_on(int fd,ohc_hotspot_radio *out,ohc_hotspot_radio_result *result) {
     const unsigned before=radio_index();
     ohc_ap_mode mode={0};ohc_ap_bssid bssid={0};ohc_ap_channel channel={0};
     uint32_t received;
-    if(!before || !radio_get(fd,OHC_AP_GET_MODE,&mode,sizeof(mode),&received) ||
-       received!=sizeof(mode) || mode.version!=1 || mode.mode!=OHC_AP_HOST_MODE ||
-       !radio_get(fd,OHC_AP_GET_BSSID,&bssid,sizeof(bssid),&received) ||
-       received!=sizeof(bssid) || bssid.version!=1 || !station_address(bssid.address) ||
-       !radio_get(fd,OHC_AP_GET_CHANNEL,&channel,sizeof(channel),&received) ||
-       received!=sizeof(channel) || channel.version!=1 || channel.channel_version!=1 ||
-       radio_index()!=before)return false;
+    if(!before) {*result=OHC_HOTSPOT_RADIO_INTERFACE_MISSING;return false;}
+    if(!radio_get(fd,OHC_AP_GET_MODE,&mode,sizeof(mode),&received)) {*result=OHC_HOTSPOT_RADIO_MODE_QUERY_FAILED;return false;}
+    if(received!=sizeof(mode) || mode.version!=1 || mode.mode!=OHC_AP_HOST_MODE) {
+        *result=OHC_HOTSPOT_RADIO_MODE_INVALID;return false;
+    }
+    if(!radio_get(fd,OHC_AP_GET_BSSID,&bssid,sizeof(bssid),&received)) {*result=OHC_HOTSPOT_RADIO_BSSID_QUERY_FAILED;return false;}
+    if(received!=sizeof(bssid) || bssid.version!=1 || !station_address(bssid.address)) {
+        *result=OHC_HOTSPOT_RADIO_BSSID_INVALID;return false;
+    }
+    if(!radio_get(fd,OHC_AP_GET_CHANNEL,&channel,sizeof(channel),&received)) {*result=OHC_HOTSPOT_RADIO_CHANNEL_QUERY_FAILED;return false;}
+    if(received!=sizeof(channel) || channel.version!=1 || channel.channel_version!=1) {
+        *result=OHC_HOTSPOT_RADIO_CHANNEL_INVALID;return false;
+    }
+    if(radio_index()!=before) {*result=OHC_HOTSPOT_RADIO_INTERFACE_CHANGED;return false;}
     const unsigned mhz=frequency(channel.number,channel.flags);
-    if(!mhz)return false;
+    if(!mhz) {*result=OHC_HOTSPOT_RADIO_BAND_UNSUPPORTED;return false;}
     *out=(ohc_hotspot_radio){.interface_index=before,.frequency_mhz=mhz};
     memcpy(out->bssid,bssid.address,6);
     return true;
 }
 
 bool ohc_hotspot_radio_read(ohc_hotspot_radio *out) {
+    return ohc_hotspot_radio_read_diagnostic(out,NULL);
+}
+
+bool ohc_hotspot_radio_read_diagnostic(ohc_hotspot_radio *out,ohc_hotspot_radio_result *result) {
+    if(result)*result=OHC_HOTSPOT_RADIO_OPEN_FAILED;
     if(!out)return false;
     *out=(ohc_hotspot_radio){0};
     int fd=radio_open();if(fd<0)return false;
     ohc_hotspot_radio first,second;
-    const bool read=read_on(fd,&first) && read_on(fd,&second) && same(&first,&second);
-    if(!radio_close(fd) || !read)return false;
+    ohc_hotspot_radio_result failure=OHC_HOTSPOT_RADIO_OK;
+    bool read=read_on(fd,&first,&failure);
+    if(read && !read_on(fd,&second,&failure))read=false;
+    if(read && !same(&first,&second)) {failure=OHC_HOTSPOT_RADIO_SAMPLE_INCONSISTENT;read=false;}
+    const bool closed=radio_close(fd);
+    if(!closed)failure=OHC_HOTSPOT_RADIO_CLOSE_FAILED;
+    if(result)*result=read && closed?OHC_HOTSPOT_RADIO_OK:failure;
+    if(!closed || !read)return false;
     *out=first;
     return true;
 }
@@ -111,7 +129,8 @@ bool ohc_hotspot_radio_has_station(const ohc_hotspot_radio *expected,const uint8
     int fd=radio_open();if(fd<0)return false;
     ohc_hotspot_radio before,after;
     ohc_ap_stations stations={0};uint32_t received;
-    bool ok=read_on(fd,&before) && same(expected,&before) &&
+    ohc_hotspot_radio_result ignored;
+    bool ok=read_on(fd,&before,&ignored) && same(expected,&before) &&
         radio_get(fd,OHC_AP_GET_STATIONS,&stations,sizeof(stations),&received) &&
         stations.version==1 && stations.count<OHC_AP_MAX_STATIONS &&
         (received==sizeof(stations) || received==8+stations.count*sizeof(stations.rows[0]));
@@ -125,12 +144,17 @@ bool ohc_hotspot_radio_has_station(const ohc_hotspot_radio *expected,const uint8
             if(!memcmp(row->address,station,6))matches++;
         }
     }
-    ok=ok && matches==1 && read_on(fd,&after) && same(expected,&after);
+    ok=ok && matches==1 && read_on(fd,&after,&ignored) && same(expected,&after);
     return radio_close(fd) && ok;
 }
 #else
 bool ohc_hotspot_radio_read(ohc_hotspot_radio *out) {
     if(out)*out=(ohc_hotspot_radio){0};
+    return false;
+}
+bool ohc_hotspot_radio_read_diagnostic(ohc_hotspot_radio *out,ohc_hotspot_radio_result *result) {
+    if(out)*out=(ohc_hotspot_radio){0};
+    if(result)*result=OHC_HOTSPOT_RADIO_OPEN_FAILED;
     return false;
 }
 bool ohc_hotspot_radio_has_station(const ohc_hotspot_radio *expected,const uint8_t station[6]) {

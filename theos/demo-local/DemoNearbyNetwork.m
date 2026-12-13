@@ -126,8 +126,19 @@ static bool request_armed_on(void *ctx,ohc_hotspot_state wanted) {
         _readinessStage=ohc_fe35_inbound_stage_code("WIFI_BRIDGE_ADDRESS_NOT_READY");
         return nil;
     }
-    if(!ohc_hotspot_radio_read(&_radio)) {
-        _readinessStage=ohc_fe35_inbound_stage_code("WIFI_RADIO_PARAMETERS_UNAVAILABLE");
+    ohc_hotspot_radio_result radio_result;
+    if(!ohc_hotspot_radio_read_diagnostic(&_radio,&radio_result)) {
+        static const char *const radio_stages[]={
+            "WIFI_NETWORK_READY_NEGOTIATION", "WIFI_RADIO_INTERFACE_MISSING", "WIFI_RADIO_OPEN_FAILED",
+            "WIFI_RADIO_MODE_QUERY_FAILED", "WIFI_RADIO_MODE_INVALID", "WIFI_RADIO_BSSID_QUERY_FAILED",
+            "WIFI_RADIO_BSSID_INVALID", "WIFI_RADIO_CHANNEL_QUERY_FAILED", "WIFI_RADIO_CHANNEL_INVALID",
+            "WIFI_RADIO_BAND_UNSUPPORTED", "WIFI_RADIO_INTERFACE_CHANGED",
+            "WIFI_RADIO_SAMPLE_INCONSISTENT", "WIFI_RADIO_CLOSE_FAILED"
+        };
+        _readinessStage=radio_result>=OHC_HOTSPOT_RADIO_INTERFACE_MISSING &&
+            radio_result<=OHC_HOTSPOT_RADIO_CLOSE_FAILED ?
+            ohc_fe35_inbound_stage_code(radio_stages[radio_result]) :
+            ohc_fe35_inbound_stage_code("WIFI_RADIO_PARAMETERS_UNAVAILABLE");
         return nil;
     }
     if(!ohc_hotspot_ready(&_life,&_mis)) {

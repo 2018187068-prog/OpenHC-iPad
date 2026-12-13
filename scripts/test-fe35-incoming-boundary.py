@@ -418,6 +418,12 @@ def wifi_close_stage_cases(executable):
                  'WIFI_HOTSPOT_STATE_NOT_READY,WIFI_NETWORK_READY_NEGOTIATION,'
                  'WIFI_NETWORK_READINESS_UNKNOWN')
     assert readiness in proc.stdout.splitlines(), (readiness, proc.stdout, proc.stderr)
+    radio = ('FE35_WIFI_RADIO_DIAGNOSTICS=' +
+             'WIFI_RADIO_INTERFACE_MISSING,WIFI_RADIO_OPEN_FAILED,WIFI_RADIO_MODE_QUERY_FAILED,'
+             'WIFI_RADIO_MODE_INVALID,WIFI_RADIO_BSSID_QUERY_FAILED,WIFI_RADIO_BSSID_INVALID,'
+             'WIFI_RADIO_CHANNEL_QUERY_FAILED,WIFI_RADIO_CHANNEL_INVALID,WIFI_RADIO_BAND_UNSUPPORTED,'
+             'WIFI_RADIO_INTERFACE_CHANGED,WIFI_RADIO_SAMPLE_INCONSISTENT,WIFI_RADIO_CLOSE_FAILED')
+    assert radio in proc.stdout.splitlines(), (radio, proc.stdout, proc.stderr)
     return dict(case='wifi-close-stage-readiness', native_stdout=proc.stdout)
 
 

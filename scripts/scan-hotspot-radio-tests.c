@@ -7,32 +7,43 @@
 static const uint8_t ap[6]={2,3,4,5,6,7}, phone[6]={6,3,4,5,6,7}, other[6]={10,3,4,5,6,7};
 static enum {
     GOOD, NOT_AP, BAD_BAND, BAD_BSSID_SIZE, BAD_SCHEMA, SWAPPED, NO_STATION,
-    DUPLICATE, FULL, SHORT_TABLE, INVALID_STATION, AP_REPLACED, BAD_CLOSE, UNSUPPORTED
+    DUPLICATE, FULL, SHORT_TABLE, INVALID_STATION, AP_REPLACED, BAD_CLOSE, UNSUPPORTED,
+    NO_INTERFACE, OPEN_FAILED, MODE_QUERY, MODE_INVALID, BSSID_QUERY, BSSID_INVALID,
+    CHANNEL_QUERY, CHANNEL_INVALID, BAND_INVALID, INDEX_CHANGED, SAMPLE_CHANGED
 } fact;
 static unsigned calls,opens,closes;
-int ohc_test_radio_open(void) {opens++;return 9;}
-unsigned ohc_test_radio_index(void) {return 18;}
+static unsigned index_calls;
+int ohc_test_radio_open(void) {if(fact==OPEN_FAILED)return -1;opens++;return 9;}
+unsigned ohc_test_radio_index(void) {
+    index_calls++;
+    if(fact==NO_INTERFACE)return 0;
+    if(fact==INDEX_CHANGED && index_calls>=2)return 19;
+    return 18;
+}
 bool ohc_test_radio_close(int fd) {assert(fd==9);closes++;return fact!=BAD_CLOSE;}
 bool ohc_test_radio_get(int fd,int kind,void *out,uint32_t capacity,uint32_t *length) {
     assert(fd==9);calls++;*length=capacity;
     switch(kind) {
         case OHC_AP_GET_MODE: {
             assert(capacity==sizeof(ohc_ap_mode));
-            *(ohc_ap_mode *)out=(ohc_ap_mode){1,fact==NOT_AP?1:OHC_AP_HOST_MODE};
-            return fact!=UNSUPPORTED;
+            *(ohc_ap_mode *)out=(ohc_ap_mode){fact==MODE_INVALID?2:1,
+                fact==NOT_AP || fact==MODE_INVALID?1:OHC_AP_HOST_MODE};
+            return fact!=UNSUPPORTED && fact!=MODE_QUERY;
         }
         case OHC_AP_GET_BSSID: {
             assert(capacity==sizeof(ohc_ap_bssid));
-            ohc_ap_bssid *b=out;b->version=1;
-            memcpy(b->address,fact==AP_REPLACED && calls>=6?other:ap,6);
+            ohc_ap_bssid *b=out;b->version=fact==BSSID_INVALID?2:1;
+            memcpy(b->address,(fact==AP_REPLACED && calls>=6) || (fact==SAMPLE_CHANGED && calls>=5)?other:ap,6);
             if(fact==BAD_BSSID_SIZE)*length=4;
-            return true;
+            if(fact==BSSID_INVALID)b->address[0]=1;
+            return fact!=BSSID_QUERY;
         }
         case OHC_AP_GET_CHANNEL: {
             assert(capacity==sizeof(ohc_ap_channel));
-            *(ohc_ap_channel *)out=(ohc_ap_channel){1,fact==BAD_SCHEMA?2:1,6,
-                fact==BAD_BAND?(OHC_AP_BAND_2|OHC_AP_BAND_5):OHC_AP_BAND_2};
-            return true;
+            *(ohc_ap_channel *)out=(ohc_ap_channel){1,fact==BAD_SCHEMA || fact==CHANNEL_INVALID?2:1,
+                fact==CHANNEL_INVALID?0:6,
+                fact==BAD_BAND || fact==BAND_INVALID?(OHC_AP_BAND_2|OHC_AP_BAND_5):OHC_AP_BAND_2};
+            return fact!=CHANNEL_QUERY;
         }
         case OHC_AP_GET_STATIONS: {
             assert(capacity==sizeof(ohc_ap_stations));
@@ -47,6 +58,16 @@ bool ohc_test_radio_get(int fd,int kind,void *out,uint32_t capacity,uint32_t *le
         default:assert(false);return false;
     }
 }
+static void expect_radio_failure(int scenario,ohc_hotspot_radio_result expected) {
+    ohc_hotspot_radio radio;ohc_hotspot_radio_result result=OHC_HOTSPOT_RADIO_OK;
+    fact=scenario;calls=0;index_calls=0;
+    assert(!ohc_hotspot_radio_read_diagnostic(&radio,&result));
+    assert(result==expected && !radio.interface_index && !radio.frequency_mhz &&
+        !memcmp(radio.bssid,(uint8_t[6]){0},6));
+    calls=0;index_calls=0;
+    assert(!ohc_hotspot_radio_read(&radio) && !radio.interface_index && !radio.frequency_mhz &&
+        !memcmp(radio.bssid,(uint8_t[6]){0},6));
+}
 int main(void) {
     uint8_t parsed[6];ohc_hotspot_radio radio;
     assert(ohc_hotspot_parse_mac("06:03:04:05:06:07",parsed) && !memcmp(parsed,phone,6));
@@ -59,6 +80,18 @@ int main(void) {
         assert(!ohc_hotspot_radio_read(&radio) && !radio.interface_index);
     }
     fact=UNSUPPORTED;assert(!ohc_hotspot_radio_read(&radio) && !radio.interface_index);
+    expect_radio_failure(NO_INTERFACE,OHC_HOTSPOT_RADIO_INTERFACE_MISSING);
+    expect_radio_failure(OPEN_FAILED,OHC_HOTSPOT_RADIO_OPEN_FAILED);
+    expect_radio_failure(MODE_QUERY,OHC_HOTSPOT_RADIO_MODE_QUERY_FAILED);
+    expect_radio_failure(MODE_INVALID,OHC_HOTSPOT_RADIO_MODE_INVALID);
+    expect_radio_failure(BSSID_QUERY,OHC_HOTSPOT_RADIO_BSSID_QUERY_FAILED);
+    expect_radio_failure(BSSID_INVALID,OHC_HOTSPOT_RADIO_BSSID_INVALID);
+    expect_radio_failure(CHANNEL_QUERY,OHC_HOTSPOT_RADIO_CHANNEL_QUERY_FAILED);
+    expect_radio_failure(CHANNEL_INVALID,OHC_HOTSPOT_RADIO_CHANNEL_INVALID);
+    expect_radio_failure(BAND_INVALID,OHC_HOTSPOT_RADIO_BAND_UNSUPPORTED);
+    expect_radio_failure(INDEX_CHANGED,OHC_HOTSPOT_RADIO_INTERFACE_CHANGED);
+    expect_radio_failure(SAMPLE_CHANGED,OHC_HOTSPOT_RADIO_SAMPLE_INCONSISTENT);
+    expect_radio_failure(BAD_CLOSE,OHC_HOTSPOT_RADIO_CLOSE_FAILED);
     fact=GOOD;assert(ohc_hotspot_radio_read(&radio) && radio.interface_index==18 &&
         radio.frequency_mhz==2437 && !memcmp(radio.bssid,ap,6));
     assert(ohc_hotspot_radio_has_station(&radio,phone));

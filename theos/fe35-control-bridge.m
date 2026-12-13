@@ -260,6 +260,7 @@ int fe35_scan_notify(void *context, int64_t generation, const char *kind,
 - (NSArray<OHCBFe35ControlBridgeEvent *> *)driveSpeaker:(int64_t)now;
 - (NSArray<OHCBFe35ControlBridgeEvent *> *)receiverEvents:(NSArray<OHCBFe35ControlBridgeEvent *> *)events now:(int64_t)now;
 - (NSArray<OHCBFe35ControlBridgeEvent *> *)driveReceiver:(int)fd now:(int64_t)now;
+- (unsigned)demoReadinessStage;
 @end
 @implementation OHCSpeakerPlaybackAdapter
 - (BOOL)permitsSpeakerAdvertisementGeneration:(int64_t)generation connection:(int64_t)connection deadlineMillis:(int64_t)deadline {
@@ -275,6 +276,10 @@ int fe35_scan_notify(void *context, int64_t generation, const char *kind,
     return [self.transport consumeSpeakerGeneration:generation ticket:ticket lane:lane navigation:navigation
         data:data offset:offset length:length];
 }
+@end
+
+@interface NSObject (OHCDemoNetworkReadiness)
+- (unsigned)demoReadinessStage;
 @end
 static void wipeSessionKey(uint8_t *bytes) {
     volatile uint8_t *p=bytes;for(size_t i=0;i<16;i++)p[i]=0;
@@ -297,7 +302,20 @@ static bool wifiCancel(void *p) { return [(__bridge OHCNearbyWifiTransport *)p c
 static fe35_bridge_batch wifiTcpStep(void *p,int fd,const uint8_t *bytes,size_t size,int64_t now) {
     return [(__bridge OHCNearbyWifiTransport *)p tcpStep:fd bytes:bytes size:size now:now];
 }
+unsigned demo_owner_wifi_readiness_stage(void *context) {
+    if(!context)return 0;
+    return [(__bridge OHCNearbyWifiTransport *)context demoReadinessStage];
+}
 @implementation OHCNearbyWifiTransport
+- (unsigned)demoReadinessStage {
+    [_networkLock lock];
+    unsigned stage=0;
+    @try {
+        if([_network respondsToSelector:@selector(demoReadinessStage)])
+            stage=[(NSObject *)_network demoReadinessStage];
+    } @finally { [_networkLock unlock]; }
+    return stage;
+}
 #ifdef OPENHC_SCAN_UI_TEST
 - (NSDictionary<NSString *, id> *)testSocketState {
     [_stateLock lock];

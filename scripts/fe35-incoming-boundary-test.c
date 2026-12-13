@@ -208,14 +208,30 @@ static int run_wifi_close_stages(void) {
     int valid_close = close_packet == 0 && type == 4 && channel == 0 && body_size == 4 &&
         body[0] == 0x81 && body[1] == 2 && body[2] == 0x45 && body[3] == 0x23;
     printf("FE35_WIFI_CLOSE_STAGES=%s,%s,%s,%s\n",
-        wifi_fe35_closed_stage(0, 0, 0, 0),
-        wifi_fe35_closed_stage(1, 1, 0, 0),
-        wifi_fe35_closed_stage(1, 1, 1, 0),
-        wifi_fe35_closed_stage(1, 1, 1, simultaneous_readiness));
+        wifi_fe35_closed_stage(0, 0, 0, 0, 0),
+        wifi_fe35_closed_stage(1, 1, 0, 0, 0),
+        wifi_fe35_closed_stage(1, 1, 1, 0, 0),
+        wifi_fe35_closed_stage(1, 1, 1, simultaneous_readiness, 0));
+    printf("FE35_WIFI_CLOSE_READINESS=%s,%s,%s,%s,%s\n",
+        wifi_fe35_closed_stage(0, 0, 0, 0,
+            ohc_fe35_inbound_stage_code("WIFI_BRIDGE_ADDRESS_NOT_READY")),
+        wifi_fe35_closed_stage(0, 0, 0, 0,
+            ohc_fe35_inbound_stage_code("WIFI_RADIO_PARAMETERS_UNAVAILABLE")),
+        wifi_fe35_closed_stage(0, 0, 0, 0,
+            ohc_fe35_inbound_stage_code("WIFI_HOTSPOT_STATE_NOT_READY")),
+        wifi_fe35_closed_stage(0, 0, 0, 0,
+            ohc_fe35_inbound_stage_code("WIFI_NETWORK_READY_NEGOTIATION")),
+        wifi_fe35_closed_stage(0, 0, 0, 0,
+            ohc_fe35_inbound_stage_code("WIFI_NETWORK_READINESS_UNKNOWN")));
     unsigned recognized = ohc_fe35_inbound_stage_code("WIFI_FE35_CLOSED_BEFORE_LISTEN") &&
         ohc_fe35_inbound_stage_code("WIFI_FE35_CLOSED_LISTENING") &&
         ohc_fe35_inbound_stage_code("WIFI_FE35_CLOSED_TCP_WAIT") &&
-        ohc_fe35_inbound_stage_code("WIFI_FE35_CLOSED_TCP_READY");
+        ohc_fe35_inbound_stage_code("WIFI_FE35_CLOSED_TCP_READY") &&
+        ohc_fe35_inbound_stage_code("WIFI_BRIDGE_ADDRESS_NOT_READY") &&
+        ohc_fe35_inbound_stage_code("WIFI_RADIO_PARAMETERS_UNAVAILABLE") &&
+        ohc_fe35_inbound_stage_code("WIFI_HOTSPOT_STATE_NOT_READY") &&
+        ohc_fe35_inbound_stage_code("WIFI_NETWORK_READY_NEGOTIATION") &&
+        ohc_fe35_inbound_stage_code("WIFI_NETWORK_READINESS_UNKNOWN");
     int close_failed = 0;
     close_failed |= incoming_test_close(control_fd);
     close_failed |= incoming_test_close(control_peer);

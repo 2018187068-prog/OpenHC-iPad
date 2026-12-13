@@ -37,6 +37,7 @@
 #ifdef OHC_DEMO_LOCAL_OWNER
 void demo_owner_report_inbound_stage(unsigned stage, const uint8_t rejected_header[2],
                                      const uint8_t packet_meta[OHC_FE35_PACKET_META_SIZE]);
+unsigned demo_owner_wifi_readiness_stage(void *context);
 #endif
 
 static int query(int fd, uint8_t ocf, uint8_t expected, uint8_t *reply, unsigned size);
@@ -1157,7 +1158,19 @@ static int wifi_failure(const char **stage,const char *failure) {
 }
 
 static const char *wifi_fe35_closed_stage(int wants_listen,int reported_listen,
-                                           int wait_tcp,int listener_readable) {
+                                           int wait_tcp,int listener_readable,unsigned network_stage) {
+    if(!wait_tcp && !wants_listen) {
+        if(network_stage==ohc_fe35_inbound_stage_code("WIFI_BRIDGE_ADDRESS_NOT_READY"))
+            return "WIFI_BRIDGE_ADDRESS_NOT_READY";
+        if(network_stage==ohc_fe35_inbound_stage_code("WIFI_RADIO_PARAMETERS_UNAVAILABLE"))
+            return "WIFI_RADIO_PARAMETERS_UNAVAILABLE";
+        if(network_stage==ohc_fe35_inbound_stage_code("WIFI_HOTSPOT_STATE_NOT_READY"))
+            return "WIFI_HOTSPOT_STATE_NOT_READY";
+        if(network_stage==ohc_fe35_inbound_stage_code("WIFI_NETWORK_READY_NEGOTIATION"))
+            return "WIFI_NETWORK_READY_NEGOTIATION";
+        if(network_stage==ohc_fe35_inbound_stage_code("WIFI_NETWORK_READINESS_UNKNOWN"))
+            return "WIFI_NETWORK_READINESS_UNKNOWN";
+    }
     if(!wants_listen) return "WIFI_FE35_CLOSED_BEFORE_LISTEN";
     if(reported_listen && !wait_tcp) return "WIFI_FE35_CLOSED_LISTENING";
     if(wait_tcp && listener_readable) return "WIFI_FE35_CLOSED_TCP_READY";
@@ -1208,8 +1221,13 @@ static int wifi_stream(int fd,const char *dir,fe35_bridge_handle bridge,fe35_wif
                 if(type==4) {
                     if(body[0]==0x81 && le16(body+2)==cid) {
                         *disconnected=1;
+#ifdef OHC_DEMO_LOCAL_OWNER
+                        const unsigned network_stage=demo_owner_wifi_readiness_stage(wifi->context);
+#else
+                        const unsigned network_stage=0;
+#endif
                         return wifi_failure(stage,wifi_fe35_closed_stage(wants_listen,reported_listen,
-                            wait_tcp,(p[1].revents&POLLIN)!=0)); /* before accepted TCP, FE35 EOF is fatal */
+                            wait_tcp,(p[1].revents&POLLIN)!=0,network_stage)); /* before accepted TCP, FE35 EOF is fatal */
                     }
                     *uncertain=1;
                     return wifi_failure(stage,"WIFI_FE35_PACKET_REJECTED");

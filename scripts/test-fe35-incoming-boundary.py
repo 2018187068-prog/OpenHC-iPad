@@ -413,6 +413,11 @@ def wifi_close_stage_cases(executable):
                 'WIFI_FE35_CLOSED_BEFORE_LISTEN,WIFI_FE35_CLOSED_LISTENING,'
                 'WIFI_FE35_CLOSED_TCP_WAIT,WIFI_FE35_CLOSED_TCP_READY')
     assert proc.returncode == 0 and expected in proc.stdout.splitlines(), (expected, proc.stdout, proc.stderr)
+    readiness = ('FE35_WIFI_CLOSE_READINESS=' +
+                 'WIFI_BRIDGE_ADDRESS_NOT_READY,WIFI_RADIO_PARAMETERS_UNAVAILABLE,'
+                 'WIFI_HOTSPOT_STATE_NOT_READY,WIFI_NETWORK_READY_NEGOTIATION,'
+                 'WIFI_NETWORK_READINESS_UNKNOWN')
+    assert readiness in proc.stdout.splitlines(), (readiness, proc.stdout, proc.stderr)
     return dict(case='wifi-close-stage-readiness', native_stdout=proc.stdout)
 
 

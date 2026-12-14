@@ -92,12 +92,12 @@ int main(void) {
     assert(demo_hotspot_arm(f.persisted,20,NULL,&borrowed)==ENOTSUP && !borrowed && !f.observations);
     assert(!demo_hotspot_arm(f.persisted,20,&r,&borrowed) && borrowed && !f.persisted);
     ohc_hotspot_lifecycle reused={0};
-    assert(demo_hotspot_borrow(&reused,7,20,&r.platform) && reused.phase==OHC_HOTSPOT_READY);
+    assert(demo_hotspot_adopt(&reused,7,20,&r.platform) && reused.phase==OHC_HOTSPOT_READY);
     assert(!demo_hotspot_recover(f.persisted,7,20,&r) && !f.on && !f.off && f.observations==2);
     f.facts=idle; /* Dropped after Guard's ACK: Owner may not fall back to ON. */
-    assert(!demo_hotspot_borrow(&reused,7,20,&r.platform) && !f.on && !f.off);
+    assert(!demo_hotspot_adopt(&reused,7,20,&r.platform) && !f.on && !f.off);
     f.facts=active;
-    assert(!demo_hotspot_borrow(&reused,7,10,&r.platform) && !f.on && !f.off);
+    assert(!demo_hotspot_adopt(&reused,7,10,&r.platform) && !f.on && !f.off);
     f.facts=(ohc_hotspot_facts){OHC_HOTSPOT_ON,OHC_HOTSPOT_BRIDGE_DOWN};
     assert(demo_hotspot_arm(f.persisted,20,&r,&borrowed)==EBUSY && !borrowed && !f.persisted);
     f.facts=(ohc_hotspot_facts){OHC_HOTSPOT_OFF,OHC_HOTSPOT_BRIDGE_UP};
@@ -139,5 +139,12 @@ int main(void) {
     /* A delayed ON that lands inside the quiet interval still gets OFF. */
     f=(fixture){.now=10,.persisted=DEMO_HOTSPOT_ARMED,.facts=idle,.late_on=610,.complete_off=true};
     assert(!demo_hotspot_recover(f.persisted,8,3000,&r) && f.off==1 && f.now>=1610);
-    puts("Demo hotspot recovery: read-only borrowing, ARM/OFF fences, quiet confirmation and fresh OFF retry passed");
+    f=(fixture){.now=10,.facts=idle,.complete_off=true};
+    assert(!demo_hotspot_arm(f.persisted,2000,&r,&borrowed) && !borrowed);
+    assert(request(&f,OHC_HOTSPOT_ON)); /* Observer receives ON after durable ARM. */
+    assert(f.persisted==DEMO_HOTSPOT_ARMED && f.on==1);
+    ohc_hotspot_lifecycle prepared={0};
+    assert(demo_hotspot_adopt(&prepared,9,2000,&r.platform) && f.on==1);
+    assert(!demo_hotspot_recover(f.persisted,9,2000,&r) && f.off==1);
+    puts("Demo hotspot recovery: pre-handoff preparation, authenticated adoption, borrowing and crash recovery passed");
 }

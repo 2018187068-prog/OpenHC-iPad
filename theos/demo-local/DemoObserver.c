@@ -1,12 +1,17 @@
 #include "DemoDarwin.h"
 #include "DemoHotspotDiscovery.h"
+#include "DemoHotspotNetwork.h"
 #include "../scan-owner/ScanTargetRecoveryFacts.h"
 #include "../scan-owner/ScanHotspotMIS.h"
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <string.h>
 #include <stdio.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <CoreFoundation/CoreFoundation.h>
+#endif
 
 /* Private, fixed operations of the installed Guard. Keep both exclusion
  * locks alive across a Guard crash until the isolated MIS call is done. */
@@ -25,10 +30,64 @@ static int hotspot(bool revoke) {
     return result?1:0;
 }
 
+/* No credentials or phone-facing configuration cross this channel. Guard
+ * sends the session deadline only after recording OFF-baseline custody. */
+static int prepare_hotspot(void) {
+    if(fcntl(4,F_GETFD)<0 || fcntl(5,F_GETFD)<0)return 78;
+    ohc_hotspot_platform mis;
+    ohc_hotspot_facts baseline={0};
+    int result=0;
+    if(!ohc_hotspot_mis_platform(&mis))result=ENOTSUP;
+    else baseline=mis.sample(mis.context);
+    const int64_t input_end=demo_now()+500;
+    if(demo_write(3,&result,sizeof(result),input_end) ||
+       demo_write(3,&baseline,sizeof(baseline),input_end))return 74;
+    if(result)return 1;
+    if(baseline.state!=OHC_HOTSPOT_OFF || baseline.bridge!=OHC_HOTSPOT_BRIDGE_DOWN)return 0;
+    int64_t deadline=0;
+    for(size_t used=0;used<sizeof(deadline);) {
+        if(demo_now()>=input_end || demo_poll(3,POLLIN,input_end)<=0)return 74;
+        ssize_t n=read(3,(char *)&deadline+used,sizeof(deadline)-used);
+        if(n==0)return 0;
+        if(n<0 && (errno==EINTR || errno==EAGAIN || errno==EWOULDBLOCK))continue;
+        if(n<=0)return 74;
+        used+=(size_t)n;
+    }
+    const int64_t now=demo_now();
+    if(now<0 || deadline<=now)result=ETIMEDOUT;
+    else if(!demo_hotspot_discovery_available())result=ENOTSUP;
+    else if(demo_now()>=deadline)result=ETIMEDOUT;
+    else if(!demo_channel_live(3))result=ECANCELED;
+    else if(!mis.request(mis.context,OHC_HOTSPOT_ON))result=EIO;
+    bool first=true;
+    int64_t scheduled=demo_now()+800;
+    while(!result) {
+        const int64_t tick=demo_now();
+        if(tick<0 || tick>=deadline) {result=ETIMEDOUT;break;}
+        if(!demo_channel_live(3)) {result=ECANCELED;break;}
+        if(demo_hotspot_discovery_due(false,tick,deadline,&scheduled,&first) && !demo_hotspot_discovery(true)) {
+            result=EIO;break;
+        }
+        const ohc_hotspot_facts facts=mis.sample(mis.context);
+        if(facts.state==OHC_HOTSPOT_ON && facts.bridge==OHC_HOTSPOT_BRIDGE_UP)break;
+        const int64_t left=deadline-demo_now();
+        if(left>0) {
+#ifdef __APPLE__
+            (void)CFRunLoopRunInMode(kCFRunLoopDefaultMode,0,true);
+#endif
+            (void)demo_poll(3,POLLIN,demo_now()+(left<50?left:50));
+        }
+    }
+    if(demo_now()>=deadline)result=ETIMEDOUT;
+    if(demo_write(3,&result,sizeof(result),deadline))return 74;
+    return result?1:0;
+}
+
 int main(int argc, char **argv) {
     if(!demo_parent_is(OHC_DEMO_GUARD))return 78;
     if(argc==2 && !strcmp(argv[1],"--hotspot-sample"))return hotspot(false);
     if(argc==2 && !strcmp(argv[1],"--hotspot-off"))return hotspot(true);
+    if(argc==2 && !strcmp(argv[1],"--hotspot-prepare"))return prepare_hotspot();
     if(argc!=1)return 78;
     ohc_demo_bluetooth_sample sample;
     int result = ohc_target_demo_sample(&sample, demo_now() + 5000);

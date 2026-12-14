@@ -62,17 +62,6 @@ static bool live_until(int64_t deadline) {
     return now>=0 && now<deadline;
 }
 
-typedef struct { ohc_hotspot_platform mis; int64_t deadline; } demo_start_platform;
-static int64_t start_now(void *ctx) {(void)ctx;return demo_now();}
-static ohc_hotspot_facts start_sample(void *ctx) {
-    demo_start_platform *p=ctx;
-    return p->mis.sample(p->mis.context);
-}
-static bool request_armed_on(void *ctx,ohc_hotspot_state wanted) {
-    demo_start_platform *p=ctx;
-    return wanted==OHC_HOTSPOT_ON && live_until(p->deadline) && p->mis.request(p->mis.context,wanted);
-}
-
 @interface OHCDemoNearbyNetwork : NSObject <OHCNearbyNetwork>
 - (instancetype)initWithBinding:(const ohc_native_binding *)binding mis:(ohc_hotspot_platform)mis
     name:(NSString *)name passphrase:(NSString *)passphrase;
@@ -106,15 +95,9 @@ static bool request_armed_on(void *ctx,ohc_hotspot_state wanted) {
 }
 - (BOOL)startAfterArm:(BOOL)borrowed {
     _borrowed=borrowed;
-    if(_borrowed) {
-        return live_until(_deadline) && demo_hotspot_borrow(&_life,_generation,_deadline,&_mis) && live_until(_deadline);
-    }
-    demo_start_platform context={_mis,_deadline};
-    const ohc_hotspot_platform guarded={start_now,start_sample,request_armed_on,&context};
-    if(!ohc_hotspot_start(&_life,_generation,_deadline,&guarded))return NO;
-    _nextDiscovery=demo_now()+800; /* Showcase allows MIS to start before discovery. */
-    _firstDiscovery=true;
-    _readinessStage=ohc_fe35_inbound_stage_code("WIFI_DISCOVERY_INITIAL_WAIT");
+    if(!live_until(_deadline) || !demo_hotspot_adopt(&_life,_generation,_deadline,&_mis) || !live_until(_deadline))return NO;
+    _discoveryRequested=!borrowed; /* The Observer made the first request. */
+    _nextDiscovery=demo_now()+5000;
     return YES;
 }
 - (OHCBWifiNetworkConfig *)poll {

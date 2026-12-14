@@ -17,7 +17,7 @@ typedef struct {
 
 /* Valid only after the original Owner reaches its authenticated FE36 factory.
  * Wire: one arm tag followed by the original generation; one int32 ACK.
- * Zero assigns durable Guard recovery; -1 borrows an existing ON/up hotspot
+ * Zero adopts the Guard-prepared hotspot; -1 borrows an existing ON/up hotspot
  * without recovery custody; positive values are errors. */
 #define DEMO_OWNER_HOTSPOT_ARM_BYTE 'H'
 #define DEMO_OWNER_HOTSPOT_BORROWED_ACK (-1)

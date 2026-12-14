@@ -338,7 +338,7 @@ static void fake_child(const char *path, const char *const argv[], const demo_fd
     const int channel = count ? map[0].source : -1;
     const int64_t deadline = demo_now() + 10000;
     if(!strcmp(path,OHC_DEMO_OBSERVER) && argv[1] && !strcmp(argv[1],"--hotspot-prepare") &&
-       (prestart_hotspot(mode) || mode==HOTSPOT_BRIDGE_DOWN)) {
+       (prestart_hotspot(mode) || mode==HOTSPOT_CLEAN || mode==HOTSPOT_BRIDGE_DOWN)) {
         int saved[3];
         assert(count==3);
         int notify=-1;
@@ -354,7 +354,7 @@ static void fake_child(const char *path, const char *const argv[], const demo_fd
         for(size_t i=0;i<count;i++) {assert(dup2(saved[i],map[i].target)==map[i].target);close(saved[i]);}
         char *args[]={"observer","--hotspot-prepare",NULL};
         int result=observer_entry(2,args);
-        if(mode==HOTSPOT_BRIDGE_DOWN) {
+        if(mode==HOTSPOT_CLEAN || mode==HOTSPOT_BRIDGE_DOWN) {
             assert(!result && observer_on==1 && observer_discoveries==1 && observer_samples==3);
             _exit(0);
         }
@@ -437,6 +437,8 @@ static void fake_child(const char *path, const char *const argv[], const demo_fd
                     facts=(ohc_hotspot_facts){OHC_HOTSPOT_ON,OHC_HOTSPOT_BRIDGE_UP};
                 if(mode==HOTSPOT_BRIDGE_DOWN && journal.hotspot==DEMO_HOTSPOT_ARMED)
                     facts=(ohc_hotspot_facts){OHC_HOTSPOT_ON,OHC_HOTSPOT_BRIDGE_DOWN};
+                if(mode==HOTSPOT_CLEAN && journal.hotspot==DEMO_HOTSPOT_ARMED)
+                    facts=(ohc_hotspot_facts){OHC_HOTSPOT_OFF,OHC_HOTSPOT_BRIDGE_DOWN};
                 if (mode==HOTSPOT_FRESH_UNKNOWN)facts=(ohc_hotspot_facts){0};
                 if (mode==HOTSPOT_PRESTART_RACE_ON && journal.hotspot==DEMO_HOTSPOT_PREPARED)
                     facts=(ohc_hotspot_facts){OHC_HOTSPOT_ON,OHC_HOTSPOT_BRIDGE_UP};
@@ -758,7 +760,7 @@ static pid_t run_guard(scenario test, int control[2], int trigger[2]) {
         assert(hotspot_samples>=2+off && hotspot_off_calls==off && observations==1);
     }
     else if (before_ack(test)) assert(hotspot_samples>=3 && !hotspot_off_calls && apple_le_running);
-    else if (hotspot_session(test)) assert(hotspot_off_calls==1 && apple_le_running);
+    else if (hotspot_session(test)) assert(hotspot_off_calls==(test!=HOTSPOT_CLEAN) && apple_le_running);
     if (test==HOTSPOT_CANCEL || hotspot_baseline_denied(test) || hotspot_borrowed(test))
         assert(hotspot_samples==1 && !hotspot_off_calls && apple_le_running);
     if(test==NETWORK_CONFIGURED || test==HOTSPOT_STOP_DURING_PREPARE)
@@ -1073,6 +1075,16 @@ static void hotspot_stop_and_recover(scenario test) {
     assert(read_journal(&journal)==ENOENT);
     char log[DIAGNOSTIC_LIMIT+2];
     assert(read_diagnostic(log)>0 && !strstr(log,"DEMO_HOTSPOT_BASELINE "));
+    if(test==HOTSPOT_CLEAN || test==HOTSPOT_BRIDGE_DOWN) {
+        const char *start=strstr(log,"DEMO_HOTSPOT_START observer_local_ok=1 first_due_ms=");
+        long long slot=0;
+        assert(start && sscanf(start,"DEMO_HOTSPOT_START observer_local_ok=1 first_due_ms=%lld",&slot)==1 && slot>0);
+        /* Same local Observer result, different real sample before Guard OFF.
+         * The synthetic Owner sent no completion snapshot. */
+        assert(strstr(log,test==HOTSPOT_CLEAN?"DEMO_HOTSPOT_RECOVERY pre_off_mis_mask=2\n":
+            "DEMO_HOTSPOT_RECOVERY pre_off_mis_mask=4\n"));
+        assert(!strstr(log,"DEMO_HOTSPOT_OWNER "));
+    }
 }
 
 static void hotspot_cancel_startup(scenario test) {
@@ -1650,6 +1662,24 @@ static void diagnostic_files(void) {
     assert(read_diagnostic(data) > (size_t)stage_cap);
     assert(strstr(data + stage_cap,"DEMO_RESTORE mode=session outcome=pending-cleared errno=0\n"));
 
+    /* At the self-start stage cap, both a new diagnostic and a regular
+     * stage line yield to the original completion and the restore summary. */
+    off_t owner_cap=stage_cap-OWNER_RESULT_RESERVE;
+    target=openat(directory,DIAGNOSTIC_FILE,O_WRONLY|O_NOFOLLOW);
+    assert(target>=0 && !ftruncate(target,owner_cap));
+    close(target);
+    events.hotspot_next_discovery=1;
+    char extra[]="optional\0";
+    report_hotspot_diagnostic(&events,extra,8,sizeof(extra));
+    assert(event(&events,OHC_DEMO_STAGE_IDLE,0,0));
+    assert(read_diagnostic(data)==(size_t)owner_cap);
+    events.owner_result_reported=true;
+    char result[]="DEMO_OWNER_RESULT returned=1 cleanup_confirmed=0 status=-37\0";
+    report_diagnostic(&events,result,(int)strlen(result),sizeof(result),false);
+    assert(report_restore(&events,"pending-cleared",0));
+    assert(read_diagnostic(data)>(size_t)owner_cap &&
+        strstr(data+owner_cap,"DEMO_OWNER_RESULT returned=1 cleanup_confirmed=0 status=-37\nDEMO_RESTORE "));
+
     /* Recovery cannot exceed the cap or truncate an existing session. */
     target = openat(directory, DIAGNOSTIC_FILE, O_WRONLY | O_NOFOLLOW);
     assert(target >= 0 && !ftruncate(target, DIAGNOSTIC_LIMIT - 1));
@@ -1660,13 +1690,13 @@ static void diagnostic_files(void) {
     close(directory);
 }
 
-static void owner_completion_diagnostic(void) {
+static void owner_completion_diagnostic(unsigned progress,unsigned bridge,const char *expected_snapshot) {
     int pair[2];
     assert(!demo_socketpair(pair));
     int directory=fixture_directory();
     assert(directory>=0);
     demo_guard g={.app=-1,.lock=directory,.owner_channel=pair[0],.directory=directory,
-        .diagnostic_ready=true,.recovering=true};
+        .diagnostic_ready=true,.recovering=true,.hotspot_next_discovery=expected_snapshot?1:0};
     reset_diagnostic(&g);
     assert(g.diagnostic_ready);
     bool reported=false,arm_seen=false;
@@ -1677,7 +1707,7 @@ static void owner_completion_diagnostic(void) {
     const int32_t expected=-37;
     const uint32_t bits=(uint32_t)expected;
     const uint8_t wire[DEMO_OWNER_RESULT_WIRE_SIZE]={
-        DEMO_OWNER_RESULT_BYTE,1,0,
+        DEMO_OWNER_RESULT_BYTE,(uint8_t)((progress<<1)|1),(uint8_t)(bridge<<1),
         (uint8_t)(bits>>24),(uint8_t)(bits>>16),(uint8_t)(bits>>8),(uint8_t)bits
     };
     const uint8_t stage[]={
@@ -1695,6 +1725,8 @@ static void owner_completion_diagnostic(void) {
     assert(read_diagnostic(output)>0);
     assert(strstr(output,"DEMO_OWNER_INBOUND stage=INCOMING_EVENT_CODE_REJECTED code=153 param_length=3 type=4 size=5 event=153\n"));
     assert(strstr(output,"DEMO_OWNER_RESULT returned=1 cleanup_confirmed=0 status=-37\n"));
+    const char *snapshot=strstr(output,"DEMO_HOTSPOT_OWNER ");
+    assert(expected_snapshot?snapshot && strstr(snapshot,expected_snapshot):!snapshot);
     close(pair[0]);
     assert(!unlinkat(directory,DIAGNOSTIC_FILE,0));
     close(directory);
@@ -1768,7 +1800,14 @@ int main(int argc, char **argv) {
     }
     if (argc == 2 || !strcmp(argv[2], "restart")) {
         diagnostic_files();
-        owner_completion_diagnostic();
+        owner_completion_diagnostic(0,0,NULL);
+        owner_completion_diagnostic(0,0,"first_source=0 first_phase=0 last_poll_bridge=unsampled\n");
+        owner_completion_diagnostic(demo_discovery_progress(DEMO_DISCOVERY_WAITING,DEMO_DISCOVERY_ENTERED),0,
+            "first_source=1 first_phase=4 last_poll_bridge=unsampled\n");
+        owner_completion_diagnostic(demo_discovery_progress(DEMO_DISCOVERY_AUTH_POLL,DEMO_DISCOVERY_RETURNED_TRUE),
+            DEMO_DISCOVERY_BRIDGE_STAGE_OFFSET+ohc_fe35_inbound_stage_code("WIFI_BRIDGE_INTERFACE_MISSING"),
+            "first_source=2 first_phase=6 last_poll_bridge=WIFI_BRIDGE_INTERFACE_MISSING\n");
+        owner_completion_diagnostic(127,127,"first_source=0 first_phase=0 last_poll_bridge=unsampled\n");
         release_rejected_then_recovered(true);
         le_registered_but_stopped();
         puts("Demo Guard retains pending until BTServer.le is independently observed running");

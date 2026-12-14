@@ -83,6 +83,14 @@ static void test_owner_discovery_handoff(void) {
     scheduled=0; /* Borrowed, unconfigured or no confirmed ON. */
     assert(!demo_hotspot_discovery_due(first,deadline,&scheduled));
     assert(!demo_hotspot_discovery_due(auth,deadline,&scheduled) && scheduled==0);
+
+    /* Baseline collision: the schedule cannot identify the caller or
+     * whether the caller ever returns from Wi-Fi after consuming a slot. */
+    int64_t waiting_slot=first,auth_slot=first,idle_slot=first;
+    assert(!demo_hotspot_discovery_due(first-1,deadline,&idle_slot) && idle_slot==first);
+    assert(demo_hotspot_discovery_due(first,deadline,&waiting_slot));
+    assert(demo_hotspot_discovery_due(first,deadline,&auth_slot));
+    assert(waiting_slot==auth_slot);
 }
 
 int main(void) {
@@ -167,7 +175,7 @@ int main(void) {
     assert(request(&f,OHC_HOTSPOT_ON)); /* Observer receives ON after durable ARM. */
     assert(f.persisted==DEMO_HOTSPOT_ARMED && f.on==1);
     ohc_hotspot_lifecycle prepared={0};
-    f.facts=(ohc_hotspot_facts){OHC_HOTSPOT_ON,OHC_HOTSPOT_BRIDGE_DOWN};
+    f.facts=idle; /* Local ON success does not imply the first sample changed. */
     assert(!demo_hotspot_adopt(&prepared,9,10,&r.platform,false));
     unsigned observations=f.observations;
     assert(demo_hotspot_adopt(&prepared,9,2000,&r.platform,false));
@@ -175,6 +183,7 @@ int main(void) {
     /* Owner's existing publish gate remains false while the AP is not ready. */
     assert(!ohc_hotspot_ready(&prepared,&r.platform));
     f.now+=100;
+    f.facts=(ohc_hotspot_facts){OHC_HOTSPOT_ON,OHC_HOTSPOT_BRIDGE_DOWN};
     assert(!ohc_hotspot_ready(&prepared,&r.platform));
     assert(prepared.phase==OHC_HOTSPOT_START_REQUESTED && !prepared.failed);
     f.now+=100;

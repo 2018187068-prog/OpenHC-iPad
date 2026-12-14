@@ -29,4 +29,18 @@ int demo_owner_hotspot_arm(int fd,uint64_t generation,int64_t deadline,bool *bor
 /* Bounded completion report over the existing private Owner/Guard socket. */
 #define DEMO_OWNER_RESULT_BYTE 'R'
 #define DEMO_OWNER_RESULT_WIRE_SIZE 7
+/* On the self-start path only, the two result flag bytes keep their old
+ * booleans in bit 0 and carry a diagnostic snapshot in bits 1..7. No extra
+ * stream message, bytes, or IO deadline. Zero is no observed milestone. */
+enum { DEMO_DISCOVERY_WAITING=1, DEMO_DISCOVERY_AUTH_POLL=2 };
+enum {
+    DEMO_DISCOVERY_DUE=1, DEMO_DISCOVERY_UNAVAILABLE, DEMO_DISCOVERY_AVAILABLE,
+    DEMO_DISCOVERY_ENTERED, DEMO_DISCOVERY_RETURNED_FALSE, DEMO_DISCOVERY_RETURNED_TRUE
+};
+#define DEMO_DISCOVERY_PROGRESS_BITS 3
+static inline uint8_t demo_discovery_progress(unsigned source,unsigned progress) {
+    return (uint8_t)((source<<DEMO_DISCOVERY_PROGRESS_BITS)|progress);
+}
+enum { DEMO_DISCOVERY_BRIDGE_UNSAMPLED=0, DEMO_DISCOVERY_BRIDGE_READY=1,
+       DEMO_DISCOVERY_BRIDGE_STAGE_OFFSET=2 };
 #endif

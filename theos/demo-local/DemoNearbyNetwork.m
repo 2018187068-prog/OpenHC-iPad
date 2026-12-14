@@ -15,6 +15,8 @@
 #include <net/if.h>
 #include <stdatomic.h>
 
+_Static_assert(ATOMIC_CHAR_LOCK_FREE==2,"completion diagnostics must never wait for discovery");
+
 static const char bridge_name[]="bridge100";
 typedef struct { unsigned index; uint32_t local,phone; } demo_bridge;
 
@@ -67,11 +69,13 @@ static bool live_until(int64_t deadline) {
 @interface OHCDemoHotspotDiscovery ()
 - (void)finishWaiting;
 - (BOOL)refresh;
+- (void)recordBridgeStage:(unsigned)stage;
 @end
 
 @implementation OHCDemoHotspotDiscovery {
     int64_t _next,_deadline;
     atomic_bool _stopped;
+    atomic_uchar _firstProgress,_bridgeObservation;
     dispatch_queue_t _queue;
     dispatch_source_t _timer;
 }
@@ -79,6 +83,8 @@ static bool live_until(int64_t deadline) {
     if((self=[super init])) {
         _next=next;_deadline=deadline;
         atomic_init(&_stopped,false);
+        atomic_init(&_firstProgress,0);
+        atomic_init(&_bridgeObservation,DEMO_DISCOVERY_BRIDGE_UNSAMPLED);
         _queue=dispatch_queue_create("org.openhc.demo.hotspot-discovery",DISPATCH_QUEUE_SERIAL);
         _timer=dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER,0,0,_queue);
         if(!_timer)return nil;
@@ -96,20 +102,37 @@ static bool live_until(int64_t deadline) {
     atomic_store(&_stopped,true);
     [self finishWaiting];
 }
-- (BOOL)refreshOnQueue {
+- (uint8_t)firstDiscoveryProgress {return atomic_load_explicit(&_firstProgress,memory_order_relaxed);}
+- (uint8_t)bridgeObservation {return atomic_load_explicit(&_bridgeObservation,memory_order_relaxed);}
+- (void)recordBridgeStage:(unsigned)stage {
+    atomic_store_explicit(&_bridgeObservation,
+        stage?stage+DEMO_DISCOVERY_BRIDGE_STAGE_OFFSET:DEMO_DISCOVERY_BRIDGE_READY,memory_order_relaxed);
+}
+- (BOOL)refreshOnQueue:(unsigned)source {
     if(atomic_load(&_stopped))return NO;
     const int64_t now=demo_now();
     if(now<0 || now>=_deadline)return NO;
     if(now<_next)return YES;
+    /* Only this serial queue advances the first due observation. Completion
+     * samples it without waiting for a possibly blocked platform call. */
+    const bool first=![self firstDiscoveryProgress];
+    if(first)atomic_store_explicit(&_firstProgress,demo_discovery_progress(source,DEMO_DISCOVERY_DUE),memory_order_relaxed);
     /* Initialization itself can block. Recheck custody before the effect. */
     if(!live_until(_deadline))return NO;
     const bool available=demo_hotspot_discovery_available();
+    if(first)atomic_store_explicit(&_firstProgress,demo_discovery_progress(source,
+        available?DEMO_DISCOVERY_AVAILABLE:DEMO_DISCOVERY_UNAVAILABLE),memory_order_relaxed);
     if(!demo_hotspot_discovery_due(demo_now(),_deadline,&_next))return NO;
-    return available && live_until(_deadline) && !atomic_load(&_stopped) && demo_hotspot_discovery(true);
+    if(!available || !live_until(_deadline) || atomic_load(&_stopped))return NO;
+    if(first)atomic_store_explicit(&_firstProgress,demo_discovery_progress(source,DEMO_DISCOVERY_ENTERED),memory_order_relaxed);
+    const bool returned=demo_hotspot_discovery(true);
+    if(first)atomic_store_explicit(&_firstProgress,demo_discovery_progress(source,
+        returned?DEMO_DISCOVERY_RETURNED_TRUE:DEMO_DISCOVERY_RETURNED_FALSE),memory_order_relaxed);
+    return returned;
 }
 - (void)waitingTick {
     if(dispatch_source_testcancel(_timer) || !live_until(_deadline))return;
-    (void)[self refreshOnQueue];
+    (void)[self refreshOnQueue:DEMO_DISCOVERY_WAITING];
     const int64_t now=demo_now();
     if(!dispatch_source_testcancel(_timer) && now>=0 && now<_deadline && _next<_deadline)
         dispatch_source_set_timer(_timer,dispatch_time(DISPATCH_TIME_NOW,(_next>now?_next-now:0)*NSEC_PER_MSEC),
@@ -119,7 +142,7 @@ static bool live_until(int64_t deadline) {
     __block BOOL ok;
     /* The authenticated worker uses the same queue and due slot. Any
      * in-flight waiting tick finishes before this poll, not on main. */
-    dispatch_sync(_queue,^{ok=[self refreshOnQueue];});
+    dispatch_sync(_queue,^{ok=[self refreshOnQueue:DEMO_DISCOVERY_AUTH_POLL];});
     return ok;
 }
 @end
@@ -175,6 +198,7 @@ static bool live_until(int64_t deadline) {
     }
     if(!_name || !_passphrase)return nil; /* A failed construction consumed these inputs. */
     const unsigned bridge_stage=read_bridge(&_bridge);
+    [_discovery recordBridgeStage:bridge_stage];
     if(bridge_stage) {
         _readinessStage=bridge_stage;
         return nil;

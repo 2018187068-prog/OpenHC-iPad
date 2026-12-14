@@ -30,6 +30,7 @@
 #define P1_ROOT "/var/jb/var/db/openhc-owner-candidate"
 #define DIAGNOSTIC_FILE "bluetooth-diagnostics.log"
 enum { DIAGNOSTIC_LIMIT=4096, SESSION_DIAGNOSTIC_LIMIT=2048, SUMMARY_RESERVE=512 };
+enum { OWNER_RESULT_RESERVE=96 };
 enum { BLUETOOTH_SAMPLE_MS=6000 };
 
 typedef struct {
@@ -56,6 +57,8 @@ typedef struct {
     int64_t deadline, hotspot_deadline, hotspot_next_discovery;
     bool hotspot_startup, hotspot_record_failed, hotspot_helper_stuck, network_configured;
     bool hotspot_prepared, hotspot_borrowed;
+    bool hotspot_recovery_off_requested;
+    unsigned hotspot_pre_off_mis;
     hotspot_baseline_sample hotspot_baseline; /* Startup diagnostic only, not durable. */
     demo_journal journal;
     demo_network_input network; /* Session memory only; never part of pending. */
@@ -268,14 +271,15 @@ static void reset_diagnostic(demo_guard *g) {
 
 /* A fresh session resets the capture. Recovery only appends, with space
  * reserved by the lower session cap. The FD never outlives a report. */
-static void report_diagnostic(demo_guard *g,char *line,int length,size_t capacity,bool summary) {
+static void report_diagnostic_with_reserve(demo_guard *g,char *line,int length,size_t capacity,
+    bool summary,off_t extra_reserve) {
     const int saved=errno;
     if(length>0 && (size_t)length<capacity) {
         if(summary)syslog(LOG_NOTICE,"%s",line);
         if(g->diagnostic_ready) {
             /* Stage lines never consume the remaining space reserved for summaries. */
             const off_t cap=g->recovering?DIAGNOSTIC_LIMIT:SESSION_DIAGNOSTIC_LIMIT;
-            const off_t limit=summary?cap:cap-SUMMARY_RESERVE;
+            const off_t limit=summary?cap:cap-SUMMARY_RESERVE-extra_reserve;
             off_t size;
             int fd=open_diagnostic(g->directory,g->recovering,&size);
             if(fd>=0) {
@@ -295,6 +299,15 @@ static void report_diagnostic(demo_guard *g,char *line,int length,size_t capacit
         }
     }
     errno=saved;
+}
+static void report_diagnostic(demo_guard *g,char *line,int length,size_t capacity,bool summary) {
+    /* In a self-start session, earlier lines cannot crowd out the original
+     * completion line. Summaries retain their original reserve. */
+    report_diagnostic_with_reserve(g,line,length,capacity,summary,
+        g->hotspot_next_discovery>0 && !g->owner_result_reported?OWNER_RESULT_RESERVE:0);
+}
+static void report_hotspot_diagnostic(demo_guard *g,char *line,int length,size_t capacity) {
+    report_diagnostic_with_reserve(g,line,length,capacity,false,OWNER_RESULT_RESERVE);
 }
 
 static bool diagnostic_event(ohc_demo_stage stage,int error) {
@@ -545,10 +558,17 @@ static ohc_hotspot_facts hotspot_sample(void *context) {
     int error=hotspot_observer(g,&facts);
     if(error || (unsigned)facts.state>OHC_HOTSPOT_ON || (unsigned)facts.bridge>OHC_HOTSPOT_BRIDGE_UP)
         facts=(ohc_hotspot_facts){0};
+    /* The recovery sampler runs after Owner exit. This is not a timeline of
+     * in-session state, and samples after our OFF cannot explain startup. */
+    else if(g->hotspot_next_discovery>0 && !g->hotspot_recovery_off_requested)
+        g->hotspot_pre_off_mis|=1u<<(unsigned)facts.state;
     return facts;
 }
 static bool hotspot_request(void *context,ohc_hotspot_state wanted) {
-    return wanted==OHC_HOTSPOT_OFF && hotspot_observer(context,NULL)==0;
+    demo_guard *g=context;
+    if(wanted!=OHC_HOTSPOT_OFF)return false;
+    g->hotspot_recovery_off_requested=true;
+    return hotspot_observer(g,NULL)==0;
 }
 static int hotspot_record(void *context,demo_hotspot_intent intent) {
     demo_guard *g=context;
@@ -712,6 +732,12 @@ static bool prepare_hotspot(demo_guard *g) {
     int error=prepare_hotspot_observer(g);
     g->hotspot_startup=false;
     g->hotspot_prepared=!error;
+    if(g->hotspot_next_discovery>0) {
+        char line[112];
+        int length=snprintf(line,sizeof(line),"DEMO_HOTSPOT_START observer_local_ok=1 first_due_ms=%lld",
+            (long long)g->hotspot_next_discovery);
+        report_hotspot_diagnostic(g,line,length,sizeof(line));
+    }
     if(error) {
         const hotspot_baseline_sample *s=&g->hotspot_baseline;
         if(s->sampled && g->journal.hotspot==DEMO_HOTSPOT_NONE) {
@@ -741,6 +767,27 @@ static bool hotspot_arm_request(demo_guard *g,bool *arm_seen) {
     return replied;
 }
 
+static void report_owner_hotspot(demo_guard *g,unsigned progress,unsigned bridge) {
+    _Static_assert(OHC_FE35_STAGE_COUNT+DEMO_DISCOVERY_BRIDGE_STAGE_OFFSET<=128,
+        "bridge code fits result flag byte");
+    unsigned source=progress>>DEMO_DISCOVERY_PROGRESS_BITS;
+    unsigned phase=progress&((1u<<DEMO_DISCOVERY_PROGRESS_BITS)-1);
+    if(source<DEMO_DISCOVERY_WAITING || source>DEMO_DISCOVERY_AUTH_POLL ||
+       phase<DEMO_DISCOVERY_DUE || phase>DEMO_DISCOVERY_RETURNED_TRUE)source=phase=0;
+    const unsigned bridge_stage=bridge>=DEMO_DISCOVERY_BRIDGE_STAGE_OFFSET?
+        bridge-DEMO_DISCOVERY_BRIDGE_STAGE_OFFSET:0;
+    const char *bridge_result="unsampled";
+    if(bridge==DEMO_DISCOVERY_BRIDGE_READY)bridge_result="ready";
+    else if(bridge_stage==ohc_fe35_inbound_stage_code("WIFI_BRIDGE_ADDRESS_NOT_READY") ||
+       (bridge_stage>=ohc_fe35_inbound_stage_code("WIFI_BRIDGE_INTERFACE_MISSING") &&
+        bridge_stage<=ohc_fe35_inbound_stage_code("WIFI_BRIDGE_INTERFACE_CHANGED")))
+        bridge_result=ohc_fe35_inbound_stages[bridge_stage];
+    char line[128];
+    int length=snprintf(line,sizeof(line),"DEMO_HOTSPOT_OWNER first_source=%u first_phase=%u last_poll_bridge=%s",
+        source,phase,bridge_result);
+    report_hotspot_diagnostic(g,line,length,sizeof(line));
+}
+
 /* Owner reports fixed diagnostic codes or claims prepared resources, never secrets. */
 static bool owner_network_report(demo_guard *g,bool *reported,bool *arm_seen) {
     uint8_t code;
@@ -750,7 +797,8 @@ static bool owner_network_report(demo_guard *g,bool *reported,bool *arm_seen) {
     if(code==DEMO_OWNER_RESULT_BYTE) {
         uint8_t wire[DEMO_OWNER_RESULT_WIRE_SIZE-1];
         int error=read_exact(g,g->owner_channel,wire,sizeof(wire),demo_now()+1000,false);
-        if(error || g->owner_result_reported || wire[0]>1 || wire[1]>1) {
+        const bool self_started=g->hotspot_next_discovery>0;
+        if(error || g->owner_result_reported || (!self_started && (wire[0]>1 || wire[1]>1))) {
             event(g,OHC_DEMO_STAGE_OWNER,error?error:EPROTO,0);return false;
         }
         g->owner_result_reported=true;
@@ -758,11 +806,12 @@ static bool owner_network_report(demo_guard *g,bool *reported,bool *arm_seen) {
             ((uint32_t)wire[4]<<8)|wire[5];
         int32_t status;
         memcpy(&status,&bits,sizeof(status));
-        char line[96];
+        char line[OWNER_RESULT_RESERVE];
         int length=snprintf(line,sizeof(line),
             "DEMO_OWNER_RESULT returned=%u cleanup_confirmed=%u status=%d",
-            wire[0],wire[1],status);
+            wire[0]&1u,wire[1]&1u,status);
         report_diagnostic(g,line,length,sizeof(line),false);
+        if(self_started)report_owner_hotspot(g,wire[0]>>1,wire[1]>>1);
         return true;
     }
     if(code>=OHC_FE35_STAGE_TAG && code<OHC_FE35_STAGE_TAG+OHC_FE35_STAGE_COUNT) {
@@ -865,6 +914,11 @@ static bool restore(void *context) {
         hotspot_error=owner_error?owner_error:g->hotspot_record_failed?EIO:
             demo_hotspot_recover(g->journal.hotspot,g->journal.generation,g->hotspot_deadline,&backend);
         event(g,OHC_DEMO_STAGE_HOTSPOT_OFF,hotspot_error,0);
+        if(g->hotspot_next_discovery>0) {
+            char line[96];
+            int length=snprintf(line,sizeof(line),"DEMO_HOTSPOT_RECOVERY pre_off_mis_mask=%u",g->hotspot_pre_off_mis);
+            report_hotspot_diagnostic(g,line,length,sizeof(line));
+        }
     }
     ohc_demo_bluetooth_sample s={0};
     int error;

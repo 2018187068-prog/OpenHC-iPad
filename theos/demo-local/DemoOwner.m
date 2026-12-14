@@ -216,7 +216,9 @@ int main(int argc,char **argv) {
             fprintf(stderr,"DEMO_OWNER_FINISHED returned=%d status=%d\n",completion.returned,completion.status);
             const uint32_t status=(uint32_t)completion.status;
             const uint8_t report[DEMO_OWNER_RESULT_WIRE_SIZE]={
-                DEMO_OWNER_RESULT_BYTE,completion.returned?1:0,completion.cleanup_confirmed?1:0,
+                DEMO_OWNER_RESULT_BYTE,
+                (uint8_t)(([discovery firstDiscoveryProgress]<<1)|(completion.returned?1:0)),
+                (uint8_t)(([discovery bridgeObservation]<<1)|(completion.cleanup_confirmed?1:0)),
                 (uint8_t)(status>>24),(uint8_t)(status>>16),(uint8_t)(status>>8),(uint8_t)status
             };
             (void)demo_write(OHC_DEMO_GUARD_FD,report,sizeof(report),demo_now()+250);

@@ -9,6 +9,8 @@
 - (instancetype)initWithNext:(int64_t)next deadline:(int64_t)deadline;
 - (void)startWaiting;
 - (void)stop;
+- (uint8_t)firstDiscoveryProgress;
+- (uint8_t)bridgeObservation;
 @end
 
 /* The deferred factory calls this only for the original authenticated FE36

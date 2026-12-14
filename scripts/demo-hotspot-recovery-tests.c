@@ -38,7 +38,8 @@ static bool request(void *context,ohc_hotspot_state wanted) {
 static int record(void *context,demo_hotspot_intent intent) {
     fixture *f=context;
     if(f->write_error)return f->write_error;
-    assert((f->persisted==DEMO_HOTSPOT_NONE && intent==DEMO_HOTSPOT_ARMED) ||
+    assert((f->persisted==DEMO_HOTSPOT_NONE && intent==DEMO_HOTSPOT_PREPARED) ||
+        (f->persisted==DEMO_HOTSPOT_PREPARED && intent==DEMO_HOTSPOT_ARMED) ||
         (f->persisted==DEMO_HOTSPOT_ARMED && intent==DEMO_HOTSPOT_OFF_ATTEMPTED));
     f->persisted=intent;
     return 0;
@@ -108,9 +109,23 @@ int main(void) {
     f.write_error=EIO;
     assert(demo_hotspot_arm(f.persisted,20,&r,&borrowed)==EIO && !borrowed && !f.persisted && !f.on);
     f.write_error=0;
-    assert(!demo_hotspot_arm(f.persisted,20,&r,&borrowed) && !borrowed && f.persisted==DEMO_HOTSPOT_ARMED && !f.on);
+    assert(!demo_hotspot_arm(f.persisted,20,&r,&borrowed) && !borrowed && f.persisted==DEMO_HOTSPOT_PREPARED && !f.on);
     assert(demo_hotspot_arm(f.persisted,20,&r,&borrowed)==EALREADY && !borrowed);
     assert(demo_hotspot_recover(f.persisted,0,20,&r)==EINVAL && !f.off);
+
+    /* A crash before durable ON intent can clear only a still OFF/DOWN baseline. */
+    f=(fixture){.now=10,.persisted=DEMO_HOTSPOT_PREPARED,.facts=idle};
+    assert(!demo_hotspot_recover(f.persisted,7,1200,&r) && !f.off && f.now>=DEMO_HOTSPOT_QUIET_MS);
+    f=(fixture){.now=10,.persisted=DEMO_HOTSPOT_PREPARED,.facts=active};
+    assert(demo_hotspot_recover(f.persisted,7,1200,&r)==EOWNERDEAD && !f.off && !f.waits);
+    f=(fixture){.now=10,.persisted=DEMO_HOTSPOT_PREPARED,.facts={OHC_HOTSPOT_OFF,OHC_HOTSPOT_BRIDGE_UP}};
+    assert(demo_hotspot_recover(f.persisted,7,1200,&r)==EOWNERDEAD && !f.off);
+    f=(fixture){.now=10,.persisted=DEMO_HOTSPOT_PREPARED,.facts={0}};
+    assert(demo_hotspot_recover(f.persisted,7,1200,&r)==EOWNERDEAD && !f.off);
+
+    /* Guard commits this second state before it grants the Observer's ON call. */
+    f=(fixture){.now=10,.persisted=DEMO_HOTSPOT_PREPARED,.facts=idle};
+    assert(!record(&f,DEMO_HOTSPOT_ARMED));
 
     /* Losing the ACK does not provoke OFF when nothing comes up. */
     assert(demo_hotspot_recover(f.persisted,7,20,&r)==ETIMEDOUT && !f.off);
@@ -136,11 +151,18 @@ int main(void) {
     f.facts=idle;
     assert(!demo_hotspot_recover(f.persisted,7,f.now+2000,&r) && f.off==2);
 
+    /* Guard verified the Observer's no-call reply and exit after granting ON. */
+    f=(fixture){.now=10,.persisted=DEMO_HOTSPOT_ON_ABORTED,.facts=active};
+    assert(demo_hotspot_recover(f.persisted,7,1200,&r)==EOWNERDEAD && !f.off);
+    f.facts=idle;
+    assert(!demo_hotspot_recover(f.persisted,7,1200,&r) && !f.off);
+
     /* A delayed ON that lands inside the quiet interval still gets OFF. */
     f=(fixture){.now=10,.persisted=DEMO_HOTSPOT_ARMED,.facts=idle,.late_on=610,.complete_off=true};
     assert(!demo_hotspot_recover(f.persisted,8,3000,&r) && f.off==1 && f.now>=1610);
     f=(fixture){.now=10,.facts=idle,.complete_off=true};
     assert(!demo_hotspot_arm(f.persisted,2000,&r,&borrowed) && !borrowed);
+    assert(!record(&f,DEMO_HOTSPOT_ARMED));
     assert(request(&f,OHC_HOTSPOT_ON)); /* Observer receives ON after durable ARM. */
     assert(f.persisted==DEMO_HOTSPOT_ARMED && f.on==1);
     ohc_hotspot_lifecycle prepared={0};

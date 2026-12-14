@@ -171,12 +171,22 @@ static int journal_read(demo_guard *g) {
         journal.magic==0x4f484344 && journal.generation && journal.generation<=INT64_MAX &&
         journal.daemon_intent<=1 && journal.private_off<=1 &&
         ((journal.version==1 && pending.st_size==DEMO_JOURNAL_V1_SIZE) ||
-         /* Hotspot custody can be committed before private daemon intent. */
+         /* v2 ARMED meant ON may have happened; preserve that conservative meaning. */
          (journal.version==2 && pending.st_size==sizeof(journal) && !journal.reserved &&
           (journal.daemon_intent || !journal.private_off) &&
-          (journal.hotspot==DEMO_HOTSPOT_ARMED || journal.hotspot==DEMO_HOTSPOT_OFF_ATTEMPTED)));
+          (journal.hotspot==1 || journal.hotspot==2)) ||
+         /* v3 separates prepared OFF baseline from durable ON intent. */
+         (journal.version==3 && pending.st_size==sizeof(journal) && !journal.reserved &&
+          (journal.daemon_intent || !journal.private_off) &&
+          (journal.hotspot==DEMO_HOTSPOT_PREPARED || journal.hotspot==DEMO_HOTSPOT_ARMED ||
+           journal.hotspot==DEMO_HOTSPOT_OFF_ATTEMPTED || journal.hotspot==DEMO_HOTSPOT_ON_ABORTED)));
     close(fd);
     if(!ok)return EIO;
+    if(journal.version==2) {
+        if(journal.hotspot==1)journal.hotspot=DEMO_HOTSPOT_ARMED;
+        else if(journal.hotspot==2)journal.hotspot=DEMO_HOTSPOT_OFF_ATTEMPTED;
+        journal.version=3;
+    }
     g->journal=journal;
     return 0;
 }
@@ -541,12 +551,31 @@ static bool hotspot_request(void *context,ohc_hotspot_state wanted) {
 }
 static int hotspot_record(void *context,demo_hotspot_intent intent) {
     demo_guard *g=context;
-    if(g->hotspot_startup && cancelled(g))return ECANCELED;
-    g->journal.version=2;
+    if(g->hotspot_startup && intent!=DEMO_HOTSPOT_ON_ABORTED && cancelled(g))return ECANCELED;
+    bool transition=(g->journal.hotspot==DEMO_HOTSPOT_NONE && intent==DEMO_HOTSPOT_PREPARED) ||
+        (g->journal.hotspot==DEMO_HOTSPOT_PREPARED && intent==DEMO_HOTSPOT_ARMED) ||
+        (g->journal.hotspot==DEMO_HOTSPOT_ARMED &&
+         (intent==DEMO_HOTSPOT_OFF_ATTEMPTED || intent==DEMO_HOTSPOT_ON_ABORTED));
+    if(!transition)return EPROTO;
+    g->journal.version=3;
     g->journal.hotspot=intent;
     if(persist(g))return 0;
     g->hotspot_record_failed=true;
     return g->error;
+}
+static int wait_hotspot_observer(demo_guard *g,pid_t *child,int *status,int64_t end) {
+    while(*child>0) {
+        pid_t result=waitpid(*child,status,WNOHANG);
+        if(result==*child) {*child=0;return 0;}
+        if(result<0 && errno!=EINTR)return errno;
+        if(g->hotspot_startup && cancelled(g))return g->error?g->error:ECANCELED;
+        const int64_t now=demo_now();
+        if(now<0)return EIO;
+        if(now>=end)return ETIMEDOUT;
+        const int64_t slice=now+50<end?now+50:end;
+        (void)demo_poll(g->app,POLLIN,slice);
+    }
+    return ECHILD;
 }
 static void hotspot_pause(void *unused,int64_t deadline) {
     (void)unused;
@@ -570,6 +599,8 @@ static int prepare_hotspot_observer(demo_guard *g) {
     int error=demo_spawn(OHC_DEMO_OBSERVER,argv,map,3,&child);
     close(pair[1]);
     int result=0,status=0;
+    uint8_t on_attempted=1;
+    bool on_granted=false;
     ohc_hotspot_facts facts={0};
     const int64_t sample_end=now+750<g->deadline?now+750:g->deadline;
     if(!error)error=read_exact(g,pair[0],&result,sizeof(result),sample_end,true);
@@ -584,16 +615,57 @@ static int prepare_hotspot_observer(demo_guard *g) {
     demo_hotspot_recovery backend=hotspot_backend(g);
     error=demo_hotspot_arm(g->journal.hotspot,g->deadline,&backend,&g->hotspot_borrowed);
     if(!error && !g->hotspot_borrowed) {
-        /* Sending the deadline grants the single ON, only after durable ARM. */
+        /* Deadline permits a fresh pre-ON sample. A separate durable grant
+         * below is required before the Observer can request ON. */
         if(cancelled(g))error=g->error;
         else if(demo_write(pair[0],&g->deadline,sizeof(g->deadline),g->deadline))error=errno;
-        else error=read_exact(g,pair[0],&result,sizeof(result),g->deadline,true);
+        else {
+            uint8_t request=0;
+            error=read_exact(g,pair[0],&request,sizeof(request),g->deadline,true);
+            if(!error && request==DEMO_HOTSPOT_RESULT_BYTE) {
+                error=read_exact(g,pair[0],&result,sizeof(result),g->deadline,true);
+                if(!error && result<=0)error=EPROTO;
+            } else if(!error && request!=DEMO_HOTSPOT_ON_INTENT_BYTE)error=EPROTO;
+            if(!error && cancelled(g))error=g->error?g->error:ECANCELED;
+            if(!error && request==DEMO_HOTSPOT_ON_INTENT_BYTE) {
+                error=hotspot_record(g,DEMO_HOTSPOT_ARMED);
+                if(!error && cancelled(g)) {
+                    /* A Stop before writing the grant proves ON is still
+                     * forbidden. Record that fact before releasing custody. */
+                    error=hotspot_record(g,DEMO_HOTSPOT_ON_ABORTED);
+                    if(!error)error=g->error?g->error:ECANCELED;
+                }
+                if(!error) {
+                    const uint8_t granted=1;
+                    if(demo_write(pair[0],&granted,sizeof(granted),g->deadline))error=errno;
+                    else on_granted=true;
+                }
+            }
+            if(!error && on_granted)
+                error=read_exact(g,pair[0],&on_attempted,sizeof(on_attempted),g->deadline,true);
+            if(!error && on_granted)
+                error=read_exact(g,pair[0],&result,sizeof(result),g->deadline,true);
+        }
     }
     close(pair[0]);
-    if(!error)error=demo_wait(&child,&status,g->deadline);
+    if(!error) {
+        int64_t reap_end=demo_now()+250;
+        if(g->deadline<reap_end)reap_end=g->deadline;
+        error=wait_hotspot_observer(g,&child,&status,reap_end);
+    }
     if(child>0 && demo_terminate(&child,demo_now()+1000))g->hotspot_helper_stuck=true;
     if(error)return error;
     if(result<0 || !WIFEXITED(status) || WEXITSTATUS(status)!=(result?1:0))return EPROTO;
+    if(on_granted) {
+        if(on_attempted>1 || (!on_attempted && !result))return EPROTO;
+        /* Only the fixed Observer's explicit no-call reply AND its matching
+         * clean exit prove ON was never invoked. Lost replies/exits retain
+         * ARMED, including a crash at this durable cancellation boundary. */
+        if(!on_attempted) {
+            error=hotspot_record(g,DEMO_HOTSPOT_ON_ABORTED);
+            if(error)return error;
+        }
+    }
     return result;
 }
 

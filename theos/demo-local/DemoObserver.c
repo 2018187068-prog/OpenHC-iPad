@@ -1,6 +1,7 @@
 #include "DemoDarwin.h"
 #include "DemoHotspotDiscovery.h"
 #include "DemoHotspotNetwork.h"
+#include "DemoHotspotRecovery.h"
 #include "../scan-owner/ScanTargetRecoveryFacts.h"
 #include "../scan-owner/ScanHotspotMIS.h"
 #include <errno.h>
@@ -58,7 +59,40 @@ static int prepare_hotspot(void) {
     else if(!demo_hotspot_discovery_available())result=ENOTSUP;
     else if(demo_now()>=deadline)result=ETIMEDOUT;
     else if(!demo_channel_live(3))result=ECANCELED;
-    else if(!mis.request(mis.context,OHC_HOTSPOT_ON))result=EIO;
+    if(!result) {
+        /* The first sample predates Guard journaling and discovery startup.
+         * Recheck now so a newly appeared hotspot is never adopted as ours. */
+        const ohc_hotspot_facts current=mis.sample(mis.context);
+        if(current.state!=OHC_HOTSPOT_OFF || current.bridge!=OHC_HOTSPOT_BRIDGE_DOWN)
+            result=(current.state==OHC_HOTSPOT_UNKNOWN || current.bridge==OHC_HOTSPOT_BRIDGE_UNKNOWN)?EAGAIN:EBUSY;
+    }
+    if(result) {
+        const uint8_t failed=DEMO_HOTSPOT_RESULT_BYTE;
+        const int64_t report_end=demo_now()+500;
+        if(demo_write(3,&failed,sizeof(failed),report_end) ||
+           demo_write(3,&result,sizeof(result),report_end))return 74;
+        return 1;
+    }
+    const uint8_t request=DEMO_HOTSPOT_ON_INTENT_BYTE;
+    uint8_t granted=0;
+    if(demo_write(3,&request,sizeof(request),deadline) ||
+       demo_poll(3,POLLIN,deadline)<=0 ||
+       read(3,&granted,sizeof(granted))!=(ssize_t)sizeof(granted) || granted!=1)
+        return 74;
+    if(!result && (demo_now()>=deadline || !demo_channel_live(3)))result=ECANCELED;
+    if(!result) {
+        /* The durable grant can also take time. This sample is adjacent to
+         * ON, after all initialization and IPC, with no intervening effects. */
+        const ohc_hotspot_facts current=mis.sample(mis.context);
+        if(current.state!=OHC_HOTSPOT_OFF || current.bridge!=OHC_HOTSPOT_BRIDGE_DOWN)
+            result=(current.state==OHC_HOTSPOT_UNKNOWN || current.bridge==OHC_HOTSPOT_BRIDGE_UNKNOWN)?EAGAIN:EBUSY;
+    }
+    uint8_t on_attempted=0;
+    if(!result && (demo_now()>=deadline || !demo_channel_live(3)))result=ECANCELED;
+    if(!result) {
+        on_attempted=1;
+        if(!mis.request(mis.context,OHC_HOTSPOT_ON))result=EIO;
+    }
     bool first=true;
     int64_t scheduled=demo_now()+800;
     while(!result) {
@@ -79,7 +113,8 @@ static int prepare_hotspot(void) {
         }
     }
     if(demo_now()>=deadline)result=ETIMEDOUT;
-    if(demo_write(3,&result,sizeof(result),deadline))return 74;
+    if(demo_write(3,&on_attempted,sizeof(on_attempted),deadline) ||
+       demo_write(3,&result,sizeof(result),deadline))return 74;
     return result?1:0;
 }
 

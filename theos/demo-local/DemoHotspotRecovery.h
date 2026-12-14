@@ -2,10 +2,14 @@
 #define OHC_DEMO_HOTSPOT_RECOVERY_H
 #include "../scan-owner/ScanHotspotLifecycle.h"
 
-/* The integer values are persisted in the Demo Guard's pending v2 record. */
+/* The integer values are persisted in the Demo Guard's pending v3 record. */
 typedef enum {
-    DEMO_HOTSPOT_NONE, DEMO_HOTSPOT_ARMED, DEMO_HOTSPOT_OFF_ATTEMPTED
+    DEMO_HOTSPOT_NONE, DEMO_HOTSPOT_PREPARED, DEMO_HOTSPOT_ARMED,
+    DEMO_HOTSPOT_OFF_ATTEMPTED, DEMO_HOTSPOT_ON_ABORTED
 } demo_hotspot_intent;
+
+#define DEMO_HOTSPOT_ON_INTENT_BYTE 0x49
+#define DEMO_HOTSPOT_RESULT_BYTE 0x52
 
 #define DEMO_HOTSPOT_QUIET_MS 1000
 
@@ -18,7 +22,7 @@ typedef struct {
 } demo_hotspot_recovery;
 
 /* Guard calls after the Start journal and before Bluetooth handoff.
- * ON/up is read-only; OFF/down requires a durable record before owned ON. */
+ * OFF/down is durably PREPARED; Observer must obtain durable ON intent before ON. */
 int demo_hotspot_arm(demo_hotspot_intent,int64_t deadline,const demo_hotspot_recovery *,bool *borrowed);
 
 /* Authenticated Owner adopts the prepared lifecycle without another ON.

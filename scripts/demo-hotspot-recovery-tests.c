@@ -1,4 +1,5 @@
 #include "DemoHotspotRecovery.h"
+#include "DemoHotspotNetwork.h"
 #include <assert.h>
 #include <errno.h>
 #include <stdio.h>
@@ -51,7 +52,37 @@ static void yield(void *context,int64_t deadline) {
     if(f->complete_off && f->off)f->facts=idle;
 }
 
+static void test_first_discovery(void) {
+    fixture f={.now=10,.persisted=DEMO_HOTSPOT_ARMED,.facts=idle};
+    const ohc_hotspot_platform platform={now,sample,request,&f};
+    ohc_hotspot_lifecycle owner={0};
+    assert(ohc_hotspot_start(&owner,7,2000,&platform) && f.on==1 && f.observations==1);
+    const int64_t scheduled=f.now+800;
+    bool sample_early=true;
+    assert(!demo_hotspot_discovery_due(true,scheduled,scheduled,&sample_early,&platform));
+    assert(f.observations==1);
+    assert(demo_hotspot_discovery_due(false,scheduled-1,scheduled,&sample_early,&platform) &&
+        f.observations==2 && f.on==1 && !f.off);
+    assert(!demo_hotspot_discovery_due(false,scheduled,scheduled+4999,&sample_early,&platform));
+    assert(f.observations==2);
+
+    sample_early=true;
+    f.facts=(ohc_hotspot_facts){OHC_HOTSPOT_ON,OHC_HOTSPOT_BRIDGE_DOWN};
+    assert(!demo_hotspot_discovery_due(false,scheduled-500,scheduled,&sample_early,&platform));
+    assert(f.observations==3);
+    f.facts=active;
+    assert(!demo_hotspot_discovery_due(false,scheduled-1,scheduled,&sample_early,&platform));
+    assert(demo_hotspot_discovery_due(false,scheduled,scheduled,&sample_early,&platform));
+    assert(f.observations==3 && f.on==1 && !f.off && owner.deadline==2000);
+
+    sample_early=true;
+    assert(demo_hotspot_discovery_due(false,scheduled,scheduled,&sample_early,&platform));
+    assert(!demo_hotspot_discovery_due(false,scheduled+1,scheduled+5000,&sample_early,&platform));
+    assert(f.observations==3);
+}
+
 int main(void) {
+    test_first_discovery();
     fixture f={.now=10,.facts=active};
     demo_hotspot_recovery r={.platform={now,sample,request,&f},.record=record,.pause=yield,.context=&f};
     bool borrowed=false;

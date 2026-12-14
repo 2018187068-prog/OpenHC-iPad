@@ -1,5 +1,18 @@
 #pragma once
 #include "DemoNetworkInput.h"
+#include "../scan-owner/ScanHotspotLifecycle.h"
+
+static inline bool demo_hotspot_discovery_due(bool borrowed,int64_t now,int64_t scheduled,
+    bool *sample_early,const ohc_hotspot_platform *mis) {
+    if(borrowed)return false;
+    const bool early=*sample_early;
+    *sample_early=false;
+    if(now>=scheduled)return true;
+    if(!early)return false;
+    /* One first-poll observation, not another polling loop. */
+    const ohc_hotspot_facts facts=mis->sample(mis->context);
+    return facts.state==OHC_HOTSPOT_ON && facts.bridge==OHC_HOTSPOT_BRIDGE_UP;
+}
 
 /* Match the Nearby connection string grammar before an effect. The Owner
  * additionally decodes UTF-8. Reject wrapping quotes rather than advertise a

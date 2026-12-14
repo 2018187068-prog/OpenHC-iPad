@@ -236,6 +236,11 @@ static int run_wifi_close_stages(void) {
         wifi_fe35_closed_stage(0, 0, 0, 0, ohc_fe35_inbound_stage_code("WIFI_RADIO_INTERFACE_CHANGED")),
         wifi_fe35_closed_stage(0, 0, 0, 0, ohc_fe35_inbound_stage_code("WIFI_RADIO_SAMPLE_INCONSISTENT")),
         wifi_fe35_closed_stage(0, 0, 0, 0, ohc_fe35_inbound_stage_code("WIFI_RADIO_CLOSE_FAILED")));
+    printf("FE35_WIFI_DISCOVERY_DIAGNOSTICS=%s,%s,%s,%s\n",
+        wifi_fe35_closed_stage(0, 0, 0, 0, ohc_fe35_inbound_stage_code("WIFI_DISCOVERY_INITIAL_WAIT")),
+        wifi_fe35_closed_stage(0, 0, 0, 0, ohc_fe35_inbound_stage_code("WIFI_DISCOVERY_CALL_FAILED")),
+        wifi_fe35_closed_stage(0, 0, 0, 0, ohc_fe35_inbound_stage_code("WIFI_NETWORK_CONFIG_FAILED")),
+        wifi_fe35_closed_stage(1, 1, 0, 0, ohc_fe35_inbound_stage_code("WIFI_NETWORK_CONFIG_FAILED")));
     unsigned recognized = ohc_fe35_inbound_stage_code("WIFI_FE35_CLOSED_BEFORE_LISTEN") &&
         ohc_fe35_inbound_stage_code("WIFI_FE35_CLOSED_LISTENING") &&
         ohc_fe35_inbound_stage_code("WIFI_FE35_CLOSED_TCP_WAIT") &&

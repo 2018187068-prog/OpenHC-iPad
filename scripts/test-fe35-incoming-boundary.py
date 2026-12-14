@@ -424,6 +424,9 @@ def wifi_close_stage_cases(executable):
              'WIFI_RADIO_CHANNEL_QUERY_FAILED,WIFI_RADIO_CHANNEL_INVALID,WIFI_RADIO_BAND_UNSUPPORTED,'
              'WIFI_RADIO_INTERFACE_CHANGED,WIFI_RADIO_SAMPLE_INCONSISTENT,WIFI_RADIO_CLOSE_FAILED')
     assert radio in proc.stdout.splitlines(), (radio, proc.stdout, proc.stderr)
+    discovery = ('FE35_WIFI_DISCOVERY_DIAGNOSTICS=WIFI_DISCOVERY_INITIAL_WAIT,WIFI_DISCOVERY_CALL_FAILED,'
+                 'WIFI_NETWORK_CONFIG_FAILED,WIFI_FE35_CLOSED_LISTENING')
+    assert discovery in proc.stdout.splitlines(), (discovery, proc.stdout, proc.stderr)
     return dict(case='wifi-close-stage-readiness', native_stdout=proc.stdout)
 
 

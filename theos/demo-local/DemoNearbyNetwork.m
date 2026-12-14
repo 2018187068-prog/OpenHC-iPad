@@ -81,6 +81,7 @@ static bool request_armed_on(void *ctx,ohc_hotspot_state wanted) {
     uint8_t _station[6];
     int _listener;
     BOOL _closed,_closeCertain,_bound,_discoveryRequested,_borrowed;
+    bool _sampleEarlyDiscovery;
     unsigned _readinessStage;
 }
 - (instancetype)initWithBinding:(const ohc_native_binding *)binding mis:(ohc_hotspot_platform)mis
@@ -101,14 +102,17 @@ static bool request_armed_on(void *ctx,ohc_hotspot_state wanted) {
     const ohc_hotspot_platform guarded={start_now,start_sample,request_armed_on,&context};
     if(!ohc_hotspot_start(&_life,_generation,_deadline,&guarded))return NO;
     _nextDiscovery=demo_now()+800; /* Showcase allows MIS to start before discovery. */
+    _sampleEarlyDiscovery=true;
+    _readinessStage=ohc_fe35_inbound_stage_code("WIFI_DISCOVERY_INITIAL_WAIT");
     return YES;
 }
 - (OHCBWifiNetworkConfig *)poll {
     int64_t now=demo_now();
     if(_closed || now<0 || now>=_deadline)return nil;
-    if(!_borrowed && now>=_nextDiscovery) {
-        if(!live_until(_deadline) || !demo_hotspot_discovery(true)) {
-            _readinessStage=ohc_fe35_inbound_stage_code("WIFI_NETWORK_READINESS_UNKNOWN");
+    if(demo_hotspot_discovery_due(_borrowed,now,_nextDiscovery,&_sampleEarlyDiscovery,&_mis)) {
+        if(!live_until(_deadline))return nil;
+        if(!demo_hotspot_discovery(true)) {
+            _readinessStage=ohc_fe35_inbound_stage_code("WIFI_DISCOVERY_CALL_FAILED");
             return nil;
         }
         _nextDiscovery=now+5000;
@@ -118,10 +122,8 @@ static bool request_armed_on(void *ctx,ohc_hotspot_state wanted) {
         _readinessStage=ohc_fe35_inbound_stage_code("WIFI_NETWORK_READY_NEGOTIATION");
         return _info;
     }
-    if(!_borrowed && !_discoveryRequested) {
-        _readinessStage=ohc_fe35_inbound_stage_code("WIFI_NETWORK_READINESS_UNKNOWN");
-        return nil;
-    }
+    if(!_borrowed && !_discoveryRequested)return nil;
+    if(!_name || !_passphrase)return nil; /* A failed construction consumed these inputs. */
     if(!read_bridge(&_bridge)) {
         _readinessStage=ohc_fe35_inbound_stage_code("WIFI_BRIDGE_ADDRESS_NOT_READY");
         return nil;
@@ -154,9 +156,10 @@ static bool request_armed_on(void *ctx,ohc_hotspot_state wanted) {
     const uint8_t *b=_radio.bssid;
     NSString *bssid=[NSString stringWithFormat:@"%02x:%02x:%02x:%02x:%02x:%02x",
         (unsigned)b[0],(unsigned)b[1],(unsigned)b[2],(unsigned)b[3],(unsigned)b[4],(unsigned)b[5]];
+    _readinessStage=ohc_fe35_inbound_stage_code("WIFI_NETWORK_CONFIG_FAILED");
     _info=[[OHCBWifiNetworkConfig alloc] initWithMode:OHCBWifiMode.hotspot phoneIp:phone ssid:_name
         bssid:bssid passphrase:_passphrase frequencyMhz:(int32_t)_radio.frequency_mhz carIp:car];
-    _readinessStage=ohc_fe35_inbound_stage_code(_info ? "WIFI_NETWORK_READY_NEGOTIATION" : "WIFI_NETWORK_READINESS_UNKNOWN");
+    if(_info)_readinessStage=ohc_fe35_inbound_stage_code("WIFI_NETWORK_READY_NEGOTIATION");
     _name=nil;_passphrase=nil;
     return _info;
 }

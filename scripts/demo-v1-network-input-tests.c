@@ -46,7 +46,14 @@ int main(void) {
     assert(demo_hotspot_phone_address(0xac140a01,0xfffffff0)==0xac140a02);
     assert(demo_hotspot_phone_address(0xac140a02,0xfffffff0)==0xac140a03);
     assert(demo_hotspot_phone_address(0xac140a11,0xfffffff0)==0xac140a12);
+    /* .113/28 can offer .114 even though every preferred .2-.100 is outside. */
+    assert(demo_hotspot_phone_address(0xac140a71,0xfffffff0)==0xac140a72);
+    assert(demo_hotspot_phone_address(0xac140a72,0xfffffff0)==0xac140a71);
+    assert(demo_hotspot_phone_address(0xac140afe,0xfffffffc)==0xac140afd);
+    assert(demo_hotspot_phone_address(0xac140a61,0xfffffff0)==0xac140a62);
     assert(!demo_hotspot_phone_address(0xac140a0f,0xfffffff0));
+    assert(!demo_hotspot_phone_address(0xac140af0,0xfffffff0));
+    assert(!demo_hotspot_phone_address(0xac140aff,0xfffffff0));
     assert(!demo_hotspot_phone_address(0xac140a01,0xfffffffa));
     assert(!demo_hotspot_phone_address(0xac140a01,0xfffffffe));
     puts("Demo hotspot input: private snapshot, Nearby grammar, wipe and offered subnet address passed");

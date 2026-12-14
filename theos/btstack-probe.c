@@ -1162,7 +1162,7 @@ static const char *wifi_fe35_closed_stage(int wants_listen,int reported_listen,
     if(!wait_tcp && !wants_listen) {
         /* The append-only stage table keeps all network readiness results together. */
         if(network_stage>=ohc_fe35_inbound_stage_code("WIFI_BRIDGE_ADDRESS_NOT_READY") &&
-           network_stage<=ohc_fe35_inbound_stage_code("WIFI_NETWORK_CONFIG_FAILED"))
+           network_stage<=ohc_fe35_inbound_stage_code("WIFI_BRIDGE_INTERFACE_CHANGED"))
             return ohc_fe35_inbound_stages[network_stage];
     }
     if(!wants_listen) return "WIFI_FE35_CLOSED_BEFORE_LISTEN";

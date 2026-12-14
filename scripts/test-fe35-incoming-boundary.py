@@ -427,6 +427,10 @@ def wifi_close_stage_cases(executable):
     discovery = ('FE35_WIFI_DISCOVERY_DIAGNOSTICS=WIFI_DISCOVERY_INITIAL_WAIT,WIFI_DISCOVERY_CALL_FAILED,'
                  'WIFI_NETWORK_CONFIG_FAILED,WIFI_FE35_CLOSED_LISTENING')
     assert discovery in proc.stdout.splitlines(), (discovery, proc.stdout, proc.stderr)
+    bridge = ('FE35_WIFI_BRIDGE_DIAGNOSTICS=WIFI_BRIDGE_INTERFACE_MISSING,WIFI_BRIDGE_INTERFACE_DOWN,'
+              'WIFI_BRIDGE_IPV4_MISSING,WIFI_BRIDGE_SUBNET_UNUSABLE,WIFI_BRIDGE_IPV4_MULTIPLE,'
+              'WIFI_BRIDGE_INTERFACE_CHANGED,WIFI_FE35_CLOSED_LISTENING')
+    assert bridge in proc.stdout.splitlines(), (bridge, proc.stdout, proc.stderr)
     return dict(case='wifi-close-stage-readiness', native_stdout=proc.stdout)
 
 

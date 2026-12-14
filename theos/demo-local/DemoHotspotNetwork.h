@@ -29,8 +29,8 @@ static inline bool demo_hotspot_credentials_valid(const demo_network_input *in) 
     return true;
 }
 
-/* Host order. Same candidate order as WifiConnectionInfo.pickPhoneAddress,
- * additionally constrained by the observed bridge netmask (e.g. /28).
+/* Host order. Prefer the order from WifiConnectionInfo.pickPhoneAddress
+ * within the observed bridge netmask, then use its first other usable host.
  * This is only the address offered to the phone, not DHCP or authorization. */
 static inline uint32_t demo_hotspot_phone_address(uint32_t local,uint32_t mask) {
     uint32_t hostmask=~mask, network=local&mask;
@@ -40,5 +40,7 @@ static inline uint32_t demo_hotspot_phone_address(uint32_t local,uint32_t mask) 
         uint32_t candidate=(local&UINT32_C(0xffffff00))|i;
         if(candidate!=local && (candidate&mask)==network && candidate!=network && candidate!=(network|hostmask))return candidate;
     }
-    return 0;
+    uint32_t candidate=network+1;
+    if(candidate==local)candidate++;
+    return candidate<(network|hostmask)?candidate:0;
 }

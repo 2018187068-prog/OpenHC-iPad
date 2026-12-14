@@ -16,15 +16,21 @@
 static const char bridge_name[]="bridge100";
 typedef struct { unsigned index; uint32_t local,phone; } demo_bridge;
 
-static bool read_bridge(demo_bridge *out) {
+/* Zero on success. Failure returns only a readiness code. */
+static unsigned read_bridge(demo_bridge *out) {
     unsigned index=if_nametoindex(bridge_name);
     struct ifaddrs *head=NULL;
-    if(!index || getifaddrs(&head))return false;
+    if(!index)return ohc_fe35_inbound_stage_code("WIFI_BRIDGE_INTERFACE_MISSING");
+    if(getifaddrs(&head))return ohc_fe35_inbound_stage_code("WIFI_BRIDGE_ADDRESS_NOT_READY");
+    bool present=false,up=false;
     unsigned count=0;
     uint32_t local=0,phone=0;
     for(const struct ifaddrs *it=head;it;it=it->ifa_next) {
-        if(!it->ifa_name || strcmp(it->ifa_name,bridge_name) || !(it->ifa_flags&IFF_UP) ||
-           !it->ifa_addr || it->ifa_addr->sa_family!=AF_INET)continue;
+        if(!it->ifa_name || strcmp(it->ifa_name,bridge_name))continue;
+        present=true;
+        if(!(it->ifa_flags&IFF_UP))continue;
+        up=true;
+        if(!it->ifa_addr || it->ifa_addr->sa_family!=AF_INET)continue;
         count++;
         const struct sockaddr *netmask=it->ifa_netmask;
         if(!netmask || netmask->sa_len<=offsetof(struct sockaddr_in,sin_addr) ||
@@ -36,8 +42,13 @@ static bool read_bridge(demo_bridge *out) {
         phone=htonl(demo_hotspot_phone_address(ntohl(local),ntohl(mask)));
     }
     freeifaddrs(head);
-    if(count!=1 || !phone || if_nametoindex(bridge_name)!=index)return false;
-    *out=(demo_bridge){index,local,phone};return true;
+    if(if_nametoindex(bridge_name)!=index)return ohc_fe35_inbound_stage_code("WIFI_BRIDGE_INTERFACE_CHANGED");
+    if(!present)return ohc_fe35_inbound_stage_code("WIFI_BRIDGE_INTERFACE_MISSING");
+    if(!up)return ohc_fe35_inbound_stage_code("WIFI_BRIDGE_INTERFACE_DOWN");
+    if(!count)return ohc_fe35_inbound_stage_code("WIFI_BRIDGE_IPV4_MISSING");
+    if(count!=1)return ohc_fe35_inbound_stage_code("WIFI_BRIDGE_IPV4_MULTIPLE");
+    if(!phone)return ohc_fe35_inbound_stage_code("WIFI_BRIDGE_SUBNET_UNUSABLE");
+    *out=(demo_bridge){index,local,phone};return 0;
 }
 
 static NSString *ipv4(uint32_t address) {
@@ -123,8 +134,9 @@ static bool request_armed_on(void *ctx,ohc_hotspot_state wanted) {
     }
     if(!_borrowed && !_discoveryRequested)return nil;
     if(!_name || !_passphrase)return nil; /* A failed construction consumed these inputs. */
-    if(!read_bridge(&_bridge)) {
-        _readinessStage=ohc_fe35_inbound_stage_code("WIFI_BRIDGE_ADDRESS_NOT_READY");
+    const unsigned bridge_stage=read_bridge(&_bridge);
+    if(bridge_stage) {
+        _readinessStage=bridge_stage;
         return nil;
     }
     ohc_hotspot_radio_result radio_result;
@@ -167,7 +179,7 @@ static bool request_armed_on(void *ctx,ohc_hotspot_state wanted) {
     demo_bridge current;
     ohc_hotspot_radio radio;
     if(_closed || !_info || _listener>=0 || !live_until(_deadline) || !ohc_hotspot_ready(&_life,&_mis) ||
-       !read_bridge(&current) || current.index!=_bridge.index || current.local!=_bridge.local ||
+       read_bridge(&current) || current.index!=_bridge.index || current.local!=_bridge.local ||
        current.phone!=_bridge.phone || !ohc_hotspot_radio_read(&radio) || radio.interface_index!=_radio.interface_index ||
        radio.frequency_mhz!=_radio.frequency_mhz || memcmp(radio.bssid,_radio.bssid,sizeof(radio.bssid)) ||
        !live_until(_deadline))return -1;

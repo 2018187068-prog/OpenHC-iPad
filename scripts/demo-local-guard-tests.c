@@ -78,7 +78,7 @@ static pid_t fixture_guard_waitpid(pid_t, int *, int);
 typedef enum { WAIT_FOR_STOP, EXIT_ABNORMALLY, RESTART_RECOVERY, FENCED_START,
     RELEASE_LE_PRESENT, RETRY_RELEASE_RECOVERY, STOP_DURING_LE_UNLOAD, FAIL_LE_UNLOAD,
     LE_NOT_RUNNING, RETRY_LE, NETWORK_UNSET, NETWORK_CONFIGURED,
-    HOTSPOT_CLEAN, HOTSPOT_STICKY, HOTSPOT_CRASH, HOTSPOT_NO_BLUETOOTH, HOTSPOT_OFF_CUT,
+    HOTSPOT_CLEAN, HOTSPOT_BRIDGE_DOWN, HOTSPOT_STICKY, HOTSPOT_CRASH, HOTSPOT_NO_BLUETOOTH, HOTSPOT_OFF_CUT,
     HOTSPOT_STOP_BEFORE_ACK, HOTSPOT_CRASH_BEFORE_ACK, HOTSPOT_CANCEL, HOTSPOT_STOP_DURING_PREPARE,
     HOTSPOT_PREEXISTING, HOTSPOT_BORROW_CRASH, HOTSPOT_CONFLICT, HOTSPOT_UNKNOWN, HOTSPOT_BASELINE_TIMEOUT,
     HOTSPOT_FRESH, HOTSPOT_FRESH_ACTIVE, HOTSPOT_FRESH_UNKNOWN,
@@ -258,7 +258,7 @@ static int fixture_fsync(int fd) {
 
 /* Run the actual Observer in a fork, replacing only the OS effect backend.
  * Its real IPC, resampling, intent/grant and no-call reply are exercised. */
-static unsigned observer_samples, observer_on;
+static unsigned observer_samples, observer_on, observer_discoveries;
 static bool observer_initialized;
 static int observer_reply_gate=-1;
 static int64_t observer_now(void *unused) {(void)unused;return demo_now();}
@@ -273,7 +273,8 @@ static ohc_hotspot_facts observer_sample(void *unused) {
     if((mode==HOTSPOT_PRESTART_GRANT_RACE || mode==HOTSPOT_PRESTART_GRANT_STOP ||
         mode==HOTSPOT_CRASH_ON_ABORTED) && observer_samples>=3)
         return (ohc_hotspot_facts){OHC_HOTSPOT_ON,OHC_HOTSPOT_BRIDGE_UP};
-    if(observer_on)return (ohc_hotspot_facts){OHC_HOTSPOT_ON,OHC_HOTSPOT_BRIDGE_UP};
+    if(observer_on)return (ohc_hotspot_facts){OHC_HOTSPOT_ON,
+        mode==HOTSPOT_BRIDGE_DOWN?OHC_HOTSPOT_BRIDGE_DOWN:OHC_HOTSPOT_BRIDGE_UP};
     return (ohc_hotspot_facts){OHC_HOTSPOT_OFF,OHC_HOTSPOT_BRIDGE_DOWN};
 }
 static bool observer_request(void *unused,ohc_hotspot_state wanted) {
@@ -289,7 +290,7 @@ static bool observer_platform(ohc_hotspot_platform *platform) {
     return true;
 }
 static bool observer_available(void) {observer_initialized=true;return true;}
-static bool observer_discovery(bool enabled) {assert(enabled && observer_on==1);return true;}
+static bool observer_discovery(bool enabled) {assert(enabled && observer_on==1);++observer_discoveries;return true;}
 static bool observer_parent(const char *path) {assert(!strcmp(path,OHC_DEMO_GUARD));return true;}
 static int observer_bluetooth(ohc_demo_bluetooth_sample *sample,int64_t end) {
     (void)sample;(void)end;assert(!"unexpected Bluetooth Observer path");return ENOTSUP;
@@ -313,15 +314,7 @@ static int observer_demo_write(int fd,const void *bytes,size_t count,int64_t dea
 #define demo_hotspot_discovery_available observer_available
 #define demo_hotspot_discovery observer_discovery
 #define ohc_target_demo_sample observer_bluetooth
-#ifdef __APPLE__
-#include <CoreFoundation/CoreFoundation.h>
-/* The fixture does not start MobileWiFi or its run loop. */
-#define CFRunLoopRunInMode(...) ((void)0)
-#endif
 #include "../theos/demo-local/DemoObserver.c"
-#ifdef __APPLE__
-#undef CFRunLoopRunInMode
-#endif
 #undef main
 #undef hotspot
 #undef prepare_hotspot
@@ -344,7 +337,8 @@ static void fake_child(const char *path, const char *const argv[], const demo_fd
     }
     const int channel = count ? map[0].source : -1;
     const int64_t deadline = demo_now() + 10000;
-    if(!strcmp(path,OHC_DEMO_OBSERVER) && argv[1] && !strcmp(argv[1],"--hotspot-prepare") && prestart_hotspot(mode)) {
+    if(!strcmp(path,OHC_DEMO_OBSERVER) && argv[1] && !strcmp(argv[1],"--hotspot-prepare") &&
+       (prestart_hotspot(mode) || mode==HOTSPOT_BRIDGE_DOWN)) {
         int saved[3];
         assert(count==3);
         int notify=-1;
@@ -360,8 +354,12 @@ static void fake_child(const char *path, const char *const argv[], const demo_fd
         for(size_t i=0;i<count;i++) {assert(dup2(saved[i],map[i].target)==map[i].target);close(saved[i]);}
         char *args[]={"observer","--hotspot-prepare",NULL};
         int result=observer_entry(2,args);
+        if(mode==HOTSPOT_BRIDGE_DOWN) {
+            assert(!result && observer_on==1 && observer_discoveries==1 && observer_samples==3);
+            _exit(0);
+        }
         if(reply_hang(mode)) {
-            assert(!result && observer_on==1 && observer_samples==4);
+            assert(!result && observer_on==1 && observer_discoveries==1 && observer_samples==3);
             assert(fcntl(4,F_GETFD)>=0 && fcntl(5,F_GETFD)>=0);
             signal(SIGTERM,SIG_IGN);
             if(notify>=0) {assert(write(notify,"!",1)==1);close(notify);}
@@ -437,6 +435,8 @@ static void fake_child(const char *path, const char *const argv[], const demo_fd
                     (mode==HOTSPOT_RECOVER_BT_FAIL && initial_hotspot==DEMO_HOTSPOT_ARMED))) ||
                     hotspot_borrowed(mode) || (mode==HOTSPOT_FRESH_ACTIVE && !hotspot_off_calls))
                     facts=(ohc_hotspot_facts){OHC_HOTSPOT_ON,OHC_HOTSPOT_BRIDGE_UP};
+                if(mode==HOTSPOT_BRIDGE_DOWN && journal.hotspot==DEMO_HOTSPOT_ARMED)
+                    facts=(ohc_hotspot_facts){OHC_HOTSPOT_ON,OHC_HOTSPOT_BRIDGE_DOWN};
                 if (mode==HOTSPOT_FRESH_UNKNOWN)facts=(ohc_hotspot_facts){0};
                 if (mode==HOTSPOT_PRESTART_RACE_ON && journal.hotspot==DEMO_HOTSPOT_PREPARED)
                     facts=(ohc_hotspot_facts){OHC_HOTSPOT_ON,OHC_HOTSPOT_BRIDGE_UP};
@@ -1048,7 +1048,7 @@ static void hotspot_stop_and_recover(scenario test) {
         assert(read_journal(&kept)==ENOENT);
         return;
     }
-    bool unconfirmed=test!=HOTSPOT_CLEAN;
+    bool unconfirmed=test!=HOTSPOT_CLEAN && test!=HOTSPOT_BRIDGE_DOWN;
     expect(fd,OHC_DEMO_STAGE_HOTSPOT_OFF,unconfirmed?ETIMEDOUT:0);
     expect_apple_restored(fd,true,0);
     expect(fd,unconfirmed?OHC_DEMO_STAGE_RECOVERY_REQUIRED:OHC_DEMO_STAGE_IDLE,unconfirmed?ETIMEDOUT:0);
@@ -1695,7 +1695,8 @@ int main(int argc, char **argv) {
     assert(argc == 2 || argc == 3);
     negative_control=argc==3 && !strcmp(argv[2],"negative-control");
     bool race_only=argc==3 && !strcmp(argv[2],"stop-race");
-    assert(argc == 2 || negative_control || race_only || !strcmp(argv[2], "stop") || !strcmp(argv[2], "restart"));
+    bool bridge_down_only=argc==3 && !strcmp(argv[2],"bridge-down");
+    assert(argc == 2 || negative_control || race_only || bridge_down_only || !strcmp(argv[2], "stop") || !strcmp(argv[2], "restart"));
     char scratch[4096];
     int length = snprintf(scratch, sizeof(scratch), "%s/demo-guard.XXXXXX", argv[1]);
     assert(length > 0 && (size_t)length < sizeof(scratch));
@@ -1708,6 +1709,10 @@ int main(int argc, char **argv) {
     assert(reserved == 3);
     if(race_only) {
         hotspot_stop_before_no_on_reply();
+        return 0;
+    }
+    if(bridge_down_only) {
+        hotspot_stop_and_recover(HOTSPOT_BRIDGE_DOWN);
         return 0;
     }
     if (argc == 2 || negative_control || !strcmp(argv[2], "stop")) {
@@ -1725,6 +1730,7 @@ int main(int argc, char **argv) {
         hotspot_cancel_startup(HOTSPOT_CANCEL);
         hotspot_cancel_startup(HOTSPOT_STOP_DURING_PREPARE);
         hotspot_stop_and_recover(HOTSPOT_CLEAN);
+        hotspot_stop_and_recover(HOTSPOT_BRIDGE_DOWN);
         hotspot_stop_and_recover(HOTSPOT_STICKY);
         hotspot_stop_and_recover(HOTSPOT_CRASH);
         hotspot_stop_and_recover(HOTSPOT_NO_BLUETOOTH);

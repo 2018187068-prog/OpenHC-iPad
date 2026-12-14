@@ -95,7 +95,7 @@ static bool live_until(int64_t deadline) {
 }
 - (BOOL)startAfterArm:(BOOL)borrowed {
     _borrowed=borrowed;
-    if(!live_until(_deadline) || !demo_hotspot_adopt(&_life,_generation,_deadline,&_mis) || !live_until(_deadline))return NO;
+    if(!live_until(_deadline) || !demo_hotspot_adopt(&_life,_generation,_deadline,&_mis,borrowed) || !live_until(_deadline))return NO;
     _discoveryRequested=!borrowed; /* The Observer made the first request. */
     _nextDiscovery=demo_now()+5000;
     return YES;

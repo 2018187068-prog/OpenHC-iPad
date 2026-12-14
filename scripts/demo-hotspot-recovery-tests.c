@@ -93,12 +93,12 @@ int main(void) {
     assert(demo_hotspot_arm(f.persisted,20,NULL,&borrowed)==ENOTSUP && !borrowed && !f.observations);
     assert(!demo_hotspot_arm(f.persisted,20,&r,&borrowed) && borrowed && !f.persisted);
     ohc_hotspot_lifecycle reused={0};
-    assert(demo_hotspot_adopt(&reused,7,20,&r.platform) && reused.phase==OHC_HOTSPOT_READY);
+    assert(demo_hotspot_adopt(&reused,7,20,&r.platform,true) && reused.phase==OHC_HOTSPOT_READY);
     assert(!demo_hotspot_recover(f.persisted,7,20,&r) && !f.on && !f.off && f.observations==2);
     f.facts=idle; /* Dropped after Guard's ACK: Owner may not fall back to ON. */
-    assert(!demo_hotspot_adopt(&reused,7,20,&r.platform) && !f.on && !f.off);
+    assert(!demo_hotspot_adopt(&reused,7,20,&r.platform,true) && !f.on && !f.off);
     f.facts=active;
-    assert(!demo_hotspot_adopt(&reused,7,10,&r.platform) && !f.on && !f.off);
+    assert(!demo_hotspot_adopt(&reused,7,10,&r.platform,true) && !f.on && !f.off);
     f.facts=(ohc_hotspot_facts){OHC_HOTSPOT_ON,OHC_HOTSPOT_BRIDGE_DOWN};
     assert(demo_hotspot_arm(f.persisted,20,&r,&borrowed)==EBUSY && !borrowed && !f.persisted);
     f.facts=(ohc_hotspot_facts){OHC_HOTSPOT_OFF,OHC_HOTSPOT_BRIDGE_UP};
@@ -166,7 +166,19 @@ int main(void) {
     assert(request(&f,OHC_HOTSPOT_ON)); /* Observer receives ON after durable ARM. */
     assert(f.persisted==DEMO_HOTSPOT_ARMED && f.on==1);
     ohc_hotspot_lifecycle prepared={0};
-    assert(demo_hotspot_adopt(&prepared,9,2000,&r.platform) && f.on==1);
+    f.facts=(ohc_hotspot_facts){OHC_HOTSPOT_ON,OHC_HOTSPOT_BRIDGE_DOWN};
+    assert(!demo_hotspot_adopt(&prepared,9,10,&r.platform,false));
+    unsigned observations=f.observations;
+    assert(demo_hotspot_adopt(&prepared,9,2000,&r.platform,false));
+    assert(prepared.phase==OHC_HOTSPOT_START_REQUESTED && f.observations==observations && f.on==1 && !f.off);
+    /* Owner's existing publish gate remains false while the AP is not ready. */
+    assert(!ohc_hotspot_ready(&prepared,&r.platform));
+    f.now+=100;
+    assert(!ohc_hotspot_ready(&prepared,&r.platform));
+    assert(prepared.phase==OHC_HOTSPOT_START_REQUESTED && !prepared.failed);
+    f.now+=100;
+    f.facts=active;
+    assert(ohc_hotspot_ready(&prepared,&r.platform) && prepared.phase==OHC_HOTSPOT_READY && f.on==1 && !f.off);
     assert(!demo_hotspot_recover(f.persisted,9,2000,&r) && f.off==1);
     puts("Demo hotspot recovery: pre-handoff preparation, authenticated adoption, borrowing and crash recovery passed");
 }

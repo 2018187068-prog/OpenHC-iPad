@@ -25,13 +25,16 @@ typedef struct {
  * OFF/down is durably PREPARED; Observer must obtain durable ON intent before ON. */
 int demo_hotspot_arm(demo_hotspot_intent,int64_t deadline,const demo_hotspot_recovery *,bool *borrowed);
 
-/* Authenticated Owner adopts the prepared lifecycle without another ON.
- * Borrowed resources still require independent live readiness confirmation. */
+/* Adopting a successful ON request does not imply readiness. Borrowed
+ * resources still require immediate, independent live confirmation. */
 static inline bool demo_hotspot_adopt(ohc_hotspot_lifecycle *life,int64_t generation,int64_t deadline,
-    const ohc_hotspot_platform *platform) {
-    if(generation<=0)return false;
-    *life=(ohc_hotspot_lifecycle){.generation=generation,.deadline=deadline,.phase=OHC_HOTSPOT_READY};
-    return ohc_hotspot_ready(life,platform);
+    const ohc_hotspot_platform *platform,bool borrowed) {
+    if(!life || generation<=0 || !platform || !platform->now || !platform->sample || !platform->request)return false;
+    const int64_t now=platform->now(platform->context);
+    if(now<0 || now>=deadline)return false;
+    *life=(ohc_hotspot_lifecycle){.generation=generation,.deadline=deadline,.last_now=now,
+        .phase=borrowed?OHC_HOTSPOT_READY:OHC_HOTSPOT_START_REQUESTED};
+    return !borrowed || ohc_hotspot_ready(life,platform);
 }
 
 /* After Owner exit or with both exclusion locks on --recover. At most one

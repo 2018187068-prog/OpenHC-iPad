@@ -81,7 +81,7 @@ static bool request_armed_on(void *ctx,ohc_hotspot_state wanted) {
     uint8_t _station[6];
     int _listener;
     BOOL _closed,_closeCertain,_bound,_discoveryRequested,_borrowed;
-    bool _sampleEarlyDiscovery;
+    bool _firstDiscovery;
     unsigned _readinessStage;
 }
 - (instancetype)initWithBinding:(const ohc_native_binding *)binding mis:(ohc_hotspot_platform)mis
@@ -102,20 +102,19 @@ static bool request_armed_on(void *ctx,ohc_hotspot_state wanted) {
     const ohc_hotspot_platform guarded={start_now,start_sample,request_armed_on,&context};
     if(!ohc_hotspot_start(&_life,_generation,_deadline,&guarded))return NO;
     _nextDiscovery=demo_now()+800; /* Showcase allows MIS to start before discovery. */
-    _sampleEarlyDiscovery=true;
+    _firstDiscovery=true;
     _readinessStage=ohc_fe35_inbound_stage_code("WIFI_DISCOVERY_INITIAL_WAIT");
     return YES;
 }
 - (OHCBWifiNetworkConfig *)poll {
     int64_t now=demo_now();
     if(_closed || now<0 || now>=_deadline)return nil;
-    if(demo_hotspot_discovery_due(_borrowed,now,_nextDiscovery,&_sampleEarlyDiscovery,&_mis)) {
+    if(demo_hotspot_discovery_due(_borrowed,now,_deadline,&_nextDiscovery,&_firstDiscovery)) {
         if(!live_until(_deadline))return nil;
         if(!demo_hotspot_discovery(true)) {
             _readinessStage=ohc_fe35_inbound_stage_code("WIFI_DISCOVERY_CALL_FAILED");
             return nil;
         }
-        _nextDiscovery=now+5000;
         _discoveryRequested=YES;
     }
     if(_info) {

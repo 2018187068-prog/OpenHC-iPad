@@ -56,29 +56,31 @@ static void test_first_discovery(void) {
     fixture f={.now=10,.persisted=DEMO_HOTSPOT_ARMED,.facts=idle};
     const ohc_hotspot_platform platform={now,sample,request,&f};
     ohc_hotspot_lifecycle owner={0};
-    assert(ohc_hotspot_start(&owner,7,2000,&platform) && f.on==1 && f.observations==1);
-    const int64_t scheduled=f.now+800;
-    bool sample_early=true;
-    assert(!demo_hotspot_discovery_due(true,scheduled,scheduled,&sample_early,&platform));
-    assert(f.observations==1);
-    assert(demo_hotspot_discovery_due(false,scheduled-1,scheduled,&sample_early,&platform) &&
-        f.observations==2 && f.on==1 && !f.off);
-    assert(!demo_hotspot_discovery_due(false,scheduled,scheduled+4999,&sample_early,&platform));
-    assert(f.observations==2);
-
-    sample_early=true;
+    assert(ohc_hotspot_start(&owner,7,7000,&platform) && f.on==1 && f.observations==1);
+    const int64_t initial=f.now+800;
+    int64_t scheduled=initial;
+    bool first=true;
+    /* The phone can close FE35 before another poll or the 800 ms slot. */
     f.facts=(ohc_hotspot_facts){OHC_HOTSPOT_ON,OHC_HOTSPOT_BRIDGE_DOWN};
-    assert(!demo_hotspot_discovery_due(false,scheduled-500,scheduled,&sample_early,&platform));
-    assert(f.observations==3);
-    f.facts=active;
-    assert(!demo_hotspot_discovery_due(false,scheduled-1,scheduled,&sample_early,&platform));
-    assert(demo_hotspot_discovery_due(false,scheduled,scheduled,&sample_early,&platform));
-    assert(f.observations==3 && f.on==1 && !f.off && owner.deadline==2000);
+    assert(demo_hotspot_discovery_due(false,initial-1,owner.deadline,&scheduled,&first));
+    assert(!first && scheduled==initial && f.observations==1);
+    assert(!demo_hotspot_discovery_due(false,initial-1,owner.deadline,&scheduled,&first));
+    assert(demo_hotspot_discovery_due(false,initial,owner.deadline,&scheduled,&first));
+    assert(scheduled==initial+5000);
+    assert(!demo_hotspot_discovery_due(false,initial+1,owner.deadline,&scheduled,&first));
+    assert(!demo_hotspot_discovery_due(false,initial+4999,owner.deadline,&scheduled,&first));
+    assert(demo_hotspot_discovery_due(false,initial+5000,owner.deadline,&scheduled,&first));
 
-    sample_early=true;
-    assert(demo_hotspot_discovery_due(false,scheduled,scheduled,&sample_early,&platform));
-    assert(!demo_hotspot_discovery_due(false,scheduled+1,scheduled+5000,&sample_early,&platform));
-    assert(f.observations==3);
+    first=true;scheduled=initial;
+    assert(!demo_hotspot_discovery_due(true,initial-1,owner.deadline,&scheduled,&first));
+    assert(!demo_hotspot_discovery_due(true,initial+1,owner.deadline,&scheduled,&first));
+    assert(!demo_hotspot_discovery_due(false,owner.deadline,owner.deadline,&scheduled,&first));
+    assert(!demo_hotspot_discovery_due(false,-1,owner.deadline,&scheduled,&first));
+    assert(first && scheduled==initial);
+    assert(demo_hotspot_discovery_due(false,initial+1,owner.deadline,&scheduled,&first));
+    assert(!first && scheduled==initial+5001);
+    assert(!demo_hotspot_discovery_due(false,initial+1,owner.deadline,&scheduled,&first));
+    assert(f.observations==1 && f.on==1 && !f.off && owner.deadline==7000);
 }
 
 int main(void) {

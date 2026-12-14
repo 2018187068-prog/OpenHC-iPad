@@ -9,6 +9,7 @@
 #import "../OHCAppleSpeakerSink.h"
 #include "DemoDarwin.h"
 #include "DemoOwnerBoot.h"
+#include "DemoOwnerRunLoop.h"
 #include "../Fe35InboundStage.h"
 #include <errno.h>
 #include <poll.h>
@@ -204,8 +205,10 @@ int main(int argc,char **argv) {
             [runtime startDemoGuardDescriptor:3 control:4 stack:6 binding:boot.video];
         boot.error=ready?0:EIO;
         if(demo_write(3,&boot,sizeof(boot),demo_now()+1000) || !ready)return 74;
+        /* Keep both dispatch sources alive across the main event pump. */
         signal(SIGTERM,SIG_IGN);
-        dispatch_source_t term=dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL,SIGTERM,0,dispatch_get_main_queue());
+        __attribute__((objc_precise_lifetime)) dispatch_source_t term=
+            dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL,SIGTERM,0,dispatch_get_main_queue());
         dispatch_source_set_event_handler(term,stopOriginal);dispatch_resume(term);
         runtime.finished=^(fe35_scan_completion completion,BOOL delegated) {
             (void)delegated;
@@ -218,13 +221,14 @@ int main(int argc,char **argv) {
             };
             (void)demo_write(OHC_DEMO_GUARD_FD,report,sizeof(report),demo_now()+250);
         };
-        dispatch_source_t timer=dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER,0,0,dispatch_get_main_queue());
+        __attribute__((objc_precise_lifetime)) dispatch_source_t timer=
+            dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER,0,0,dispatch_get_main_queue());
         dispatch_source_set_timer(timer,dispatch_time(DISPATCH_TIME_NOW,0),20*NSEC_PER_MSEC,NSEC_PER_MSEC);
         dispatch_source_set_event_handler(timer,^{
             if(![lease live] || demo_now()>=boot.video.deadline)stopOriginal();
             if([runtime originalCanExit]) {[discovery stop];[pipe close];exit(0);}
         });dispatch_resume(timer);
         [discovery startWaiting];
-        dispatch_main();
+        demo_owner_run_main(discovery!=nil);
     }
 }

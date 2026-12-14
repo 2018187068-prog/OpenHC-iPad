@@ -84,7 +84,8 @@ typedef enum { WAIT_FOR_STOP, EXIT_ABNORMALLY, RESTART_RECOVERY, FENCED_START,
     HOTSPOT_FRESH, HOTSPOT_FRESH_ACTIVE, HOTSPOT_FRESH_UNKNOWN,
     HOTSPOT_RECOVER_BT_FAIL, HOTSPOT_PRESTART_RACE_ON, HOTSPOT_PRESTART_RACE_BRIDGE,
     HOTSPOT_PRESTART_RACE_ON_DOWN,
-    HOTSPOT_PRESTART_GRANT_RACE, HOTSPOT_PRESTART_REPLY_HANG, HOTSPOT_PRESTART_REPLY_STOP,
+    HOTSPOT_PRESTART_GRANT_RACE, HOTSPOT_PRESTART_GRANT_STOP,
+    HOTSPOT_PRESTART_REPLY_HANG, HOTSPOT_PRESTART_REPLY_STOP,
     HOTSPOT_CRASH_PREPARED, HOTSPOT_CRASH_ON_INTENT, HOTSPOT_CRASH_ON_ABORTED,
     INVALID_RECOVERY, LEGACY_RECOVERY,
     BASELINE_TRANSIENT_JOB, BASELINE_UNKNOWN_JOB } scenario;
@@ -259,6 +260,7 @@ static int fixture_fsync(int fd) {
  * Its real IPC, resampling, intent/grant and no-call reply are exercised. */
 static unsigned observer_samples, observer_on;
 static bool observer_initialized;
+static int observer_reply_gate=-1;
 static int64_t observer_now(void *unused) {(void)unused;return demo_now();}
 static ohc_hotspot_facts observer_sample(void *unused) {
     (void)unused;
@@ -268,7 +270,8 @@ static ohc_hotspot_facts observer_sample(void *unused) {
     if(mode==HOTSPOT_PRESTART_RACE_ON)return (ohc_hotspot_facts){OHC_HOTSPOT_ON,OHC_HOTSPOT_BRIDGE_UP};
     if(mode==HOTSPOT_PRESTART_RACE_BRIDGE)return (ohc_hotspot_facts){OHC_HOTSPOT_OFF,OHC_HOTSPOT_BRIDGE_UP};
     if(mode==HOTSPOT_PRESTART_RACE_ON_DOWN)return (ohc_hotspot_facts){OHC_HOTSPOT_ON,OHC_HOTSPOT_BRIDGE_DOWN};
-    if((mode==HOTSPOT_PRESTART_GRANT_RACE || mode==HOTSPOT_CRASH_ON_ABORTED) && observer_samples>=3)
+    if((mode==HOTSPOT_PRESTART_GRANT_RACE || mode==HOTSPOT_PRESTART_GRANT_STOP ||
+        mode==HOTSPOT_CRASH_ON_ABORTED) && observer_samples>=3)
         return (ohc_hotspot_facts){OHC_HOTSPOT_ON,OHC_HOTSPOT_BRIDGE_UP};
     if(observer_on)return (ohc_hotspot_facts){OHC_HOTSPOT_ON,OHC_HOTSPOT_BRIDGE_UP};
     return (ohc_hotspot_facts){OHC_HOTSPOT_OFF,OHC_HOTSPOT_BRIDGE_DOWN};
@@ -291,10 +294,21 @@ static bool observer_parent(const char *path) {assert(!strcmp(path,OHC_DEMO_GUAR
 static int observer_bluetooth(ohc_demo_bluetooth_sample *sample,int64_t end) {
     (void)sample;(void)end;assert(!"unexpected Bluetooth Observer path");return ENOTSUP;
 }
+static int observer_demo_write(int fd,const void *bytes,size_t count,int64_t deadline) {
+    if(observer_reply_gate>=0 && fd==3 && count==sizeof(uint8_t) &&
+       *(const uint8_t *)bytes==0) {
+        const char ready='R';
+        assert(write(observer_reply_gate,&ready,1)==1);
+        char release;
+        assert(!read_exact(NULL,observer_reply_gate,&release,1,deadline,false) && release=='G');
+    }
+    return demo_write(fd,bytes,count,deadline);
+}
 #define main observer_entry
 #define hotspot observer_hotspot
 #define prepare_hotspot observer_prepare_hotspot
 #define demo_parent_is observer_parent
+#define demo_write observer_demo_write
 #define ohc_hotspot_mis_platform observer_platform
 #define demo_hotspot_discovery_available observer_available
 #define demo_hotspot_discovery observer_discovery
@@ -312,6 +326,7 @@ static int observer_bluetooth(ohc_demo_bluetooth_sample *sample,int64_t end) {
 #undef hotspot
 #undef prepare_hotspot
 #undef demo_parent_is
+#undef demo_write
 #undef ohc_hotspot_mis_platform
 #undef demo_hotspot_discovery_available
 #undef demo_hotspot_discovery
@@ -336,6 +351,10 @@ static void fake_child(const char *path, const char *const argv[], const demo_fd
         if(mode==HOTSPOT_PRESTART_REPLY_STOP) {
             notify=fcntl(crash_trigger,F_DUPFD_CLOEXEC,256);
             assert(notify>=256);
+        }
+        if(mode==HOTSPOT_PRESTART_GRANT_STOP) {
+            observer_reply_gate=fcntl(crash_trigger,F_DUPFD_CLOEXEC,256);
+            assert(observer_reply_gate>=256);
         }
         for(size_t i=0;i<count;i++) {saved[i]=fcntl(map[i].source,F_DUPFD_CLOEXEC,256);assert(saved[i]>=256);}
         for(size_t i=0;i<count;i++) {assert(dup2(saved[i],map[i].target)==map[i].target);close(saved[i]);}
@@ -412,6 +431,7 @@ static void fake_child(const char *path, const char *const argv[], const demo_fd
             if (replied && !strcmp(argv[1],"--hotspot-sample")) {
                 ohc_hotspot_facts facts={OHC_HOTSPOT_OFF,OHC_HOTSPOT_BRIDGE_DOWN};
                 if ((journal.hotspot==DEMO_HOTSPOT_ARMED && (hotspot_session(mode) || mode==NETWORK_CONFIGURED ||
+                    mode==HOTSPOT_PRESTART_GRANT_STOP ||
                     reply_hang(mode) ||
                     mode==HOTSPOT_STOP_DURING_PREPARE ||
                     (mode==HOTSPOT_RECOVER_BT_FAIL && initial_hotspot==DEMO_HOTSPOT_ARMED))) ||
@@ -424,8 +444,10 @@ static void fake_child(const char *path, const char *const argv[], const demo_fd
                     facts=(ohc_hotspot_facts){OHC_HOTSPOT_OFF,OHC_HOTSPOT_BRIDGE_UP};
                 if (mode==HOTSPOT_PRESTART_RACE_ON_DOWN && journal.hotspot==DEMO_HOTSPOT_PREPARED)
                     facts=(ohc_hotspot_facts){OHC_HOTSPOT_ON,OHC_HOTSPOT_BRIDGE_DOWN};
-                if ((mode==HOTSPOT_PRESTART_GRANT_RACE || mode==HOTSPOT_CRASH_ON_ABORTED) &&
+                if ((mode==HOTSPOT_PRESTART_GRANT_RACE || mode==HOTSPOT_PRESTART_GRANT_STOP || mode==HOTSPOT_CRASH_ON_ABORTED) &&
                     journal.hotspot==DEMO_HOTSPOT_ON_ABORTED)
+                    facts=(ohc_hotspot_facts){OHC_HOTSPOT_ON,OHC_HOTSPOT_BRIDGE_UP};
+                if(mode==HOTSPOT_PRESTART_GRANT_STOP && journal.hotspot==DEMO_HOTSPOT_OFF_ATTEMPTED)
                     facts=(ohc_hotspot_facts){OHC_HOTSPOT_ON,OHC_HOTSPOT_BRIDGE_UP};
                 if (journal.hotspot==DEMO_HOTSPOT_OFF_ATTEMPTED && (mode==HOTSPOT_STICKY || mode==HOTSPOT_CRASH))
                     facts=(ohc_hotspot_facts){OHC_HOTSPOT_OFF,OHC_HOTSPOT_BRIDGE_UP};
@@ -670,7 +692,7 @@ static int fixture_spawn(const char *path, const char *const argv[], const demo_
         tracked.may_cancel=mode==HOTSPOT_CANCEL || hotspot_baseline_denied(mode) ||
             before_ack(mode) || mode==HOTSPOT_STOP_DURING_PREPARE || reply_hang(mode);
         if(!strcmp(argv[1],"--hotspot-prepare") &&
-            ((mode>=HOTSPOT_PRESTART_RACE_ON && mode<=HOTSPOT_PRESTART_GRANT_RACE) || mode==HOTSPOT_CRASH_ON_ABORTED))
+            ((mode>=HOTSPOT_PRESTART_RACE_ON && mode<=HOTSPOT_PRESTART_GRANT_STOP) || mode==HOTSPOT_CRASH_ON_ABORTED))
             tracked.exit_code=1;
     }
     fixture_children[fixture_child_count++]=tracked;
@@ -701,7 +723,8 @@ static pid_t run_guard(scenario test, int control[2], int trigger[2]) {
         close(trigger[1]);
     } else if (trigger) {
         bool signal_started = test == STOP_DURING_LE_UNLOAD || test==HOTSPOT_CANCEL ||
-            test==HOTSPOT_STOP_BEFORE_ACK || test==HOTSPOT_STOP_DURING_PREPARE || test==HOTSPOT_PRESTART_REPLY_STOP;
+            test==HOTSPOT_STOP_BEFORE_ACK || test==HOTSPOT_STOP_DURING_PREPARE ||
+            test==HOTSPOT_PRESTART_REPLY_STOP || test==HOTSPOT_PRESTART_GRANT_STOP;
         close(trigger[signal_started ? 0 : 1]);
         crash_trigger = trigger[signal_started ? 1 : 0];
     }
@@ -738,6 +761,7 @@ static pid_t run_guard(scenario test, int control[2], int trigger[2]) {
     if (test==HOTSPOT_FRESH)assert(hotspot_samples && !hotspot_off_calls);
     if (test==HOTSPOT_FRESH_ACTIVE)assert(hotspot_samples>=3 && hotspot_off_calls==1);
     if (test==HOTSPOT_FRESH_UNKNOWN)assert(hotspot_samples && !hotspot_off_calls);
+    if(test==HOTSPOT_PRESTART_GRANT_STOP)assert(observer_on==0 && hotspot_off_calls==0);
     if (test>=HOTSPOT_PRESTART_RACE_ON && test<=HOTSPOT_PRESTART_GRANT_RACE)
         assert(hotspot_samples>=2 && !hotspot_off_calls && apple_le_running);
     if (reply_hang(test))
@@ -1119,6 +1143,33 @@ static void hotspot_prestart_races(void) {
         wait_for_exit(run_guard(HOTSPOT_FRESH,NULL,NULL),0);
         assert(read_journal(&journal)==ENOENT);
     }
+}
+
+/* Make the real forked Observer stop between its no-ON decision and reply.
+ * Stop reaches Guard before the gated reply becomes readable. */
+static void hotspot_stop_before_no_on_reply(void) {
+    int gate[2];
+    assert(!demo_socketpair(gate));
+    pid_t pid;
+    int fd=begin(&pid,HOTSPOT_PRESTART_GRANT_STOP,gate);
+    close(gate[1]);
+    char ready;
+    assert(!read_exact(NULL,gate[0],&ready,1,demo_now()+2000,false) && ready=='R');
+    const char stop=OHC_DEMO_STOP_BYTE;
+    assert(!demo_write(fd,&stop,1,demo_now()+1000));
+    const char release='G';
+    assert(!demo_write(gate[0],&release,1,demo_now()+1000));
+    expect(fd,OHC_DEMO_STAGE_OWNER,ECANCELED);
+    expect(fd,OHC_DEMO_STAGE_STOPPING,0);
+    expect(fd,OHC_DEMO_STAGE_HOTSPOT_OFF,EOWNERDEAD);
+    expect(fd,OHC_DEMO_STAGE_BASELINE_CHECK,0);
+    expect(fd,OHC_DEMO_STAGE_RECOVERY_REQUIRED,EOWNERDEAD);
+    close(gate[0]);close(fd);
+    wait_for_exit(pid,74);
+    demo_journal journal;
+    assert(!read_journal(&journal) && journal.hotspot==DEMO_HOTSPOT_ON_ABORTED);
+    wait_for_exit(run_guard(HOTSPOT_FRESH,NULL,NULL),0);
+    assert(read_journal(&journal)==ENOENT);
 }
 
 static void hotspot_reply_hang_is_bounded(bool stop) {
@@ -1643,7 +1694,8 @@ static void owner_completion_diagnostic(void) {
 int main(int argc, char **argv) {
     assert(argc == 2 || argc == 3);
     negative_control=argc==3 && !strcmp(argv[2],"negative-control");
-    assert(argc == 2 || negative_control || !strcmp(argv[2], "stop") || !strcmp(argv[2], "restart"));
+    bool race_only=argc==3 && !strcmp(argv[2],"stop-race");
+    assert(argc == 2 || negative_control || race_only || !strcmp(argv[2], "stop") || !strcmp(argv[2], "restart"));
     char scratch[4096];
     int length = snprintf(scratch, sizeof(scratch), "%s/demo-guard.XXXXXX", argv[1]);
     assert(length > 0 && (size_t)length < sizeof(scratch));
@@ -1654,6 +1706,10 @@ int main(int argc, char **argv) {
     /* Reserve FD 3 for Guard entry, apart from the fixture trigger and control. */
     int reserved = open("/dev/null", O_RDONLY);
     assert(reserved == 3);
+    if(race_only) {
+        hotspot_stop_before_no_on_reply();
+        return 0;
+    }
     if (argc == 2 || negative_control || !strcmp(argv[2], "stop")) {
         malformed_network_input();
         configured_or_bluetooth_only(NETWORK_CONFIGURED);
@@ -1676,6 +1732,7 @@ int main(int argc, char **argv) {
         hotspot_ack_race(HOTSPOT_STOP_BEFORE_ACK);
         hotspot_ack_race(HOTSPOT_CRASH_BEFORE_ACK);
         hotspot_prestart_races();
+        hotspot_stop_before_no_on_reply();
         hotspot_reply_hang_is_bounded(false);
         hotspot_reply_hang_is_bounded(true);
         hotspot_crash_journal_boundaries();

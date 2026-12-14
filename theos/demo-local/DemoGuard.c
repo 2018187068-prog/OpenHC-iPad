@@ -563,19 +563,43 @@ static int hotspot_record(void *context,demo_hotspot_intent intent) {
     g->hotspot_record_failed=true;
     return g->error;
 }
-static int wait_hotspot_observer(demo_guard *g,pid_t *child,int *status,int64_t end) {
+static int wait_hotspot_observer(demo_guard *g,pid_t *child,int *status,int64_t end,bool drain_stop) {
     while(*child>0) {
+        /* In drain mode, notice Stop even when the child exits on this same
+         * tick; the reaped reply still needs to preserve that result. */
+        if(drain_stop && g->hotspot_startup && !g->cancelled)(void)cancelled(g);
         pid_t result=waitpid(*child,status,WNOHANG);
         if(result==*child) {*child=0;return 0;}
         if(result<0 && errno!=EINTR)return errno;
-        if(g->hotspot_startup && cancelled(g))return g->error?g->error:ECANCELED;
+        if(g->hotspot_startup && !g->cancelled && cancelled(g) && !drain_stop)
+            return g->error?g->error:ECANCELED;
         const int64_t now=demo_now();
         if(now<0)return EIO;
         if(now>=end)return ETIMEDOUT;
         const int64_t slice=now+50<end?now+50:end;
-        (void)demo_poll(g->app,POLLIN,slice);
+        (void)demo_poll(g->cancelled?-1:g->app,POLLIN,slice);
     }
     return ECHILD;
+}
+/* Hotspot readiness can take the full startup budget. Once Stop is seen,
+ * preserve a short shared deadline for the remaining reply and child exit. */
+static int read_hotspot_reply(demo_guard *g,int fd,void *bytes,size_t count,int64_t *end) {
+    size_t used=0;
+    while(used<count) {
+        const int64_t now=demo_now();
+        if(now<0)return EIO;
+        if(!g->cancelled && cancelled(g) && now+250<*end)*end=now+250;
+        if(now>=*end)return ETIMEDOUT;
+        const int64_t slice=now+50<*end?now+50:*end;
+        const int ready=demo_poll(fd,POLLIN,slice);
+        if(ready<0)return errno;
+        if(!ready)continue;
+        const ssize_t n=read(fd,(char *)bytes+used,count-used);
+        if(n<0 && (errno==EINTR || errno==EAGAIN || errno==EWOULDBLOCK))continue;
+        if(n<=0)return n==0?EPIPE:errno;
+        used+=(size_t)n;
+    }
+    return 0;
 }
 static void hotspot_pause(void *unused,int64_t deadline) {
     (void)unused;
@@ -601,6 +625,7 @@ static int prepare_hotspot_observer(demo_guard *g) {
     int result=0,status=0;
     uint8_t on_attempted=1;
     bool on_granted=false;
+    int64_t reply_end=g->deadline;
     ohc_hotspot_facts facts={0};
     const int64_t sample_end=now+750<g->deadline?now+750:g->deadline;
     if(!error)error=read_exact(g,pair[0],&result,sizeof(result),sample_end,true);
@@ -641,20 +666,25 @@ static int prepare_hotspot_observer(demo_guard *g) {
                     else on_granted=true;
                 }
             }
-            if(!error && on_granted)
-                error=read_exact(g,pair[0],&on_attempted,sizeof(on_attempted),g->deadline,true);
-            if(!error && on_granted)
-                error=read_exact(g,pair[0],&result,sizeof(result),g->deadline,true);
+            if(!error && on_granted) {
+                uint8_t reply[sizeof(on_attempted)+sizeof(result)];
+                error=read_hotspot_reply(g,pair[0],reply,sizeof(reply),&reply_end);
+                if(!error) {
+                    on_attempted=reply[0];
+                    memcpy(&result,reply+sizeof(on_attempted),sizeof(result));
+                }
+            }
         }
     }
     close(pair[0]);
     if(!error) {
         int64_t reap_end=demo_now()+250;
-        if(g->deadline<reap_end)reap_end=g->deadline;
-        error=wait_hotspot_observer(g,&child,&status,reap_end);
+        if(reply_end<reap_end)reap_end=reply_end;
+        error=wait_hotspot_observer(g,&child,&status,reap_end,on_granted);
     }
+    if(on_granted && !g->cancelled)(void)cancelled(g);
     if(child>0 && demo_terminate(&child,demo_now()+1000))g->hotspot_helper_stuck=true;
-    if(error)return error;
+    if(error)return g->error?g->error:error;
     if(result<0 || !WIFEXITED(status) || WEXITSTATUS(status)!=(result?1:0))return EPROTO;
     if(on_granted) {
         if(on_attempted>1 || (!on_attempted && !result))return EPROTO;
@@ -666,7 +696,7 @@ static int prepare_hotspot_observer(demo_guard *g) {
             if(error)return error;
         }
     }
-    return result;
+    return g->error?g->error:result;
 }
 
 static bool prepare_hotspot(demo_guard *g) {

@@ -53,39 +53,40 @@ static void yield(void *context,int64_t deadline) {
     if(f->complete_off && f->off)f->facts=idle;
 }
 
-static void test_first_discovery(void) {
-    fixture f={.now=10,.persisted=DEMO_HOTSPOT_ARMED,.facts=idle};
-    const ohc_hotspot_platform platform={now,sample,request,&f};
-    ohc_hotspot_lifecycle owner={0};
-    assert(ohc_hotspot_start(&owner,7,7000,&platform) && f.on==1 && f.observations==1);
-    const int64_t initial=f.now+800;
-    int64_t scheduled=initial;
-    bool first=true;
-    /* The phone can close FE35 before another poll or the 800 ms slot. */
-    f.facts=(ohc_hotspot_facts){OHC_HOTSPOT_ON,OHC_HOTSPOT_BRIDGE_DOWN};
-    assert(demo_hotspot_discovery_due(false,initial-1,owner.deadline,&scheduled,&first));
-    assert(!first && scheduled==initial && f.observations==1);
-    assert(!demo_hotspot_discovery_due(false,initial-1,owner.deadline,&scheduled,&first));
-    assert(demo_hotspot_discovery_due(false,initial,owner.deadline,&scheduled,&first));
-    assert(scheduled==initial+5000);
-    assert(!demo_hotspot_discovery_due(false,initial+1,owner.deadline,&scheduled,&first));
-    assert(!demo_hotspot_discovery_due(false,initial+4999,owner.deadline,&scheduled,&first));
-    assert(demo_hotspot_discovery_due(false,initial+5000,owner.deadline,&scheduled,&first));
+static void test_owner_discovery_handoff(void) {
+    /* The Observer has made its only ON and discovery calls, then exited.
+     * The private boot input carries the next slot while FE35 awaits a scan. */
+    const int64_t observed=10, deadline=20000, auth=6000;
+    const int64_t first=observed+DEMO_HOTSPOT_DISCOVERY_FIRST_MS;
+    int64_t scheduled=first;
+    assert(!demo_hotspot_discovery_due(first-1,deadline,&scheduled));
+    assert(demo_hotspot_discovery_due(first,deadline,&scheduled));
+    const int64_t waiting=first+DEMO_HOTSPOT_DISCOVERY_INTERVAL_MS;
+    assert(scheduled==waiting && waiting<auth);
+    assert(demo_hotspot_discovery_due(waiting,deadline,&scheduled));
+    /* Authenticated polls inherit the pending slot, not auth+5000, and
+     * cannot fire a second request if a waiting tick also saw it. */
+    assert(!demo_hotspot_discovery_due(auth,deadline,&scheduled));
+    assert(!demo_hotspot_discovery_due(scheduled-1,deadline,&scheduled));
+    const int64_t second=scheduled;
+    assert(demo_hotspot_discovery_due(second,deadline,&scheduled));
+    assert(!demo_hotspot_discovery_due(second,deadline,&scheduled));
 
-    first=true;scheduled=initial;
-    assert(!demo_hotspot_discovery_due(true,initial-1,owner.deadline,&scheduled,&first));
-    assert(!demo_hotspot_discovery_due(true,initial+1,owner.deadline,&scheduled,&first));
-    assert(!demo_hotspot_discovery_due(false,owner.deadline,owner.deadline,&scheduled,&first));
-    assert(!demo_hotspot_discovery_due(false,-1,owner.deadline,&scheduled,&first));
-    assert(first && scheduled==initial);
-    assert(demo_hotspot_discovery_due(false,initial+1,owner.deadline,&scheduled,&first));
-    assert(!first && scheduled==initial+5001);
-    assert(!demo_hotspot_discovery_due(false,initial+1,owner.deadline,&scheduled,&first));
-    assert(f.observations==1 && f.on==1 && !f.off && owner.deadline==7000);
+    /* Slow Owner startup or an earlier FE36 factory leaves the first slot
+     * due on the first available poll (the old Owner added five more seconds). */
+    scheduled=first;
+    assert(demo_hotspot_discovery_due(auth,deadline,&scheduled));
+    assert(scheduled==auth+DEMO_HOTSPOT_DISCOVERY_INTERVAL_MS);
+    assert(!demo_hotspot_discovery_due(auth,deadline,&scheduled));
+    assert(!demo_hotspot_discovery_due(-1,deadline,&scheduled));
+    assert(!demo_hotspot_discovery_due(deadline,deadline,&scheduled));
+    scheduled=0; /* Borrowed, unconfigured or no confirmed ON. */
+    assert(!demo_hotspot_discovery_due(first,deadline,&scheduled));
+    assert(!demo_hotspot_discovery_due(auth,deadline,&scheduled) && scheduled==0);
 }
 
 int main(void) {
-    test_first_discovery();
+    test_owner_discovery_handoff();
     fixture f={.now=10,.facts=active};
     demo_hotspot_recovery r={.platform={now,sample,request,&f},.record=record,.pause=yield,.context=&f};
     bool borrowed=false;

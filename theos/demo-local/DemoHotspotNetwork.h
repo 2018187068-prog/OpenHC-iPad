@@ -1,13 +1,15 @@
 #pragma once
 #include "DemoNetworkInput.h"
 
-static inline bool demo_hotspot_discovery_due(bool borrowed,int64_t now,int64_t deadline,
-    int64_t *scheduled,bool *first) {
-    if(borrowed || now<0 || now>=deadline || (!*first && now<*scheduled))return false;
-    *first=false;
-    /* An early request leaves the original 800 ms slot intact. A late
-     * first poll uses that slot once. Consume due slots even on failure. */
-    if(now>=*scheduled)*scheduled=now+5000;
+#define DEMO_HOTSPOT_DISCOVERY_FIRST_MS 800
+#define DEMO_HOTSPOT_DISCOVERY_INTERVAL_MS 5000
+
+/* A zero slot carries no Guard grant (including borrowed hotspots).
+ * A late poll uses the due slot once, without re-basing on authentication.
+ * Consume the slot before the call, including when the call fails. */
+static inline bool demo_hotspot_discovery_due(int64_t now,int64_t deadline,int64_t *scheduled) {
+    if(*scheduled<=0 || now<*scheduled || now>=deadline)return false;
+    *scheduled=now+DEMO_HOTSPOT_DISCOVERY_INTERVAL_MS;
     return true;
 }
 

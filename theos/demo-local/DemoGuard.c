@@ -53,7 +53,7 @@ typedef struct {
     int error, status, daemon_status;
     bool cancelled, recovering, daemon_ready, daemon_reaped, diagnostic_ready, inbound_reported;
     bool owner_result_reported;
-    int64_t deadline, hotspot_deadline;
+    int64_t deadline, hotspot_deadline, hotspot_next_discovery;
     bool hotspot_startup, hotspot_record_failed, hotspot_helper_stuck, network_configured;
     bool hotspot_prepared, hotspot_borrowed;
     hotspot_baseline_sample hotspot_baseline; /* Startup diagnostic only, not durable. */
@@ -487,7 +487,8 @@ static bool receiver(void *context) {
     ohc_video_binding binding={.generation=g->journal.generation,.deadline=g->deadline};
     arc4random_buf(binding.instance,sizeof(binding.instance));
     arc4random_buf(binding.peer,sizeof(binding.peer));
-    demo_owner_input input={.video=binding,.network=g->network};
+    demo_owner_input input={.video=binding,.hotspot_next_discovery=g->hotspot_next_discovery,
+        .network=g->network};
     demo_network_wipe(&g->network);
     error=demo_write(g->owner_channel,&input,DEMO_OWNER_INPUT_WIRE_SIZE,demo_now()+2000)?errno:0;
     demo_network_wipe(&input.network);
@@ -625,7 +626,7 @@ static int prepare_hotspot_observer(demo_guard *g) {
     int result=0,status=0;
     uint8_t on_attempted=1;
     bool on_granted=false;
-    int64_t reply_end=g->deadline;
+    int64_t reply_end=g->deadline, discovery_at=-1;
     ohc_hotspot_facts facts={0};
     const int64_t sample_end=now+750<g->deadline?now+750:g->deadline;
     if(!error)error=read_exact(g,pair[0],&result,sizeof(result),sample_end,true);
@@ -672,6 +673,7 @@ static int prepare_hotspot_observer(demo_guard *g) {
                 if(!error) {
                     on_attempted=reply[0];
                     memcpy(&result,reply+sizeof(on_attempted),sizeof(result));
+                    if(on_attempted==1 && !result)discovery_at=demo_now();
                 }
             }
         }
@@ -696,6 +698,9 @@ static int prepare_hotspot_observer(demo_guard *g) {
             if(error)return error;
         }
     }
+    if(!g->error && !result && on_granted && discovery_at>=0 && !g->hotspot_borrowed &&
+       !g->hotspot_record_failed && g->journal.hotspot==DEMO_HOTSPOT_ARMED)
+        g->hotspot_next_discovery=discovery_at+DEMO_HOTSPOT_DISCOVERY_FIRST_MS;
     return g->error?g->error:result;
 }
 
@@ -820,8 +825,9 @@ static void owner_exit_reports(demo_guard *g,bool *reported,bool *arm_seen) {
 static bool restore(void *context) {
     demo_guard *g=context;
     demo_network_wipe(&g->network);
-    event(g,OHC_DEMO_STAGE_STOPPING,0,0);
+    /* Revoke discovery before the potentially blocking Stop report. */
     close_fd(&g->owner_channel);
+    event(g,OHC_DEMO_STAGE_STOPPING,0,0);
     int owner_status=0;
     int owner_error=g->owner>0?demo_wait(&g->owner,&owner_status,demo_now()+2500):0;
     if(owner_error)owner_error=demo_terminate(&g->owner,demo_now()+2000);

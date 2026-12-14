@@ -509,6 +509,15 @@ static void fake_child(const char *path, const char *const argv[], const demo_fd
             assert(!memcmp(input.network.name, fixture_ssid, input.network.name_len));
             assert(!memcmp(input.network.passphrase, fixture_passphrase, input.network.passphrase_len));
         } else assert(input.network.state == DEMO_NETWORK_UNSET);
+        /* Inspect the actual private boot frame before the synthetic Owner
+         * sends the FE36 ARM. The long-lived Owner needs the slot here. */
+        if (mode==NETWORK_CONFIGURED || hotspot_session(mode)) {
+            assert(input.hotspot_next_discovery>0 &&
+                input.hotspot_next_discovery<=demo_now()+DEMO_HOTSPOT_DISCOVERY_FIRST_MS);
+            demo_journal durable;
+            assert(!read_journal(&durable) && durable.version==3 && durable.hotspot==DEMO_HOTSPOT_ARMED &&
+                durable.generation==input.video.generation);
+        } else assert(!input.hotspot_next_discovery);
         demo_owner_boot boot = {.video=input.video};
         assert(!demo_write(channel, &boot, sizeof(boot), deadline));
         bool borrowed=false;

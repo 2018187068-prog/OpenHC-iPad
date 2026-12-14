@@ -1,5 +1,6 @@
 #define _DARWIN_C_SOURCE 1
 #import "DemoNearbyNetwork.h"
+#import <dispatch/dispatch.h>
 #include "DemoDarwin.h"
 #include "DemoOwnerBoot.h"
 #include "DemoHotspotDiscovery.h"
@@ -12,6 +13,7 @@
 #include "../scan-owner/ScanHotspotRadio.h"
 #include <ifaddrs.h>
 #include <net/if.h>
+#include <stdatomic.h>
 
 static const char bridge_name[]="bridge100";
 typedef struct { unsigned index; uint32_t local,phone; } demo_bridge;
@@ -62,16 +64,77 @@ static bool live_until(int64_t deadline) {
     return now>=0 && now<deadline;
 }
 
+@interface OHCDemoHotspotDiscovery ()
+- (void)finishWaiting;
+- (BOOL)refresh;
+@end
+
+@implementation OHCDemoHotspotDiscovery {
+    int64_t _next,_deadline;
+    atomic_bool _stopped;
+    dispatch_queue_t _queue;
+    dispatch_source_t _timer;
+}
+- (instancetype)initWithNext:(int64_t)next deadline:(int64_t)deadline {
+    if((self=[super init])) {
+        _next=next;_deadline=deadline;
+        atomic_init(&_stopped,false);
+        _queue=dispatch_queue_create("org.openhc.demo.hotspot-discovery",DISPATCH_QUEUE_SERIAL);
+        _timer=dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER,0,0,_queue);
+        if(!_timer)return nil;
+        __weak OHCDemoHotspotDiscovery *weak=self;
+        dispatch_source_set_event_handler(_timer,^{[weak waitingTick];});
+        dispatch_resume(_timer);
+    }
+    return self;
+}
+- (void)startWaiting {dispatch_async(_queue,^{[self waitingTick];});}
+- (void)finishWaiting {dispatch_source_cancel(_timer);}
+- (void)stop {
+    /* Stop/exit never waits for an in-flight MobileWiFi call. Guard reaps
+     * this process before recovering the platform. */
+    atomic_store(&_stopped,true);
+    [self finishWaiting];
+}
+- (BOOL)refreshOnQueue {
+    if(atomic_load(&_stopped))return NO;
+    const int64_t now=demo_now();
+    if(now<0 || now>=_deadline)return NO;
+    if(now<_next)return YES;
+    /* Initialization itself can block. Recheck custody before the effect. */
+    if(!live_until(_deadline))return NO;
+    const bool available=demo_hotspot_discovery_available();
+    if(!demo_hotspot_discovery_due(demo_now(),_deadline,&_next))return NO;
+    return available && live_until(_deadline) && !atomic_load(&_stopped) && demo_hotspot_discovery(true);
+}
+- (void)waitingTick {
+    if(dispatch_source_testcancel(_timer) || !live_until(_deadline))return;
+    (void)[self refreshOnQueue];
+    const int64_t now=demo_now();
+    if(!dispatch_source_testcancel(_timer) && now>=0 && now<_deadline && _next<_deadline)
+        dispatch_source_set_timer(_timer,dispatch_time(DISPATCH_TIME_NOW,(_next>now?_next-now:0)*NSEC_PER_MSEC),
+            DISPATCH_TIME_FOREVER,0);
+}
+- (BOOL)refresh {
+    __block BOOL ok;
+    /* The authenticated worker uses the same queue and due slot. Any
+     * in-flight waiting tick finishes before this poll, not on main. */
+    dispatch_sync(_queue,^{ok=[self refreshOnQueue];});
+    return ok;
+}
+@end
+
 @interface OHCDemoNearbyNetwork : NSObject <OHCNearbyNetwork>
 - (instancetype)initWithBinding:(const ohc_native_binding *)binding mis:(ohc_hotspot_platform)mis
     name:(NSString *)name passphrase:(NSString *)passphrase;
-- (BOOL)startAfterArm:(BOOL)borrowed;
+- (BOOL)startAfterArm:(BOOL)borrowed discovery:(OHCDemoHotspotDiscovery *)discovery;
 @end
 
 /* Owned by the serialized original Nearby worker. Guard alone owns platform
  * teardown: it closes the private channel, reaps this Owner, then recovers. */
 @implementation OHCDemoNearbyNetwork {
-    int64_t _generation,_deadline,_nextDiscovery;
+    int64_t _generation,_deadline;
+    OHCDemoHotspotDiscovery *_discovery;
     ohc_hotspot_platform _mis;
     ohc_hotspot_lifecycle _life;
     NSString *_name,*_passphrase;
@@ -80,8 +143,7 @@ static bool live_until(int64_t deadline) {
     ohc_hotspot_radio _radio;
     uint8_t _station[6];
     int _listener;
-    BOOL _closed,_closeCertain,_bound,_discoveryRequested,_borrowed;
-    bool _firstDiscovery;
+    BOOL _closed,_closeCertain,_bound;
     unsigned _readinessStage;
 }
 - (instancetype)initWithBinding:(const ohc_native_binding *)binding mis:(ohc_hotspot_platform)mis
@@ -93,29 +155,24 @@ static bool live_until(int64_t deadline) {
     }
     return self;
 }
-- (BOOL)startAfterArm:(BOOL)borrowed {
-    _borrowed=borrowed;
-    if(!live_until(_deadline) || !demo_hotspot_adopt(&_life,_generation,_deadline,&_mis,borrowed) || !live_until(_deadline))return NO;
-    _discoveryRequested=!borrowed; /* The Observer made the first request. */
-    _nextDiscovery=demo_now()+5000;
+- (BOOL)startAfterArm:(BOOL)borrowed discovery:(OHCDemoHotspotDiscovery *)discovery {
+    if(borrowed!=(discovery==nil) || !live_until(_deadline) ||
+       !demo_hotspot_adopt(&_life,_generation,_deadline,&_mis,borrowed) || !live_until(_deadline))return NO;
+    _discovery=discovery; /* The Observer made the first request. */
+    [_discovery finishWaiting];
     return YES;
 }
 - (OHCBWifiNetworkConfig *)poll {
     int64_t now=demo_now();
     if(_closed || now<0 || now>=_deadline)return nil;
-    if(demo_hotspot_discovery_due(_borrowed,now,_deadline,&_nextDiscovery,&_firstDiscovery)) {
-        if(!live_until(_deadline))return nil;
-        if(!demo_hotspot_discovery(true)) {
-            _readinessStage=ohc_fe35_inbound_stage_code("WIFI_DISCOVERY_CALL_FAILED");
-            return nil;
-        }
-        _discoveryRequested=YES;
+    if(_discovery && ![_discovery refresh]) {
+        _readinessStage=ohc_fe35_inbound_stage_code("WIFI_DISCOVERY_CALL_FAILED");
+        return nil;
     }
     if(_info) {
         _readinessStage=ohc_fe35_inbound_stage_code("WIFI_NETWORK_READY_NEGOTIATION");
         return _info;
     }
-    if(!_borrowed && !_discoveryRequested)return nil;
     if(!_name || !_passphrase)return nil; /* A failed construction consumed these inputs. */
     const unsigned bridge_stage=read_bridge(&_bridge);
     if(bridge_stage) {
@@ -215,14 +272,15 @@ static bool live_until(int64_t deadline) {
 }
 - (BOOL)close {
     if(_closed)return _closeCertain;
-    _closed=YES;_name=nil;_passphrase=nil;_info=nil;
+    _closed=YES;[_discovery stop];_name=nil;_passphrase=nil;_info=nil;
     _closeCertain=_listener<0 || close(_listener)==0;
     _listener=-1;return _closeCertain;
 }
 - (void)dealloc {if(_listener>=0)close(_listener);}
 @end
 
-id<OHCNearbyNetwork> demo_nearby_start(const ohc_native_binding *binding,const demo_network_input *input,uint8_t *denial) {
+id<OHCNearbyNetwork> demo_nearby_start(const ohc_native_binding *binding,const demo_network_input *input,
+    OHCDemoHotspotDiscovery *discovery,uint8_t *denial) {
     *denial=DEMO_NETWORK_DENIED_INVALID;
     if(!demo_hotspot_credentials_valid(input))return nil;
     NSString *name=[[NSString alloc] initWithBytes:input->name length:input->name_len encoding:NSUTF8StringEncoding];
@@ -238,7 +296,7 @@ id<OHCNearbyNetwork> demo_nearby_start(const ohc_native_binding *binding,const d
         return nil;
     }
     OHCDemoNearbyNetwork *network=[[OHCDemoNearbyNetwork alloc] initWithBinding:binding mis:mis name:name passphrase:passphrase];
-    if(![network startAfterArm:borrowed])return nil;
+    if(![network startAfterArm:borrowed discovery:discovery])return nil;
     *denial=0;
     return network;
 }

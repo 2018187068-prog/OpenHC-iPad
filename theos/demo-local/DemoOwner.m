@@ -83,15 +83,16 @@ static NSData *receiverAsset(NSString *group,int32_t *detail) {
 }
 
 @interface OHCDemoNetworkSnapshot : NSObject
-- (instancetype)initWithInput:(const demo_network_input *)input;
+- (instancetype)initWithInput:(const demo_network_input *)input discovery:(OHCDemoHotspotDiscovery *)discovery;
 - (id<OHCNearbyNetwork>)selectForBinding:(const ohc_native_binding *)binding;
 @end
 
 @implementation OHCDemoNetworkSnapshot {
     demo_network_input _input;
+    OHCDemoHotspotDiscovery *_discovery;
 }
-- (instancetype)initWithInput:(const demo_network_input *)input {
-    if((self=[super init]))_input=*input;
+- (instancetype)initWithInput:(const demo_network_input *)input discovery:(OHCDemoHotspotDiscovery *)discovery {
+    if((self=[super init])) {_input=*input;_discovery=discovery;}
     return self;
 }
 - (void)dealloc {demo_network_wipe(&_input);}
@@ -106,8 +107,11 @@ static NSData *receiverAsset(NSString *group,int32_t *detail) {
     }
     id<OHCNearbyNetwork> network=nil;
     @try {
-        if(!denial)network=demo_nearby_start(binding,&_input,&denial);
-    } @finally {demo_network_wipe(&_input);}
+        if(!denial)network=demo_nearby_start(binding,&_input,_discovery,&denial);
+    } @finally {
+        if(!network)[_discovery stop];
+        demo_network_wipe(&_input);
+    }
     if(denial)(void)demo_write(OHC_DEMO_GUARD_FD,&denial,sizeof(denial),demo_now()+100);
     return network;
 }
@@ -161,10 +165,13 @@ int main(int argc,char **argv) {
             demo_network_wipe(&arrival.network);return 74;
         }
         demo_owner_boot boot={.video=arrival.video};
+        OHCDemoHotspotDiscovery *discovery=nil;
         OHCScanOwnerConfiguration *config=nil;
         @try {
-            OHCDemoNetworkSnapshot *snapshot=[[OHCDemoNetworkSnapshot alloc] initWithInput:&arrival.network];
-            if(snapshot)config=configuration(&boot.video,&boot.detail,snapshot);
+            if(arrival.hotspot_next_discovery>0 && arrival.network.state==DEMO_NETWORK_CONFIGURED)
+                discovery=[[OHCDemoHotspotDiscovery alloc] initWithNext:arrival.hotspot_next_discovery deadline:boot.video.deadline];
+            OHCDemoNetworkSnapshot *snapshot=[[OHCDemoNetworkSnapshot alloc] initWithInput:&arrival.network discovery:discovery];
+            if(snapshot && (!arrival.hotspot_next_discovery || discovery))config=configuration(&boot.video,&boot.detail,snapshot);
         }
         @catch(__unused NSException *e) {boot.error=EPROTO;}
         @finally {demo_network_wipe(&arrival.network);}
@@ -179,13 +186,14 @@ int main(int argc,char **argv) {
         OHCScanOwnerRuntime *runtime=[[OHCScanOwnerRuntime alloc] initWithConfig:config.receiver bridgeInput:&input lease:lease];
         fe35_bridge_input_wipe(&input,sizeof(input));
         __weak OHCScanOwnerRuntime *weak=runtime;
+        void (^stopOriginal)(void)=^{[discovery stop];[weak stopOriginal];};
         OHCForegroundVideoPipe *pipe=[[OHCForegroundVideoPipe alloc] initWithDescriptor:5 binding:boot.video
             writer:YES sink:nil authorize:^BOOL(uint64_t g,int64_t d) {
                 return g==boot.video.generation && d==boot.video.deadline && [lease live] && demo_now()<d;
-            } revoke:^(uint64_t g) {(void)g;[weak stopOriginal];}
+            } revoke:^(uint64_t g) {(void)g;stopOriginal();}
             ownerQueue:dispatch_get_main_queue()
             result:^(uint64_t g,uint64_t u,uint64_t d,uint64_t e,BOOL terminal) {
-                (void)g;(void)u;(void)d;(void)e;if(terminal)[weak stopOriginal];
+                (void)g;(void)u;(void)d;(void)e;if(terminal)stopOriginal();
             }];
         OHCAppleSpeakerSink *speaker=[[OHCAppleSpeakerSink alloc] initWithGeneration:boot.video.generation];
         BOOL ready=runtime && pipe && speaker &&
@@ -198,9 +206,10 @@ int main(int argc,char **argv) {
         if(demo_write(3,&boot,sizeof(boot),demo_now()+1000) || !ready)return 74;
         signal(SIGTERM,SIG_IGN);
         dispatch_source_t term=dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL,SIGTERM,0,dispatch_get_main_queue());
-        dispatch_source_set_event_handler(term,^{[runtime stopOriginal];});dispatch_resume(term);
+        dispatch_source_set_event_handler(term,stopOriginal);dispatch_resume(term);
         runtime.finished=^(fe35_scan_completion completion,BOOL delegated) {
             (void)delegated;
+            [discovery stop];
             fprintf(stderr,"DEMO_OWNER_FINISHED returned=%d status=%d\n",completion.returned,completion.status);
             const uint32_t status=(uint32_t)completion.status;
             const uint8_t report[DEMO_OWNER_RESULT_WIRE_SIZE]={
@@ -212,9 +221,10 @@ int main(int argc,char **argv) {
         dispatch_source_t timer=dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER,0,0,dispatch_get_main_queue());
         dispatch_source_set_timer(timer,dispatch_time(DISPATCH_TIME_NOW,0),20*NSEC_PER_MSEC,NSEC_PER_MSEC);
         dispatch_source_set_event_handler(timer,^{
-            if(![lease live] || demo_now()>=boot.video.deadline)[runtime stopOriginal];
-            if([runtime originalCanExit]) {[pipe close];exit(0);}
+            if(![lease live] || demo_now()>=boot.video.deadline)stopOriginal();
+            if([runtime originalCanExit]) {[discovery stop];[pipe close];exit(0);}
         });dispatch_resume(timer);
+        [discovery startWaiting];
         dispatch_main();
     }
 }

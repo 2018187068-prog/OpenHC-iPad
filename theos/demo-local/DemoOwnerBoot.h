@@ -5,6 +5,9 @@
 
 typedef struct {
     ohc_video_binding video;
+    /* First Owner discovery slot; zero unless Guard durably authorized ON
+     * and its Observer confirmed successful ON and discovery before exit. */
+    int64_t hotspot_next_discovery;
     demo_network_input network;
 } demo_owner_input;
 /* Do not put the alignment padding after the snapshot on the stream. */

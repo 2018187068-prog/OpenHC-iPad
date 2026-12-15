@@ -215,7 +215,8 @@ static bool live_until(int64_t deadline) {
     ohc_hotspot_radio_result radio_result;
     demo_radio_mode_failure mode_failure;
     if(!ohc_hotspot_radio_read_diagnostic(&_radio,&radio_result,&mode_failure)) {
-        if(mode_failure.sample && !atomic_load_explicit(&radio_failure_sample,memory_order_relaxed)) {
+        if(radio_result==OHC_HOTSPOT_RADIO_MODE_QUERY_FAILED && mode_failure.sample &&
+           !atomic_load_explicit(&radio_failure_sample,memory_order_relaxed)) {
             radio_failure=mode_failure;
             atomic_store_explicit(&radio_failure_sample,mode_failure.sample,memory_order_release);
         }

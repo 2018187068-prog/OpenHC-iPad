@@ -139,9 +139,6 @@ static bool read_on(int fd,ohc_hotspot_radio *out,ohc_hotspot_radio_result *resu
         *result=OHC_HOTSPOT_RADIO_MODE_INVALID;return false;
     }
     if(!radio_get(fd,OHC_AP_GET_BSSID,&bssid,sizeof(bssid),&received MODE_DETAIL_ARG(detail))) {
-#ifdef OHC_DEMO_LOCAL_OWNER
-        if(detail)detail->sample=1;
-#endif
         *result=OHC_HOTSPOT_RADIO_BSSID_QUERY_FAILED;return false;
     }
     if(received!=sizeof(bssid) || bssid.version!=1 || !station_address(bssid.address)) {
@@ -180,7 +177,8 @@ bool ohc_hotspot_radio_read_diagnostic(ohc_hotspot_radio *out,ohc_hotspot_radio_
 #endif
     if(read && !read_on(fd,&second,&failure MODE_DETAIL_ARG(detail)))read=false;
 #ifdef OHC_DEMO_LOCAL_OWNER
-    if(detail && failure==OHC_HOTSPOT_RADIO_MODE_QUERY_FAILED)detail->sample=sample;
+    if(detail && (failure==OHC_HOTSPOT_RADIO_MODE_QUERY_FAILED ||
+        failure==OHC_HOTSPOT_RADIO_BSSID_QUERY_FAILED))detail->sample=sample;
 #endif
     if(read && !same(&first,&second)) {failure=OHC_HOTSPOT_RADIO_SAMPLE_INCONSISTENT;read=false;}
     const bool closed=radio_close(fd);

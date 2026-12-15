@@ -10,6 +10,10 @@
 #include "DemoUISession.h"
 #include <errno.h>
 #include <fcntl.h>
+#include <ifaddrs.h>
+#include <net/if.h>
+#include <sys/socket.h>
+#include <string.h>
 
 @interface OHCdemoAppDelegate : UIResponder <UIApplicationDelegate>
 @property(nonatomic, strong) UIWindow *window;
@@ -43,6 +47,7 @@
 @property(nonatomic) BOOL testingHotspot;
 @property(nonatomic) BOOL hotspotRequested;
 @property(nonatomic) BOOL hotspotWasReady;
+@property(nonatomic) BOOL hotspotRetestAllowed;
 @property(nonatomic, strong) UIButton *hotspotSettingsButton;
 @property(nonatomic, strong) UILabel *hotspotSettingsResult;
 @property(nonatomic, strong) UILabel *nearbyDenialLabel;
@@ -69,6 +74,7 @@
     self.sessionIO = dispatch_queue_create("org.openhc.demo-v1.session", DISPATCH_QUEUE_SERIAL);
     self.settingsIO = dispatch_queue_create("org.openhc.demo-v1.settings", DISPATCH_QUEUE_SERIAL);
     self.session = -1;
+    self.hotspotRetestAllowed = YES;
 
     UIStackView *stack = [[UIStackView alloc] initWithFrame:CGRectZero];
     stack.axis = UILayoutConstraintAxisVertical;
@@ -335,13 +341,31 @@
     if (self.owner) [self.owner stop];
     self.owner = nil;
     self.startButton.enabled = YES;
-    self.hotspotTestButton.enabled = YES;
+    self.hotspotTestButton.enabled = self.hotspotRetestAllowed;
     self.stopButton.enabled = NO;
     self.testingHotspot = NO;
     self.phaseLabel.text = self.lastConnectionMilestone
         ? [NSString stringWithFormat:@"%@\n最后确认：%@", status, self.lastConnectionMilestone]
         : status;
     [self clearPairing];
+}
+
+- (NSString *)hotspotTestEn0RecoveryStatus {
+    struct ifaddrs *head=NULL;
+    if(getifaddrs(&head)) {self.hotspotRetestAllowed=NO;return @"en0恢复状态未知；已停止后续热点测试";}
+    BOOL present=NO,active=NO,ipv4=NO;
+    for(const struct ifaddrs *item=head;item;item=item->ifa_next) {
+        if(!item->ifa_name || strcmp(item->ifa_name,"en0"))continue;
+        present=YES;
+        if(item->ifa_flags&IFF_UP)active=YES;
+        if(item->ifa_addr && item->ifa_addr->sa_family==AF_INET)ipv4=YES;
+    }
+    freeifaddrs(head);
+    if(!present) {self.hotspotRetestAllowed=NO;return @"en0恢复状态：接口缺失；已停止后续热点测试";}
+    if(active && ipv4)return @"en0自动恢复：链路和IPv4均在";
+    self.hotspotRetestAllowed=NO;
+    return [NSString stringWithFormat:@"en0自动恢复未确认：链路%@，IPv4%@；已停止后续热点测试",
+        active?@"在":@"不在",ipv4?@"在":@"不在"];
 }
 
 - (void)closeSessionOnIOQueue {
@@ -406,6 +430,7 @@
                     NSString *status = @"热点测试连接已结束，未确认恢复";
                     if (result > 0 && event.stage == OHC_DEMO_STAGE_IDLE) {
                         status = self.hotspotRequested ? (self.hotspotWasReady ? @"测试结束：热点曾就绪，已关闭" : @"测试结束：热点未就绪，已关闭") : @"热点测试已取消";
+                        if(self.hotspotRequested)status=[status stringByAppendingFormat:@"\n%@",[self hotspotTestEn0RecoveryStatus]];
                     } else if (result > 0) status = @"热点测试：关闭未确认，等待恢复";
                     else if (self->_ui.last_error && result == 0) status = self.phaseLabel.text;
                     [self finishSessionWithStatus:status generation:generation];

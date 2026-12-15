@@ -134,6 +134,7 @@ static int prepare_hotspot(bool test) {
         if(current.state!=OHC_HOTSPOT_OFF || current.bridge!=OHC_HOTSPOT_BRIDGE_DOWN)
             result=(current.state==OHC_HOTSPOT_UNKNOWN || current.bridge==OHC_HOTSPOT_BRIDGE_UNKNOWN)?EAGAIN:EBUSY;
     }
+    if(!result && test && !demo_hotspot_test_disassociate_current_network())result=ENOTSUP;
     uint8_t on_attempted=0;
     if(!result && (demo_now()>=deadline || !demo_channel_live(3)))result=ECANCELED;
     if(!result) {

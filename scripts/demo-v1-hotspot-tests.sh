@@ -2,7 +2,7 @@
 set -eu
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 work=$(mktemp -d)
-trap 'rm -f "$work/demo-hotspot" "$work/demo-owner-runloop"; rmdir "$work"' EXIT
+trap 'rm -f "$work/demo-hotspot" "$work/demo-owner-runloop" "$work/demo-radio"; rmdir "$work"' EXIT
 # Exercise the production store against a deterministic SecItem double, never the host Keychain.
 xcrun --sdk macosx clang -fobjc-arc -Wall -Wextra -Werror -I"$root/theos/demo-v1" \
     -DSecItemAdd=demo_fixture_add -DSecItemUpdate=demo_fixture_update \
@@ -32,3 +32,9 @@ for scenario in ("legacy", "granted", "granted-no-source"):
         sys.exit(f"demo-owner run loop {scenario} missing completion marker")
     print(expected, flush=True)
 ' "$work/demo-owner-runloop"
+
+# Exercise the ordinary Demo radio decision with synthetic ioctl replies.
+xcrun --sdk macosx clang -std=c11 -Wall -Wextra -Werror \
+    -DOHC_HOTSPOT_RADIO_TEST -DOHC_DEMO_LOCAL_OWNER \
+    "$root/theos/scan-owner/ScanHotspotRadio.c" "$root/scripts/scan-hotspot-radio-tests.c" -o "$work/demo-radio"
+"$work/demo-radio"

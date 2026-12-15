@@ -95,7 +95,7 @@ typedef enum { WAIT_FOR_STOP, EXIT_ABNORMALLY, RESTART_RECOVERY, FENCED_START,
     INVALID_RECOVERY, LEGACY_RECOVERY,
     BASELINE_TRANSIENT_JOB, BASELINE_UNKNOWN_JOB,
     HOTSPOT_TEST_READY, HOTSPOT_TEST_EXTERNAL, HOTSPOT_TEST_POST_DISASSOCIATE_RACE, HOTSPOT_TEST_MIS_FAIL,
-    HOTSPOT_TEST_NO_CURRENT_NETWORK, HOTSPOT_TEST_RECOVER, HOTSPOT_SETTLE_DEADLINE } scenario;
+    HOTSPOT_TEST_NO_CURRENT_NETWORK, HOTSPOT_TEST_RADIO_STOP, HOTSPOT_TEST_RECOVER, HOTSPOT_SETTLE_DEADLINE } scenario;
 static scenario mode;
 static const char fixture_ssid[]="Fixture Network";
 static const char fixture_passphrase[]="fixture-only-123";
@@ -118,7 +118,7 @@ static bool configured(scenario test) {
 }
 static bool network_scenario(scenario test) {return test==NETWORK_UNSET || test==BASELINE_TRANSIENT_JOB || configured(test);}
 static bool fresh_hotspot(scenario test) {return test>=HOTSPOT_FRESH && test<=HOTSPOT_RECOVER_BT_FAIL;}
-static unsigned hotspot_off_calls, hotspot_samples;
+static unsigned hotspot_off_calls, hotspot_samples, test_radio_children;
 static demo_hotspot_intent initial_hotspot;
 static pid_t hotspot_owner;
 static int fixture_status_fd=-1, fixture_listener=-1;
@@ -481,8 +481,8 @@ static void fake_child(const char *path, const char *const argv[], const demo_fd
             assert(!result && observer_replied);
             _exit(0);
         }
-        if(mode==HOTSPOT_TEST_READY || mode==HOTSPOT_TEST_NO_CURRENT_NETWORK) {
-            assert(observer_disassociate_attempted==(mode==HOTSPOT_TEST_READY));
+        if(mode==HOTSPOT_TEST_READY || mode==HOTSPOT_TEST_NO_CURRENT_NETWORK || mode==HOTSPOT_TEST_RADIO_STOP) {
+            assert(observer_disassociate_attempted==(mode!=HOTSPOT_TEST_NO_CURRENT_NETWORK));
             assert(!result && observer_replied && observer_on==1 && observer_discoveries==1);
             assert(observer_on_at>0 && observer_discovery_at-observer_on_at>=800);
             _exit(0);
@@ -644,6 +644,22 @@ static void fake_child(const char *path, const char *const argv[], const demo_fd
         demo_owner_input input;
         assert(!read_exact(NULL, channel, &input, DEMO_OWNER_INPUT_WIRE_SIZE, deadline, false));
         assert(demo_network_valid(&input.network));
+        if(hotspot_test_session(mode)) {
+            demo_journal durable;
+            assert(!read_journal(&durable) && durable.version==HOTSPOT_TEST_JOURNAL_VERSION &&
+                durable.hotspot==DEMO_HOTSPOT_ARMED && durable.generation==input.video.generation);
+            assert(input.hotspot_next_discovery==DEMO_OWNER_TEST_RADIO && input.network.state==DEMO_NETWORK_UNSET);
+            assert(input.video.deadline>demo_now() && input.video.deadline<=demo_now()+750);
+            if(mode==HOTSPOT_TEST_RADIO_STOP) {
+                signal(SIGTERM,SIG_DFL);
+                assert(write(crash_trigger,"R",1)==1);
+                for(;;)pause();
+            }
+            const demo_owner_test_radio reply=mode==HOTSPOT_TEST_READY?(demo_owner_test_radio){0}:
+                (demo_owner_test_radio){OHC_HOTSPOT_RADIO_MODE_QUERY_FAILED,1,-1,EIO,8};
+            assert(!demo_write(channel,&reply,sizeof(reply),deadline));
+            _exit(0);
+        }
         if (configured(mode)) {
             assert(input.network.state == DEMO_NETWORK_CONFIGURED);
             assert(input.network.name_len == sizeof(fixture_ssid) - 1);
@@ -747,7 +763,7 @@ static int fixture_spawn(const char *path, const char *const argv[], const demo_
                          size_t count, pid_t *child) {
     assert(mode != FENCED_START && mode != INVALID_RECOVERY);
     assert(!strcmp(path, argv[0]));
-    if(hotspot_test_session(mode))assert(!strcmp(path,OHC_DEMO_OBSERVER) && argv[1]);
+    if(hotspot_test_session(mode))assert(!strcmp(path,OHC_DEMO_OWNER) || (!strcmp(path,OHC_DEMO_OBSERVER) && argv[1]));
     if (!strcmp(path, SERVICE)) {
         assert(mode != RESTART_RECOVERY && mode!=HOTSPOT_RECOVER_BT_FAIL && mode!=BASELINE_UNKNOWN_JOB && count == 2);
         demo_journal journal;
@@ -822,7 +838,11 @@ static int fixture_spawn(const char *path, const char *const argv[], const demo_
                    !apple_daemon && !apple_tool && !apple_le);
             assert(!read_journal(&journal) && journal.daemon_intent == 1 && !journal.private_off);
         } else {
-            assert(!strcmp(path, OHC_DEMO_OWNER) && (mode == EXIT_ABNORMALLY || network_scenario(mode)));
+            assert(!strcmp(path,OHC_DEMO_OWNER));
+            if(hotspot_test_session(mode)) {
+                assert(mode==HOTSPOT_TEST_READY || mode==HOTSPOT_TEST_NO_CURRENT_NETWORK || mode==HOTSPOT_TEST_RADIO_STOP);
+                assert(!argv[1] && count==3 && map[1].target==7 && map[2].target==8 && ++test_radio_children==1);
+            } else assert(mode==EXIT_ABNORMALLY || network_scenario(mode));
         }
     }
     *child = fork();
@@ -853,8 +873,9 @@ static int fixture_spawn(const char *path, const char *const argv[], const demo_
             ((mode>=HOTSPOT_PRESTART_RACE_ON && mode<=HOTSPOT_PRESTART_GRANT_STOP) || mode==HOTSPOT_CRASH_ON_ABORTED))
             tracked.exit_code=1;
     }
+    if(mode==HOTSPOT_TEST_RADIO_STOP && !strcmp(path,OHC_DEMO_OWNER))tracked.may_cancel=true;
     fixture_children[fixture_child_count++]=tracked;
-    if (hotspot_session(mode) && !strcmp(path,OHC_DEMO_OWNER))hotspot_owner=*child;
+    if (!strcmp(path,OHC_DEMO_OWNER) && (hotspot_session(mode) || hotspot_test_session(mode)))hotspot_owner=*child;
     return 0;
 }
 
@@ -916,7 +937,11 @@ static pid_t run_guard(scenario test, int control[2], int trigger[2]) {
         assert(hotspot_samples>=3 && hotspot_off_calls==(initial_hotspot!=DEMO_HOTSPOT_ON_ABORTED));
     if(test==HOTSPOT_TEST_EXTERNAL)assert(hotspot_samples==1 && !hotspot_off_calls);
     if(test==HOTSPOT_TEST_POST_DISASSOCIATE_RACE)assert(hotspot_samples==2 && !hotspot_off_calls);
-    if(hotspot_test_session(test))assert(!observations && apple_daemon && apple_tool && apple_le && apple_le_running);
+    if(hotspot_test_session(test)) {
+        assert(!observations && apple_daemon && apple_tool && apple_le && apple_le_running);
+        assert(test_radio_children==(unsigned)(test==HOTSPOT_TEST_READY || test==HOTSPOT_TEST_NO_CURRENT_NETWORK ||
+            test==HOTSPOT_TEST_RADIO_STOP));
+    }
     if (test==NETWORK_UNSET || test==LEGACY_RECOVERY || test==BASELINE_TRANSIENT_JOB || test==BASELINE_UNKNOWN_JOB)
         assert(!hotspot_samples && !hotspot_off_calls);
     if (test==BASELINE_TRANSIENT_JOB)assert(observations==5);
@@ -1301,10 +1326,50 @@ static void hotspot_test_ready_and_disconnect(scenario test) {
         (OHC_HOTSPOT_ON<<8 | DEMO_TEST_BRIDGE_MISSING));
     assert(expect(fd,OHC_DEMO_STAGE_HOTSPOT_TEST_STATUS,0).child_status==
         (OHC_HOTSPOT_ON<<8 | DEMO_TEST_BRIDGE_READY));
+    const unsigned radio=test==HOTSPOT_TEST_READY?DEMO_TEST_RADIO_READY:DEMO_TEST_RADIO_FAILED;
+    assert(expect(fd,OHC_DEMO_STAGE_HOTSPOT_TEST_STATUS,0).child_status==
+        ((int)(radio<<DEMO_TEST_STATUS_RADIO_SHIFT) | OHC_HOTSPOT_ON<<8 | DEMO_TEST_BRIDGE_READY));
     close(fd);
     wait_for_exit(pid,0);
     demo_journal journal;
     assert(read_journal(&journal)==ENOENT);
+    char output[DIAGNOSTIC_LIMIT+1];
+    assert(read_diagnostic(output)>0);
+    const char *sample=strstr(output,"DEMO_HOTSPOT_TEST_RADIO ");
+    assert(sample && !strstr(sample+1,"DEMO_HOTSPOT_TEST_RADIO "));
+    if(test==HOTSPOT_TEST_READY)assert(strstr(sample,"stage=0 sample=0 rc=0 errno=0 length=0\n"));
+    else {
+        char expected[80];
+        snprintf(expected,sizeof(expected),"stage=%u sample=1 rc=-1 errno=%d length=8\n",
+            OHC_HOTSPOT_RADIO_MODE_QUERY_FAILED,EIO);
+        assert(strstr(sample,expected));
+    }
+}
+
+static void hotspot_test_stop_during_radio(void) {
+    pid_t pid;
+    int trigger[2];
+    assert(!pipe(trigger));
+    int fd=start(&pid,HOTSPOT_TEST_RADIO_STOP,trigger);
+    close(trigger[1]);
+    expect(fd,OHC_DEMO_STAGE_HOTSPOT_TEST_STATUS,0);
+    expect(fd,OHC_DEMO_STAGE_HOTSPOT_TEST_REQUESTED,0);
+    expect(fd,OHC_DEMO_STAGE_HOTSPOT_TEST_STATUS,0);
+    assert(expect(fd,OHC_DEMO_STAGE_HOTSPOT_TEST_STATUS,0).child_status==(OHC_HOTSPOT_ON<<8 | DEMO_TEST_BRIDGE_READY));
+    char ready;
+    assert(!read_exact(NULL,trigger[0],&ready,1,demo_now()+2000,false) && ready=='R');
+    close(trigger[0]);
+    const char stop=OHC_DEMO_STOP_BYTE;
+    assert(!demo_write(fd,&stop,1,demo_now()+1000));
+    expect(fd,OHC_DEMO_STAGE_STOPPING,0);
+    expect(fd,OHC_DEMO_STAGE_HOTSPOT_OFF,0);
+    expect(fd,OHC_DEMO_STAGE_IDLE,0);
+    close(fd);
+    wait_for_exit(pid,0);
+    demo_journal journal;
+    assert(read_journal(&journal)==ENOENT);
+    char output[DIAGNOSTIC_LIMIT+1];
+    assert(read_diagnostic(output)>0 && !strstr(output,"DEMO_HOTSPOT_TEST_RADIO "));
 }
 
 static void hotspot_test_post_disassociate_failure(scenario test) {
@@ -2020,6 +2085,7 @@ int main(int argc, char **argv) {
         hotspot_cancel_startup(HOTSPOT_STOP_DURING_PREPARE);
         hotspot_settle_deadline();
         hotspot_test_ready_and_disconnect(HOTSPOT_TEST_READY);
+        hotspot_test_stop_during_radio();
         hotspot_test_external_and_recover();
         hotspot_test_post_disassociate_failure(HOTSPOT_TEST_MIS_FAIL);
         hotspot_test_post_disassociate_failure(HOTSPOT_TEST_POST_DISASSOCIATE_RACE);

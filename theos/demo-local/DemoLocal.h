@@ -41,6 +41,15 @@ typedef enum {
     DEMO_TEST_BRIDGE_NO_IPV4, DEMO_TEST_BRIDGE_READY
 } demo_test_bridge;
 
+typedef enum {
+    DEMO_TEST_RADIO_UNSAMPLED, DEMO_TEST_RADIO_READY, DEMO_TEST_RADIO_FAILED,
+    DEMO_TEST_RADIO_UNAVAILABLE
+} demo_test_radio;
+
+/* HOTSPOT_TEST_STATUS child_status: bridge, MIS and radio outcome, low to high. */
+#define DEMO_TEST_STATUS_MIS_SHIFT 8
+#define DEMO_TEST_STATUS_RADIO_SHIFT 16
+
 typedef struct {
     uint32_t stage;
     int32_t error;        /* errno-style value; zero on a successful transition */

@@ -46,7 +46,8 @@
 @property(nonatomic, strong) UIButton *hotspotTestButton;
 @property(nonatomic) BOOL testingHotspot;
 @property(nonatomic) BOOL hotspotRequested;
-@property(nonatomic) BOOL hotspotWasReady;
+@property(nonatomic) BOOL hotspotBridgeWasReady;
+@property(nonatomic) demo_test_radio hotspotRadio;
 @property(nonatomic) BOOL hotspotDisassociatePossible;
 @property(nonatomic) BOOL hotspotDisassociateReported; // Distinguishes a Guard report from a lost socket.
 @property(nonatomic) BOOL hotspotRetestAllowed;
@@ -407,14 +408,18 @@
         self.hotspotRequested = YES;
         if (!_ui.stopping) self.phaseLabel.text = @"热点开启请求已发送，等待系统就绪";
     } else if (!_ui.stopping && event.stage == OHC_DEMO_STAGE_HOTSPOT_TEST_STATUS) {
-        unsigned state = (unsigned)event.child_status >> 8, bridge = event.child_status & 0xff;
+        unsigned packed = (unsigned)event.child_status;
+        unsigned state = (packed >> DEMO_TEST_STATUS_MIS_SHIFT) & 0xff, bridge = packed & 0xff;
+        unsigned radio = packed >> DEMO_TEST_STATUS_RADIO_SHIFT;
         NSArray<NSString *> *bridges = @[@"未知", @"缺失", @"未启用", @"无 IPv4", @"就绪"];
-        if (state > OHC_HOTSPOT_ON || bridge >= bridges.count) return;
+        if (state > OHC_HOTSPOT_ON || bridge >= bridges.count || radio > DEMO_TEST_RADIO_UNAVAILABLE) return;
         NSString *system = state == OHC_HOTSPOT_ON ? @"开启" : state == OHC_HOTSPOT_OFF ? @"关闭" : @"未知";
         BOOL ready = self.hotspotRequested && state == OHC_HOTSPOT_ON && bridge == DEMO_TEST_BRIDGE_READY;
-        self.hotspotWasReady |= ready;
-        self.phaseLabel.text = [NSString stringWithFormat:@"%@｜系统热点：%@｜bridge100：%@",
-            ready ? @"热点就绪" : self.hotspotRequested ? @"已请求开启" : @"检查热点基线", system, bridges[bridge]];
+        self.hotspotBridgeWasReady |= ready;
+        self.hotspotRadio = (demo_test_radio)radio;
+        NSArray<NSString *> *radioResults = @[@"未读取", @"读取成功", @"读取失败", @"未取得结果"];
+        self.phaseLabel.text = [NSString stringWithFormat:@"系统热点：%@｜bridge100：%@｜无线参数：%@",
+            system, bridges[bridge], radioResults[radio]];
     } else if (event.stage == OHC_DEMO_STAGE_STOPPING) {
         self.phaseLabel.text = @"正在停止热点测试";
     }
@@ -449,7 +454,11 @@
                 if (terminal) {
                     NSString *status = @"热点测试连接已结束，未确认恢复";
                     if (result > 0 && event.stage == OHC_DEMO_STAGE_IDLE) {
-                        status = self.hotspotRequested ? (self.hotspotWasReady ? @"测试结束：热点曾就绪，已关闭" : @"测试结束：热点未就绪，已关闭") : @"热点测试已取消";
+                        if (!self.hotspotRequested) status = @"热点测试已取消";
+                        else if (!self.hotspotBridgeWasReady) status = @"测试结束：网桥未就绪，热点已关闭";
+                        else if (self.hotspotRadio == DEMO_TEST_RADIO_READY) status = @"网桥曾就绪，无线参数读取成功；热点已关闭";
+                        else if (self.hotspotRadio == DEMO_TEST_RADIO_FAILED) status = @"网桥曾就绪，无线参数读取失败；热点已关闭";
+                        else status = @"网桥曾就绪，无线参数未验证；热点已关闭";
                     } else if (result > 0) status = @"热点测试：关闭未确认，等待恢复";
                     else if (self->_ui.last_error && result == 0) status = self.phaseLabel.text;
                     [self finishSessionWithStatus:status generation:generation];
@@ -556,7 +565,8 @@
     if (!generation) return;
     self.testingHotspot = YES;
     self.hotspotRequested = NO;
-    self.hotspotWasReady = NO;
+    self.hotspotBridgeWasReady = NO;
+    self.hotspotRadio = DEMO_TEST_RADIO_UNSAMPLED;
     self.lastConnectionMilestone = nil;
     self.nearbyDenialLabel.hidden = YES;
     [self clearPairing];

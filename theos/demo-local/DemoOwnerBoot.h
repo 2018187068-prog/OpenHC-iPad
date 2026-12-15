@@ -2,6 +2,7 @@
 #define OHC_DEMO_OWNER_BOOT_H
 #include "DemoLocal.h"
 #include "DemoNetworkInput.h"
+#include "../scan-owner/ScanHotspotRadio.h"
 
 typedef struct {
     ohc_video_binding video;
@@ -12,6 +13,16 @@ typedef struct {
 } demo_owner_input;
 /* Do not put the alignment padding after the snapshot on the stream. */
 #define DEMO_OWNER_INPUT_WIRE_SIZE (offsetof(demo_owner_input, network)+sizeof(demo_network_input))
+/* A private FD 3 input from the same validated Guard; no extra argv or App
+ * command. Only independent tests holding durable hotspot custody send it. */
+#define DEMO_OWNER_TEST_RADIO (-1)
+typedef struct {
+    uint32_t stage, sample;
+    int32_t rc, query_errno;
+    uint32_t length;
+} demo_owner_test_radio;
+_Static_assert(sizeof(demo_owner_test_radio)==20,"test radio reply layout");
+
 typedef struct {
     int32_t error;
     int32_t detail;

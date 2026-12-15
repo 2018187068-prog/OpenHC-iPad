@@ -60,6 +60,7 @@ typedef struct {
     bool hotspot_startup, hotspot_record_failed, hotspot_helper_stuck, network_configured;
     bool hotspot_prepared, hotspot_borrowed, hotspot_test;
     bool hotspot_test_disassociate_possible;
+    demo_test_radio hotspot_test_radio;
     bool hotspot_recovery_off_requested;
     unsigned hotspot_pre_off_mis;
     hotspot_baseline_sample hotspot_baseline; /* Startup diagnostic only, not durable. */
@@ -652,8 +653,58 @@ static demo_hotspot_recovery hotspot_backend(demo_guard *g) {
         .record=hotspot_record,.pause=hotspot_pause,.context=g};
 }
 
+static int test_radio_once(demo_guard *g) {
+    if(!g->hotspot_test || g->recovering || g->lock<0 || g->p1_lock<0 ||
+       g->journal.version!=HOTSPOT_TEST_JOURNAL_VERSION || g->journal.hotspot!=DEMO_HOTSPOT_ARMED ||
+       g->hotspot_record_failed || !g->journal.generation || g->hotspot_test_radio!=DEMO_TEST_RADIO_UNSAMPLED)
+        return EPROTO;
+    const int64_t now=demo_now();
+    if(now<0 || cancelled(g))return g->error?g->error:ECANCELED;
+    const int64_t end=now+750<g->deadline?now+750:g->deadline;
+    int pair[2],status=0;
+    int error=0;
+    pid_t child=0;
+    demo_owner_test_radio reply={0};
+    if(demo_socketpair(pair))error=errno;
+    else {
+        const char *const argv[]={OHC_DEMO_OWNER,NULL};
+        /* Both custody locks follow the child if the Guard disappears. */
+        const demo_fd_map map[]={{pair[1],OHC_DEMO_GUARD_FD},{g->lock,7},{g->p1_lock,8}};
+        error=demo_spawn(OHC_DEMO_OWNER,argv,map,3,&child);
+        close(pair[1]);
+        const demo_owner_input input={.video={.generation=g->journal.generation,.deadline=end},
+            .hotspot_next_discovery=DEMO_OWNER_TEST_RADIO};
+        if(!error && cancelled(g))error=g->error;
+        if(!error && demo_write(pair[0],&input,DEMO_OWNER_INPUT_WIRE_SIZE,end))error=errno;
+        if(!error)error=read_exact(g,pair[0],&reply,sizeof(reply),end,true);
+        close(pair[0]);
+        if(!error)error=demo_wait(&child,&status,end);
+        if(child>0 && demo_terminate(&child,demo_now()+1000)) {
+            g->hotspot_helper_stuck=true;
+            return EBUSY;
+        }
+        if(!error && (!WIFEXITED(status) || WEXITSTATUS(status) ||
+           reply.stage>OHC_HOTSPOT_RADIO_CLOSE_FAILED || reply.sample>2))error=EPROTO;
+    }
+    if(cancelled(g))return g->error?g->error:ECANCELED;
+    char line[160];
+    int length;
+    if(error) {
+        g->hotspot_test_radio=DEMO_TEST_RADIO_UNAVAILABLE;
+        length=snprintf(line,sizeof(line),"DEMO_HOTSPOT_TEST_RADIO probe_errno=%d",error);
+    } else {
+        g->hotspot_test_radio=reply.stage==OHC_HOTSPOT_RADIO_OK?DEMO_TEST_RADIO_READY:DEMO_TEST_RADIO_FAILED;
+        length=snprintf(line,sizeof(line),"DEMO_HOTSPOT_TEST_RADIO stage=%u sample=%u rc=%d errno=%d length=%u",
+            reply.stage,reply.sample,reply.rc,reply.query_errno,reply.length);
+    }
+    report_hotspot_diagnostic(g,line,length,sizeof(line));
+    return 0;
+}
+
 static bool test_hotspot_status(demo_guard *g,demo_hotspot_test_status status) {
-    return app_event(g,OHC_DEMO_STAGE_HOTSPOT_TEST_STATUS,0,(status.state<<8)|status.bridge);
+    const int packed=(g->hotspot_test_radio<<DEMO_TEST_STATUS_RADIO_SHIFT)|
+        (status.state<<DEMO_TEST_STATUS_MIS_SHIFT)|status.bridge;
+    return app_event(g,OHC_DEMO_STAGE_HOTSPOT_TEST_STATUS,0,packed);
 }
 
 static int monitor_hotspot_test(demo_guard *g,int fd,int64_t *end) {
@@ -665,6 +716,12 @@ static int monitor_hotspot_test(demo_guard *g,int fd,int64_t *end) {
         if(error)return error;
         if(!demo_hotspot_test_status_valid(status))return EPROTO;
         if(!test_hotspot_status(g,status))return ECANCELED;
+        if(status.state==OHC_HOTSPOT_ON && status.bridge==DEMO_TEST_BRIDGE_READY &&
+           g->hotspot_test_radio==DEMO_TEST_RADIO_UNSAMPLED) {
+            error=test_radio_once(g);
+            if(error)return error;
+            if(!test_hotspot_status(g,status))return ECANCELED;
+        }
     }
 }
 

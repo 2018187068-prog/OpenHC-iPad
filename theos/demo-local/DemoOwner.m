@@ -147,6 +147,20 @@ static OHCScanOwnerConfiguration *configuration(ohc_video_binding *video,int32_t
     }
 }
 
+static int test_hotspot_radio(const demo_owner_input *input) {
+    const int64_t now=demo_now();
+    if(input->network.state!=DEMO_NETWORK_UNSET || !input->video.generation || now<0 ||
+       now>=input->video.deadline || !demo_parent_is(OHC_DEMO_GUARD) ||
+       !demo_channel_live(OHC_DEMO_GUARD_FD))return 78;
+    ohc_hotspot_radio radio;
+    ohc_hotspot_radio_result stage;
+    demo_radio_mode_failure detail;
+    (void)ohc_hotspot_radio_read_diagnostic(&radio,&stage,&detail);
+    const demo_owner_test_radio reply={.stage=stage,.sample=detail.sample,
+        .rc=detail.ioctl_result,.query_errno=detail.error,.length=detail.length};
+    return demo_write(OHC_DEMO_GUARD_FD,&reply,sizeof(reply),input->video.deadline)?74:0;
+}
+
 int main(int argc,char **argv) {
     (void)argv;
     @autoreleasepool {
@@ -165,6 +179,7 @@ int main(int argc,char **argv) {
         if(used!=DEMO_OWNER_INPUT_WIRE_SIZE || !demo_network_valid(&arrival.network)) {
             demo_network_wipe(&arrival.network);return 74;
         }
+        if(arrival.hotspot_next_discovery==DEMO_OWNER_TEST_RADIO)return test_hotspot_radio(&arrival);
         demo_owner_boot boot={.video=arrival.video};
         OHCDemoHotspotDiscovery *discovery=nil;
         OHCScanOwnerConfiguration *config=nil;

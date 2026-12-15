@@ -148,7 +148,9 @@ def audit_code_directory(directory, code):
     if code_limit == 0xffffffff:
         require(version >= 0x20300 and len(directory) >= 64, 'CODE_LIMIT_64')
         code_limit = struct.unpack_from('>Q', directory, 56)[0]
-    require(0 < code_limit == len(code) and code_limit <= hash_offset <= length, 'CODE_LIMIT_OR_HASH_OFFSET')
+    # The code limit is in the Mach-O; the hash offset is in this directory.
+    require(0 < code_limit == len(code), 'CODE_LIMIT')
+    require(44 <= hash_offset <= length, 'CODE_DIRECTORY_HASH_OFFSET')
     require(ident_offset >= 44 and ident_offset < length and directory.find(b'\0', ident_offset) >= ident_offset,
             'CODE_DIRECTORY_IDENTIFIER')
     require(page_size <= 30, 'CODE_DIRECTORY_PAGE_SIZE')
@@ -158,7 +160,7 @@ def audit_code_directory(directory, code):
     expected_slots = math.ceil(code_limit / page_bytes)
     require(code_slots == expected_slots and hash_offset + code_slots * hash_size <= length,
             'CODE_DIRECTORY_SLOT_COUNT')
-    require(special_slots == 0 and hash_offset >= 44, 'CODE_DIRECTORY_SPECIAL_SLOTS')
+    require(special_slots == 0, 'CODE_DIRECTORY_SPECIAL_SLOTS')
     for index in range(code_slots):
         page = code[index * page_bytes:min((index + 1) * page_bytes, code_limit)]
         expected = hashlib.new(hash_name, page).digest()[:hash_size]

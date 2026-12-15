@@ -6,6 +6,7 @@ import tarfile
 import unittest
 
 AUDIT = runpy.run_path('scripts/wifid-ap-read-audit.py')
+INVALID_ARCHIVE = AUDIT['archive']['InvalidArchive']
 
 
 def ar_member(name, payload):
@@ -27,17 +28,20 @@ def make_tar(pax=False):
     return stream.getvalue()
 
 
-def code_directory(code):
+def code_directory(code, page_size=0):
     ident = b'test\0'
     hash_offset = 44 + len(ident)
     hash_offset = (hash_offset + 3) & ~3
-    cd_length = hash_offset + 32
+    page_bytes = (1 << page_size) if page_size else len(code)
+    hashes = b''.join(hashlib.sha256(code[at:at + page_bytes]).digest()
+                      for at in range(0, len(code), page_bytes))
+    cd_length = hash_offset + len(hashes)
     cd = bytearray(cd_length)
     struct.pack_into('>10I', cd, 0, 0xFADE0C02, cd_length, 0x20001, 2,
-                     hash_offset, 44, 0, 1, len(code), 0)
-    struct.pack_into('>4B', cd, 36, 32, 2, 0, 0)
+                     hash_offset, 44, 0, len(hashes) // 32, len(code), 0)
+    struct.pack_into('>4B', cd, 36, 32, 2, 0, page_size)
     cd[44:44 + len(ident)] = ident
-    cd[hash_offset:hash_offset + 32] = hashlib.sha256(code).digest()
+    cd[hash_offset:] = hashes
     return bytes(cd)
 
 
@@ -70,6 +74,15 @@ class WifidAuditTests(unittest.TestCase):
             AUDIT['audit_signature'](bytes(corrupted), code)
         with self.assertRaises(Exception):
             AUDIT['audit_signature'](blob, b'X' + code[1:])
+
+    def test_code_directory_checks_partial_last_page_and_exact_coverage(self):
+        code = b'A' * 4096 + b'B' * 4096 + b'partial page'
+        blob = superblob(code_directory(code, page_size=12))
+        AUDIT['audit_signature'](blob, code)
+        with self.assertRaisesRegex(INVALID_ARCHIVE, '^CODE_PAGE_HASH$'):
+            AUDIT['audit_signature'](blob, code[:-1] + b'!')
+        with self.assertRaisesRegex(INVALID_ARCHIVE, '^CODE_LIMIT$'):
+            AUDIT['audit_signature'](blob, code + b'!')
 
 
 if __name__ == '__main__':

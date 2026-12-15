@@ -322,8 +322,8 @@ static ohc_hotspot_facts observer_sample(void *unused) {
     if((mode==HOTSPOT_PRESTART_GRANT_RACE || mode==HOTSPOT_PRESTART_GRANT_STOP ||
         mode==HOTSPOT_CRASH_ON_ABORTED) && observer_samples>=3)
         return (ohc_hotspot_facts){OHC_HOTSPOT_ON,OHC_HOTSPOT_BRIDGE_UP};
-    if(hotspot_test_session(mode) && observer_samples==4) {
-        assert(observer_disassociate_probes==1 && !observer_on);
+    if(observer_samples==4 && !observer_on) {
+        assert(observer_disassociate_probes==1);
         if(mode==HOTSPOT_TEST_POST_DISASSOCIATE_RACE) {
             assert(observer_disassociate_attempted);
             return (ohc_hotspot_facts){OHC_HOTSPOT_OFF,OHC_HOTSPOT_BRIDGE_UP};
@@ -336,10 +336,10 @@ static ohc_hotspot_facts observer_sample(void *unused) {
 }
 static bool observer_request(void *unused,ohc_hotspot_state wanted) {
     (void)unused;
-    const bool test=hotspot_test_session(mode);
-    assert(wanted==OHC_HOTSPOT_ON && observer_samples==(test?4u:3u) && !observer_on);
-    assert(observer_disassociate_probes==(test?1u:0u));
-    if(test)assert(observer_disassociate_attempted==(mode!=HOTSPOT_SETTLE_DEADLINE));
+    assert(wanted==OHC_HOTSPOT_ON && observer_samples==4 && !observer_on);
+    assert(observer_disassociate_probes==1);
+    if(mode==HOTSPOT_CLEAN)assert(observer_disassociate_attempted);
+    if(mode==HOTSPOT_BRIDGE_DOWN)assert(!observer_disassociate_attempted);
     assert(mode!=HOTSPOT_TEST_POST_DISASSOCIATE_RACE);
     demo_journal journal;
     assert(!read_journal(&journal) && journal.hotspot==DEMO_HOTSPOT_ARMED &&
@@ -355,10 +355,18 @@ static bool observer_platform(ohc_hotspot_platform *platform) {
 }
 static bool observer_available(void) {observer_initialized=true;return true;}
 static bool observer_disassociate(bool *attempted) {
-    assert(hotspot_test_session(mode) && mode!=HOTSPOT_TEST_EXTERNAL);
+    demo_journal journal;
+    assert(!read_journal(&journal) && journal.hotspot==DEMO_HOTSPOT_ARMED);
+    assert(journal.version==(hotspot_test_session(mode)?HOTSPOT_TEST_JOURNAL_VERSION:3));
+    assert(mode!=HOTSPOT_TEST_EXTERNAL);
     assert(observer_initialized && observer_samples==3 && !observer_on && !observer_disassociate_probes);
     ++observer_disassociate_probes;
-    *attempted=observer_disassociate_attempted=mode!=HOTSPOT_SETTLE_DEADLINE;
+    if(mode==HOTSPOT_PRESTART_REPLY_HANG) {
+        *attempted=false;
+        return false;
+    }
+    *attempted=observer_disassociate_attempted=mode!=HOTSPOT_SETTLE_DEADLINE &&
+        mode!=HOTSPOT_TEST_NO_CURRENT_NETWORK && mode!=HOTSPOT_BRIDGE_DOWN;
     return true;
 }
 static bool observer_discovery(bool enabled) {
@@ -409,7 +417,7 @@ static int observer_demo_write(int fd,const void *bytes,size_t count,int64_t dea
 #define demo_now observer_clock
 #define ohc_hotspot_mis_platform observer_platform
 #define demo_hotspot_discovery_available observer_available
-#define demo_hotspot_test_disassociate_current_network observer_disassociate
+#define demo_hotspot_disassociate_current_network observer_disassociate
 #define demo_hotspot_discovery observer_discovery
 #define demo_hotspot_discovery_pump observer_pump
 #define getifaddrs observer_ifaddrs
@@ -425,7 +433,7 @@ static int observer_demo_write(int fd,const void *bytes,size_t count,int64_t dea
 #undef demo_now
 #undef ohc_hotspot_mis_platform
 #undef demo_hotspot_discovery_available
-#undef demo_hotspot_test_disassociate_current_network
+#undef demo_hotspot_disassociate_current_network
 #undef demo_hotspot_discovery
 #undef demo_hotspot_discovery_pump
 #undef getifaddrs
@@ -473,14 +481,10 @@ static void fake_child(const char *path, const char *const argv[], const demo_fd
             assert(!result && observer_replied);
             _exit(0);
         }
-        if(mode==HOTSPOT_TEST_READY) {
+        if(mode==HOTSPOT_TEST_READY || mode==HOTSPOT_TEST_NO_CURRENT_NETWORK) {
+            assert(observer_disassociate_attempted==(mode==HOTSPOT_TEST_READY));
             assert(!result && observer_replied && observer_on==1 && observer_discoveries==1);
             assert(observer_on_at>0 && observer_discovery_at-observer_on_at>=800);
-            _exit(0);
-        }
-        if(mode==HOTSPOT_TEST_NO_CURRENT_NETWORK) {
-            assert(!result && observer_disassociate_probes==1 && !observer_disassociate_attempted);
-            assert(observer_on==1 && observer_discoveries==1 && observer_samples==4);
             _exit(0);
         }
         if(mode==HOTSPOT_TEST_EXTERNAL) {
@@ -495,11 +499,11 @@ static void fake_child(const char *path, const char *const argv[], const demo_fd
             _exit(1);
         }
         if(mode==HOTSPOT_CLEAN || mode==HOTSPOT_BRIDGE_DOWN) {
-            assert(!result && observer_on==1 && observer_discoveries==1 && observer_samples==3);
+            assert(!result && observer_on==1 && observer_discoveries==1 && observer_samples==4);
             _exit(0);
         }
         if(reply_hang(mode)) {
-            assert(!result && observer_on==1 && observer_discoveries==1 && observer_samples==3);
+            assert(!result && observer_on==1 && observer_discoveries==1 && observer_samples==4);
             assert(fcntl(4,F_GETFD)>=0 && fcntl(5,F_GETFD)>=0);
             signal(SIGTERM,SIG_IGN);
             if(notify>=0) {assert(write(notify,"!",1)==1);close(notify);}
@@ -1287,12 +1291,12 @@ static void hotspot_settle_deadline(void) {
     assert(read_journal(&journal)==ENOENT);
 }
 
-static void hotspot_test_ready_and_disconnect(void) {
+static void hotspot_test_ready_and_disconnect(scenario test) {
     pid_t pid;
-    int fd=start(&pid,HOTSPOT_TEST_READY,NULL);
+    int fd=start(&pid,test,NULL);
     assert(expect(fd,OHC_DEMO_STAGE_HOTSPOT_TEST_STATUS,0).child_status==
         (OHC_HOTSPOT_OFF<<8 | DEMO_TEST_BRIDGE_MISSING));
-    assert(expect(fd,OHC_DEMO_STAGE_HOTSPOT_TEST_REQUESTED,0).child_status==1);
+    assert(expect(fd,OHC_DEMO_STAGE_HOTSPOT_TEST_REQUESTED,0).child_status==(test==HOTSPOT_TEST_READY));
     assert(expect(fd,OHC_DEMO_STAGE_HOTSPOT_TEST_STATUS,0).child_status==
         (OHC_HOTSPOT_ON<<8 | DEMO_TEST_BRIDGE_MISSING));
     assert(expect(fd,OHC_DEMO_STAGE_HOTSPOT_TEST_STATUS,0).child_status==
@@ -2004,16 +2008,11 @@ int main(int argc, char **argv) {
         hotspot_cancel_startup(HOTSPOT_CANCEL);
         hotspot_cancel_startup(HOTSPOT_STOP_DURING_PREPARE);
         hotspot_settle_deadline();
-        hotspot_test_ready_and_disconnect();
+        hotspot_test_ready_and_disconnect(HOTSPOT_TEST_READY);
         hotspot_test_external_and_recover();
         hotspot_test_post_disassociate_failure(HOTSPOT_TEST_MIS_FAIL);
         hotspot_test_post_disassociate_failure(HOTSPOT_TEST_POST_DISASSOCIATE_RACE);
-        pid_t no_network_pid;
-        int no_network_fd=start(&no_network_pid,HOTSPOT_TEST_NO_CURRENT_NETWORK,NULL);
-        expect(no_network_fd,OHC_DEMO_STAGE_HOTSPOT_TEST_STATUS,0);
-        assert(expect(no_network_fd,OHC_DEMO_STAGE_HOTSPOT_TEST_REQUESTED,0).child_status==0);
-        close(no_network_fd);
-        wait_for_exit(no_network_pid,0);
+        hotspot_test_ready_and_disconnect(HOTSPOT_TEST_NO_CURRENT_NETWORK);
         puts("Demo hotspot test: disassociation order, Stop, deadline, readiness, outside hotspot, disconnect and recovery passed without Bluetooth actions");
         hotspot_stop_and_recover(HOTSPOT_CLEAN);
         hotspot_stop_and_recover(HOTSPOT_BRIDGE_DOWN);

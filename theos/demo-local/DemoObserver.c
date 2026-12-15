@@ -133,9 +133,12 @@ static int prepare_hotspot(bool test) {
     if(!result && (demo_now()>=deadline || !demo_channel_live(3)))result=ECANCELED;
     /* Verify custody again after the durable grant, before touching the radio. */
     if(!result)result=require_hotspot_off(&mis);
+    /* Stop may have arrived while the ownership sample was in flight. */
+    if(!result && (demo_now()>=deadline || !demo_channel_live(3)))result=ECANCELED;
     bool disassociate_attempted=false;
-    if(!result && test) {
-        if(!demo_hotspot_test_disassociate_current_network(&disassociate_attempted))result=ENOTSUP;
+    if(!result) {
+        const bool available=demo_hotspot_disassociate_current_network(&disassociate_attempted);
+        if(test && !available)result=ENOTSUP;
         else result=require_hotspot_off(&mis); /* The radio change can expose a new external hotspot. */
     }
     uint8_t on_attempted=0;

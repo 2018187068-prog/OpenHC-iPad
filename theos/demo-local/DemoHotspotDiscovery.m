@@ -30,7 +30,7 @@ bool demo_hotspot_discovery(bool enabled) {
 }
 
 /* Keep the copied device list and current network alive through the call. */
-bool demo_hotspot_test_disassociate_current_network(bool *attempted) {
+bool demo_hotspot_disassociate_current_network(bool *attempted) {
     *attempted=false;
     @autoreleasepool {
         void *handle=dlopen("/System/Library/PrivateFrameworks/MobileWiFi.framework/MobileWiFi",RTLD_NOW|RTLD_LOCAL);
@@ -45,10 +45,10 @@ bool demo_hotspot_test_disassociate_current_network(bool *attempted) {
         if(network) {
             *attempted=true;
             const int rc=disassociate(device);
-            fprintf(stderr,"demo hotspot test disassociate had_network=1 rc=%d\n",rc);
+            fprintf(stderr,"demo hotspot disassociate had_network=1 rc=%d\n",rc);
             CFRelease(network);
         } else {
-            fprintf(stderr,"demo hotspot test disassociate had_network=0\n");
+            fprintf(stderr,"demo hotspot disassociate had_network=0\n");
         }
         if(devices)CFRelease(devices);
         return true;

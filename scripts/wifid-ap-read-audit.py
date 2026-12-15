@@ -109,12 +109,21 @@ def audit_deb(raw):
 
 
 def audit_signature(blob, code):
+    # Package admission remains stricter than offline integrity verification.
+    slots = verify_signature_integrity(blob, code)
+    require(2 not in slots, 'CODE_DIRECTORY_SPECIAL_SLOTS')
+
+
+def verify_signature_integrity(blob, code):
+    """Verify the signed bytes and return the observed slots, not a trust decision."""
     # ldid -e alone cannot establish that a DER-only entitlement is absent.
     require(len(blob) >= 12, 'SIGNATURE_HEADER')
     magic, length, count = struct.unpack_from('>3I', blob)
     first = 12 + count * 8
     require(magic == 0xFADE0CC0 and first <= length <= len(blob), 'SIGNATURE_BOUNDS')
+    require(not any(blob[length:]), 'SIGNATURE_PADDING')
     seen = set()
+    requirements = None
     code_directories = []
     ranges = []
     for i in range(count):
@@ -124,20 +133,31 @@ def audit_signature(blob, code):
         magic, size = struct.unpack_from('>2I', blob, at)
         require(8 <= size <= length - at, 'SIGNATURE_SLOT_BOUNDS')
         ranges.append((at, at + size))
-        require(slot not in (5, 7, 0x10000) and magic not in (0xFADE7171, 0xFADE7172), 'ENTITLEMENTS_OR_CMS')
+        require(slot not in (5, 7, 0x10000) and magic not in (0xFADE7171, 0xFADE7172, 0xFADE0B01),
+                'ENTITLEMENTS_OR_CMS')
+        if slot == 2 or magic == 0xFADE0C01:
+            requirements = blob[at:at + size]
+            require(slot == 2 and requirements == struct.pack('>3I', 0xFADE0C01, 12, 0),
+                    'REQUIREMENTS_CONTENT')
         if magic == 0xFADE0C02:
             code_directories.append((slot, blob[at:at + size]))
     require(0 in seen and any(slot == 0 for slot, _ in code_directories), 'MISSING_CODE_DIRECTORY')
     ranges.sort()
     require(all(a[1] <= b[0] for a, b in zip(ranges, ranges[1:])), 'SIGNATURE_OVERLAP')
     for slot, directory in code_directories:
-        audit_code_directory(directory, code)
+        audit_code_directory(directory, code, requirements)
+    return frozenset(seen)
 
 
-def audit_code_directory(directory, code):
+def audit_code_directory(directory, code, requirements=None):
     require(len(directory) >= 44, 'CODE_DIRECTORY')
     magic, length, version, flags = struct.unpack_from('>4I', directory)
     require(magic == 0xFADE0C02 and length == len(directory) and version >= 0x20001, 'CODE_DIRECTORY_HEADER')
+    # XNU cs_blobs.h: each revision extends the fixed CodeDirectory header.
+    header_sizes = ((0x20001, 44), (0x20100, 48), (0x20200, 52), (0x20300, 64),
+                    (0x20400, 88), (0x20500, 96), (0x20600, 108))
+    header_size = max(size for rev, size in header_sizes if version >= rev)
+    require(length >= header_size, 'CODE_DIRECTORY_HEADER')
     require(flags & 0x2, 'SIGNATURE_NOT_ADHOC')
     hash_offset, ident_offset, special_slots, code_slots, code_limit = struct.unpack_from('>5I', directory, 16)
     hash_size, hash_type, _, page_size = struct.unpack_from('>4B', directory, 36)
@@ -145,22 +165,33 @@ def audit_code_directory(directory, code):
     hash_name = {1: 'sha1', 2: 'sha256', 3: 'sha256', 4: 'sha384'}[hash_type]
     digest_size = {'sha1': 20, 'sha256': 32, 'sha384': 48}[hash_name]
     require(hash_size == (20 if hash_type == 3 else digest_size), 'CODE_DIRECTORY_HASH_SIZE')
+    # Security's signingLimit() uses a nonzero extended limit. Do not allow
+    # the two lengths to describe different signed ranges.
+    limit64 = struct.unpack_from('>Q', directory, 56)[0] if version >= 0x20300 else 0
     if code_limit == 0xffffffff:
-        require(version >= 0x20300 and len(directory) >= 64, 'CODE_LIMIT_64')
-        code_limit = struct.unpack_from('>Q', directory, 56)[0]
+        require(limit64 != 0, 'CODE_LIMIT_64')
+        code_limit = limit64
+    else:
+        require(limit64 in (0, code_limit), 'CODE_LIMIT_64')
     # The code limit is in the Mach-O; the hash offset is in this directory.
     require(0 < code_limit == len(code), 'CODE_LIMIT')
-    require(44 <= hash_offset <= length, 'CODE_DIRECTORY_HASH_OFFSET')
-    require(ident_offset >= 44 and ident_offset < length and directory.find(b'\0', ident_offset) >= ident_offset,
+    require(special_slots == (2 if requirements is not None else 0), 'CODE_DIRECTORY_SPECIAL_SLOTS')
+    hash_start = hash_offset - special_slots * hash_size
+    require(header_size <= hash_start <= hash_offset <= length, 'CODE_DIRECTORY_HASH_OFFSET')
+    require(header_size <= ident_offset < hash_start and directory.find(b'\0', ident_offset, hash_start) >= 0,
             'CODE_DIRECTORY_IDENTIFIER')
     require(page_size <= 30, 'CODE_DIRECTORY_PAGE_SIZE')
     if version >= 0x20100:
-        require(len(directory) >= 48 and struct.unpack_from('>I', directory, 44)[0] == 0, 'CODE_DIRECTORY_SCATTER')
+        require(struct.unpack_from('>I', directory, 44)[0] == 0, 'CODE_DIRECTORY_SCATTER')
     page_bytes = (1 << page_size) if page_size else max(code_limit, 1)
     expected_slots = math.ceil(code_limit / page_bytes)
     require(code_slots == expected_slots and hash_offset + code_slots * hash_size <= length,
             'CODE_DIRECTORY_SLOT_COUNT')
-    require(special_slots == 0, 'CODE_DIRECTORY_SPECIAL_SLOTS')
+    if requirements is not None:
+        # Special slots precede code page zero, in reverse order: -2, -1.
+        expected = hashlib.new(hash_name, requirements).digest()[:hash_size]
+        require(directory[hash_start:hash_start + hash_size] == expected, 'REQUIREMENTS_HASH')
+        require(not any(directory[hash_start + hash_size:hash_offset]), 'UNEXPECTED_INFO_HASH')
     for index in range(code_slots):
         page = code[index * page_bytes:min((index + 1) * page_bytes, code_limit)]
         expected = hashlib.new(hash_name, page).digest()[:hash_size]

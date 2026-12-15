@@ -54,12 +54,18 @@ chmod 755 "$demo_dir/layout/usr/libexec/openhc-demo-v1/OpenHC-BTdaemon"
 mark_stage theos-package
 # Theos creates DEBIAN and payload directories using the calling umask.
 # dpkg-deb rejects a 0700 control directory, and the payload needs normal modes.
+if [ "$mode" = device-candidate ]; then
+  device_candidate_signing=1
+else
+  device_candidate_signing=0
+fi
 (
   umask 022
   make -C "$demo_dir" package FINALPACKAGE=1 THEOS="$theos_dir" \
     TARGET_CODESIGN=ldid TARGET_CODESIGN_FLAGS=-S \
     OPENHC_BRIDGE_FRAMEWORK_DIR="$bridge_dir" \
-    OHC_DEMO_KEYCHAIN_ACCESS_GROUP="$keychain_group"
+    OHC_DEMO_KEYCHAIN_ACCESS_GROUP="$keychain_group" \
+    OHC_DEMO_DEVICE_CANDIDATE="$device_candidate_signing"
 )
 mark_stage package-stage
 package=$(find "$demo_dir/packages" -maxdepth 1 -type f -name '*.deb' -print -quit)

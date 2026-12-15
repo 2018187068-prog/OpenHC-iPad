@@ -53,7 +53,11 @@ openhc-demo-observer_INSTALL_PATH = /usr/libexec/openhc-demo-v1
 openhc-demo-owner_INSTALL_PATH = /usr/libexec/openhc-demo-v1
 openhc-demo-launcher_CODESIGN_FLAGS = -S
 openhc-demo-guard_CODESIGN_FLAGS = -S
+ifeq ($(OHC_DEMO_DEVICE_CANDIDATE),1)
+openhc-demo-observer_CODESIGN_FLAGS = -S$(THEOS_PROJECT_DIR)/HotspotEntitlements.plist
+else
 openhc-demo-observer_CODESIGN_FLAGS = -S
+endif
 openhc-demo-owner_CODESIGN_FLAGS = -S
 
 # Backend-built fixed-FD daemon input. The package script installs this binary

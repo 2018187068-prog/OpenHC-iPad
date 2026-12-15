@@ -8,6 +8,7 @@ required = [
     root / "theos/demo-v1/Makefile",
     root / "theos/demo-v1/control",
     root / "theos/demo-v1/Resources/Info.plist",
+    root / "theos/demo-v1/HotspotEntitlements.plist",
     root / "theos/demo-v1/layout/Library/LaunchDaemons/org.openhc.demo-v1.launcher.plist",
     root / "theos/demo-v1/main.m",
     root / "theos/demo-v1/DemoViewController.m",
@@ -54,6 +55,12 @@ if info.get("CFBundleIdentifier") != "org.openhc.demo-v1" or info.get("CFBundleE
 app_id = info["CFBundleIdentifier"]
 demo_local_header = (root / "theos/demo-local/DemoLocal.h").read_text()
 app_entitlements = plistlib.loads((root / "theos/demo-v1/AppEntitlements.plist").read_bytes())
+hotspot_entitlements = plistlib.loads((root / "theos/demo-v1/HotspotEntitlements.plist").read_bytes())
+if hotspot_entitlements != {
+        "com.apple.MobileInternetSharing.allow": True,
+        "com.apple.wifi.manager-access": True,
+}:
+    raise SystemExit("Observer hotspot entitlement allowlist mismatch")
 if (app_entitlements != {"application-identifier": app_id}
         or f"OpenHCDemo_CODESIGN_FLAGS = -S$(THEOS_PROJECT_DIR)/AppEntitlements.plist -I{app_id}" not in makefile.splitlines()
         or f'#define OHC_DEMO_APP_ID "{app_id}"' not in demo_local_header.splitlines()):
@@ -68,6 +75,9 @@ if launch_info.get("Label") != "org.openhc.demo-v1.launcher" or launch_info.get(
 sockets = launch_info.get("Sockets", {}).get("Control", {})
 if sockets.get("SockType") != "stream" or sockets.get("SockPathName") != "/var/run/openhc-demo-v1.sock" or sockets.get("SockPathMode") != 438:
     raise SystemExit("launchd Control socket mismatch")
+if ("ifeq ($(OHC_DEMO_DEVICE_CANDIDATE),1)\nopenhc-demo-observer_CODESIGN_FLAGS = -S$(THEOS_PROJECT_DIR)/HotspotEntitlements.plist" not in makefile
+        or "OHC_DEMO_DEVICE_CANDIDATE=\"$device_candidate_signing\"" not in (root / "scripts/demo-v1-build.sh").read_text()):
+    raise SystemExit("hotspot entitlements must be limited to device-candidate Observer builds")
 build_script = (root / "scripts/demo-v1-build.sh").read_text()
 for needle in ["DEMO_V1_BTDAEMON_BINARY", "dpkg-deb -e", "dpkg-deb --build --root-owner-group"]:
     if needle not in build_script: raise SystemExit("build script missing " + needle)

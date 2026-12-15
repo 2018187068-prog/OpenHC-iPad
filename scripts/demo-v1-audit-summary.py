@@ -27,8 +27,14 @@ APP_ID = "org.openhc.demo-v1"
 APP_POLICY = "theos/demo-v1/AppEntitlements.plist"
 APP_SIGNING_FLAGS = f"App: -S<AppEntitlements.plist> -I{APP_ID}"
 OWNER = KEY_FILES["Owner"]
+OBSERVER = KEY_FILES["Observer"]
 DEVICE_GROUP = "com.gcbond.openhc.p1-development"
 OWNER_POLICY = "theos/demo-v1/OwnerTestingEntitlements.plist"
+OBSERVER_POLICY = "theos/demo-v1/HotspotEntitlements.plist"
+OBSERVER_ENTITLEMENT_KEYS = [
+    "com.apple.MobileInternetSharing.allow",
+    "com.apple.wifi.manager-access",
+]
 
 
 def sha256(path):
@@ -58,8 +64,8 @@ def summary(output_dir, *, device_candidate=False, recipient=None, ciphertext=No
     flags = f"-S ({APP_SIGNING_FLAGS})"
     source = APP_POLICY
     if device_candidate:
-        flags = f"-S ({APP_SIGNING_FLAGS}; Owner: -S<plist>)"
-        source += f"; {OWNER_POLICY}"
+        flags = f"-S ({APP_SIGNING_FLAGS}; Observer: -S<plist>; Owner: -S<plist>)"
+        source += f"; {OBSERVER_POLICY}; {OWNER_POLICY}"
     signing_input = ("ldid", flags, source)
     if (signing["tool"], signing["flags"], signing["entitlements_source"]) != signing_input:
         raise ValueError("unexpected signing input")
@@ -78,6 +84,12 @@ def summary(output_dir, *, device_candidate=False, recipient=None, ciphertext=No
                 raise ValueError("invalid signing evidence")
             expected = {**empty, "code_directory_identifier": APP_ID,
                         "entitlement_keys": ["application-identifier"], "application_identifier": APP_ID,
+                        "der_entitlements_present": der}
+        elif device_candidate and path == OBSERVER:
+            der = evidence["der_entitlements_present"]
+            if type(der) is not bool:
+                raise ValueError("invalid signing evidence")
+            expected = {**empty, "entitlement_keys": OBSERVER_ENTITLEMENT_KEYS,
                         "der_entitlements_present": der}
         elif device_candidate and path == OWNER:
             der = evidence["der_entitlements_present"]
@@ -99,6 +111,10 @@ def summary(output_dir, *, device_candidate=False, recipient=None, ciphertext=No
         if path == APP:
             der = "verified" if permissions[path]["der_entitlements_present"] else "absent"
             detail = f"`application-identifier` = `{APP_ID}` (XML verified, DER {der})"
+        elif device_candidate and path == OBSERVER:
+            der = "verified" if permissions[path]["der_entitlements_present"] else "absent"
+            keys = ", ".join(f"`{key}`" for key in OBSERVER_ENTITLEMENT_KEYS)
+            detail = f"{keys} = `true` (XML verified, DER {der})"
         elif device_candidate and path == OWNER:
             der = "verified" if permissions[path]["der_entitlements_present"] else "absent"
             detail = f"`keychain-access-groups` = `[{DEVICE_GROUP}]` (XML verified, DER {der})"
@@ -114,7 +130,7 @@ def summary(output_dir, *, device_candidate=False, recipient=None, ciphertext=No
             f"- Manifest SHA-256: `{sha256(manifest_path)}`",
             "", f"Package `org.openhc.demo-v1`; Owner signed using `{OWNER_POLICY}`",
             f"App signed using `ldid -S -I{APP_ID}`.",
-            "Launcher, Guard, Observer, and BTdaemon use `ldid -S` without an entitlements file.",
+            "Only Observer receives the two hotspot entitlements; Launcher, Guard, Owner, and BTdaemon use `ldid -S` without them.",
             "Signature declarations are audited here. Effective Keychain access requires device validation.",
         ])
     else:

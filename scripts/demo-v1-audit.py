@@ -21,7 +21,13 @@ EXPECTED = {
 }
 ROOTLESS = "var/jb/"
 OWNER = "usr/libexec/openhc-demo-v1/openhc-demo-owner"
+OBSERVER = "usr/libexec/openhc-demo-v1/openhc-demo-observer"
 OWNER_ENTITLEMENTS = pathlib.Path(__file__).resolve().parents[1] / "theos/demo-v1/OwnerTestingEntitlements.plist"
+OBSERVER_ENTITLEMENTS = pathlib.Path(__file__).resolve().parents[1] / "theos/demo-v1/HotspotEntitlements.plist"
+OBSERVER_POLICY = {
+    "com.apple.MobileInternetSharing.allow": True,
+    "com.apple.wifi.manager-access": True,
+}
 ENTITLEMENT_MAGIC = {5: 0xFADE7171, 7: 0xFADE7172}
 CODE_DIRECTORY_MAGIC = 0xFADE0C02
 CODE_DIRECTORY_SLOTS = {0, *range(0x1000, 0x1005)}
@@ -64,16 +70,25 @@ def check_entitlements_xml(path: str, raw: bytes, expected: dict) -> None:
 
 
 def expected_entitlements_der(policy: dict) -> bytes:
-    # The two allowed single-key ldid policies fit in short-form DER lengths.
     def tlv(tag: int, payload: bytes) -> bytes:
         if len(payload) >= 128:
             fail("signing policy does not fit in short-form DER")
         return bytes((tag, len(payload))) + payload
 
-    key, value = next(iter(policy.items()))
-    text = lambda string: tlv(0x0C, string.encode("ascii"))
-    encoded_value = text(value) if isinstance(value, str) else tlv(0x30, text(value[0]))
-    return tlv(0x31, tlv(0x30, text(key) + encoded_value))
+    def text(value: str) -> bytes:
+        return tlv(0x0C, value.encode("ascii"))
+
+    def encode(value) -> bytes:
+        if type(value) is bool:
+            return tlv(0x01, b"\xff" if value else b"\0")
+        if isinstance(value, str):
+            return text(value)
+        if isinstance(value, list) and all(isinstance(item, str) for item in value):
+            return tlv(0x30, b"".join(text(item) for item in value))
+        fail("unsupported value in signing policy")
+
+    entries = sorted(tlv(0x30, text(key) + encode(value)) for key, value in policy.items())
+    return tlv(0x31, b"".join(entries))
 
 
 def audit_signing(path: str, binary: pathlib.Path, ldid: pathlib.Path, policy: dict | None) -> dict:
@@ -157,7 +172,7 @@ def audit_signing(path: str, binary: pathlib.Path, ldid: pathlib.Path, policy: d
                 "der_entitlements_present": 7 in entitlement_blobs}
     if path == APP:
         evidence.update(code_directory_identifier=APP_ID, application_identifier=policy["application-identifier"])
-    else:
+    elif path == OWNER:
         evidence["keychain_access_groups"] = policy["keychain-access-groups"]
     return evidence
 
@@ -173,12 +188,16 @@ def main() -> int:
     if args.device_candidate and args.ldid is None:
         parser.error("--device-candidate requires --ldid")
     owner_policy = None
+    observer_policy = None
     if args.device_candidate:
         owner_policy = plistlib.loads(OWNER_ENTITLEMENTS.read_bytes(), dict_type=UniqueEntitlementKeys)
         groups = owner_policy.get("keychain-access-groups", [])
         if (set(owner_policy) != {"keychain-access-groups"} or not isinstance(groups, list)
                 or len(groups) != 1 or not isinstance(groups[0], str) or not groups[0]):
             fail("invalid Owner test signing policy")
+        observer_policy = plistlib.loads(OBSERVER_ENTITLEMENTS.read_bytes(), dict_type=UniqueEntitlementKeys)
+        if observer_policy != OBSERVER_POLICY:
+            fail("invalid Observer hotspot signing policy")
     if not args.deb.is_file(): fail(f"missing DEB {args.deb}")
     if not args.bt_daemon.is_file(): fail(f"missing BTdaemon {args.bt_daemon}")
     with tempfile.TemporaryDirectory() as temp:
@@ -240,6 +259,8 @@ def main() -> int:
         installed_bt = files["usr/libexec/openhc-demo-v1/OpenHC-BTdaemon"]["sha256"]
         if bt_hash != installed_bt: fail("installed BTdaemon differs from backend input")
         policies = {APP: APP_POLICY, OWNER: owner_policy}
+        if observer_policy is not None:
+            policies[OBSERVER] = observer_policy
         permissions = {
             path: audit_signing(path, extracted[path], args.ldid, policies.get(path))
             for path in sorted(EXECUTABLES)
@@ -247,7 +268,8 @@ def main() -> int:
         signing = {"tool": "ldid", "flags": f"-S ({APP_SIGNING_FLAGS})",
                    "entitlements_source": APP_ENTITLEMENTS, "permissions": permissions}
         if owner_policy is not None:
-            signing["flags"] = f"-S ({APP_SIGNING_FLAGS}; Owner: -S<plist>)"
+            signing["flags"] = f"-S ({APP_SIGNING_FLAGS}; Observer: -S<plist>; Owner: -S<plist>)"
+            signing["entitlements_source"] += "; theos/demo-v1/HotspotEntitlements.plist"
             signing["entitlements_source"] += "; theos/demo-v1/OwnerTestingEntitlements.plist"
         args.output.mkdir(parents=True, exist_ok=True)
         manifest = {"format": 2, "package": str(args.deb), "architecture": architecture, "payload": files,

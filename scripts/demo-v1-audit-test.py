@@ -25,11 +25,21 @@ APP_DER = bytes.fromhex("312e302c0c16") + b"application-identifier" + bytes.from
 UNSIGNED_ID = "OpenHCDemo.804c181c.unsigned"
 BT = "usr/libexec/openhc-demo-v1/OpenHC-BTdaemon"
 OWNER = "usr/libexec/openhc-demo-v1/openhc-demo-owner"
+OBSERVER = "usr/libexec/openhc-demo-v1/openhc-demo-observer"
 GROUP = "com.gcbond.openhc.p1-development"
 OWNER_POLICY = {"keychain-access-groups": [GROUP]}
 OWNER_XML = plistlib.dumps(OWNER_POLICY)
 # Known DER encoding from the matching P1 signer for a single UTF-8 group.
 OWNER_DER = bytes.fromhex("313e303c0c166b6579636861696e2d6163636573732d67726f75707330220c20") + GROUP.encode()
+OBSERVER_POLICY = {
+    "com.apple.MobileInternetSharing.allow": True,
+    "com.apple.wifi.manager-access": True,
+}
+OBSERVER_XML = plistlib.dumps(OBSERVER_POLICY)
+OBSERVER_DER = bytes.fromhex(
+    "315030220c1d636f6d2e6170706c652e776966692e6d616e616765722d6163636573730101ff"
+    "302a0c25636f6d2e6170706c652e4d6f62696c65496e7465726e657453686172696e672e616c6c6f770101ff"
+)
 PLIST = "Library/LaunchDaemons/org.openhc.demo-v1.launcher.plist"
 BINARIES = [APP + "OpenHCDemo", BT] + [
     f"usr/libexec/openhc-demo-v1/openhc-demo-{role}"
@@ -128,14 +138,18 @@ def check_encrypted_delivery(out, package, manifest_path, summarize):
 
 def fixture(root, name, change, expected_error=None, *, ldid_result=(0, b""),
             device_candidate=False, owner_stdout=OWNER_XML, owner_der_present=False,
+            observer_stdout=OBSERVER_XML, observer_der_present=False,
             app_stdout=APP_XML, app_der_present=False, package_id="org.openhc.demo-v1"):
     package, out, bt = (root / f"{name}.{ext}" for ext in ("deb", "out", "bt"))
     bt.write_bytes(FILES[BT])
-    directories = sorted({str(parent) for path in FILES for parent in PurePosixPath(ROOTLESS + path).parents})
+    fixture_files = dict(FILES)
+    if device_candidate:
+        fixture_files[OBSERVER] = macho("observer", entitlement(5, 0xFADE7171, OBSERVER_XML))
+    directories = sorted({str(parent) for path in fixture_files for parent in PurePosixPath(ROOTLESS + path).parents})
     entries = [entry(("./" if path == "." else "./" + path), mode=0o755, kind=tarfile.DIRTYPE) for path in directories]
     entries += [
         entry("./" + ROOTLESS + path, data, 0o755 if path in BINARIES else 0o644)
-        for path, data in FILES.items()
+        for path, data in fixture_files.items()
     ]
     change(entries)
     packaged_files = {member.name.removeprefix("./" + ROOTLESS): data for member, data in entries if member.isfile()}
@@ -157,6 +171,8 @@ def fixture(root, name, change, expected_error=None, *, ldid_result=(0, b""),
                 status, stdout = 0, app_stdout
             elif device_candidate and rel == OWNER:
                 status, stdout = 0, owner_stdout
+            elif device_candidate and rel == OBSERVER:
+                status, stdout = 0, observer_stdout
             return subprocess.CompletedProcess(command, status, stdout=stdout, stderr=b"private fixture diagnostic")
         if DPKG:
             return real_run(command, **kwargs)
@@ -205,6 +221,11 @@ def fixture(root, name, change, expected_error=None, *, ldid_result=(0, b""),
         }
         if device_candidate:
             assert manifest["package_id"] == "org.openhc.demo-v1"
+            expected_signing[OBSERVER] = {
+                "code_directory_present": True,
+                "entitlement_keys": list(OBSERVER_POLICY),
+                "der_entitlements_present": observer_der_present,
+            }
             expected_signing[OWNER] = {
                 "code_directory_present": True, "entitlement_keys": ["keychain-access-groups"],
                 "keychain_access_groups": [GROUP], "der_entitlements_present": owner_der_present,
@@ -226,8 +247,10 @@ def fixture(root, name, change, expected_error=None, *, ldid_result=(0, b""),
             manifest_path = out / "manifest/demo-v1-manifest.json"
             report = summarize(out, device_candidate=True)
             assert all(f"`/var/jb/{path}`" in report for path in BINARIES)
-            assert report.count("None (XML and DER slots absent)") == len(BINARIES) - 2
+            assert report.count("None (XML and DER slots absent)") == len(BINARIES) - 3
             assert GROUP in report and ("DER verified" if owner_der_present else "DER absent") in report
+            assert all(key in report for key in OBSERVER_POLICY)
+            assert ("DER verified" if observer_der_present else "DER absent") in report
             assert f"All slots match `{APP_ID}`" in report
             assert manifest["package_sha256"] in report and hashlib.sha256(manifest_path.read_bytes()).hexdigest() in report
             assert "private fixture" not in report and str(package) not in report
@@ -334,6 +357,10 @@ def main():
                 slots.append(entitlement(7, 0xFADE7172, der))
             replace_binary(items, OWNER, macho("owner", *slots))
 
+        def set_observer(items, data):
+            set_owner(items)
+            replace_binary(items, OBSERVER, data)
+
         unsigned = struct.pack("<8I", 0xFEEDFACF, 0x0100000C, 0, 2, 0, 0, 0, 0)
         fixture(root, "unsigned", lambda items: replace_app(items, unsigned), "missing embedded code signature")
         fixture(root, "no-code-directory", lambda items: replace_app(
@@ -378,6 +405,27 @@ def main():
                 ldid_result=(0, b"private fixture entitlement"))
 
         fixture(root, "device-owner-xml", set_owner, device_candidate=True)
+        fixture(root, "device-observer-xml-and-der", lambda items: set_observer(
+            items, macho("observer", entitlement(5, 0xFADE7171, OBSERVER_XML),
+                         entitlement(7, 0xFADE7172, OBSERVER_DER))),
+            device_candidate=True, observer_der_present=True)
+        fixture(root, "device-observer-missing-entitlements", lambda items: set_observer(
+            items, macho("observer")), "missing XML signing entitlements", device_candidate=True)
+        fixture(root, "device-observer-extra-entitlement", lambda items: set_observer(
+            items, macho("observer", entitlement(5, 0xFADE7171,
+                plistlib.dumps({**OBSERVER_POLICY, "fixture.extra": True})))),
+            "unexpected entitlement keys or groups", device_candidate=True)
+        fixture(root, "device-observer-wrong-value", lambda items: set_observer(
+            items, macho("observer", entitlement(5, 0xFADE7171,
+                plistlib.dumps({**OBSERVER_POLICY, "com.apple.MobileInternetSharing.allow": False})))),
+            "unexpected entitlement keys or groups", device_candidate=True)
+        fixture(root, "device-observer-ldid-disagreement", set_owner,
+            "unexpected entitlement keys or groups", device_candidate=True,
+            observer_stdout=plistlib.dumps({}))
+        fixture(root, "device-observer-conflicting-der", lambda items: set_observer(
+            items, macho("observer", entitlement(5, 0xFADE7171, OBSERVER_XML),
+                entitlement(7, 0xFADE7172, OBSERVER_DER[:-1] + b"x"))),
+            "unexpected DER signing entitlements", device_candidate=True)
 
         def sign_owner_with_wrong_app_identifier(items):
             set_owner(items)

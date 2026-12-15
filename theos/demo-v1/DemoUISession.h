@@ -3,6 +3,8 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 /* Only the main queue owns this state. Stop revokes UI delivery immediately,
@@ -13,7 +15,21 @@ typedef struct {
     int32_t last_error;
     bool running;
     bool stopping;
+    bool hotspot_test_marker_consumed;
 } ohc_demo_ui_session;
+
+/* The process accepts one root-armed test. The USB operator removes the marker. */
+static inline bool demo_ui_take_hotspot_test_marker(ohc_demo_ui_session *session,
+                                                   const struct stat *marker, time_t now) {
+    if (session->running || session->hotspot_test_marker_consumed || !marker ||
+        !S_ISREG(marker->st_mode) || (marker->st_mode & 07777) != 0644 ||
+        marker->st_uid != 0 || marker->st_nlink != 1 || marker->st_size != 0 ||
+        now == (time_t)-1) return false;
+    double age = difftime(now, marker->st_mtime);
+    if (age < 0 || age >= 60) return false;
+    session->hotspot_test_marker_consumed = true;
+    return true;
+}
 
 static inline uint64_t demo_ui_begin(ohc_demo_ui_session *session) {
     if (session->running) return 0;
@@ -27,6 +43,11 @@ static inline uint64_t demo_ui_begin(ohc_demo_ui_session *session) {
 
 static inline bool demo_ui_matches(const ohc_demo_ui_session *session, uint64_t generation) {
     return session->running && session->generation == generation;
+}
+
+static inline bool demo_ui_can_auto_stop_hotspot_test(const ohc_demo_ui_session *session,
+                                                     uint64_t generation) {
+    return demo_ui_matches(session, generation) && !session->stopping;
 }
 
 static inline int32_t demo_ui_record_error(ohc_demo_ui_session *session, int32_t error) {

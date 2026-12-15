@@ -9,6 +9,7 @@
 #include "DemoHotspotRecovery.h"
 #include "DemoUISession.h"
 #include <errno.h>
+#include <fcntl.h>
 
 @interface OHCdemoAppDelegate : UIResponder <UIApplicationDelegate>
 @property(nonatomic, strong) UIWindow *window;
@@ -28,6 +29,7 @@
 @end
 
 @interface DemoViewController : UIViewController
+- (void)runArmedHotspotTest;
 @end
 
 @interface DemoViewController ()
@@ -538,6 +540,32 @@
     });
 }
 
+- (void)runArmedHotspotTest {
+    if (_ui.running || _ui.hotspot_test_marker_consumed) return;
+
+    // Pin the protected directory and check the empty marker without following links.
+    int dir = open("/private/var/run/openhc-demo-v1", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (dir < 0) return;
+    struct stat directory, marker;
+    BOOL armed = fstat(dir, &directory) == 0 && directory.st_uid == 0 &&
+        (directory.st_mode & 07777) == 0755 &&
+        fstatat(dir, "openhc-demo-v1-hotspot-test.once", &marker, AT_SYMLINK_NOFOLLOW) == 0 &&
+        demo_ui_take_hotspot_test_marker(&_ui, &marker, time(NULL));
+    close(dir);
+    if (!armed) return;
+
+    [self hotspotTestPressed:nil];
+    uint64_t generation = _ui.generation;
+    __weak DemoViewController *weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 25 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        DemoViewController *strongSelf = weakSelf;
+        if (strongSelf && strongSelf.testingHotspot &&
+            demo_ui_can_auto_stop_hotspot_test(&strongSelf->_ui, generation)) {
+            [strongSelf stopPressed:nil];
+        }
+    });
+}
+
 - (void)stopPressed:(id)sender {
     (void)sender;
     if (!demo_ui_stop(&_ui)) return;
@@ -574,6 +602,11 @@
     self.window.rootViewController = [[UINavigationController alloc] initWithRootViewController:[DemoViewController new]];
     [self.window makeKeyAndVisible];
     return YES;
+}
+- (void)applicationDidBecomeActive:(UIApplication *)application {
+    if (application.applicationState != UIApplicationStateActive) return;
+    DemoViewController *controller = (DemoViewController *)[(UINavigationController *)self.window.rootViewController topViewController];
+    [controller runArmedHotspotTest];
 }
 - (void)applicationWillResignActive:(UIApplication *)application {
     (void)application;

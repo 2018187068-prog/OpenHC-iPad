@@ -86,6 +86,58 @@ static void test_stop_while_settings_block(void) {
     assert(demo_start_cancel(&queued) && !demo_start_claim(&queued)); // Stop wins after snapshot.
 }
 
+static void test_hotspot_test_marker(void) {
+    ohc_demo_ui_session ui = {0};
+    struct stat marker = {
+        .st_mode = S_IFREG | 0644,
+        .st_uid = 0,
+        .st_nlink = 1,
+        .st_size = 0,
+        .st_mtime = 100,
+    };
+    assert(!demo_ui_take_hotspot_test_marker(&ui, NULL, 100));
+    assert(!ui.running && !ui.generation && !ui.hotspot_test_marker_consumed);
+    assert(!demo_ui_take_hotspot_test_marker(&ui, &marker, 99));
+    assert(!demo_ui_take_hotspot_test_marker(&ui, &marker, 160));
+    marker.st_uid = 501;
+    assert(!demo_ui_take_hotspot_test_marker(&ui, &marker, 100));
+    marker.st_uid = 0;
+    marker.st_mode = S_IFREG | 0664;
+    assert(!demo_ui_take_hotspot_test_marker(&ui, &marker, 100));
+    marker.st_mode = S_IFDIR | 0644;
+    assert(!demo_ui_take_hotspot_test_marker(&ui, &marker, 100));
+    marker.st_mode = S_IFREG | 0644;
+    marker.st_nlink = 2;
+    assert(!demo_ui_take_hotspot_test_marker(&ui, &marker, 100));
+    marker.st_nlink = 1;
+    marker.st_size = 1;
+    assert(!demo_ui_take_hotspot_test_marker(&ui, &marker, 100));
+    marker.st_size = 0;
+
+    uint64_t manual = demo_ui_begin(&ui);
+    assert(manual && !demo_ui_take_hotspot_test_marker(&ui, &marker, 100));
+    assert(demo_ui_stop(&ui) && demo_ui_finish(&ui, manual));
+    assert(demo_ui_take_hotspot_test_marker(&ui, &marker, 100));
+    uint64_t automatic = demo_ui_begin(&ui);
+    assert(automatic && demo_ui_can_auto_stop_hotspot_test(&ui, automatic));
+    assert(demo_ui_stop(&ui) && !demo_ui_can_auto_stop_hotspot_test(&ui, automatic));
+    assert(demo_ui_finish(&ui, automatic));
+    assert(!demo_ui_can_auto_stop_hotspot_test(&ui, automatic));
+    assert(!demo_ui_take_hotspot_test_marker(&ui, &marker, 101));
+}
+
+static void test_hotspot_test_timer_after_manual_stop(void) {
+    ohc_demo_ui_session ui = {0};
+    uint64_t automatic = demo_ui_begin(&ui);
+    assert(automatic && demo_ui_stop(&ui));
+    assert(!demo_ui_can_auto_stop_hotspot_test(&ui, automatic));
+    assert(demo_ui_finish(&ui, automatic));
+    uint64_t manual = demo_ui_begin(&ui);
+    assert(manual && manual != automatic);
+    assert(!demo_ui_can_auto_stop_hotspot_test(&ui, automatic));
+    assert(demo_ui_matches(&ui, manual) && !ui.stopping);
+}
+
 struct pairing_callback { uint64_t session, owner; };
 
 static void publish(const ohc_demo_ui_session *session, struct pairing_callback pending, bool *visible) {
@@ -109,6 +161,8 @@ static void check_owner_delivery(const ohc_demo_ui_session *session, uint64_t ge
 
 int main(void) {
     test_stop_while_settings_block();
+    test_hotspot_test_marker();
+    test_hotspot_test_timer_after_manual_stop();
     FILE *fixture = tmpfile();
     assert(fixture);
     ohc_demo_ui_session session = {0};
@@ -150,5 +204,6 @@ int main(void) {
     assert(demo_ui_finish(&session, second));
     fclose(fixture);
     puts("Demo UI slow settings/Stop, delayed callbacks, descriptor ownership and error retention passed");
+    puts("Demo UI one-time hotspot marker and generation-scoped automatic Stop passed");
     return 0;
 }

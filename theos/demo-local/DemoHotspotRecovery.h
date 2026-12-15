@@ -1,6 +1,7 @@
 #ifndef OHC_DEMO_HOTSPOT_RECOVERY_H
 #define OHC_DEMO_HOTSPOT_RECOVERY_H
 #include "DemoLocal.h"
+#include "../scan-owner/ScanHotspotRadio.h"
 #include "../scan-owner/ScanHotspotLifecycle.h"
 
 /* Persisted intent values shared by regular and hotspot-test recovery. */
@@ -14,12 +15,14 @@ typedef enum {
 
 #define DEMO_HOTSPOT_QUIET_MS 1000
 
+#define DEMO_TEST_RADIO_STAGE_UNSAMPLED UINT8_MAX
 typedef struct {
-    uint8_t state, bridge;
+    uint8_t state, bridge, radio_stage;
 } demo_hotspot_test_status;
 
 static inline bool demo_hotspot_test_status_valid(demo_hotspot_test_status status) {
-    return status.state<=OHC_HOTSPOT_ON && status.bridge<=DEMO_TEST_BRIDGE_READY;
+    return status.state<=OHC_HOTSPOT_ON && status.bridge<=DEMO_TEST_BRIDGE_READY &&
+        (status.radio_stage==DEMO_TEST_RADIO_STAGE_UNSAMPLED || status.radio_stage<=OHC_HOTSPOT_RADIO_CLOSE_FAILED);
 }
 
 typedef struct {

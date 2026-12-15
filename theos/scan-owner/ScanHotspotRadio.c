@@ -2,12 +2,23 @@
 #include "ScanHotspotRadio.h"
 #include "ScanHotspotRadioABI.h"
 #include <string.h>
-#ifdef OHC_DEMO_LOCAL_OWNER
+#if defined(OHC_DEMO_LOCAL_OWNER) || defined(OHC_DEMO_LOCAL_OBSERVER)
+#define DEMO_RADIO_LIVE_FALLBACK 1
 #include <errno.h>
 #include "ScanHotspotMIS.h"
+#else
+#define DEMO_RADIO_LIVE_FALLBACK 0
+#endif
+#ifdef OHC_DEMO_LOCAL_OWNER
 #define MODE_DETAIL_ARG(arg) , arg
 #else
 #define MODE_DETAIL_ARG(arg)
+#endif
+#if DEMO_RADIO_LIVE_FALLBACK
+typedef struct {int32_t rc,error;uint32_t length;} radio_failure;
+#define RADIO_FAILURE_ARG(arg) , arg
+#else
+#define RADIO_FAILURE_ARG(arg)
 #endif
 #if defined(__APPLE__) && !defined(OHC_HOTSPOT_RADIO_TEST)
 #include <fcntl.h>
@@ -67,13 +78,13 @@ static bool radio_close(int fd) {return close(fd)==0;}
 #define radio_close ohc_test_radio_close
 #endif
 
-#if !defined(OHC_HOTSPOT_RADIO_TEST) || defined(OHC_DEMO_LOCAL_OWNER)
+#if !defined(OHC_HOTSPOT_RADIO_TEST) || DEMO_RADIO_LIVE_FALLBACK
 #ifdef OHC_HOTSPOT_RADIO_TEST
 int ohc_test_radio_ioctl(int,int,void *,uint32_t *);
 #undef radio_get
 #endif
 static bool radio_get(int fd,int type,void *value,uint32_t size,uint32_t *received
-    MODE_DETAIL_ARG(demo_radio_mode_failure *detail)) {
+    RADIO_FAILURE_ARG(radio_failure *failure)) {
 #ifndef OHC_HOTSPOT_RADIO_TEST
     struct radio_ioctl request={.type=type,.length=size,.data=value};
     memcpy(request.name,interface_name,sizeof(interface_name));
@@ -82,15 +93,15 @@ static bool radio_get(int fd,int type,void *value,uint32_t size,uint32_t *receiv
     struct {uint32_t length;} request={size};
     const int rc=ohc_test_radio_ioctl(fd,type,value,&request.length);
 #endif
-#ifdef OHC_DEMO_LOCAL_OWNER
-    const int saved_error=detail && rc==-1?errno:0; /* Capture before close or any other call. */
-#endif
+#if DEMO_RADIO_LIVE_FALLBACK
+    const int saved_error=rc==-1?errno:0; /* Capture before close or any other call. */
     if(rc || request.length>size) {
-#ifdef OHC_DEMO_LOCAL_OWNER
-        if(detail)*detail=(demo_radio_mode_failure){.ioctl_result=rc,.error=saved_error,.length=request.length};
-#endif
+        if(failure)*failure=(radio_failure){.rc=rc,.error=saved_error,.length=request.length};
         return false;
     }
+#else
+    if(rc || request.length>size)return false;
+#endif
     *received=request.length;
     return true;
 }
@@ -106,7 +117,7 @@ static unsigned frequency(unsigned channel,unsigned flags) {
 static bool same(const ohc_hotspot_radio *a,const ohc_hotspot_radio *b) {
     return a->interface_index==b->interface_index && a->frequency_mhz==b->frequency_mhz && !memcmp(a->bssid,b->bssid,6);
 }
-#if defined(OHC_DEMO_LOCAL_OWNER) && (defined(__APPLE__) || defined(OHC_HOTSPOT_RADIO_TEST))
+#if DEMO_RADIO_LIVE_FALLBACK && (defined(__APPLE__) || defined(OHC_HOTSPOT_RADIO_TEST))
 /* An inaccessible mode is not a positive mode reply. On the fixed ap1 only,
  * require live MIS ON and the IPv4 bridge before reading actual AP parameters.
  * The same check runs on both sides of the station-table read. */
@@ -123,13 +134,15 @@ static bool read_on(int fd,ohc_hotspot_radio *out,ohc_hotspot_radio_result *resu
     ohc_ap_mode mode={0};ohc_ap_bssid bssid={0};ohc_ap_channel channel={0};
     uint32_t received;
     if(!before) {*result=OHC_HOTSPOT_RADIO_INTERFACE_MISSING;return false;}
-#ifdef OHC_DEMO_LOCAL_OWNER
-    demo_radio_mode_failure mode_error={0};
+#if DEMO_RADIO_LIVE_FALLBACK
+    radio_failure mode_error={0};
 #endif
-    if(!radio_get(fd,OHC_AP_GET_MODE,&mode,sizeof(mode),&received MODE_DETAIL_ARG(&mode_error))) {
+    if(!radio_get(fd,OHC_AP_GET_MODE,&mode,sizeof(mode),&received RADIO_FAILURE_ARG(&mode_error))) {
+#if DEMO_RADIO_LIVE_FALLBACK
+        if(mode_error.rc!=-1 || mode_error.error!=EACCES || !demo_live_hotspot()) {
 #ifdef OHC_DEMO_LOCAL_OWNER
-        if(mode_error.ioctl_result!=-1 || mode_error.error!=EACCES || !demo_live_hotspot()) {
-            if(detail)*detail=mode_error;
+            if(detail)*detail=(demo_radio_mode_failure){.ioctl_result=mode_error.rc,.error=mode_error.error,.length=mode_error.length};
+#endif
             *result=OHC_HOTSPOT_RADIO_MODE_QUERY_FAILED;return false;
         }
 #else
@@ -138,13 +151,19 @@ static bool read_on(int fd,ohc_hotspot_radio *out,ohc_hotspot_radio_result *resu
     } else if(received!=sizeof(mode) || mode.version!=1 || mode.mode!=OHC_AP_HOST_MODE) {
         *result=OHC_HOTSPOT_RADIO_MODE_INVALID;return false;
     }
-    if(!radio_get(fd,OHC_AP_GET_BSSID,&bssid,sizeof(bssid),&received MODE_DETAIL_ARG(detail))) {
+#if DEMO_RADIO_LIVE_FALLBACK
+    radio_failure bssid_error={0};
+#endif
+    if(!radio_get(fd,OHC_AP_GET_BSSID,&bssid,sizeof(bssid),&received RADIO_FAILURE_ARG(&bssid_error))) {
+#ifdef OHC_DEMO_LOCAL_OWNER
+        if(detail)*detail=(demo_radio_mode_failure){.ioctl_result=bssid_error.rc,.error=bssid_error.error,.length=bssid_error.length};
+#endif
         *result=OHC_HOTSPOT_RADIO_BSSID_QUERY_FAILED;return false;
     }
     if(received!=sizeof(bssid) || bssid.version!=1 || !station_address(bssid.address)) {
         *result=OHC_HOTSPOT_RADIO_BSSID_INVALID;return false;
     }
-    if(!radio_get(fd,OHC_AP_GET_CHANNEL,&channel,sizeof(channel),&received MODE_DETAIL_ARG(NULL))) {*result=OHC_HOTSPOT_RADIO_CHANNEL_QUERY_FAILED;return false;}
+    if(!radio_get(fd,OHC_AP_GET_CHANNEL,&channel,sizeof(channel),&received RADIO_FAILURE_ARG(NULL))) {*result=OHC_HOTSPOT_RADIO_CHANNEL_QUERY_FAILED;return false;}
     if(received!=sizeof(channel) || channel.version!=1 || channel.channel_version!=1) {
         *result=OHC_HOTSPOT_RADIO_CHANNEL_INVALID;return false;
     }
@@ -197,7 +216,7 @@ bool ohc_hotspot_radio_has_station(const ohc_hotspot_radio *expected,const uint8
     ohc_ap_stations stations={0};uint32_t received;
     ohc_hotspot_radio_result ignored;
     bool ok=read_on(fd,&before,&ignored MODE_DETAIL_ARG(NULL)) && same(expected,&before) &&
-        radio_get(fd,OHC_AP_GET_STATIONS,&stations,sizeof(stations),&received MODE_DETAIL_ARG(NULL)) &&
+        radio_get(fd,OHC_AP_GET_STATIONS,&stations,sizeof(stations),&received RADIO_FAILURE_ARG(NULL)) &&
         stations.version==1 && stations.count<OHC_AP_MAX_STATIONS &&
         (received==sizeof(stations) || received==8+stations.count*sizeof(stations.rows[0]));
     unsigned matches=0;

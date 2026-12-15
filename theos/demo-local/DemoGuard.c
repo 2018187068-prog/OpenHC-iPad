@@ -61,6 +61,7 @@ typedef struct {
     bool hotspot_prepared, hotspot_borrowed, hotspot_test;
     bool hotspot_test_disassociate_possible;
     demo_test_radio hotspot_test_radio;
+    bool hotspot_observer_radio_reported;
     bool hotspot_recovery_off_requested;
     unsigned hotspot_pre_off_mis;
     hotspot_baseline_sample hotspot_baseline; /* Startup diagnostic only, not durable. */
@@ -715,6 +716,15 @@ static int monitor_hotspot_test(demo_guard *g,int fd,int64_t *end) {
         if(g->cancelled)return g->error?g->error:ECANCELED;
         if(error)return error;
         if(!demo_hotspot_test_status_valid(status))return EPROTO;
+        if(status.radio_stage!=DEMO_TEST_RADIO_STAGE_UNSAMPLED) {
+            if(status.state!=OHC_HOTSPOT_ON || status.bridge!=DEMO_TEST_BRIDGE_READY)return EPROTO;
+            if(!g->hotspot_observer_radio_reported) {
+                char line[80];
+                const int length=snprintf(line,sizeof(line),"DEMO_HOTSPOT_TEST_OBSERVER_RADIO stage=%u",status.radio_stage);
+                report_hotspot_diagnostic(g,line,length,sizeof(line));
+                g->hotspot_observer_radio_reported=true;
+            }
+        }
         if(!test_hotspot_status(g,status))return ECANCELED;
         if(status.state==OHC_HOTSPOT_ON && status.bridge==DEMO_TEST_BRIDGE_READY &&
            g->hotspot_test_radio==DEMO_TEST_RADIO_UNSAMPLED) {

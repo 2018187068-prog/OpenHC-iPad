@@ -71,7 +71,7 @@ bool ohc_test_radio_get(int fd,int kind,void *out,uint32_t capacity,uint32_t *le
         default:assert(false);return false;
     }
 }
-#ifdef OHC_DEMO_LOCAL_OWNER
+#if defined(OHC_DEMO_LOCAL_OWNER) || defined(OHC_DEMO_LOCAL_OBSERVER)
 #include "../theos/scan-owner/ScanHotspotMIS.h"
 static bool deny_mode;
 static ohc_hotspot_facts live={OHC_HOTSPOT_ON,OHC_HOTSPOT_BRIDGE_UP};
@@ -179,6 +179,18 @@ int main(void) {
     live=(ohc_hotspot_facts){OHC_HOTSPOT_ON,OHC_HOTSPOT_BRIDGE_DOWN};
     assert(!ohc_hotspot_radio_read(&radio));
     puts("DEMO_LIVE_AP_MODE_DENIAL_OK;SYNTHETIC");
+#elif defined(OHC_DEMO_LOCAL_OBSERVER)
+    /* Observer uses the same live AP gate, with its own two-argument API. */
+    fact=GOOD;deny_mode=true;calls=0;index_calls=0;
+    ohc_hotspot_radio_result stage;
+    assert(ohc_hotspot_radio_read_diagnostic(&radio,&stage));
+    assert(stage==OHC_HOTSPOT_RADIO_OK && radio.frequency_mhz==2437 &&
+        radio.interface_index==18 && !memcmp(radio.bssid,ap,6));
+    live=(ohc_hotspot_facts){OHC_HOTSPOT_OFF,OHC_HOTSPOT_BRIDGE_DOWN};
+    calls=0;index_calls=0;
+    assert(!ohc_hotspot_radio_read_diagnostic(&radio,&stage) &&
+        stage==OHC_HOTSPOT_RADIO_MODE_QUERY_FAILED && calls==1);
+    puts("DEMO_OBSERVER_LIVE_AP_MODE_DENIAL_OK;SYNTHETIC");
 #endif
     assert(opens==closes);
     puts("HOTSPOT_RADIO_PIN_AND_STATION_TABLE_OK;SYNTHETIC_IOCTL_REPLIES");

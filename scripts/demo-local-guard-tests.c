@@ -286,6 +286,7 @@ static unsigned observer_samples, observer_on, observer_discoveries, observer_di
 static bool observer_disassociate_attempted;
 static int64_t observer_on_at, observer_discovery_at;
 static bool observer_initialized;
+static unsigned observer_radio_reads;
 static int observer_reply_gate=-1, observer_settle_gate=-1;
 static int64_t observer_deadline, observer_clock_floor;
 static bool observer_replied;
@@ -408,6 +409,12 @@ static int observer_demo_write(int fd,const void *bytes,size_t count,int64_t dea
     }
     return error;
 }
+static bool fixture_observer_radio_read_diagnostic(ohc_hotspot_radio *radio,ohc_hotspot_radio_result *result) {
+    ++observer_radio_reads;
+    *radio=(ohc_hotspot_radio){0};
+    *result=mode==HOTSPOT_TEST_NO_CURRENT_NETWORK?OHC_HOTSPOT_RADIO_BSSID_QUERY_FAILED:OHC_HOTSPOT_RADIO_OK;
+    return *result==OHC_HOTSPOT_RADIO_OK;
+}
 #define main observer_entry
 #define hotspot observer_hotspot
 #define prepare_hotspot observer_prepare_hotspot
@@ -416,6 +423,7 @@ static int observer_demo_write(int fd,const void *bytes,size_t count,int64_t dea
 #define demo_poll observer_poll
 #define demo_now observer_clock
 #define ohc_hotspot_mis_platform observer_platform
+#define ohc_hotspot_radio_read_diagnostic fixture_observer_radio_read_diagnostic
 #define demo_hotspot_discovery_available observer_available
 #define demo_hotspot_disassociate_current_network observer_disassociate
 #define demo_hotspot_discovery observer_discovery
@@ -432,6 +440,7 @@ static int observer_demo_write(int fd,const void *bytes,size_t count,int64_t dea
 #undef demo_poll
 #undef demo_now
 #undef ohc_hotspot_mis_platform
+#undef ohc_hotspot_radio_read_diagnostic
 #undef demo_hotspot_discovery_available
 #undef demo_hotspot_disassociate_current_network
 #undef demo_hotspot_discovery
@@ -484,6 +493,7 @@ static void fake_child(const char *path, const char *const argv[], const demo_fd
         if(mode==HOTSPOT_TEST_READY || mode==HOTSPOT_TEST_NO_CURRENT_NETWORK || mode==HOTSPOT_TEST_RADIO_STOP) {
             assert(observer_disassociate_attempted==(mode!=HOTSPOT_TEST_NO_CURRENT_NETWORK));
             assert(!result && observer_replied && observer_on==1 && observer_discoveries==1);
+            assert(observer_radio_reads==1);
             assert(observer_on_at>0 && observer_discovery_at-observer_on_at>=800);
             _exit(0);
         }
@@ -1345,6 +1355,9 @@ static void hotspot_test_ready_and_disconnect(scenario test) {
             OHC_HOTSPOT_RADIO_MODE_QUERY_FAILED,EIO);
         assert(strstr(sample,expected));
     }
+    const char *observer=strstr(output,"DEMO_HOTSPOT_TEST_OBSERVER_RADIO ");
+    assert(observer && !strstr(observer+1,"DEMO_HOTSPOT_TEST_OBSERVER_RADIO "));
+    assert(strstr(observer,test==HOTSPOT_TEST_READY?"stage=0\n":"stage=5\n"));
 }
 
 static void hotspot_test_stop_during_radio(void) {

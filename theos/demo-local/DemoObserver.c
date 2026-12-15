@@ -49,6 +49,8 @@ static demo_test_bridge test_bridge(void) {
 
 static int test_run(const ohc_hotspot_platform *mis,int64_t started,int64_t deadline) {
     int64_t discovery_at=started+DEMO_HOTSPOT_DISCOVERY_FIRST_MS, sample_at=started;
+    uint8_t radio_stage=DEMO_TEST_RADIO_STAGE_UNSAMPLED;
+    bool radio_sampled=false;
     for(;;) {
         demo_hotspot_discovery_pump();
         const int64_t now=demo_now();
@@ -57,12 +59,22 @@ static int test_run(const ohc_hotspot_platform *mis,int64_t started,int64_t dead
         if(demo_hotspot_discovery_due(now,deadline,&discovery_at) && !demo_hotspot_discovery(true))return 1;
         if(now>=sample_at) {
             const ohc_hotspot_facts facts=mis->sample(mis->context);
-            const demo_hotspot_test_status status={facts.state,test_bridge()};
+            const demo_test_bridge bridge=test_bridge();
+            if(!radio_sampled && facts.state==OHC_HOTSPOT_ON &&
+               bridge==DEMO_TEST_BRIDGE_READY && demo_now()<deadline && demo_channel_live(3)) {
+                ohc_hotspot_radio radio;
+                ohc_hotspot_radio_result result=OHC_HOTSPOT_RADIO_OPEN_FAILED;
+                (void)ohc_hotspot_radio_read_diagnostic(&radio,&result);
+                radio_stage=(uint8_t)result;
+                radio_sampled=true;
+            }
+            const demo_hotspot_test_status status={facts.state,bridge,radio_stage};
             const int64_t sampled=demo_now();
             if(sampled<0)return 1;
             if(sampled>=deadline || !demo_channel_live(3))return 0;
             const int64_t report_end=sampled+50<deadline?sampled+50:deadline;
             if(demo_write(3,&status,sizeof(status),report_end))return 1;
+            radio_stage=DEMO_TEST_RADIO_STAGE_UNSAMPLED;
             sample_at=sampled+1000;
         }
         int64_t wake=demo_now()+50;
@@ -93,7 +105,7 @@ static int prepare_hotspot(bool test) {
     if(demo_write(3,&result,sizeof(result),input_end) ||
        demo_write(3,&baseline,sizeof(baseline),input_end))return 74;
     if(test) {
-        const demo_hotspot_test_status status={baseline.state,result?DEMO_TEST_BRIDGE_UNKNOWN:test_bridge()};
+        const demo_hotspot_test_status status={baseline.state,result?DEMO_TEST_BRIDGE_UNKNOWN:test_bridge(),DEMO_TEST_RADIO_STAGE_UNSAMPLED};
         if(demo_write(3,&status,sizeof(status),input_end))return 74;
     }
     if(result)return 1;

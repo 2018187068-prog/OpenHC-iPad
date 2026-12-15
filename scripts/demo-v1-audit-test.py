@@ -42,7 +42,7 @@ OBSERVER_DER = bytes.fromhex(
 )
 OBSERVER_DER_FALSE = OBSERVER_DER.replace(bytes.fromhex("010101"), bytes.fromhex("010100"))
 OBSERVER_DER_WRONG_TYPE = bytes.fromhex(
-    "315330250c1d636f6d2e6170706c652e776966692e6d616e616765722d6163636573730c0474727565"
+    "315630250c1d636f6d2e6170706c652e776966692e6d616e616765722d6163636573730c0474727565"
     "302d0c25636f6d2e6170706c652e4d6f62696c65496e7465726e657453686172696e672e616c6c6f770c0474727565"
 )
 PLIST = "Library/LaunchDaemons/org.openhc.demo-v1.launcher.plist"
@@ -144,7 +144,8 @@ def check_encrypted_delivery(out, package, manifest_path, summarize):
 def fixture(root, name, change, expected_error=None, *, ldid_result=(0, b""),
             device_candidate=False, owner_stdout=OWNER_XML, owner_der_present=False,
             observer_stdout=OBSERVER_XML, observer_der_present=False,
-            app_stdout=APP_XML, app_der_present=False, package_id="org.openhc.demo-v1"):
+            app_stdout=APP_XML, app_der_present=False, package_id="org.openhc.demo-v1",
+            observer_policy_bytes=None):
     package, out, bt = (root / f"{name}.{ext}" for ext in ("deb", "out", "bt"))
     bt.write_bytes(FILES[BT])
     fixture_files = dict(FILES)
@@ -196,8 +197,17 @@ def fixture(root, name, change, expected_error=None, *, ldid_result=(0, b""),
     argv = [str(AUDIT), str(package), "--output", str(out), "--bt-daemon", str(bt), "--ldid", "fixture-ldid"]
     if device_candidate:
         argv.append("--device-candidate")
+    real_read_bytes = Path.read_bytes
+    observer_policy_path = AUDIT.resolve().parents[1] / "theos/demo-v1/HotspotEntitlements.plist"
+
+    def read_bytes(path):
+        if observer_policy_bytes is not None and path.resolve() == observer_policy_path:
+            return observer_policy_bytes
+        return real_read_bytes(path)
+
     with patch.object(sys, "argv", argv), \
-            patch.object(subprocess, "run", side_effect=run), contextlib.redirect_stdout(io.StringIO()):
+            patch.object(subprocess, "run", side_effect=run), \
+            patch.object(Path, "read_bytes", read_bytes), contextlib.redirect_stdout(io.StringIO()):
         try:
             runpy.run_path(str(AUDIT), run_name="__main__")
         except SystemExit as exc:
@@ -424,6 +434,22 @@ def main():
             items, macho("observer", entitlement(5, 0xFADE7171,
                 plistlib.dumps({**OBSERVER_POLICY, "com.apple.MobileInternetSharing.allow": False})))),
             "unexpected entitlement keys or groups", device_candidate=True)
+        fixture(root, "device-observer-xml-number", lambda items: set_observer(
+            items, macho("observer", entitlement(5, 0xFADE7171, plistlib.dumps({
+                "com.apple.MobileInternetSharing.allow": 1.0,
+                "com.apple.wifi.manager-access": True})),
+                entitlement(7, 0xFADE7172, OBSERVER_DER))),
+            "unexpected entitlement keys or groups", device_candidate=True)
+        fixture(root, "device-observer-ldid-number", lambda items: set_owner(items),
+            "unexpected entitlement keys or groups", device_candidate=True,
+            observer_stdout=plistlib.dumps({
+                "com.apple.MobileInternetSharing.allow": 1.0,
+                "com.apple.wifi.manager-access": True}))
+        fixture(root, "device-observer-source-policy-number", lambda items: set_owner(items),
+            "invalid Observer hotspot signing policy", device_candidate=True,
+            observer_policy_bytes=plistlib.dumps({
+                "com.apple.MobileInternetSharing.allow": 1.0,
+                "com.apple.wifi.manager-access": True}))
         fixture(root, "device-observer-ldid-disagreement", set_owner,
             "unexpected entitlement keys or groups", device_candidate=True,
             observer_stdout=plistlib.dumps({}))

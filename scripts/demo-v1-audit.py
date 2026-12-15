@@ -60,12 +60,21 @@ class UniqueEntitlementKeys(dict):
         super().__setitem__(key, value)
 
 
+def observer_policy_is_exact(policy: object) -> bool:
+    return (isinstance(policy, dict) and set(policy) == set(OBSERVER_POLICY)
+            and all(type(policy[key]) is bool and policy[key] is True for key in OBSERVER_POLICY))
+
+
 def check_entitlements_xml(path: str, raw: bytes, expected: dict) -> None:
     try:
         parsed = plistlib.loads(raw, fmt=plistlib.FMT_XML, dict_type=UniqueEntitlementKeys)
     except (ValueError, TypeError, plistlib.InvalidFileException, ExpatError):
         fail(f"invalid XML entitlements for {path}")
-    if parsed != expected:
+    if path == OBSERVER:
+        matches = observer_policy_is_exact(parsed)
+    else:
+        matches = parsed == expected
+    if not matches:
         fail(f"unexpected entitlement keys or groups for {path}")
 
 
@@ -196,7 +205,7 @@ def main() -> int:
                 or len(groups) != 1 or not isinstance(groups[0], str) or not groups[0]):
             fail("invalid Owner test signing policy")
         observer_policy = plistlib.loads(OBSERVER_ENTITLEMENTS.read_bytes(), dict_type=UniqueEntitlementKeys)
-        if observer_policy != OBSERVER_POLICY:
+        if not observer_policy_is_exact(observer_policy):
             fail("invalid Observer hotspot signing policy")
     if not args.deb.is_file(): fail(f"missing DEB {args.deb}")
     if not args.bt_daemon.is_file(): fail(f"missing BTdaemon {args.bt_daemon}")

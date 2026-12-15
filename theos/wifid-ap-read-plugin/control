@@ -1,0 +1,9 @@
+Package: org.openhc.wifid-ap-read
+Name: OpenHC wifid AP read probe
+Version: 0.1.0
+Architecture: iphoneos-arm64
+Description: Internal diagnostic only, fixed ap1 read probe and local root reader
+Maintainer: OpenHC-iPad validation
+Author: OpenHC-iPad validation
+Section: Development
+Depends: firmware (>= 15.0), mobilesubstrate

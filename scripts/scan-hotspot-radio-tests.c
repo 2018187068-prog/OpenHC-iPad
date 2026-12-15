@@ -68,7 +68,15 @@ bool ohc_test_radio_get(int fd,int kind,void *out,uint32_t capacity,uint32_t *le
     }
 }
 #ifdef OHC_DEMO_LOCAL_OWNER
+#include "../theos/scan-owner/ScanHotspotMIS.h"
+static bool deny_mode;
+static ohc_hotspot_facts live={OHC_HOTSPOT_ON,OHC_HOTSPOT_BRIDGE_UP};
+static ohc_hotspot_facts sample_ap(void *ctx) {(void)ctx;return live;}
+bool ohc_hotspot_mis_platform(ohc_hotspot_platform *p) {
+    *p=(ohc_hotspot_platform){.sample=sample_ap};return true;
+}
 int ohc_test_radio_ioctl(int fd,int kind,void *out,uint32_t *length) {
+    if(deny_mode && kind==OHC_AP_GET_MODE) {calls++;errno=EACCES;return -1;}
     const uint32_t capacity=*length;
     const bool ok=ohc_test_radio_get(fd,kind,out,capacity,length);
     if(!ok && *length<=capacity) {errno=ENOTTY;return -1;}
@@ -134,6 +142,30 @@ int main(void) {
     for(fact=SWAPPED;fact<=BAD_CLOSE;fact++) {
         calls=0;assert(!ohc_hotspot_radio_has_station(&radio,phone));
     }
+#ifdef OHC_DEMO_LOCAL_OWNER
+    /* The installed Owner got EACCES on MODE before any BSSID/channel read. */
+    fact=GOOD;deny_mode=true;calls=0;index_calls=0;
+    ohc_hotspot_radio_result stage;demo_radio_mode_failure detail;
+    if(!ohc_hotspot_radio_read_diagnostic(&radio,&stage,&detail)) {
+        fprintf(stderr,"mode denied: stage=%d sample=%u errno=%d length=%u\n",
+            (int)stage,(unsigned)detail.sample,(int)detail.error,(unsigned)detail.length);
+        return 13;
+    }
+    assert(stage==OHC_HOTSPOT_RADIO_OK && !detail.sample && radio.frequency_mhz==2437 &&
+        radio.interface_index==18 && !memcmp(radio.bssid,ap,6));
+    assert(ohc_hotspot_radio_has_station(&radio,phone));
+    fact=NO_STATION;assert(!ohc_hotspot_radio_has_station(&radio,phone));
+    fact=AP_REPLACED;calls=0;assert(!ohc_hotspot_radio_has_station(&radio,phone));
+    expect_radio_failure(BSSID_QUERY,OHC_HOTSPOT_RADIO_BSSID_QUERY_FAILED);
+    expect_radio_failure(CHANNEL_QUERY,OHC_HOTSPOT_RADIO_CHANNEL_QUERY_FAILED);
+    expect_radio_failure(SAMPLE_CHANGED,OHC_HOTSPOT_RADIO_SAMPLE_INCONSISTENT);
+    fact=GOOD;live.state=OHC_HOTSPOT_OFF;
+    assert(!ohc_hotspot_radio_read_diagnostic(&radio,&stage,&detail) &&
+        stage==OHC_HOTSPOT_RADIO_MODE_QUERY_FAILED && detail.error==EACCES && detail.sample==1);
+    live=(ohc_hotspot_facts){OHC_HOTSPOT_ON,OHC_HOTSPOT_BRIDGE_DOWN};
+    assert(!ohc_hotspot_radio_read(&radio));
+    puts("DEMO_LIVE_AP_MODE_DENIAL_OK;SYNTHETIC");
+#endif
     assert(opens==closes);
     puts("HOTSPOT_RADIO_PIN_AND_STATION_TABLE_OK;SYNTHETIC_IOCTL_REPLIES");
 #ifdef OHC_DEMO_LOCAL_OWNER

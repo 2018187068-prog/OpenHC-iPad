@@ -4,6 +4,7 @@
 #include <string.h>
 #ifdef OHC_DEMO_LOCAL_OWNER
 #include <errno.h>
+#include "ScanHotspotMIS.h"
 #define MODE_DETAIL_ARG(arg) , arg
 #else
 #define MODE_DETAIL_ARG(arg)
@@ -105,16 +106,36 @@ static unsigned frequency(unsigned channel,unsigned flags) {
 static bool same(const ohc_hotspot_radio *a,const ohc_hotspot_radio *b) {
     return a->interface_index==b->interface_index && a->frequency_mhz==b->frequency_mhz && !memcmp(a->bssid,b->bssid,6);
 }
+#if defined(OHC_DEMO_LOCAL_OWNER) && (defined(__APPLE__) || defined(OHC_HOTSPOT_RADIO_TEST))
+/* An inaccessible mode is not a positive mode reply. On the fixed ap1 only,
+ * require live MIS ON and the IPv4 bridge before reading actual AP parameters.
+ * The same check runs on both sides of the station-table read. */
+static bool demo_live_hotspot(void) {
+    ohc_hotspot_platform platform;
+    if(!ohc_hotspot_mis_platform(&platform))return false;
+    const ohc_hotspot_facts facts=platform.sample(platform.context);
+    return facts.state==OHC_HOTSPOT_ON && facts.bridge==OHC_HOTSPOT_BRIDGE_UP;
+}
+#endif
 static bool read_on(int fd,ohc_hotspot_radio *out,ohc_hotspot_radio_result *result
     MODE_DETAIL_ARG(demo_radio_mode_failure *detail)) {
     const unsigned before=radio_index();
     ohc_ap_mode mode={0};ohc_ap_bssid bssid={0};ohc_ap_channel channel={0};
     uint32_t received;
     if(!before) {*result=OHC_HOTSPOT_RADIO_INTERFACE_MISSING;return false;}
-    if(!radio_get(fd,OHC_AP_GET_MODE,&mode,sizeof(mode),&received MODE_DETAIL_ARG(detail))) {
+#ifdef OHC_DEMO_LOCAL_OWNER
+    demo_radio_mode_failure mode_error={0};
+#endif
+    if(!radio_get(fd,OHC_AP_GET_MODE,&mode,sizeof(mode),&received MODE_DETAIL_ARG(&mode_error))) {
+#ifdef OHC_DEMO_LOCAL_OWNER
+        if(mode_error.ioctl_result!=-1 || mode_error.error!=EACCES || !demo_live_hotspot()) {
+            if(detail)*detail=mode_error;
+            *result=OHC_HOTSPOT_RADIO_MODE_QUERY_FAILED;return false;
+        }
+#else
         *result=OHC_HOTSPOT_RADIO_MODE_QUERY_FAILED;return false;
-    }
-    if(received!=sizeof(mode) || mode.version!=1 || mode.mode!=OHC_AP_HOST_MODE) {
+#endif
+    } else if(received!=sizeof(mode) || mode.version!=1 || mode.mode!=OHC_AP_HOST_MODE) {
         *result=OHC_HOTSPOT_RADIO_MODE_INVALID;return false;
     }
     if(!radio_get(fd,OHC_AP_GET_BSSID,&bssid,sizeof(bssid),&received MODE_DETAIL_ARG(NULL))) {*result=OHC_HOTSPOT_RADIO_BSSID_QUERY_FAILED;return false;}

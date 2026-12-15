@@ -10,12 +10,21 @@
 #include "../Fe35InboundStage.h"
 #include "../scan-owner/ScanHotspotMIS.h"
 #include "../scan-owner/ScanHotspotNeighbor.h"
-#include "../scan-owner/ScanHotspotRadio.h"
 #include <ifaddrs.h>
 #include <net/if.h>
 #include <stdatomic.h>
 
 _Static_assert(ATOMIC_CHAR_LOCK_FREE==2,"completion diagnostics must never wait for discovery");
+
+/* Nearby calls are serialized on the original worker. Publish once to the
+ * completion callback without making it wait or reading a partial sample. */
+static _Atomic unsigned char radio_failure_sample;
+static demo_radio_mode_failure radio_failure;
+
+demo_radio_mode_failure demo_nearby_radio_failure(void) {
+    return atomic_load_explicit(&radio_failure_sample,memory_order_acquire)?
+        radio_failure:(demo_radio_mode_failure){0};
+}
 
 static const char bridge_name[]="bridge100";
 typedef struct { unsigned index; uint32_t local,phone; } demo_bridge;
@@ -204,7 +213,12 @@ static bool live_until(int64_t deadline) {
         return nil;
     }
     ohc_hotspot_radio_result radio_result;
-    if(!ohc_hotspot_radio_read_diagnostic(&_radio,&radio_result)) {
+    demo_radio_mode_failure mode_failure;
+    if(!ohc_hotspot_radio_read_diagnostic(&_radio,&radio_result,&mode_failure)) {
+        if(mode_failure.sample && !atomic_load_explicit(&radio_failure_sample,memory_order_relaxed)) {
+            radio_failure=mode_failure;
+            atomic_store_explicit(&radio_failure_sample,mode_failure.sample,memory_order_release);
+        }
         static const char *const radio_stages[]={
             "WIFI_NETWORK_READY_NEGOTIATION", "WIFI_RADIO_INTERFACE_MISSING", "WIFI_RADIO_OPEN_FAILED",
             "WIFI_RADIO_MODE_QUERY_FAILED", "WIFI_RADIO_MODE_INVALID", "WIFI_RADIO_BSSID_QUERY_FAILED",

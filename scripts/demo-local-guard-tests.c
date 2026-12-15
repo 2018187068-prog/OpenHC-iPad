@@ -1927,13 +1927,15 @@ static void diagnostic_files(void) {
     close(directory);
 }
 
-static void owner_completion_diagnostic(unsigned progress,unsigned bridge,const char *expected_snapshot) {
+static void owner_completion_diagnostic(unsigned progress,unsigned bridge,const char *expected_snapshot,
+    unsigned sample,int32_t rc,int32_t query_errno,uint32_t reply_length,const char *expected_radio) {
     int pair[2];
     assert(!demo_socketpair(pair));
     int directory=fixture_directory();
     assert(directory>=0);
     demo_guard g={.app=-1,.lock=directory,.owner_channel=pair[0],.directory=directory,
-        .diagnostic_ready=true,.recovering=true,.hotspot_next_discovery=expected_snapshot?1:0};
+        .diagnostic_ready=true,.recovering=true,.hotspot_next_discovery=expected_snapshot?1:0,
+        .network_configured=sample!=0};
     reset_diagnostic(&g);
     assert(g.diagnostic_ready);
     bool reported=false,arm_seen=false;
@@ -1943,10 +1945,15 @@ static void owner_completion_diagnostic(unsigned progress,unsigned bridge,const 
     assert(!demo_channel_live(pair[1]));
     const int32_t expected=-37;
     const uint32_t bits=(uint32_t)expected;
-    const uint8_t wire[DEMO_OWNER_RESULT_WIRE_SIZE]={
+    uint8_t wire[DEMO_OWNER_RESULT_WIRE_SIZE]={
         DEMO_OWNER_RESULT_BYTE,(uint8_t)((progress<<1)|1),(uint8_t)(bridge<<1),
         (uint8_t)(bits>>24),(uint8_t)(bits>>16),(uint8_t)(bits>>8),(uint8_t)bits
     };
+    uint8_t *radio=wire+DEMO_OWNER_RESULT_PREFIX_SIZE;
+    radio[0]=(uint8_t)sample;
+    demo_owner_result_put32(radio+1,(uint32_t)rc);
+    demo_owner_result_put32(radio+5,(uint32_t)query_errno);
+    demo_owner_result_put32(radio+9,reply_length);
     const uint8_t stage[]={
         OHC_FE35_STAGE_TAG+ohc_fe35_inbound_stage_code("INCOMING_EVENT_CODE_REJECTED"),
         0x99, 3, 4, 0, 5, 0, 0x99, 0
@@ -1958,12 +1965,16 @@ static void owner_completion_diagnostic(unsigned progress,unsigned bridge,const 
     close(pair[1]);
     owner_exit_reports(&g,&reported,&arm_seen);
     assert(reported && g.inbound_reported && g.owner_result_reported);
+    assert(report_restore(&g,"pending-cleared",0));
     char output[1024];
     assert(read_diagnostic(output)>0);
     assert(strstr(output,"DEMO_OWNER_INBOUND stage=INCOMING_EVENT_CODE_REJECTED code=153 param_length=3 type=4 size=5 event=153\n"));
     assert(strstr(output,"DEMO_OWNER_RESULT returned=1 cleanup_confirmed=0 status=-37\n"));
+    assert(strstr(output,"DEMO_RESTORE mode=launcher-retry outcome=pending-cleared errno=0\n"));
     const char *snapshot=strstr(output,"DEMO_HOTSPOT_OWNER ");
     assert(expected_snapshot?snapshot && strstr(snapshot,expected_snapshot):!snapshot);
+    const char *mode=strstr(output,"DEMO_OWNER_RADIO_MODE ");
+    assert(expected_radio?mode && strstr(mode,expected_radio) && !strstr(mode+1,"DEMO_OWNER_RADIO_MODE "):!mode);
     close(pair[0]);
     assert(!unlinkat(directory,DIAGNOSTIC_FILE,0));
     close(directory);
@@ -2044,14 +2055,18 @@ int main(int argc, char **argv) {
     }
     if (argc == 2 || !strcmp(argv[2], "restart")) {
         diagnostic_files();
-        owner_completion_diagnostic(0,0,NULL);
-        owner_completion_diagnostic(0,0,"first_source=0 first_phase=0 last_poll_bridge=unsampled\n");
+        owner_completion_diagnostic(0,0,NULL,0,0,0,0,NULL);
+        owner_completion_diagnostic(0,0,NULL,1,-1,1,8,"sample=1 rc=-1 errno=1 length=8\n");
+        owner_completion_diagnostic(0,DEMO_DISCOVERY_BRIDGE_READY,
+            "first_source=0 first_phase=0 last_poll_bridge=ready\n",
+            2,0,0,257,"sample=2 rc=0 errno=0 length=257\n");
+        owner_completion_diagnostic(0,0,"first_source=0 first_phase=0 last_poll_bridge=unsampled\n",0,0,0,0,NULL);
         owner_completion_diagnostic(demo_discovery_progress(DEMO_DISCOVERY_WAITING,DEMO_DISCOVERY_ENTERED),0,
-            "first_source=1 first_phase=4 last_poll_bridge=unsampled\n");
+            "first_source=1 first_phase=4 last_poll_bridge=unsampled\n",0,0,0,0,NULL);
         owner_completion_diagnostic(demo_discovery_progress(DEMO_DISCOVERY_AUTH_POLL,DEMO_DISCOVERY_RETURNED_TRUE),
             DEMO_DISCOVERY_BRIDGE_STAGE_OFFSET+ohc_fe35_inbound_stage_code("WIFI_BRIDGE_INTERFACE_MISSING"),
-            "first_source=2 first_phase=6 last_poll_bridge=WIFI_BRIDGE_INTERFACE_MISSING\n");
-        owner_completion_diagnostic(127,127,"first_source=0 first_phase=0 last_poll_bridge=unsampled\n");
+            "first_source=2 first_phase=6 last_poll_bridge=WIFI_BRIDGE_INTERFACE_MISSING\n",0,0,0,0,NULL);
+        owner_completion_diagnostic(127,127,"first_source=0 first_phase=0 last_poll_bridge=unsampled\n",0,0,0,0,NULL);
         release_rejected_then_recovered(true);
         le_registered_but_stopped();
         puts("Demo Guard retains pending until BTServer.le is independently observed running");

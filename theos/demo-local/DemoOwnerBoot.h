@@ -28,10 +28,20 @@ int demo_owner_hotspot_arm(int fd,uint64_t generation,int64_t deadline,bool *bor
 
 /* Bounded completion report over the existing private Owner/Guard socket. */
 #define DEMO_OWNER_RESULT_BYTE 'R'
-#define DEMO_OWNER_RESULT_WIRE_SIZE 7
+#define DEMO_OWNER_RESULT_PREFIX_SIZE 7
+/* The existing prefix is unchanged. A fixed completion trailer holds the
+ * sample ordinal (zero if absent), then rc, errno and length as BE32. */
+#define DEMO_OWNER_RESULT_RADIO_SIZE 13
+#define DEMO_OWNER_RESULT_WIRE_SIZE (DEMO_OWNER_RESULT_PREFIX_SIZE+DEMO_OWNER_RESULT_RADIO_SIZE)
+static inline void demo_owner_result_put32(uint8_t *out,uint32_t bits) {
+    out[0]=(uint8_t)(bits>>24);out[1]=(uint8_t)(bits>>16);
+    out[2]=(uint8_t)(bits>>8);out[3]=(uint8_t)bits;
+}
+static inline uint32_t demo_owner_result_get32(const uint8_t *in) {
+    return ((uint32_t)in[0]<<24)|((uint32_t)in[1]<<16)|((uint32_t)in[2]<<8)|in[3];
+}
 /* On the self-start path only, the two result flag bytes keep their old
- * booleans in bit 0 and carry a diagnostic snapshot in bits 1..7. No extra
- * stream message, bytes, or IO deadline. Zero is no observed milestone. */
+ * booleans in bit 0 and carry a diagnostic snapshot in bits 1..7. */
 enum { DEMO_DISCOVERY_WAITING=1, DEMO_DISCOVERY_AUTH_POLL=2 };
 enum {
     DEMO_DISCOVERY_DUE=1, DEMO_DISCOVERY_UNAVAILABLE, DEMO_DISCOVERY_AVAILABLE,

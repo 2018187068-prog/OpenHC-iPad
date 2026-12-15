@@ -215,12 +215,18 @@ int main(int argc,char **argv) {
             [discovery stop];
             fprintf(stderr,"DEMO_OWNER_FINISHED returned=%d status=%d\n",completion.returned,completion.status);
             const uint32_t status=(uint32_t)completion.status;
-            const uint8_t report[DEMO_OWNER_RESULT_WIRE_SIZE]={
+            uint8_t report[DEMO_OWNER_RESULT_WIRE_SIZE]={
                 DEMO_OWNER_RESULT_BYTE,
                 (uint8_t)(([discovery firstDiscoveryProgress]<<1)|(completion.returned?1:0)),
                 (uint8_t)(([discovery bridgeObservation]<<1)|(completion.cleanup_confirmed?1:0)),
                 (uint8_t)(status>>24),(uint8_t)(status>>16),(uint8_t)(status>>8),(uint8_t)status
             };
+            const demo_radio_mode_failure failure=demo_nearby_radio_failure();
+            uint8_t *radio=report+DEMO_OWNER_RESULT_PREFIX_SIZE;
+            radio[0]=failure.sample;
+            demo_owner_result_put32(radio+1,(uint32_t)failure.ioctl_result);
+            demo_owner_result_put32(radio+5,(uint32_t)failure.error);
+            demo_owner_result_put32(radio+9,failure.length);
             (void)demo_write(OHC_DEMO_GUARD_FD,report,sizeof(report),demo_now()+250);
         };
         __attribute__((objc_precise_lifetime)) dispatch_source_t timer=

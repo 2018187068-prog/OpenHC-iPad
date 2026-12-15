@@ -1,6 +1,10 @@
 #pragma once
 #import "../scan-owner/ScanDeviceNearbyNetwork.h"
 #include "DemoNetworkInput.h"
+#include "../scan-owner/ScanHotspotRadio.h"
+
+/* First mode-query failure in this one-session Owner process. */
+demo_radio_mode_failure demo_nearby_radio_failure(void);
 
 /* An authorized Demo-only discovery schedule, with no network credentials.
  * While waiting for FE36 it is driven by a private timer; once the factory

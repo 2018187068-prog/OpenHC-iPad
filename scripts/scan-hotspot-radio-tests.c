@@ -1,6 +1,7 @@
 #include "../theos/scan-owner/ScanHotspotRadio.h"
 #include "../theos/scan-owner/ScanHotspotRadioABI.h"
 #include <assert.h>
+#include <errno.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -8,7 +9,7 @@ static const uint8_t ap[6]={2,3,4,5,6,7}, phone[6]={6,3,4,5,6,7}, other[6]={10,3
 static enum {
     GOOD, NOT_AP, BAD_BAND, BAD_BSSID_SIZE, BAD_SCHEMA, SWAPPED, NO_STATION,
     DUPLICATE, FULL, SHORT_TABLE, INVALID_STATION, AP_REPLACED, BAD_CLOSE, UNSUPPORTED,
-    NO_INTERFACE, OPEN_FAILED, MODE_QUERY, MODE_INVALID, BSSID_QUERY, BSSID_INVALID,
+    NO_INTERFACE, OPEN_FAILED, MODE_QUERY, MODE_OVERSIZE, MODE_INVALID, BSSID_QUERY, BSSID_INVALID,
     CHANNEL_QUERY, CHANNEL_INVALID, BAND_INVALID, INDEX_CHANGED, SAMPLE_CHANGED
 } fact;
 static unsigned calls,opens,closes;
@@ -20,7 +21,11 @@ unsigned ohc_test_radio_index(void) {
     if(fact==INDEX_CHANGED && index_calls>=2)return 19;
     return 18;
 }
-bool ohc_test_radio_close(int fd) {assert(fd==9);closes++;return fact!=BAD_CLOSE;}
+bool ohc_test_radio_close(int fd) {
+    assert(fd==9);closes++;
+    errno=EIO; /* The diagnostic must still contain the original ioctl errno. */
+    return fact!=BAD_CLOSE;
+}
 bool ohc_test_radio_get(int fd,int kind,void *out,uint32_t capacity,uint32_t *length) {
     assert(fd==9);calls++;*length=capacity;
     switch(kind) {
@@ -28,6 +33,10 @@ bool ohc_test_radio_get(int fd,int kind,void *out,uint32_t capacity,uint32_t *le
             assert(capacity==sizeof(ohc_ap_mode));
             *(ohc_ap_mode *)out=(ohc_ap_mode){fact==MODE_INVALID?2:1,
                 fact==NOT_AP || fact==MODE_INVALID?1:OHC_AP_HOST_MODE};
+            if(fact==MODE_OVERSIZE && calls==4) {
+                *length=capacity+1;
+                return false; /* Legacy radio_get collapses oversized and ioctl failures. */
+            }
             return fact!=UNSUPPORTED && fact!=MODE_QUERY;
         }
         case OHC_AP_GET_BSSID: {
@@ -58,10 +67,33 @@ bool ohc_test_radio_get(int fd,int kind,void *out,uint32_t capacity,uint32_t *le
         default:assert(false);return false;
     }
 }
+#ifdef OHC_DEMO_LOCAL_OWNER
+int ohc_test_radio_ioctl(int fd,int kind,void *out,uint32_t *length) {
+    const uint32_t capacity=*length;
+    const bool ok=ohc_test_radio_get(fd,kind,out,capacity,length);
+    if(!ok && *length<=capacity) {errno=ENOTTY;return -1;}
+    errno=EBUSY; /* Undefined/stale on success, including an oversized reply. */
+    return 0;
+}
+#endif
 static void expect_radio_failure(int scenario,ohc_hotspot_radio_result expected) {
     ohc_hotspot_radio radio;ohc_hotspot_radio_result result=OHC_HOTSPOT_RADIO_OK;
     fact=scenario;calls=0;index_calls=0;
+#ifdef OHC_DEMO_LOCAL_OWNER
+    demo_radio_mode_failure detail={.sample=99};
+    assert(!ohc_hotspot_radio_read_diagnostic(&radio,&result,&detail));
+    if(scenario==MODE_QUERY) {
+        assert(calls==1 && detail.sample==1 && detail.ioctl_result==-1 && detail.error==ENOTTY &&
+            detail.length==sizeof(ohc_ap_mode));
+    } else if(scenario==MODE_OVERSIZE) {
+        assert(calls==4 && detail.sample==2 && detail.ioctl_result==0 && detail.error==0 &&
+            detail.length==sizeof(ohc_ap_mode)+1);
+    } else {
+        assert(!detail.sample);
+    }
+#else
     assert(!ohc_hotspot_radio_read_diagnostic(&radio,&result));
+#endif
     assert(result==expected && !radio.interface_index && !radio.frequency_mhz &&
         !memcmp(radio.bssid,(uint8_t[6]){0},6));
     calls=0;index_calls=0;
@@ -83,6 +115,7 @@ int main(void) {
     expect_radio_failure(NO_INTERFACE,OHC_HOTSPOT_RADIO_INTERFACE_MISSING);
     expect_radio_failure(OPEN_FAILED,OHC_HOTSPOT_RADIO_OPEN_FAILED);
     expect_radio_failure(MODE_QUERY,OHC_HOTSPOT_RADIO_MODE_QUERY_FAILED);
+    expect_radio_failure(MODE_OVERSIZE,OHC_HOTSPOT_RADIO_MODE_QUERY_FAILED);
     expect_radio_failure(MODE_INVALID,OHC_HOTSPOT_RADIO_MODE_INVALID);
     expect_radio_failure(BSSID_QUERY,OHC_HOTSPOT_RADIO_BSSID_QUERY_FAILED);
     expect_radio_failure(BSSID_INVALID,OHC_HOTSPOT_RADIO_BSSID_INVALID);
@@ -103,5 +136,8 @@ int main(void) {
     }
     assert(opens==closes);
     puts("HOTSPOT_RADIO_PIN_AND_STATION_TABLE_OK;SYNTHETIC_IOCTL_REPLIES");
+#ifdef OHC_DEMO_LOCAL_OWNER
+    puts("DEMO_MODE_IOCTL_FAILURE_AND_OVERSIZE_DISTINGUISHED");
+#endif
     return 0;
 }

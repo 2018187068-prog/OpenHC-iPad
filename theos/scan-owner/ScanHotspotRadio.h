@@ -27,7 +27,13 @@ typedef enum {
 
 bool ohc_hotspot_parse_mac(const char *,uint8_t out[6]);
 bool ohc_hotspot_radio_read(ohc_hotspot_radio *);
+#ifdef OHC_DEMO_LOCAL_OWNER
+/* Zero sample means no mode ioctl failure was observed. */
+typedef struct {uint8_t sample; int32_t ioctl_result, error; uint32_t length;} demo_radio_mode_failure;
+bool ohc_hotspot_radio_read_diagnostic(ohc_hotspot_radio *,ohc_hotspot_radio_result *,demo_radio_mode_failure *);
+#else
 bool ohc_hotspot_radio_read_diagnostic(ohc_hotspot_radio *,ohc_hotspot_radio_result *);
+#endif
 /* Require the pinned live AP on both sides of a fresh driver station-table
  * read. A missing/unsupported/full table or ambiguous entry denies. */
 bool ohc_hotspot_radio_has_station(const ohc_hotspot_radio *,const uint8_t station[6]);

@@ -30,7 +30,7 @@
 #define P1_ROOT "/var/jb/var/db/openhc-owner-candidate"
 #define DIAGNOSTIC_FILE "bluetooth-diagnostics.log"
 enum { DIAGNOSTIC_LIMIT=4096, SESSION_DIAGNOSTIC_LIMIT=2048, SUMMARY_RESERVE=512 };
-enum { OWNER_RESULT_RESERVE=96 };
+enum { OWNER_RESULT_RESERVE=320 };
 enum { BLUETOOTH_SAMPLE_MS=6000 };
 
 enum { HOTSPOT_TEST_JOURNAL_VERSION=4 };
@@ -306,10 +306,10 @@ static void report_diagnostic_with_reserve(demo_guard *g,char *line,int length,s
     errno=saved;
 }
 static void report_diagnostic(demo_guard *g,char *line,int length,size_t capacity,bool summary) {
-    /* In a self-start session, earlier lines cannot crowd out the original
-     * completion line. Summaries retain their original reserve. */
+    /* Earlier stage lines cannot crowd out the configured Owner completion.
+     * Recovery summaries retain their original reserve. */
     report_diagnostic_with_reserve(g,line,length,capacity,summary,
-        g->hotspot_next_discovery>0 && !g->owner_result_reported?OWNER_RESULT_RESERVE:0);
+        (g->network_configured || g->hotspot_next_discovery>0) && !g->owner_result_reported?OWNER_RESULT_RESERVE:0);
 }
 static void report_hotspot_diagnostic(demo_guard *g,char *line,int length,size_t capacity) {
     report_diagnostic_with_reserve(g,line,length,capacity,false,OWNER_RESULT_RESERVE);
@@ -847,7 +847,7 @@ static void report_owner_hotspot(demo_guard *g,unsigned progress,unsigned bridge
     char line[128];
     int length=snprintf(line,sizeof(line),"DEMO_HOTSPOT_OWNER first_source=%u first_phase=%u last_poll_bridge=%s",
         source,phase,bridge_result);
-    report_hotspot_diagnostic(g,line,length,sizeof(line));
+    report_diagnostic(g,line,length,sizeof(line),false);
 }
 
 /* Owner reports fixed diagnostic codes or claims prepared resources, never secrets. */
@@ -864,8 +864,7 @@ static bool owner_network_report(demo_guard *g,bool *reported,bool *arm_seen) {
             event(g,OHC_DEMO_STAGE_OWNER,error?error:EPROTO,0);return false;
         }
         g->owner_result_reported=true;
-        uint32_t bits=((uint32_t)wire[2]<<24)|((uint32_t)wire[3]<<16)|
-            ((uint32_t)wire[4]<<8)|wire[5];
+        uint32_t bits=demo_owner_result_get32(wire+2);
         int32_t status;
         memcpy(&status,&bits,sizeof(status));
         char line[OWNER_RESULT_RESERVE];
@@ -874,6 +873,17 @@ static bool owner_network_report(demo_guard *g,bool *reported,bool *arm_seen) {
             wire[0]&1u,wire[1]&1u,status);
         report_diagnostic(g,line,length,sizeof(line),false);
         if(self_started)report_owner_hotspot(g,wire[0]>>1,wire[1]>>1);
+        const uint8_t *radio=wire+DEMO_OWNER_RESULT_PREFIX_SIZE-1;
+        if(g->network_configured && (radio[0]==1 || radio[0]==2)) {
+            const uint32_t rc_bits=demo_owner_result_get32(radio+1), error_bits=demo_owner_result_get32(radio+5);
+            int32_t rc,query_errno;
+            memcpy(&rc,&rc_bits,sizeof(rc));
+            memcpy(&query_errno,&error_bits,sizeof(query_errno));
+            length=snprintf(line,sizeof(line),
+                "DEMO_OWNER_RADIO_MODE sample=%u rc=%d errno=%d length=%u",
+                (unsigned)radio[0],rc,query_errno,demo_owner_result_get32(radio+9));
+            report_diagnostic(g,line,length,sizeof(line),false);
+        }
         return true;
     }
     if(code>=OHC_FE35_STAGE_TAG && code<OHC_FE35_STAGE_TAG+OHC_FE35_STAGE_COUNT) {

@@ -28,3 +28,9 @@ bool demo_hotspot_discovery(bool enabled) {
     set_discovery(manager,enabled?1:0);
     return true;
 }
+
+void demo_hotspot_discovery_pump(void) {
+    @autoreleasepool {
+        (void)CFRunLoopRunInMode(kCFRunLoopDefaultMode,0,true);
+    }
+}

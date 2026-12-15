@@ -10,14 +10,14 @@ int ohc_demo_client_start(void) {
     return ohc_demo_client_start_with_network(NULL, NULL);
 }
 
-int ohc_demo_client_start_with_network(const demo_network_input *input, demo_start_admission *admission) {
+static int start_session(const demo_network_input *input, demo_start_admission *admission, bool test) {
     if (admission && demo_start_cancelled(admission)) { errno = ECANCELED; return -1; }
     if (input && !demo_network_valid(input)) { errno = EINVAL; return -1; }
     int fd = socket(AF_UNIX, SOCK_STREAM, 0);
     if (fd < 0) return -1;
     struct sockaddr_un addr = {.sun_family = AF_UNIX, .sun_path = OHC_DEMO_SOCKET};
     const bool with_input = input && input->state != DEMO_NETWORK_UNSET;
-    const char start = with_input ? OHC_DEMO_START_NETWORK_BYTE : OHC_DEMO_START_BYTE;
+    const char start = test ? OHC_DEMO_HOTSPOT_TEST_BYTE : with_input ? OHC_DEMO_START_NETWORK_BYTE : OHC_DEMO_START_BYTE;
     uid_t uid;
     gid_t gid;
     if (!connect(fd, (struct sockaddr *)&addr, sizeof(addr)) && !getpeereid(fd, &uid, &gid)) {
@@ -33,6 +33,14 @@ int ohc_demo_client_start_with_network(const demo_network_input *input, demo_sta
     close(fd);
     errno = error;
     return -1;
+}
+
+int ohc_demo_client_start_with_network(const demo_network_input *input, demo_start_admission *admission) {
+    return start_session(input, admission, false);
+}
+
+int ohc_demo_client_start_hotspot_test(demo_start_admission *admission) {
+    return start_session(NULL, admission, true);
 }
 
 int ohc_demo_client_stop(int session) {

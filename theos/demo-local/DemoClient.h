@@ -12,6 +12,7 @@ int ohc_demo_client_start(void);
 /* Supplies one explicit snapshot over the existing authenticated Start socket.
  * Optional admission must be claimed immediately before the Start frame. */
 int ohc_demo_client_start_with_network(const demo_network_input *, demo_start_admission *);
+int ohc_demo_client_start_hotspot_test(demo_start_admission *);
 int ohc_demo_client_stop(int session);
 /* Return 1/event, 0/EOF, -1/errno. owner_fds output is {-1,-1} unless the
  * same event transfers [control, media]. OWNER_CONNECTED is NOT FE35 ready;

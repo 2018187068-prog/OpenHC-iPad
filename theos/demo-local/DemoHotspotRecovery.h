@@ -1,8 +1,9 @@
 #ifndef OHC_DEMO_HOTSPOT_RECOVERY_H
 #define OHC_DEMO_HOTSPOT_RECOVERY_H
+#include "DemoLocal.h"
 #include "../scan-owner/ScanHotspotLifecycle.h"
 
-/* The integer values are persisted in the Demo Guard's pending v3 record. */
+/* Persisted intent values shared by regular and hotspot-test recovery. */
 typedef enum {
     DEMO_HOTSPOT_NONE, DEMO_HOTSPOT_PREPARED, DEMO_HOTSPOT_ARMED,
     DEMO_HOTSPOT_OFF_ATTEMPTED, DEMO_HOTSPOT_ON_ABORTED
@@ -12,6 +13,14 @@ typedef enum {
 #define DEMO_HOTSPOT_RESULT_BYTE 0x52
 
 #define DEMO_HOTSPOT_QUIET_MS 1000
+
+typedef struct {
+    uint8_t state, bridge;
+} demo_hotspot_test_status;
+
+static inline bool demo_hotspot_test_status_valid(demo_hotspot_test_status status) {
+    return status.state<=OHC_HOTSPOT_ON && status.bridge<=DEMO_TEST_BRIDGE_READY;
+}
 
 typedef struct {
     ohc_hotspot_platform platform;

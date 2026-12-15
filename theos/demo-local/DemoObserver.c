@@ -1,13 +1,16 @@
 #include "DemoDarwin.h"
 #include "DemoHotspotDiscovery.h"
 #include "DemoHotspotRecovery.h"
+#include "DemoHotspotNetwork.h"
 #include "../scan-owner/ScanTargetRecoveryFacts.h"
 #include "../scan-owner/ScanHotspotMIS.h"
 #include <errno.h>
 #include <fcntl.h>
+#include <ifaddrs.h>
+#include <net/if.h>
 #include <poll.h>
 #include <string.h>
-#include <stdio.h>
+#include <sys/socket.h>
 #include <unistd.h>
 
 /* Private, fixed operations of the installed Guard. Keep both exclusion
@@ -27,9 +30,53 @@ static int hotspot(bool revoke) {
     return result?1:0;
 }
 
+static demo_test_bridge test_bridge(void) {
+    struct ifaddrs *head=NULL;
+    if(getifaddrs(&head))return DEMO_TEST_BRIDGE_UNKNOWN;
+    demo_test_bridge state=DEMO_TEST_BRIDGE_MISSING;
+    for(const struct ifaddrs *it=head;it;it=it->ifa_next) {
+        if(!it->ifa_name || strcmp(it->ifa_name,"bridge100"))continue;
+        if(!(it->ifa_flags&IFF_UP)) {
+            if(state==DEMO_TEST_BRIDGE_MISSING)state=DEMO_TEST_BRIDGE_DOWN;
+        } else if(it->ifa_addr && it->ifa_addr->sa_family==AF_INET) {
+            state=DEMO_TEST_BRIDGE_READY;
+            break;
+        } else state=DEMO_TEST_BRIDGE_NO_IPV4;
+    }
+    freeifaddrs(head);
+    return state;
+}
+
+static int test_run(const ohc_hotspot_platform *mis,int64_t started,int64_t deadline) {
+    int64_t discovery_at=started+DEMO_HOTSPOT_DISCOVERY_FIRST_MS, sample_at=started;
+    for(;;) {
+        demo_hotspot_discovery_pump();
+        const int64_t now=demo_now();
+        if(now<0)return 1;
+        if(now>=deadline || !demo_channel_live(3))return 0;
+        if(demo_hotspot_discovery_due(now,deadline,&discovery_at) && !demo_hotspot_discovery(true))return 1;
+        if(now>=sample_at) {
+            const ohc_hotspot_facts facts=mis->sample(mis->context);
+            const demo_hotspot_test_status status={facts.state,test_bridge()};
+            const int64_t sampled=demo_now();
+            if(sampled<0)return 1;
+            if(sampled>=deadline || !demo_channel_live(3))return 0;
+            const int64_t report_end=sampled+50<deadline?sampled+50:deadline;
+            if(demo_write(3,&status,sizeof(status),report_end))return 1;
+            sample_at=sampled+1000;
+        }
+        int64_t wake=demo_now()+50;
+        if(discovery_at<wake)wake=discovery_at;
+        if(sample_at<wake)wake=sample_at;
+        if(deadline<wake)wake=deadline;
+        const int ready=demo_poll(3,POLLIN,wake);
+        if(ready)return ready>0?0:1;
+    }
+}
+
 /* No credentials or phone-facing configuration cross this channel. Guard
  * sends the session deadline only after recording OFF-baseline custody. */
-static int prepare_hotspot(void) {
+static int prepare_hotspot(bool test) {
     if(fcntl(4,F_GETFD)<0 || fcntl(5,F_GETFD)<0)return 78;
     ohc_hotspot_platform mis;
     ohc_hotspot_facts baseline={0};
@@ -39,6 +86,10 @@ static int prepare_hotspot(void) {
     const int64_t input_end=demo_now()+500;
     if(demo_write(3,&result,sizeof(result),input_end) ||
        demo_write(3,&baseline,sizeof(baseline),input_end))return 74;
+    if(test) {
+        const demo_hotspot_test_status status={baseline.state,result?DEMO_TEST_BRIDGE_UNKNOWN:test_bridge()};
+        if(demo_write(3,&status,sizeof(status),input_end))return 74;
+    }
     if(result)return 1;
     if(baseline.state!=OHC_HOTSPOT_OFF || baseline.bridge!=OHC_HOTSPOT_BRIDGE_DOWN)return 0;
     int64_t deadline=0;
@@ -89,17 +140,17 @@ static int prepare_hotspot(void) {
         on_attempted=1;
         if(!mis.request(mis.context,OHC_HOTSPOT_ON))result=EIO;
     }
-    /* Preparation hands off a successful ON and first discovery request,
-     * not a ready AP. Wi-Fi readiness can lag Bluetooth startup. */
+    int64_t started=-1;
     if(!result) {
-        const int64_t tick=demo_now();
-        if(tick<0 || tick>=deadline)result=ETIMEDOUT;
+        started=demo_now();
+        if(started<0 || started>=deadline)result=ETIMEDOUT;
         else if(!demo_channel_live(3))result=ECANCELED;
-        else if(!demo_hotspot_discovery(true))result=EIO;
+        else if(!test && !demo_hotspot_discovery(true))result=EIO;
     }
     if(demo_now()>=deadline)result=ETIMEDOUT;
     if(demo_write(3,&on_attempted,sizeof(on_attempted),deadline) ||
        demo_write(3,&result,sizeof(result),deadline))return 74;
+    if(test && !result)return test_run(&mis,started,deadline);
     return result?1:0;
 }
 
@@ -107,7 +158,8 @@ int main(int argc, char **argv) {
     if(!demo_parent_is(OHC_DEMO_GUARD))return 78;
     if(argc==2 && !strcmp(argv[1],"--hotspot-sample"))return hotspot(false);
     if(argc==2 && !strcmp(argv[1],"--hotspot-off"))return hotspot(true);
-    if(argc==2 && !strcmp(argv[1],"--hotspot-prepare"))return prepare_hotspot();
+    if(argc==2 && !strcmp(argv[1],"--hotspot-prepare"))return prepare_hotspot(false);
+    if(argc==2 && !strcmp(argv[1],"--hotspot-test"))return prepare_hotspot(true);
     if(argc!=1)return 78;
     ohc_demo_bluetooth_sample sample;
     int result = ohc_target_demo_sample(&sample, demo_now() + 5000);

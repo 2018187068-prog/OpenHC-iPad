@@ -6,6 +6,7 @@
 #import "OHCProjectionSurface.h"
 #import "ScanQRCode.h"
 #include "DemoClient.h"
+#include "DemoHotspotRecovery.h"
 #include "DemoUISession.h"
 #include <errno.h>
 
@@ -36,6 +37,10 @@
 @property(nonatomic, strong) UIImageView *qrView;
 @property(nonatomic, strong) UIButton *startButton;
 @property(nonatomic, strong) UIButton *stopButton;
+@property(nonatomic, strong) UIButton *hotspotTestButton;
+@property(nonatomic) BOOL testingHotspot;
+@property(nonatomic) BOOL hotspotRequested;
+@property(nonatomic) BOOL hotspotWasReady;
 @property(nonatomic, strong) UIButton *hotspotSettingsButton;
 @property(nonatomic, strong) UILabel *hotspotSettingsResult;
 @property(nonatomic, strong) UILabel *nearbyDenialLabel;
@@ -109,7 +114,12 @@
     [stop addTarget:self action:@selector(stopPressed:) forControlEvents:UIControlEventTouchUpInside];
     self.startButton = start;
     self.stopButton = stop;
+    UIButton *test = [UIButton buttonWithType:UIButtonTypeSystem];
+    [test setTitle:@"热点测试" forState:UIControlStateNormal];
+    [test addTarget:self action:@selector(hotspotTestPressed:) forControlEvents:UIControlEventTouchUpInside];
+    self.hotspotTestButton = test;
     [buttons addArrangedSubview:start];
+    [buttons addArrangedSubview:test];
     [buttons addArrangedSubview:stop];
     self.hotspotSettingsButton = [UIButton buttonWithType:UIButtonTypeSystem];
     [self.hotspotSettingsButton setTitle:@"热点配置" forState:UIControlStateNormal];
@@ -323,7 +333,9 @@
     if (self.owner) [self.owner stop];
     self.owner = nil;
     self.startButton.enabled = YES;
+    self.hotspotTestButton.enabled = YES;
     self.stopButton.enabled = NO;
+    self.testingHotspot = NO;
     self.phaseLabel.text = self.lastConnectionMilestone
         ? [NSString stringWithFormat:@"%@\n最后确认：%@", status, self.lastConnectionMilestone]
         : status;
@@ -334,6 +346,32 @@
     close(self.session);
     self.session = -1;
     self.socketGeneration = 0;
+}
+
+- (void)showHotspotTestEvent:(ohc_demo_event)event {
+    if (event.error) {
+        [self updatePhase:event.stage error:event.error child:0];
+        if (event.stage == OHC_DEMO_STAGE_REJECTED) {
+            self.phaseLabel.text = event.error == EBUSY ? @"热点测试：已有会话或热点正在使用" :
+                event.error == EAGAIN ? @"热点测试：无法确认热点已关闭" : @"热点测试失败";
+        }
+        return;
+    }
+    if (event.stage == OHC_DEMO_STAGE_HOTSPOT_TEST_REQUESTED) {
+        self.hotspotRequested = YES;
+        if (!_ui.stopping) self.phaseLabel.text = @"热点开启请求已发送，等待系统就绪";
+    } else if (!_ui.stopping && event.stage == OHC_DEMO_STAGE_HOTSPOT_TEST_STATUS) {
+        unsigned state = (unsigned)event.child_status >> 8, bridge = event.child_status & 0xff;
+        NSArray<NSString *> *bridges = @[@"未知", @"缺失", @"未启用", @"无 IPv4", @"就绪"];
+        if (state > OHC_HOTSPOT_ON || bridge >= bridges.count) return;
+        NSString *system = state == OHC_HOTSPOT_ON ? @"开启" : state == OHC_HOTSPOT_OFF ? @"关闭" : @"未知";
+        BOOL ready = self.hotspotRequested && state == OHC_HOTSPOT_ON && bridge == DEMO_TEST_BRIDGE_READY;
+        self.hotspotWasReady |= ready;
+        self.phaseLabel.text = [NSString stringWithFormat:@"%@｜系统热点：%@｜bridge100：%@",
+            ready ? @"热点就绪" : self.hotspotRequested ? @"已请求开启" : @"检查热点基线", system, bridges[bridge]];
+    } else if (event.stage == OHC_DEMO_STAGE_STOPPING) {
+        self.phaseLabel.text = @"正在停止热点测试";
+    }
 }
 
 - (void)scheduleReadForGeneration:(uint64_t)generation {
@@ -357,6 +395,19 @@
         dispatch_async(dispatch_get_main_queue(), ^{
             if (!demo_ui_matches(&self->_ui, generation)) {
                 demo_ui_close_owner_fds(control, media);
+                return;
+            }
+            if (self.testingHotspot) {
+                demo_ui_close_owner_fds(control, media);
+                if (result > 0) [self showHotspotTestEvent:event];
+                if (terminal) {
+                    NSString *status = @"热点测试连接已结束，未确认恢复";
+                    if (result > 0 && event.stage == OHC_DEMO_STAGE_IDLE) {
+                        status = self.hotspotRequested ? (self.hotspotWasReady ? @"测试结束：热点曾就绪，已关闭" : @"测试结束：热点未就绪，已关闭") : @"热点测试已取消";
+                    } else if (result > 0) status = @"热点测试：关闭未确认，等待恢复";
+                    else if (self->_ui.last_error && result == 0) status = self.phaseLabel.text;
+                    [self finishSessionWithStatus:status generation:generation];
+                }
                 return;
             }
             if (result < 0) {
@@ -406,6 +457,7 @@
     self.nearbyDenialLabel.hidden = YES;
     [self clearPairing];
     self.startButton.enabled = NO;
+    self.hotspotTestButton.enabled = NO;
     self.stopButton.enabled = YES;
     self.phaseLabel.text = @"阶段：STARTING";
     self.errorLabel.text = @"errno：0";
@@ -451,6 +503,41 @@
     });
 }
 
+- (void)hotspotTestPressed:(id)sender {
+    (void)sender;
+    uint64_t generation = demo_ui_begin(&_ui);
+    if (!generation) return;
+    self.testingHotspot = YES;
+    self.hotspotRequested = NO;
+    self.hotspotWasReady = NO;
+    self.lastConnectionMilestone = nil;
+    self.nearbyDenialLabel.hidden = YES;
+    [self clearPairing];
+    self.startButton.enabled = NO;
+    self.hotspotTestButton.enabled = NO;
+    self.stopButton.enabled = YES;
+    self.phaseLabel.text = @"正在检查热点基线";
+    self.errorLabel.text = @"errno：0";
+    DemoPendingStart *pending = [DemoPendingStart new];
+    self.pendingStart = pending;
+    dispatch_async(self.sessionIO, ^{
+        int session = ohc_demo_client_start_hotspot_test(&pending->admission);
+        int error = session < 0 ? errno : 0;
+        if (demo_start_cancelled(&pending->admission)) return;
+        self.session = session;
+        self.socketGeneration = session >= 0 ? generation : 0;
+        if (session < 0) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (!demo_ui_matches(&self->_ui, generation)) return;
+                self.errorLabel.text = [NSString stringWithFormat:@"errno：%d", demo_ui_record_error(&self->_ui, error)];
+                [self finishSessionWithStatus:@"无法启动热点测试" generation:generation];
+            });
+            return;
+        }
+        [self scheduleReadForGeneration:generation];
+    });
+}
+
 - (void)stopPressed:(id)sender {
     (void)sender;
     if (!demo_ui_stop(&_ui)) return;
@@ -458,13 +545,13 @@
     DemoPendingStart *pending = self.pendingStart;
     if (pending && demo_start_cancel(&pending->admission)) {
         // Nothing committed to the socket, so no Guard recovery to wait for.
-        [self finishSessionWithStatus:@"阶段：IDLE" generation:generation];
+        [self finishSessionWithStatus:self.testingHotspot ? @"热点测试已取消" : @"阶段：IDLE" generation:generation];
         return;
     }
     [self clearPairing];
     [self removeProjection];
     self.stopButton.enabled = NO;
-    self.phaseLabel.text = @"阶段：STOPPING";
+    self.phaseLabel.text = self.testingHotspot ? @"正在停止热点测试" : @"阶段：STOPPING";
     if (self.owner) [self.owner stop];
     dispatch_async(self.sessionIO, ^{
         if (self.session < 0 || self.socketGeneration != generation || ohc_demo_client_stop(self.session) == 0) return;
@@ -474,7 +561,7 @@
         dispatch_async(dispatch_get_main_queue(), ^{
             if (!demo_ui_matches(&self->_ui, generation)) return;
             self.errorLabel.text = [NSString stringWithFormat:@"errno：%d", demo_ui_record_error(&self->_ui, error)];
-            [self finishSessionWithStatus:@"阶段：STOP_FAILED" generation:generation];
+            [self finishSessionWithStatus:self.testingHotspot ? @"停止请求发送失败，未确认恢复" : @"阶段：STOP_FAILED" generation:generation];
         });
     });
 }

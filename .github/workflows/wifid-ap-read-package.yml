@@ -60,7 +60,10 @@ jobs:
           set -euo pipefail
           umask 022
           test ! -e theos/wifid-ap-read-plugin/packages
-          make -C theos/wifid-ap-read-plugin package FINALPACKAGE=1 TARGET_CODESIGN=ldid TARGET_CODESIGN_FLAGS=-S
+          # The Xcode linker generates the ad-hoc signature without a Requirements blob.
+          # Keep Theos from stripping or re-signing the linked bytes before the package audit.
+          make -C theos/wifid-ap-read-plugin package FINALPACKAGE=1 STRIP=0 TARGET_CODESIGN= \
+            ADDITIONAL_LDFLAGS=-Wl,-adhoc_codesign
       - name: Audit the actual DEB and encrypt the candidate with pinned age
         run: |
           set -euo pipefail

@@ -1,5 +1,7 @@
 name: wifid AP read package validation
 on:
+  push:
+    branches: [wifid-ap-read-package-ci]
   workflow_dispatch:
     inputs:
       package_validation:
@@ -17,7 +19,7 @@ permissions:
 
 jobs:
   package:
-    if: github.event_name == 'workflow_dispatch' && inputs.package_validation == true
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.package_validation == true)
     runs-on: macos-15-intel
     timeout-minutes: 30
     env:
@@ -30,9 +32,9 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Verify dispatch SHA and run only the synthetic host fixture
+      - name: Verify source SHA and run only the synthetic host fixture
         env:
-          REQUESTED_SHA: ${{ inputs.source_sha }}
+          REQUESTED_SHA: ${{ github.event_name == 'push' && github.sha || inputs.source_sha }}
         working-directory: theos/wifid-ap-read-plugin
         run: |
           set -euo pipefail

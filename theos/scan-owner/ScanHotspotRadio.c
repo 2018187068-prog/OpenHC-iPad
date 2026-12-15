@@ -138,7 +138,12 @@ static bool read_on(int fd,ohc_hotspot_radio *out,ohc_hotspot_radio_result *resu
     } else if(received!=sizeof(mode) || mode.version!=1 || mode.mode!=OHC_AP_HOST_MODE) {
         *result=OHC_HOTSPOT_RADIO_MODE_INVALID;return false;
     }
-    if(!radio_get(fd,OHC_AP_GET_BSSID,&bssid,sizeof(bssid),&received MODE_DETAIL_ARG(NULL))) {*result=OHC_HOTSPOT_RADIO_BSSID_QUERY_FAILED;return false;}
+    if(!radio_get(fd,OHC_AP_GET_BSSID,&bssid,sizeof(bssid),&received MODE_DETAIL_ARG(detail))) {
+#ifdef OHC_DEMO_LOCAL_OWNER
+        if(detail)detail->sample=1;
+#endif
+        *result=OHC_HOTSPOT_RADIO_BSSID_QUERY_FAILED;return false;
+    }
     if(received!=sizeof(bssid) || bssid.version!=1 || !station_address(bssid.address)) {
         *result=OHC_HOTSPOT_RADIO_BSSID_INVALID;return false;
     }

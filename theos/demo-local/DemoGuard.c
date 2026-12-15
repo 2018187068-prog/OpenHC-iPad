@@ -1145,6 +1145,7 @@ static int run_hotspot_test(demo_guard *g) {
         unresolved=startup_pending(g,OHC_DEMO_BASELINE_UNCONFIRMED);
     } else if(cancelled(g))error=g->error;
     else {
+        reset_diagnostic(g);
         g->hotspot_test=g->hotspot_startup=true;
         new_journal(g,HOTSPOT_TEST_JOURNAL_VERSION);
         error=prepare_hotspot_observer(g);

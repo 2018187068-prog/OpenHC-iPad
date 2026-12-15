@@ -904,7 +904,8 @@ static pid_t run_guard(scenario test, int control[2], int trigger[2]) {
     } else if (trigger) {
         bool signal_started = test == STOP_DURING_LE_UNLOAD || test==HOTSPOT_CANCEL ||
             test==HOTSPOT_STOP_BEFORE_ACK || test==HOTSPOT_STOP_DURING_PREPARE ||
-            test==HOTSPOT_PRESTART_REPLY_STOP || test==HOTSPOT_PRESTART_GRANT_STOP;
+            test==HOTSPOT_PRESTART_REPLY_STOP || test==HOTSPOT_PRESTART_GRANT_STOP ||
+            test==HOTSPOT_TEST_RADIO_STOP;
         close(trigger[signal_started ? 0 : 1]);
         crash_trigger = trigger[signal_started ? 1 : 0];
     }

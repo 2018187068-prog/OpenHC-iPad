@@ -59,6 +59,7 @@ typedef struct {
     int64_t deadline, hotspot_deadline, hotspot_next_discovery;
     bool hotspot_startup, hotspot_record_failed, hotspot_helper_stuck, network_configured;
     bool hotspot_prepared, hotspot_borrowed, hotspot_test;
+    bool hotspot_test_disassociate_possible;
     bool hotspot_recovery_off_requested;
     unsigned hotspot_pre_off_mis;
     hotspot_baseline_sample hotspot_baseline; /* Startup diagnostic only, not durable. */
@@ -656,7 +657,7 @@ static bool test_hotspot_status(demo_guard *g,demo_hotspot_test_status status) {
 }
 
 static int monitor_hotspot_test(demo_guard *g,int fd,int64_t *end) {
-    if(!app_event(g,OHC_DEMO_STAGE_HOTSPOT_TEST_REQUESTED,0,0))return ECANCELED;
+    if(!app_event(g,OHC_DEMO_STAGE_HOTSPOT_TEST_REQUESTED,0,g->hotspot_test_disassociate_possible))return ECANCELED;
     for(;;) {
         demo_hotspot_test_status status;
         int error=read_hotspot_reply(g,fd,&status,sizeof(status),end);
@@ -727,15 +728,23 @@ static int prepare_hotspot_observer(demo_guard *g) {
                 if(!error) {
                     const uint8_t granted=1;
                     if(demo_write(pair[0],&granted,sizeof(granted),g->deadline))error=errno;
-                    else on_granted=true;
+                    else {
+                        on_granted=true;
+                        g->hotspot_test_disassociate_possible=g->hotspot_test;
+                    }
                 }
             }
             if(!error && on_granted) {
-                uint8_t reply[sizeof(on_attempted)+sizeof(result)];
-                error=read_hotspot_reply(g,pair[0],reply,sizeof(reply),&reply_end);
+                /* Tests include a disassociate byte before errno. Keep the
+                 * conservative grant state if the Observer reply is lost. */
+                uint8_t reply[2+sizeof(result)];
+                const size_t result_offset=g->hotspot_test?2:1;
+                error=read_hotspot_reply(g,pair[0],reply,result_offset+sizeof(result),&reply_end);
+                if(!error && g->hotspot_test && reply[1]>1)error=EPROTO;
                 if(!error) {
                     on_attempted=reply[0];
-                    memcpy(&result,reply+sizeof(on_attempted),sizeof(result));
+                    if(g->hotspot_test)g->hotspot_test_disassociate_possible=reply[1];
+                    memcpy(&result,reply+result_offset,sizeof(result));
                     if(on_attempted==1 && !result)discovery_at=demo_now();
                 }
             }
@@ -1076,9 +1085,10 @@ static int run_hotspot_test(demo_guard *g) {
         if(error==ECANCELED && demo_now()>=g->deadline)error=ETIMEDOUT;
         unresolved=g->journal.hotspot!=DEMO_HOTSPOT_NONE && !restore_hotspot_test(g);
     }
-    if(unresolved)event(g,OHC_DEMO_STAGE_RECOVERY_REQUIRED,g->error?g->error:EOWNERDEAD,0);
-    else if(error && error!=ECANCELED)event(g,OHC_DEMO_STAGE_REJECTED,error,0);
-    else event(g,OHC_DEMO_STAGE_IDLE,0,0);
+    const int disassociate=g->hotspot_test_disassociate_possible;
+    if(unresolved)event(g,OHC_DEMO_STAGE_RECOVERY_REQUIRED,g->error?g->error:EOWNERDEAD,disassociate);
+    else if(error && error!=ECANCELED)event(g,OHC_DEMO_STAGE_REJECTED,error,disassociate);
+    else event(g,OHC_DEMO_STAGE_IDLE,0,disassociate);
     release(g);
     return unresolved?74:error && error!=ECANCELED?75:0;
 }

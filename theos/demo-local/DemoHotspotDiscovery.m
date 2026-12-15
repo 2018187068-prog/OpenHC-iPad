@@ -29,9 +29,9 @@ bool demo_hotspot_discovery(bool enabled) {
     return true;
 }
 
-/* Called once by --hotspot-test immediately before MIS ON. Keep the copied
- * device list and current network alive through the Showcase-matched call. */
-bool demo_hotspot_test_disassociate_current_network(void) {
+/* Keep the copied device list and current network alive through the call. */
+bool demo_hotspot_test_disassociate_current_network(bool *attempted) {
+    *attempted=false;
     @autoreleasepool {
         void *handle=dlopen("/System/Library/PrivateFrameworks/MobileWiFi.framework/MobileWiFi",RTLD_NOW|RTLD_LOCAL);
         if(!handle || !manager)return false;
@@ -43,6 +43,7 @@ bool demo_hotspot_test_disassociate_current_network(void) {
         void *device=devices && CFArrayGetCount(devices)>0 ? (void *)CFArrayGetValueAtIndex(devices,0) : NULL;
         void *network=device ? copy_current(device) : NULL;
         if(network) {
+            *attempted=true;
             const int rc=disassociate(device);
             fprintf(stderr,"demo hotspot test disassociate had_network=1 rc=%d\n",rc);
             CFRelease(network);

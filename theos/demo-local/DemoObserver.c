@@ -74,6 +74,12 @@ static int test_run(const ohc_hotspot_platform *mis,int64_t started,int64_t dead
     }
 }
 
+static int require_hotspot_off(const ohc_hotspot_platform *mis) {
+    const ohc_hotspot_facts current=mis->sample(mis->context);
+    if(current.state==OHC_HOTSPOT_OFF && current.bridge==OHC_HOTSPOT_BRIDGE_DOWN)return 0;
+    return (current.state==OHC_HOTSPOT_UNKNOWN || current.bridge==OHC_HOTSPOT_BRIDGE_UNKNOWN)?EAGAIN:EBUSY;
+}
+
 /* No credentials or phone-facing configuration cross this channel. Guard
  * sends the session deadline only after recording OFF-baseline custody. */
 static int prepare_hotspot(bool test) {
@@ -109,9 +115,7 @@ static int prepare_hotspot(bool test) {
     if(!result) {
         /* The first sample predates Guard journaling and discovery startup.
          * Recheck now so a newly appeared hotspot is never adopted as ours. */
-        const ohc_hotspot_facts current=mis.sample(mis.context);
-        if(current.state!=OHC_HOTSPOT_OFF || current.bridge!=OHC_HOTSPOT_BRIDGE_DOWN)
-            result=(current.state==OHC_HOTSPOT_UNKNOWN || current.bridge==OHC_HOTSPOT_BRIDGE_UNKNOWN)?EAGAIN:EBUSY;
+        result=require_hotspot_off(&mis);
     }
     if(result) {
         const uint8_t failed=DEMO_HOTSPOT_RESULT_BYTE;
@@ -127,14 +131,13 @@ static int prepare_hotspot(bool test) {
        read(3,&granted,sizeof(granted))!=(ssize_t)sizeof(granted) || granted!=1)
         return 74;
     if(!result && (demo_now()>=deadline || !demo_channel_live(3)))result=ECANCELED;
-    if(!result) {
-        /* The durable grant can also take time. This sample is adjacent to
-         * ON, after all initialization and IPC, with no intervening effects. */
-        const ohc_hotspot_facts current=mis.sample(mis.context);
-        if(current.state!=OHC_HOTSPOT_OFF || current.bridge!=OHC_HOTSPOT_BRIDGE_DOWN)
-            result=(current.state==OHC_HOTSPOT_UNKNOWN || current.bridge==OHC_HOTSPOT_BRIDGE_UNKNOWN)?EAGAIN:EBUSY;
+    /* Verify custody again after the durable grant, before touching the radio. */
+    if(!result)result=require_hotspot_off(&mis);
+    bool disassociate_attempted=false;
+    if(!result && test) {
+        if(!demo_hotspot_test_disassociate_current_network(&disassociate_attempted))result=ENOTSUP;
+        else result=require_hotspot_off(&mis); /* The radio change can expose a new external hotspot. */
     }
-    if(!result && test && !demo_hotspot_test_disassociate_current_network())result=ENOTSUP;
     uint8_t on_attempted=0;
     if(!result && (demo_now()>=deadline || !demo_channel_live(3)))result=ECANCELED;
     if(!result) {
@@ -149,7 +152,9 @@ static int prepare_hotspot(bool test) {
         else if(!test && !demo_hotspot_discovery(true))result=EIO;
     }
     if(demo_now()>=deadline)result=ETIMEDOUT;
+    const uint8_t disassociate=disassociate_attempted;
     if(demo_write(3,&on_attempted,sizeof(on_attempted),deadline) ||
+       (test && demo_write(3,&disassociate,sizeof(disassociate),deadline)) ||
        demo_write(3,&result,sizeof(result),deadline))return 74;
     if(test && !result)return test_run(&mis,started,deadline);
     return result?1:0;

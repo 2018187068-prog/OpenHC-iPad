@@ -47,6 +47,8 @@
 @property(nonatomic) BOOL testingHotspot;
 @property(nonatomic) BOOL hotspotRequested;
 @property(nonatomic) BOOL hotspotWasReady;
+@property(nonatomic) BOOL hotspotDisassociatePossible;
+@property(nonatomic) BOOL hotspotDisassociateReported; // Distinguishes a Guard report from a lost socket.
 @property(nonatomic) BOOL hotspotRetestAllowed;
 @property(nonatomic, strong) UIButton *hotspotSettingsButton;
 @property(nonatomic, strong) UILabel *hotspotSettingsResult;
@@ -336,6 +338,11 @@
 
 - (void)finishSessionWithStatus:(NSString *)status generation:(uint64_t)generation {
     if (!demo_ui_finish(&_ui, generation)) return;
+    if (self.testingHotspot && self.hotspotDisassociatePossible) {
+        status = [status stringByAppendingFormat:@"\n%@", [self hotspotTestEn0RecoveryStatus]];
+    }
+    self.hotspotDisassociatePossible = NO;
+    self.hotspotDisassociateReported = NO;
     self.pendingStart = nil;
     [self removeProjection];
     if (self.owner) [self.owner stop];
@@ -352,7 +359,10 @@
 
 - (NSString *)hotspotTestEn0RecoveryStatus {
     struct ifaddrs *head=NULL;
-    if(getifaddrs(&head)) {self.hotspotRetestAllowed=NO;return @"en0恢复状态未知；已停止后续热点测试";}
+    if (getifaddrs(&head)) {
+        self.hotspotRetestAllowed = NO;
+        return @"无法读取 en0 链路和 IPv4 状态，已停止后续热点测试";
+    }
     BOOL present=NO,active=NO,ipv4=NO;
     for(const struct ifaddrs *item=head;item;item=item->ifa_next) {
         if(!item->ifa_name || strcmp(item->ifa_name,"en0"))continue;
@@ -361,11 +371,15 @@
         if(item->ifa_addr && item->ifa_addr->sa_family==AF_INET)ipv4=YES;
     }
     freeifaddrs(head);
-    if(!present) {self.hotspotRetestAllowed=NO;return @"en0恢复状态：接口缺失；已停止后续热点测试";}
-    if(active && ipv4)return @"en0自动恢复：链路和IPv4均在";
-    self.hotspotRetestAllowed=NO;
-    return [NSString stringWithFormat:@"en0自动恢复未确认：链路%@，IPv4%@；已停止后续热点测试",
-        active?@"在":@"不在",ipv4?@"在":@"不在"];
+    if (active && ipv4) {
+        if (self.hotspotDisassociateReported) return @"en0 链路标志为 UP，且有 IPv4";
+        self.hotspotRetestAllowed = NO;
+        return @"en0 链路标志为 UP，且有 IPv4。断关联操作是否已结束未知，已停止后续热点测试";
+    }
+    self.hotspotRetestAllowed = NO;
+    if (!present) return @"en0 接口缺失，已停止后续热点测试";
+    return [NSString stringWithFormat:@"en0 链路标志%@ UP，%@ IPv4，已停止后续热点测试",
+        active ? @"为" : @"不是", ipv4 ? @"有" : @"无"];
 }
 
 - (void)closeSessionOnIOQueue {
@@ -375,6 +389,12 @@
 }
 
 - (void)showHotspotTestEvent:(ohc_demo_event)event {
+    if (event.stage == OHC_DEMO_STAGE_HOTSPOT_TEST_REQUESTED ||
+        event.stage == OHC_DEMO_STAGE_IDLE || event.stage == OHC_DEMO_STAGE_REJECTED ||
+        event.stage == OHC_DEMO_STAGE_RECOVERY_REQUIRED) {
+        self.hotspotDisassociatePossible = event.child_status != 0;
+        self.hotspotDisassociateReported = YES;
+    }
     if (event.error) {
         [self updatePhase:event.stage error:event.error child:0];
         if (event.stage == OHC_DEMO_STAGE_REJECTED) {
@@ -430,7 +450,6 @@
                     NSString *status = @"热点测试连接已结束，未确认恢复";
                     if (result > 0 && event.stage == OHC_DEMO_STAGE_IDLE) {
                         status = self.hotspotRequested ? (self.hotspotWasReady ? @"测试结束：热点曾就绪，已关闭" : @"测试结束：热点未就绪，已关闭") : @"热点测试已取消";
-                        if(self.hotspotRequested)status=[status stringByAppendingFormat:@"\n%@",[self hotspotTestEn0RecoveryStatus]];
                     } else if (result > 0) status = @"热点测试：关闭未确认，等待恢复";
                     else if (self->_ui.last_error && result == 0) status = self.phaseLabel.text;
                     [self finishSessionWithStatus:status generation:generation];
@@ -532,6 +551,7 @@
 
 - (void)hotspotTestPressed:(id)sender {
     (void)sender;
+    if (!self.hotspotRetestAllowed) return;
     uint64_t generation = demo_ui_begin(&_ui);
     if (!generation) return;
     self.testingHotspot = YES;
@@ -561,12 +581,17 @@
             });
             return;
         }
+        // The one-byte test request was sent. Until Guard reports the outcome,
+        // EOF or a failed Stop could leave a radio operation in flight.
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (demo_ui_matches(&self->_ui, generation)) self.hotspotDisassociatePossible = YES;
+        });
         [self scheduleReadForGeneration:generation];
     });
 }
 
 - (void)runArmedHotspotTest {
-    if (_ui.running || _ui.hotspot_test_marker_consumed) return;
+    if (!self.hotspotRetestAllowed || _ui.running || _ui.hotspot_test_marker_consumed) return;
 
     // Pin the protected directory and check the empty marker without following links.
     int dir = open("/private/var/run/openhc-demo-v1", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);

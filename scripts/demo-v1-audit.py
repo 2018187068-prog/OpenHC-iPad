@@ -80,7 +80,7 @@ def expected_entitlements_der(policy: dict) -> bytes:
 
     def encode(value) -> bytes:
         if type(value) is bool:
-            return tlv(0x01, b"\xff" if value else b"\0")
+            return tlv(0x01, b"\x01" if value else b"\0")
         if isinstance(value, str):
             return text(value)
         if isinstance(value, list) and all(isinstance(item, str) for item in value):

@@ -37,8 +37,13 @@ OBSERVER_POLICY = {
 }
 OBSERVER_XML = plistlib.dumps(OBSERVER_POLICY)
 OBSERVER_DER = bytes.fromhex(
-    "315030220c1d636f6d2e6170706c652e776966692e6d616e616765722d6163636573730101ff"
-    "302a0c25636f6d2e6170706c652e4d6f62696c65496e7465726e657453686172696e672e616c6c6f770101ff"
+    "315030220c1d636f6d2e6170706c652e776966692e6d616e616765722d616363657373010101"
+    "302a0c25636f6d2e6170706c652e4d6f62696c65496e7465726e657453686172696e672e616c6c6f77010101"
+)
+OBSERVER_DER_FALSE = OBSERVER_DER.replace(bytes.fromhex("010101"), bytes.fromhex("010100"))
+OBSERVER_DER_WRONG_TYPE = bytes.fromhex(
+    "315330250c1d636f6d2e6170706c652e776966692e6d616e616765722d6163636573730c0474727565"
+    "302d0c25636f6d2e6170706c652e4d6f62696c65496e7465726e657453686172696e672e616c6c6f770c0474727565"
 )
 PLIST = "Library/LaunchDaemons/org.openhc.demo-v1.launcher.plist"
 BINARIES = [APP + "OpenHCDemo", BT] + [
@@ -422,6 +427,14 @@ def main():
         fixture(root, "device-observer-ldid-disagreement", set_owner,
             "unexpected entitlement keys or groups", device_candidate=True,
             observer_stdout=plistlib.dumps({}))
+        fixture(root, "device-observer-false-der", lambda items: set_observer(
+            items, macho("observer", entitlement(5, 0xFADE7171, OBSERVER_XML),
+                entitlement(7, 0xFADE7172, OBSERVER_DER_FALSE))),
+            "unexpected DER signing entitlements", device_candidate=True)
+        fixture(root, "device-observer-wrong-type-der", lambda items: set_observer(
+            items, macho("observer", entitlement(5, 0xFADE7171, OBSERVER_XML),
+                entitlement(7, 0xFADE7172, OBSERVER_DER_WRONG_TYPE))),
+            "unexpected DER signing entitlements", device_candidate=True)
         fixture(root, "device-observer-conflicting-der", lambda items: set_observer(
             items, macho("observer", entitlement(5, 0xFADE7171, OBSERVER_XML),
                 entitlement(7, 0xFADE7172, OBSERVER_DER[:-1] + b"x"))),

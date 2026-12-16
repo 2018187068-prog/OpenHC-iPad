@@ -432,6 +432,15 @@ def auth_handoff_case(executable, mode):
                     elif mode == 'wifi-fe35-packet-rejected':
                         assert peer.read_packet(conn) == (7, control_cid, b'\x7f\x80\x80\x80')
                         peer.send_packet(conn, 0xff, 0, b'')
+                    elif mode == 'wifi-fe35-event-accepted-not-close':
+                        assert peer.read_packet(conn) == (7, control_cid, b'\x7f\x80\x80\x80')
+                        peer.send_event(conn, 0x82, address + struct.pack('<BH', 16, 0x9999))
+                    elif mode == 'wifi-fe35-close-rejected':
+                        assert peer.read_packet(conn) == (7, control_cid, b'\x7f\x80\x80\x80')
+                        peer.send_event(conn, 0x81, b'')
+                    elif mode == 'wifi-fe35-unexpected-close':
+                        assert peer.read_packet(conn) == (7, control_cid, b'\x7f\x80\x80\x80')
+                        peer.send_event(conn, 0x81, struct.pack('<H', 0x9999))
                     peer.expect_cleanup(conn, include_disconnect=not cleanup_control_first)
                 stdout, stderr = proc.communicate(timeout=6)
     status, stage = {
@@ -451,12 +460,24 @@ def auth_handoff_case(executable, mode):
         'wifi-network-failure': ('1,1,1,1,0', 'WIFI_NETWORK'),
         'wifi-cleanup-fe35-first': ('1,1,1,1,0', 'WIFI_NETWORK'),
         'wifi-cleanup-fe36-unconfirmed': ('1,0,1,1,0', 'WIFI_NETWORK'),
-        'wifi-fe35-packet-rejected': ('1,1,1,1,2', 'WIFI_FE35_PACKET_REJECTED'),
+        'wifi-fe35-packet-rejected': ('1,1,1,1,2', 'WIFI_FE35_PACKET_TYPE_REJECTED'),
+        'wifi-fe35-event-accepted-not-close': ('1,0,1,1,2', 'WIFI_FE35_EVENT_REJECTED'),
+        'wifi-fe35-close-rejected': ('1,1,1,1,2', 'WIFI_FE35_EVENT_REJECTED'),
+        'wifi-fe35-unexpected-close': ('1,0,1,1,2', 'WIFI_FE35_UNEXPECTED_CLOSE'),
         'wifi-fe35-process-failure': ('1,1,1,1,1', 'WIFI_FE35_PROCESS'),
     }[mode]
     expected = 'FE35_AUTH_HANDOFF=' + status
     assert proc.returncode == 0 and expected in stdout.splitlines(), (mode, expected, stdout, stderr)
     assert re.findall(r'^BTSTACK_FE35_INBOUND_PRIMARY_STAGE=(.*)$', stdout, re.M) == [stage], (mode, stage, stdout)
+    if mode == 'wifi-fe35-packet-rejected':
+        assert 'BTSTACK_FE35_REJECTED_PACKET type=255 size=0 event=256' in stdout.splitlines(), (mode, stdout)
+    expected_rejected_packet = {
+        'wifi-fe35-event-accepted-not-close': 'BTSTACK_FE35_REJECTED_PACKET type=4 size=11 event=130',
+        'wifi-fe35-close-rejected': 'BTSTACK_FE35_REJECTED_PACKET type=4 size=2 event=129',
+        'wifi-fe35-unexpected-close': 'BTSTACK_FE35_REJECTED_PACKET type=4 size=4 event=129',
+    }.get(mode)
+    if expected_rejected_packet:
+        assert expected_rejected_packet in stdout.splitlines(), (mode, stdout)
     if cleanup_control_first:
         facts = ('1,1,0,0,1,1,1,1,1,0' if mode == 'wifi-cleanup-fe35-first'
                  else '0,1,0,0,1,1,1,1,0,5')
@@ -596,6 +617,9 @@ def run_suite(executable, output=None):
                auth_handoff_case(executable, 'wifi-cleanup-fe35-first'),
                auth_handoff_case(executable, 'wifi-cleanup-fe36-unconfirmed'),
                auth_handoff_case(executable, 'wifi-fe35-packet-rejected'),
+               auth_handoff_case(executable, 'wifi-fe35-event-accepted-not-close'),
+               auth_handoff_case(executable, 'wifi-fe35-close-rejected'),
+               auth_handoff_case(executable, 'wifi-fe35-unexpected-close'),
                auth_handoff_case(executable, 'wifi-fe35-process-failure'),
                *(auth_handoff_case(executable, 'wifi-ready-' + case) for case in
                  ('silent', 'busy', 'coalesced-busy', 'other-send', 'unrecognized', 'request', 'accept', 'fe36-overlap')),

@@ -3,6 +3,7 @@
 #include "DemoOwnerBoot.h"
 #include "DemoHotspotRecovery.h"
 #include "DemoHotspotNetwork.h"
+#define OHC_FE35_GUARD_INBOUND_DIAGNOSTICS 1
 #include "../Fe35InboundStage.h"
 /* Only the observer API is enabled here. Its implementation is a separate
  * executable with independent process/launchd observation. */

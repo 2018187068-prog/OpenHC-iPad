@@ -753,16 +753,30 @@ static int open_auth_listener(int fd, const uint8_t uuid[16], uint8_t *channel_o
     return *handle_out >= 0x10000 ? 0 : -1;
 }
 
+#ifdef OHC_DEMO_LOCAL_OWNER
+#define OHC_FE35_META_PARAM ,uint8_t packet_meta[OHC_FE35_PACKET_META_SIZE]
+#define OHC_FE35_META_ARG(value) ,value
+#else
+#define OHC_FE35_META_PARAM
+#define OHC_FE35_META_ARG(value)
+#endif
+
 /* Only FE35 carries data during Wi-Fi. The Demo may still be waiting for
  * the authenticated FE36 CID to close; its caller handles that event. */
 static int receive_wifi_packet(int fd,uint16_t cid,uint16_t *type,uint16_t *channel,
-    uint8_t *body,size_t *size,int64_t deadline,const char *dir) {
+    uint8_t *body,size_t *size,int64_t deadline,const char *dir OHC_FE35_META_PARAM) {
 #if defined(OHC_DEMO_LOCAL_OWNER) || defined(OPENHC_BTSTACK_TEST) || defined(OPENHC_FE35_SIMULATOR_TEST)
     /* A notification returns to the poll loop immediately so a ready TCP
      * connection never waits for a second Bluetooth packet. */
     int note=0;
     int rc=receive_transport_packet_detail(fd,UINT16_MAX,type,channel,body,size,
-        deadline,dir,NULL,NULL,cid,0,&note,NULL);
+        deadline,dir,NULL,NULL,cid,0,&note,
+#ifdef OHC_DEMO_LOCAL_OWNER
+        packet_meta
+#else
+        NULL
+#endif
+        );
     return rc ? rc : note;
 #else
     (void)cid;
@@ -853,7 +867,7 @@ static int listener_barrier(int fd,uint16_t control_cid,wifi_auth_data *early) {
         uint8_t body[1024];uint16_t type,channel;size_t size;
         if(command(fd,1,NULL,0,deadline))return -1;
         for(unsigned i=0;i<WIFI_AUTH_BARRIER_PACKETS;i++) {
-            int rc=receive_wifi_packet(fd,control_cid,&type,&channel,body,&size,deadline,NULL);
+            int rc=receive_wifi_packet(fd,control_cid,&type,&channel,body,&size,deadline,NULL OHC_FE35_META_ARG(NULL));
             if(rc<0)return -1;
             if(rc>0)continue;
 #ifdef OHC_DEMO_LOCAL_OWNER
@@ -1173,7 +1187,7 @@ static int tcp_control_stream(int fd,int tcp,const char *dir,fe35_wifi_transport
             uint8_t body[1024];uint16_t type,channel;size_t size;
             int64_t deadline=now_ms()+4000;
             int rc=*disconnected ? receive_transport_packet(fd,UINT16_MAX,&type,&channel,body,&size,deadline,dir) :
-                receive_wifi_packet(fd,cid,&type,&channel,body,&size,deadline,dir);
+                receive_wifi_packet(fd,cid,&type,&channel,body,&size,deadline,dir OHC_FE35_META_ARG(NULL));
             if(rc<0) {*uncertain=1;return -1;}
             if(rc>0 && !channel && body[0]==0x83) continue;
 #ifdef OHC_DEMO_LOCAL_OWNER
@@ -1242,7 +1256,8 @@ static const char *wifi_fe35_negotiation_stage(int valid_request,int response_se
 
 static int wifi_stream(int fd,const char *dir,fe35_bridge_handle bridge,fe35_wifi_transport *wifi,
                          uint16_t cid,uint16_t mtu,int *tcp,int *disconnected,int *settled,int *uncertain,
-                         wifi_auth_data *early,bool preauth_wifi_busy_written,const char **stage) {
+                         wifi_auth_data *early,bool preauth_wifi_busy_written,const char **stage
+                         OHC_FE35_META_PARAM) {
     int listener=-1,wants_listen=0,wait_tcp=0,accepted=0,reported_listen=0;
     int valid_request=0,response_sent=0;
     bool post_auth_control_data=false;
@@ -1279,8 +1294,18 @@ static int wifi_stream(int fd,const char *dir,fe35_bridge_handle bridge,fe35_wif
                 wifi_auth_fragment *fragment=&early->fragments[next_fragment++];
                 data=fragment->bytes;size=fragment->size;
             } else {
-                int rc=receive_wifi_packet(fd,cid,&type,&channel,body,&size,now+4000,dir);
+                int rc=receive_wifi_packet(fd,cid,&type,&channel,body,&size,now+4000,dir OHC_FE35_META_ARG(packet_meta));
+#ifdef OHC_DEMO_LOCAL_OWNER
+                if(rc<0) {
+                    if(rc!=-2) return wifi_failure(stage,"WIFI_FE35_IO");
+                    if(type==7) return wifi_failure(stage,!channel ? "WIFI_FE35_PACKET_CHANNEL_REJECTED" :
+                        (size>512 ? "WIFI_FE35_PACKET_LENGTH_REJECTED" : "WIFI_FE35_PACKET_REJECTED"));
+                    if(type==4) return wifi_failure(stage,"WIFI_FE35_EVENT_REJECTED");
+                    return wifi_failure(stage,"WIFI_FE35_PACKET_TYPE_REJECTED");
+                }
+#else
                 if(rc<0) return wifi_failure(stage,rc==-2 ? "WIFI_FE35_PACKET_REJECTED" : "WIFI_FE35_IO");
+#endif
                 if(rc>0)continue;
                 if(type==4) {
 #ifdef OHC_DEMO_LOCAL_OWNER
@@ -1301,11 +1326,21 @@ static int wifi_stream(int fd,const char *dir,fe35_bridge_handle bridge,fe35_wif
                         return wifi_failure(stage,closed); /* before accepted TCP, FE35 EOF is fatal */
                     }
                     *uncertain=1;
+#ifdef OHC_DEMO_LOCAL_OWNER
+                    return wifi_failure(stage,body[0]==0x81 ? "WIFI_FE35_UNEXPECTED_CLOSE" :
+                        "WIFI_FE35_EVENT_REJECTED");
+#else
                     return wifi_failure(stage,"WIFI_FE35_PACKET_REJECTED");
+#endif
                 }
                 if(type!=7 || channel!=cid || !size || size>mtu) {
                     *uncertain=1;
+#ifdef OHC_DEMO_LOCAL_OWNER
+                    return wifi_failure(stage,type!=7 ? "WIFI_FE35_PACKET_TYPE_REJECTED" :
+                        (channel!=cid ? "WIFI_FE35_OTHER_CHANNEL" : "WIFI_FE35_PACKET_LENGTH_REJECTED"));
+#else
                     return wifi_failure(stage,"WIFI_FE35_PACKET_REJECTED");
+#endif
                 }
             }
             /* Count validated control data fed after auth, including queued fragments. */
@@ -1783,7 +1818,8 @@ static int transport_inbound(int authenticated_fd, int64_t original_deadline,
         wifi_continued=true;
 #endif
         if(wifi_stream(fd,run_dir,bridge,wifi,cid,control_mtu,&tcp,&disconnected,&tcp_control_settled,
-                       &cleanup_uncertain,pending,preauth_wifi_busy_written,wifi_stage)) result=1;
+                       &cleanup_uncertain,pending,preauth_wifi_busy_written,wifi_stage
+                       OHC_FE35_META_ARG(packet_meta))) result=1;
     }
 done:;
 #if defined(OPENHC_BTSTACK_TEST) || defined(OPENHC_FE35_SIMULATOR_TEST)

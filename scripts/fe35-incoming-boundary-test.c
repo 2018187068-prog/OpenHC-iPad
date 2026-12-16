@@ -106,10 +106,10 @@ static int run_wifi_handoff(const char *daemon, const char *mode) {
         uint8_t body[1024];
         size_t size;
         int64_t deadline = now_ms() + 4000;
-        int first = receive_wifi_packet(fd, control_cid, &type, &channel, body, &size, deadline, NULL);
+        int first = receive_wifi_packet(fd, control_cid, &type, &channel, body, &size, deadline, NULL, NULL);
         int result = first;
         if (first == 1) {
-            result = receive_wifi_packet(fd, control_cid, &type, &channel, body, &size, deadline, NULL);
+            result = receive_wifi_packet(fd, control_cid, &type, &channel, body, &size, deadline, NULL, NULL);
         }
         int data_matches = result == 0 && type == 7 && channel == control_cid && size == 1 && body[0] == 1;
         printf("FE35_WIFI_RECEIVE=%d,%d,%d\n", first, result, data_matches);
@@ -233,7 +233,7 @@ static int run_wifi_close_stages(void) {
     uint8_t body[16] = {0};
     size_t body_size = 0;
     int close_packet = simultaneous_readiness ? receive_wifi_packet(control_fd, 0x2345, &type, &channel,
-        body, &body_size, now_ms() + 1000, NULL) : -1;
+        body, &body_size, now_ms() + 1000, NULL, NULL) : -1;
     int valid_close = close_packet == 0 && type == 4 && channel == 0 && body_size == 4 &&
         body[0] == 0x81 && body[1] == 2 && body[2] == 0x45 && body[3] == 0x23;
     printf("FE35_WIFI_CLOSE_STAGES=%s,%s,%s,%s\n",

@@ -139,9 +139,11 @@ fe35_scan_completion openhc_btstack_scan_inbound(
  * input. step: 0=waiting, 1=verified candidate, -1=failed. SEND effects occur
  * outside bridge locks and must complete before step may return a candidate.
  * Bounded-auth commit runs after confirmed transport cleanup and a final owner poll.
- * Explicit WiFi continuation commits privately after auth-CID/listener cleanup while
- * retaining FE35, original owner/lease/deadline, and revocable continuing-session secret;
- * it must independently serialize owner/generation/deadline validation with
+ * Explicit WiFi continuation commits privately after auth listener cleanup while
+ * retaining FE35, original owner/lease/deadline, and revocable continuing-session secret.
+ * The Demo may retain the verified auth CID until confirmed closed by final cleanup;
+ * other WiFi paths require auth-CID cleanup before commit. The commit independently
+ * serializes owner/generation/deadline validation with
  * one-shot key delivery. An unconfigured binding must reject, never use defaults.
  * incarnation is assigned by this transport (not the daemon's reusable CID). */
 enum fe36_io_event { FE36_IO_CONNECTED, FE36_IO_DATA, FE36_IO_TICK };

@@ -118,7 +118,7 @@ static int run_wifi_handoff(const char *daemon, const char *mode) {
 }
 
 /* Use the existing bridge stub until the real transport begins Wi-Fi. */
-static int commit_calls, wifi_started, feed_calls;
+static int commit_calls, wifi_started, feed_calls, overlap_replied;
 static int ready_case;
 
 unsigned demo_owner_wifi_readiness_stage(void *context) {
@@ -145,9 +145,12 @@ static fe35_bridge_batch incoming_test_feed(fe35_bridge_handle bridge, const uin
 
 static int synthetic_auth(void *context, enum fe36_io_event event, int64_t incarnation,
     const uint8_t *data, size_t size, int64_t now, fe36_io_send send_auth, void *writer) {
-    (void)context; (void)incarnation; (void)now; (void)send_auth; (void)writer;
+    (void)context; (void)incarnation; (void)now;
     if (event != FE36_IO_DATA) return 0;
-    return size == 1 && data[0] == 1 ? 1 : -1;
+    if (size != 1 || data[0] != 1) return -1;
+    const uint8_t success[] = {2};
+    if (send_auth(writer, success, sizeof(success))) return -1;
+    return 1;
 }
 
 static int synthetic_commit(void *context, int64_t incarnation, int64_t now) {
@@ -165,8 +168,13 @@ static fe35_bridge_batch synthetic_wifi(void *context, enum fe35_wifi_io event, 
     if (event == FE35_WIFI_BEGIN) {
         if (commit_calls != 1 || !strcmp(context, "wifi-begin-failure")) return NULL;
         wifi_started++;
-    } else if (event == FE35_WIFI_NETWORK && !strcmp(context, "wifi-network-failure")) {
-        return NULL;
+    } else if (event == FE35_WIFI_NETWORK) {
+        if (!strcmp(context, "wifi-network-failure")) return NULL;
+        if (!strcmp(context, "wifi-ready-fe36-overlap") && feed_calls == 1 && !overlap_replied) {
+            const uint8_t accept[] = {0x7f, 'A'};
+            overlap_replied = 1;
+            return fe35_bridge_feed(bridge, accept, sizeof(accept));
+        }
     }
     return fe35_bridge_tick(bridge, now);
 }
@@ -349,7 +357,9 @@ static int run_tcp_control(const char *daemon, const char *tcp_daemon) {
     if (tcp < 0) { incoming_test_close(fd); return 6; }
     int disconnected = 0, settled = 0, uncertain = 0, tcp_seen = 0;
     fe35_wifi_transport wifi = {.context=&tcp_seen, .tcp_step=observe_tcp};
-    int result = tcp_control_stream(fd, tcp, NULL, &wifi, 0x2345, &disconnected, &settled, &uncertain);
+    wifi_auth_data handoff = {0};
+    int result = tcp_control_stream(fd, tcp, NULL, &wifi, 0x2345, &disconnected, &settled, &uncertain,
+                                    &handoff);
     printf("FE35_TCP_CONTROL=%d,%d,%d,%d,%d\n", result, disconnected, settled, uncertain, tcp_seen);
     int tcp_closed = incoming_test_close(tcp);
     return incoming_test_close(fd) || tcp_closed ? 7 : 0;

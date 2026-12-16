@@ -753,8 +753,8 @@ static int open_auth_listener(int fd, const uint8_t uuid[16], uint8_t *channel_o
     return *handle_out >= 0x10000 ? 0 : -1;
 }
 
-/* During the Wi-Fi handoff only FE35 remains live. Never skip application
- * data, an unexpected close, or a notification for the retired auth CID. */
+/* Only FE35 carries data during Wi-Fi. The Demo may still be waiting for
+ * the authenticated FE36 CID to close; its caller handles that event. */
 static int receive_wifi_packet(int fd,uint16_t cid,uint16_t *type,uint16_t *channel,
     uint8_t *body,size_t *size,int64_t deadline,const char *dir) {
 #if defined(OHC_DEMO_LOCAL_OWNER) || defined(OPENHC_BTSTACK_TEST) || defined(OPENHC_FE35_SIMULATOR_TEST)
@@ -771,7 +771,15 @@ static int receive_wifi_packet(int fd,uint16_t cid,uint16_t *type,uint16_t *chan
 }
 
 /* Each wait already limits the packet count; retain the original RFCOMM fragments. */
-enum { WIFI_AUTH_CLOSE_PACKETS = 64, WIFI_AUTH_BARRIER_PACKETS = 32 };
+enum {
+    WIFI_AUTH_BARRIER_PACKETS = 32,
+#ifdef OHC_DEMO_LOCAL_OWNER
+    WIFI_AUTH_QUEUED_PACKETS = WIFI_AUTH_BARRIER_PACKETS
+#else
+    WIFI_AUTH_CLOSE_PACKETS = 64,
+    WIFI_AUTH_QUEUED_PACKETS = WIFI_AUTH_CLOSE_PACKETS + WIFI_AUTH_BARRIER_PACKETS
+#endif
+};
 typedef struct {
     size_t size;
     uint8_t bytes[512];
@@ -779,8 +787,35 @@ typedef struct {
 typedef struct {
     uint16_t mtu;
     size_t count;
-    wifi_auth_fragment fragments[WIFI_AUTH_CLOSE_PACKETS + WIFI_AUTH_BARRIER_PACKETS];
+    wifi_auth_fragment fragments[WIFI_AUTH_QUEUED_PACKETS];
+#ifdef OHC_DEMO_LOCAL_OWNER
+    uint16_t auth_cid;
+    int *auth_disconnected;
+#endif
 } wifi_auth_data;
+
+#ifdef OHC_DEMO_LOCAL_OWNER
+static bool take_wifi_auth_closed(wifi_auth_data *handoff,uint16_t type,uint16_t channel,
+                                  const uint8_t *body,size_t size) {
+    if(!handoff || !handoff->auth_cid || *handoff->auth_disconnected ||
+        type!=4 || channel || size!=4 || body[0]!=0x81 || le16(body+2)!=handoff->auth_cid) return false;
+    *handoff->auth_disconnected=1;
+    return true;
+}
+
+/* At final teardown either owned CID may close first. Repeated receipts for
+ * those same CIDs leave the state unchanged; nothing else is a receipt. */
+static bool record_wifi_cleanup_closed(uint16_t type,uint16_t channel,const uint8_t *body,
+                                       size_t size,uint16_t cid,int *closed,
+                                       uint16_t auth_cid,int *auth_closed) {
+    if(type!=4 || channel || size!=4 || body[0]!=0x81) return false;
+    uint16_t reported=(uint16_t)le16(body+2);
+    if(reported && reported==cid) *closed=1;
+    else if(reported && reported==auth_cid) *auth_closed=1;
+    else return false;
+    return true;
+}
+#endif
 
 #if defined(OHC_DEMO_LOCAL_OWNER) || defined(OPENHC_BTSTACK_TEST) || defined(OPENHC_FE35_SIMULATOR_TEST)
 static int hold_wifi_auth_fragment(wifi_auth_data *early, const uint8_t *body, size_t size) {
@@ -791,6 +826,7 @@ static int hold_wifi_auth_fragment(wifi_auth_data *early, const uint8_t *body, s
     return 0;
 }
 
+#ifndef OHC_DEMO_LOCAL_OWNER
 static int wait_wifi_auth_close(int fd,const char *dir,uint16_t auth_cid,uint16_t control_cid,
     uint8_t *packet_meta,wifi_auth_data *early) {
     int64_t deadline=now_ms()+4000;
@@ -808,6 +844,7 @@ static int wait_wifi_auth_close(int fd,const char *dir,uint16_t auth_cid,uint16_
     return -1;
 }
 #endif
+#endif
 
 static int listener_barrier(int fd,uint16_t control_cid,wifi_auth_data *early) {
 #if defined(OHC_DEMO_LOCAL_OWNER) || defined(OPENHC_BTSTACK_TEST) || defined(OPENHC_FE35_SIMULATOR_TEST)
@@ -819,8 +856,12 @@ static int listener_barrier(int fd,uint16_t control_cid,wifi_auth_data *early) {
             int rc=receive_wifi_packet(fd,control_cid,&type,&channel,body,&size,deadline,NULL);
             if(rc<0)return -1;
             if(rc>0)continue;
+#ifdef OHC_DEMO_LOCAL_OWNER
+            if(take_wifi_auth_closed(early,type,channel,body,size))continue;
+#endif
             if(type==7 && channel==control_cid && early && !hold_wifi_auth_fragment(early,body,size)) continue;
-            return type==4 && !channel && size==3 && body[0]==0x60 && body[2]==2 ? 0 : -1;
+            if(type==4 && !channel && size==3 && body[0]==0x60 && body[2]==2) return 0;
+            return -1;
         }
         return -1;
     }
@@ -1107,7 +1148,11 @@ static int tcp_control_batch(int tcp,fe35_bridge_batch batch,int *ended) {
     fe35_bridge_release_batch(batch);return failed?-1:0;
 }
 static int tcp_control_stream(int fd,int tcp,const char *dir,fe35_wifi_transport *wifi,
-                              uint16_t cid,int *disconnected,int *settled,int *uncertain) {
+                              uint16_t cid,int *disconnected,int *settled,int *uncertain
+#ifdef OHC_DEMO_LOCAL_OWNER
+                              ,wifi_auth_data *handoff
+#endif
+                              ) {
     int ended=0,control_detached=0;
     if(scan_poll() || tcp_control_batch(tcp,wifi->tcp_step(wifi->context,tcp,NULL,0,now_ms()),&ended)) return -1;
 #ifdef OPENHC_FE35_SIMULATOR_TEST
@@ -1131,6 +1176,9 @@ static int tcp_control_stream(int fd,int tcp,const char *dir,fe35_wifi_transport
                 receive_wifi_packet(fd,cid,&type,&channel,body,&size,deadline,dir);
             if(rc<0) {*uncertain=1;return -1;}
             if(rc>0 && !channel && body[0]==0x83) continue;
+#ifdef OHC_DEMO_LOCAL_OWNER
+            if(!rc && take_wifi_auth_closed(handoff,type,channel,body,size))continue;
+#endif
             /* Pinned WirelessReceiverSession: remote FE35 close after phoneOnWifi is
              * settled. Keep TCP and lease; do not proactively close FE35 on join. */
             if(!rc && type==4 && channel==0 && size==4 && body[0]==0x81 && le16(body+2)==cid && !*disconnected) {
@@ -1235,6 +1283,9 @@ static int wifi_stream(int fd,const char *dir,fe35_bridge_handle bridge,fe35_wif
                 if(rc<0) return wifi_failure(stage,rc==-2 ? "WIFI_FE35_PACKET_REJECTED" : "WIFI_FE35_IO");
                 if(rc>0)continue;
                 if(type==4) {
+#ifdef OHC_DEMO_LOCAL_OWNER
+                    if(take_wifi_auth_closed(early,type,channel,body,size))continue;
+#endif
                     if(body[0]==0x81 && le16(body+2)==cid) {
                         *disconnected=1;
 #ifdef OHC_DEMO_LOCAL_OWNER
@@ -1277,7 +1328,11 @@ static int wifi_stream(int fd,const char *dir,fe35_bridge_handle bridge,fe35_wif
             if(wifi_batch(fd,cid,mtu,wifi->step(wifi->context,FE35_WIFI_ACCEPT,bridge,now_ms(),*tcp,&listener,&peer),
                 &wants_listen,&wait_tcp,&accepted,&valid_request,&response_sent,now+4000,dir) || !accepted || scan_poll())
                 return wifi_failure(stage,"WIFI_TCP_OWNERSHIP");
-            int rc=wifi->tcp_step ? tcp_control_stream(fd,*tcp,dir,wifi,cid,disconnected,settled,uncertain) : 0;
+            int rc=wifi->tcp_step ? tcp_control_stream(fd,*tcp,dir,wifi,cid,disconnected,settled,uncertain
+#ifdef OHC_DEMO_LOCAL_OWNER
+                ,early
+#endif
+                ) : 0;
             if(rc && stage) *stage="WIFI_TCP_CONTROL";
             return rc;
         }
@@ -1360,6 +1415,9 @@ static int transport_inbound(int authenticated_fd, int64_t original_deadline,
     int fd = authenticated_fd, result = 1, accepted = 0, opened = 0, disconnected = 0;
     int tcp=-1;
     int tcp_control_settled=0;
+#ifdef OHC_DEMO_LOCAL_OWNER
+    bool wifi_continued=false;
+#endif
     int listener_ready = 0, session_started = 0;
     int registration_pending = 0, cleanup_uncertain = 0;
 #if defined(OPENHC_BTSTACK_TEST) || defined(OPENHC_FE35_SIMULATOR_TEST)
@@ -1679,11 +1737,19 @@ static int transport_inbound(int authenticated_fd, int64_t original_deadline,
         result = 0;
     } else stage = disconnected ? "CONTROL_DISCONNECTED_EARLY" : "SESSION_DEADLINE";
     if(wifi && !result) {
+#ifdef OHC_DEMO_LOCAL_OWNER
+        /* Authentication has finished writing. Retire the listener before the
+         * private commit while letting the peer close this verified CID. */
+        stage="WIFI_AUTH_LISTENER_RELEASE";
+        if(!auth_cid || !auth_opened || !auth_verified) {result=1;goto done;}
+        wifi_auth_data early={.mtu=control_mtu,.auth_cid=auth_cid,.auth_disconnected=&auth_disconnected};
+        wifi_auth_data *pending=&early;
+#else
         stage="WIFI_AUTH_RELEASE";
         uint8_t params[]={(uint8_t)auth_cid,(uint8_t)(auth_cid>>8),0};
         if(!auth_cid || command(fd,0x41,params,sizeof(params),now_ms()+4000)) {result=1;goto done;}
         wifi_auth_data *pending=NULL;
-#if defined(OHC_DEMO_LOCAL_OWNER) || defined(OPENHC_BTSTACK_TEST) || defined(OPENHC_FE35_SIMULATOR_TEST)
+#if defined(OPENHC_BTSTACK_TEST) || defined(OPENHC_FE35_SIMULATOR_TEST)
         /* This queue lives only across release, commit and negotiation of this owner. */
         wifi_auth_data early={.mtu=control_mtu};
         pending=&early;
@@ -1700,6 +1766,7 @@ static int transport_inbound(int authenticated_fd, int64_t original_deadline,
             packet_type!=4 || body[0]!=0x81 || le16(body+2)!=auth_cid) {result=1;cleanup_uncertain=1;goto done;}
         auth_disconnected=1;
 #endif
+#endif
         if(close_auth_listener(fd,auth_channel,auth_handle,NULL,cid,pending)) {result=1;cleanup_uncertain=1;goto done;}
         auth_channel=0;auth_handle=0;
         /* This is private one-shot transfer into the continuing owner, not final success. */
@@ -1711,6 +1778,9 @@ static int transport_inbound(int authenticated_fd, int64_t original_deadline,
         const char **wifi_stage=NULL;
 #if defined(OHC_DEMO_LOCAL_OWNER) || defined(OPENHC_BTSTACK_TEST) || defined(OPENHC_FE35_SIMULATOR_TEST)
         wifi_stage=&stage;
+#endif
+#ifdef OHC_DEMO_LOCAL_OWNER
+        wifi_continued=true;
 #endif
         if(wifi_stream(fd,run_dir,bridge,wifi,cid,control_mtu,&tcp,&disconnected,&tcp_control_settled,
                        &cleanup_uncertain,pending,preauth_wifi_busy_written,wifi_stage)) result=1;
@@ -1741,6 +1811,9 @@ done:;
     if (fd >= 0) {
         int cleanup_ok = 1;
         int64_t deadline = now_ms() + 4000;
+#ifdef OHC_DEMO_LOCAL_OWNER
+        bool control_closed_in_auth_cleanup=false;
+#endif
         /* Pending accepted CID is owned even if OPEN was malformed/lost. Try
          * closing it, but never manufacture cleanup certainty from socket EOF. */
         if(auth_cid && !auth_disconnected) {
@@ -1753,9 +1826,16 @@ done:;
 #endif
                 for(unsigned i=0;i<64;i++) {
                     if(FE36_AUTH_CLOSE_RECEIVE(fd,auth_cid,&packet_type,&packet_channel,body,&size,close_deadline,run_dir)) break;
+#ifdef OHC_DEMO_LOCAL_OWNER
+                    if(wifi_continued && record_wifi_cleanup_closed(packet_type,packet_channel,body,size,
+                            opened ? cid : 0,&disconnected,auth_cid,&auth_disconnected)) {
+                        if(auth_disconnected) {confirmed=1;break;}
+                        control_closed_in_auth_cleanup=true;
+                        continue;
+                    }
+#endif
                     if(packet_type==4 && body[0]==0x81 && le16(body+2)==auth_cid) {confirmed=1;break;}
-                    /* Do not swallow a remote control close/extra data and
-                     * then promote a candidate. Unknown events fail closed. */
+                    /* Unexpected data or events must still fail closed. */
                     cleanup_ok=0; if (!cleanup_failure_stage) cleanup_failure_stage=5;
                 }
                 if(!confirmed) { cleanup_ok=0; if (!cleanup_failure_stage) cleanup_failure_stage=5; }
@@ -1774,7 +1854,11 @@ done:;
             auth_channel = 0;
             auth_handle = 0;
         }
-        if (opened && cid && !tcp_control_settled) {
+        if (opened && cid && !tcp_control_settled
+#ifdef OHC_DEMO_LOCAL_OWNER
+            && !control_closed_in_auth_cleanup
+#endif
+        ) {
             uint8_t params[] = {(uint8_t)cid, (uint8_t)(cid >> 8), 0};
             if (command(fd, 0x41, params, sizeof(params), deadline)) { cleanup_ok = 0; if (!cleanup_failure_stage) cleanup_failure_stage=6; }
             else {
@@ -1786,6 +1870,13 @@ done:;
                 for (unsigned i = 0; i < 64; ++i) {
                     if (receive_transport_packet(fd, cid, &packet_type, &packet_channel,
                                                  body, &size, close_deadline, run_dir)) break;
+#ifdef OHC_DEMO_LOCAL_OWNER
+                    if(wifi_continued && record_wifi_cleanup_closed(packet_type,packet_channel,body,size,
+                            cid,&disconnected,auth_cid,&auth_disconnected)) {
+                        if(le16(body+2)==cid) {confirmed=1;break;}
+                        continue;
+                    }
+#endif
                     if (packet_type == 4 && body[0] == 0x81 && le16(body + 2) == cid) {
                         confirmed = 1;
                         break;
@@ -1809,8 +1900,30 @@ done:;
             if (command(fd, 0x43, params, sizeof(params), deadline)) { cleanup_ok = 0; if (!cleanup_failure_stage) cleanup_failure_stage=9; }
         }
         if (handle || owned_channel) {
-            uint8_t barrier[3];
-            if (query(fd, 1, 0x60, barrier, sizeof(barrier))) { cleanup_ok = 0; if (!cleanup_failure_stage) cleanup_failure_stage=10; }
+            int barrier_failed;
+#ifdef OHC_DEMO_LOCAL_OWNER
+            if(wifi_continued) {
+                /* A duplicate receipt may follow the final close, before the
+                 * daemon confirms the listener has been removed. */
+                int64_t barrier_deadline=now_ms()+4000;
+                barrier_failed=1;
+                if(!command(fd,1,NULL,0,barrier_deadline)) {
+                    for(unsigned i=0;i<32;i++) {
+                        if(receive_transport_packet(fd,0,&packet_type,&packet_channel,body,&size,
+                                barrier_deadline,run_dir)) break;
+                        if(record_wifi_cleanup_closed(packet_type,packet_channel,body,size,
+                                opened ? cid : 0,&disconnected,auth_cid,&auth_disconnected)) continue;
+                        if(packet_type==4 && !packet_channel && size==3 && body[0]==0x60) barrier_failed=0;
+                        break;
+                    }
+                }
+            } else
+#endif
+            {
+                uint8_t barrier[3];
+                barrier_failed=query(fd,1,0x60,barrier,sizeof(barrier));
+            }
+            if(barrier_failed) { cleanup_ok = 0; if (!cleanup_failure_stage) cleanup_failure_stage=10; }
         }
         if (!cleanup_ok) { result = 1; stage = "CLEANUP_UNCONFIRMED"; }
         /* Socket teardown alone does not confirm an unacknowledged registration

@@ -325,7 +325,11 @@ def auth_handoff_case(executable, mode):
     wrong_barrier_cid = mode == 'auth-barrier-wrong-cid'
     control_cid, auth_cid = (0xffff if wrong_close_cid else 0x2345), 0x2346
     ready_case = mode.startswith('wifi-ready-')
+    fe36_overlap = mode == 'wifi-ready-fe36-overlap'
+    cleanup_control_first = mode in ('wifi-cleanup-fe35-first', 'wifi-cleanup-fe36-unconfirmed')
     native_mode = mode if ready_case or mode in ('auth-commit-failure', 'wifi-begin-failure', 'wifi-network-failure') else 'auth-handoff'
+    if cleanup_control_first:
+        native_mode = 'wifi-network-failure'
     address = bytes.fromhex('010203040506')
     with tempfile.TemporaryDirectory(prefix='oh-auth-handoff-') as directory, socket.socket() as server:
         guard = Path(directory)
@@ -371,30 +375,55 @@ def auth_handoff_case(executable, mode):
                     peer.send_packet(conn, 7, control_cid, b'\x7f' + marker)
                     assert peer.read_packet(conn) == busy_reply
                 peer.send_packet(conn, 7, auth_cid, b'\x01')
-                peer.read_command(conn, 0x41, struct.pack('<HB', auth_cid, 0))
+                # Authentication succeeds on the wire before the Wi-Fi handoff.
+                assert peer.read_packet(conn) == (7, auth_cid, b'\x02')
+                if fe36_overlap:
+                    peer.send_packet(conn, 7, control_cid, b'\x7fR')
                 first_fragment = b'\x00\x00' if mode == 'wifi-fe35-process-failure' else b'\x7f\x84'
-                if not ready_case:
+                if not ready_case and not cleanup_control_first:
                     peer.send_packet(conn, 7, auth_cid if wrong_close_cid else control_cid, first_fragment)
                 elif mode in ('wifi-ready-unrecognized', 'wifi-ready-coalesced-busy', 'wifi-ready-request'):
                     # Read during auth cleanup but interpreted by the authenticated bridge on replay.
                     peer.send_packet(conn, 7, control_cid, b'\x7fR' if mode == 'wifi-ready-request' else b'\x7fI')
-                peer.send_event(conn, 0x81, struct.pack('<H', auth_cid))
-                if wrong_close_cid:
-                    # Rejection leaves the auth CID owned by normal failure cleanup.
-                    peer.read_command(conn, 0x41, struct.pack('<HB', auth_cid, 0))
+                if not fe36_overlap and not wrong_close_cid and not cleanup_control_first:
+                    peer.send_event(conn, 0x81, struct.pack('<H', auth_cid))
                 peer.read_command(conn, 0x31, struct.pack('<I', 0x10002))
                 peer.read_command(conn, 0x43, bytes([17, 0]))
                 peer.read_command(conn, 1, b'')
-                if not wrong_close_cid and not ready_case:
+                if not wrong_close_cid and not ready_case and not cleanup_control_first:
                     peer.send_packet(conn, 7, auth_cid if wrong_barrier_cid else control_cid, b'\x81\x80')
-                if wrong_barrier_cid:
-                    peer.expect_cleanup(conn, expected_auth_channel=17, expected_auth_handle=0x10002)
+                if wrong_barrier_cid or wrong_close_cid:
+                    # An unexpected auth data packet now fails at the listener barrier.
+                    if wrong_close_cid:
+                        peer.read_command(conn, 0x41, struct.pack('<HB', auth_cid, 0))
+                        peer.send_event(conn, 0x81, struct.pack('<H', auth_cid))
+                        # Preserve the 0xffff control CID case; the shared helper assumes 0x2345.
+                        peer.read_command(conn, 0x31, struct.pack('<I', 0x10002))
+                        peer.read_command(conn, 0x43, bytes([17, 0]))
+                        peer.read_command(conn, 1, b'')
+                        peer.send_event(conn, 0x60, b'\x02')
+                        peer.read_command(conn, 0x41, struct.pack('<HB', control_cid, 0))
+                        peer.send_event(conn, 0x81, struct.pack('<H', control_cid))
+                        peer.expect_cleanup(conn, include_disconnect=False)
+                    else:
+                        peer.expect_cleanup(conn, expected_auth_channel=17, expected_auth_handle=0x10002)
                 else:
                     peer.send_event(conn, 0x60, b'\x02')
-                    if ready_case:
-                        if mode == 'wifi-ready-accept':
-                            peer.send_packet(conn, 7, control_cid, b'\x7fA')
+                    if cleanup_control_first:
+                        # Both CIDs are still open on entry to final cleanup.
+                        peer.read_command(conn, 0x41, struct.pack('<HB', auth_cid, 0))
+                        peer.send_event(conn, 0x81, struct.pack('<H', control_cid))
+                        peer.send_event(conn, 0x81, struct.pack('<H', control_cid))
+                        if mode == 'wifi-cleanup-fe35-first':
+                            peer.send_event(conn, 0x81, struct.pack('<H', auth_cid))
+                            peer.send_event(conn, 0x81, struct.pack('<H', auth_cid))
+                    elif ready_case:
+                        if mode in ('wifi-ready-accept', 'wifi-ready-fe36-overlap'):
+                            if not fe36_overlap:
+                                peer.send_packet(conn, 7, control_cid, b'\x7fA')
                             assert peer.read_packet(conn) == (7, control_cid, b'\x7fA')
+                            if fe36_overlap:
+                                peer.send_event(conn, 0x81, struct.pack('<H', auth_cid))
                         peer.send_event(conn, 0x81, struct.pack('<H', control_cid))
                     elif mode == 'auth-handoff':
                         # The stub replies only after receiving both fragments in order.
@@ -403,10 +432,7 @@ def auth_handoff_case(executable, mode):
                     elif mode == 'wifi-fe35-packet-rejected':
                         assert peer.read_packet(conn) == (7, control_cid, b'\x7f\x80\x80\x80')
                         peer.send_packet(conn, 0xff, 0, b'')
-                    if wrong_close_cid:
-                        peer.read_command(conn, 0x41, struct.pack('<HB', control_cid, 0))
-                        peer.send_event(conn, 0x81, struct.pack('<H', control_cid))
-                    peer.expect_cleanup(conn, include_disconnect=not wrong_close_cid)
+                    peer.expect_cleanup(conn, include_disconnect=not cleanup_control_first)
                 stdout, stderr = proc.communicate(timeout=6)
     status, stage = {
         'wifi-ready-silent': ('1,1,1,1,0', 'WIFI_NETWORK_READY_NO_CONTROL_DATA'),
@@ -416,18 +442,25 @@ def auth_handoff_case(executable, mode):
         'wifi-ready-unrecognized': ('1,1,1,1,1', 'WIFI_NETWORK_READY_CONTROL_NO_REQUEST'),
         'wifi-ready-request': ('1,1,1,1,1', 'WIFI_NETWORK_READY_NEGOTIATION'),
         'wifi-ready-accept': ('1,1,1,1,1', 'WIFI_NETWORK_READY_CONFIRMATION_MISSING'),
+        'wifi-ready-fe36-overlap': ('1,1,1,1,1', 'WIFI_NETWORK_READY_CONFIRMATION_MISSING'),
         'auth-handoff': ('1,1,1,1,2', 'WIFI_FE35_CLOSED_BEFORE_LISTEN'),
         'auth-commit-failure': ('1,1,1,0,0', 'WIFI_AUTH_COMMIT'),
         'auth-barrier-wrong-cid': ('1,0,0,0,0', 'WIFI_AUTH_LISTENER_RELEASE'),
-        'auth-close-wrong-cid': ('1,0,0,0,0', 'WIFI_AUTH_CLOSE_PACKET_REJECTED'),
+        'auth-close-wrong-cid': ('1,0,0,0,0', 'WIFI_AUTH_LISTENER_RELEASE'),
         'wifi-begin-failure': ('1,1,1,0,0', 'WIFI_BEGIN'),
         'wifi-network-failure': ('1,1,1,1,0', 'WIFI_NETWORK'),
+        'wifi-cleanup-fe35-first': ('1,1,1,1,0', 'WIFI_NETWORK'),
+        'wifi-cleanup-fe36-unconfirmed': ('1,0,1,1,0', 'WIFI_NETWORK'),
         'wifi-fe35-packet-rejected': ('1,1,1,1,2', 'WIFI_FE35_PACKET_REJECTED'),
         'wifi-fe35-process-failure': ('1,1,1,1,1', 'WIFI_FE35_PROCESS'),
     }[mode]
     expected = 'FE35_AUTH_HANDOFF=' + status
     assert proc.returncode == 0 and expected in stdout.splitlines(), (mode, expected, stdout, stderr)
     assert re.findall(r'^BTSTACK_FE35_INBOUND_PRIMARY_STAGE=(.*)$', stdout, re.M) == [stage], (mode, stage, stdout)
+    if cleanup_control_first:
+        facts = ('1,1,0,0,1,1,1,1,1,0' if mode == 'wifi-cleanup-fe35-first'
+                 else '0,1,0,0,1,1,1,1,0,5')
+        assert 'BTSTACK_FE35_INBOUND_CLEANUP_FACTS=' + facts in stdout.splitlines(), (mode, stdout)
     return dict(case=mode, native_stdout=stdout)
 
 
@@ -560,10 +593,12 @@ def run_suite(executable, output=None):
                auth_handoff_case(executable, 'auth-close-wrong-cid'),
                auth_handoff_case(executable, 'wifi-begin-failure'),
                auth_handoff_case(executable, 'wifi-network-failure'),
+               auth_handoff_case(executable, 'wifi-cleanup-fe35-first'),
+               auth_handoff_case(executable, 'wifi-cleanup-fe36-unconfirmed'),
                auth_handoff_case(executable, 'wifi-fe35-packet-rejected'),
                auth_handoff_case(executable, 'wifi-fe35-process-failure'),
                *(auth_handoff_case(executable, 'wifi-ready-' + case) for case in
-                 ('silent', 'busy', 'coalesced-busy', 'other-send', 'unrecognized', 'request', 'accept')),
+                 ('silent', 'busy', 'coalesced-busy', 'other-send', 'unrecognized', 'request', 'accept', 'fe36-overlap')),
                wifi_close_stage_cases(executable),
                tcp_control_case(executable, 0x2345), tcp_control_case(executable, 0x2346)]
     for row in handoff:

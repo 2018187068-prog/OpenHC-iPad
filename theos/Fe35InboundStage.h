@@ -50,7 +50,8 @@ static const char *const ohc_fe35_inbound_stages[] = {
 #if defined(OHC_DEMO_LOCAL_OWNER) || defined(OHC_FE35_GUARD_INBOUND_DIAGNOSTICS)
     ,"WIFI_FE35_PACKET_TYPE_REJECTED", "WIFI_FE35_PACKET_CHANNEL_REJECTED",
     "WIFI_FE35_PACKET_LENGTH_REJECTED", "WIFI_FE35_UNEXPECTED_CLOSE",
-    "WIFI_FE35_EVENT_REJECTED", "WIFI_FE35_OTHER_CHANNEL"
+    "WIFI_FE35_EVENT_REJECTED", "WIFI_FE35_OTHER_CHANNEL",
+    "WIFI_FE35_AUTH_CHANNEL_ACTIVE", "WIFI_FE35_AUTH_CHANNEL_CLOSED"
 #endif
 };
 enum { OHC_FE35_STAGE_COUNT = sizeof(ohc_fe35_inbound_stages) / sizeof(ohc_fe35_inbound_stages[0]) };
@@ -89,6 +90,8 @@ static inline int ohc_fe35_inbound_has_packet_meta(unsigned stage) {
            || stage == ohc_fe35_inbound_stage_code("WIFI_FE35_UNEXPECTED_CLOSE")
            || stage == ohc_fe35_inbound_stage_code("WIFI_FE35_EVENT_REJECTED")
            || stage == ohc_fe35_inbound_stage_code("WIFI_FE35_OTHER_CHANNEL")
+           || stage == ohc_fe35_inbound_stage_code("WIFI_FE35_AUTH_CHANNEL_ACTIVE")
+           || stage == ohc_fe35_inbound_stage_code("WIFI_FE35_AUTH_CHANNEL_CLOSED")
 #endif
            ;
 }

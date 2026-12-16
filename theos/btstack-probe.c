@@ -804,6 +804,7 @@ typedef struct {
     wifi_auth_fragment fragments[WIFI_AUTH_QUEUED_PACKETS];
 #ifdef OHC_DEMO_LOCAL_OWNER
     uint16_t auth_cid;
+    uint16_t auth_mtu;
     int *auth_disconnected;
 #endif
 } wifi_auth_data;
@@ -1010,7 +1011,11 @@ static int auth_send(void *context,const uint8_t *bytes,size_t size) {
 static int auth_stream(int fd,const char *run_dir,fe36_auth_transport *auth,
     fe35_bridge_handle bridge,uint16_t control_cid,uint16_t control_mtu,uint8_t *listener,uint32_t *listener_handle,
     uint8_t uuid[16],const uint8_t peer[6],uint16_t acl,
-    uint16_t *auth_cid,int *auth_opened,int *auth_disconnected,int *control_disconnected,int *uncertain,
+    uint16_t *auth_cid,
+#ifdef OHC_DEMO_LOCAL_OWNER
+    uint16_t *negotiated_auth_mtu,
+#endif
+    int *auth_opened,int *auth_disconnected,int *control_disconnected,int *uncertain,
     const char **stage,uint8_t *packet_meta,bool *preauth_wifi_busy_written) {
     uint8_t body[1024]; uint16_t type,channel,mtu=0; size_t size;
     int connected=0; int64_t start=now_ms(),last=start,deadline=start+30000;
@@ -1059,6 +1064,9 @@ static int auth_stream(int fd,const char *run_dir,fe36_auth_transport *auth,
                     le16(body+12)!=*auth_cid || body[16]!=1 || memcmp(body+3,peer,6) ||
                     le16(body+9)!=acl || !(mtu=(uint16_t)le16(body+14)) || mtu>512) return -1;
                 *auth_opened=connected=1; writer.cid=*auth_cid; writer.mtu=mtu;
+#ifdef OHC_DEMO_LOCAL_OWNER
+                if(negotiated_auth_mtu) *negotiated_auth_mtu=mtu;
+#endif
 #if defined(OHC_DEMO_LOCAL_OWNER) || defined(OPENHC_BTSTACK_TEST) || defined(OPENHC_FE35_SIMULATOR_TEST)
                 *stage="AUTH_EXCHANGE";
 #endif
@@ -1254,6 +1262,14 @@ static const char *wifi_fe35_negotiation_stage(int valid_request,int response_se
     return post_auth_control_data ? "WIFI_NETWORK_READY_CONTROL_NO_REQUEST" : "WIFI_NETWORK_READY_NO_CONTROL_DATA";
 }
 
+#ifdef OHC_DEMO_LOCAL_OWNER
+static const char *wifi_fe35_other_channel_stage(uint16_t channel, const wifi_auth_data *early) {
+    if (!early || !early->auth_cid || channel != early->auth_cid) return "WIFI_FE35_OTHER_CHANNEL";
+    return early->auth_disconnected && *early->auth_disconnected
+        ? "WIFI_FE35_AUTH_CHANNEL_CLOSED" : "WIFI_FE35_AUTH_CHANNEL_ACTIVE";
+}
+#endif
+
 static int wifi_stream(int fd,const char *dir,fe35_bridge_handle bridge,fe35_wifi_transport *wifi,
                          uint16_t cid,uint16_t mtu,int *tcp,int *disconnected,int *settled,int *uncertain,
                          wifi_auth_data *early,bool preauth_wifi_busy_written,const char **stage
@@ -1333,11 +1349,21 @@ static int wifi_stream(int fd,const char *dir,fe35_bridge_handle bridge,fe35_wif
                     return wifi_failure(stage,"WIFI_FE35_PACKET_REJECTED");
 #endif
                 }
+#ifdef OHC_DEMO_LOCAL_OWNER
+                if(*tcp<0 && type==7 && early && early->auth_cid && early->auth_mtu &&
+                    early->auth_disconnected && !*early->auth_disconnected &&
+                    channel==early->auth_cid && size>0 && size<=early->auth_mtu) {
+                    /* The authenticated FE36 endpoint remains open, but its
+                     * successful auth layer is terminal; discard this tail. */
+                    memset(body,0,sizeof(body));
+                    continue;
+                }
+#endif
                 if(type!=7 || channel!=cid || !size || size>mtu) {
                     *uncertain=1;
 #ifdef OHC_DEMO_LOCAL_OWNER
                     return wifi_failure(stage,type!=7 ? "WIFI_FE35_PACKET_TYPE_REJECTED" :
-                        (channel!=cid ? "WIFI_FE35_OTHER_CHANNEL" : "WIFI_FE35_PACKET_LENGTH_REJECTED"));
+                        (channel!=cid ? wifi_fe35_other_channel_stage(channel,early) : "WIFI_FE35_PACKET_LENGTH_REJECTED"));
 #else
                     return wifi_failure(stage,"WIFI_FE35_PACKET_REJECTED");
 #endif
@@ -1440,6 +1466,9 @@ static int transport_inbound(int authenticated_fd, int64_t original_deadline,
     uint8_t state[3], reply[7], owned_channel = 0;
     uint32_t handle = 0;
     uint16_t cid = 0, packet_type = 0, packet_channel = 0, control_mtu=512;
+#ifdef OHC_DEMO_LOCAL_OWNER
+    uint16_t auth_mtu=0;
+#endif
     uint8_t body[1024], auth_channel = 0, auth_uuid[16] = {0};
     uint32_t auth_handle = 0;
     uint8_t peer[6]={0}; uint16_t acl=0, auth_cid=0;
@@ -1762,6 +1791,9 @@ static int transport_inbound(int authenticated_fd, int64_t original_deadline,
             if(auth && auth_channel && listener_ready) {
                 stage="AUTH_STREAM"; auth_strict_exchange=1;
                 if(auth_stream(fd,run_dir,auth,bridge,cid,control_mtu,&auth_channel,&auth_handle,auth_uuid,peer,acl,&auth_cid,
+#ifdef OHC_DEMO_LOCAL_OWNER
+                    &auth_mtu,
+#endif
                     &auth_opened,&auth_disconnected,&disconnected,&cleanup_uncertain,&stage,packet_meta,
                     wifi_busy_evidence)) goto done;
                 auth_verified=1; break;
@@ -1777,7 +1809,8 @@ static int transport_inbound(int authenticated_fd, int64_t original_deadline,
          * private commit while letting the peer close this verified CID. */
         stage="WIFI_AUTH_LISTENER_RELEASE";
         if(!auth_cid || !auth_opened || !auth_verified) {result=1;goto done;}
-        wifi_auth_data early={.mtu=control_mtu,.auth_cid=auth_cid,.auth_disconnected=&auth_disconnected};
+        wifi_auth_data early={.mtu=control_mtu,.auth_cid=auth_cid,.auth_mtu=auth_mtu,
+            .auth_disconnected=&auth_disconnected};
         wifi_auth_data *pending=&early;
 #else
         stage="WIFI_AUTH_RELEASE";

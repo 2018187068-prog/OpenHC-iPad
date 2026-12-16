@@ -9,6 +9,7 @@ import importlib.util
 import json
 from pathlib import Path
 import re
+import select
 import socket
 import struct
 import subprocess
@@ -325,7 +326,9 @@ def auth_handoff_case(executable, mode):
     wrong_barrier_cid = mode == 'auth-barrier-wrong-cid'
     control_cid, auth_cid = (0xffff if wrong_close_cid else 0x2345), 0x2346
     ready_case = mode.startswith('wifi-ready-')
-    fe36_overlap = mode == 'wifi-ready-fe36-overlap'
+    active_fe36_case = mode in ('wifi-ready-fe36-active-tail', 'wifi-ready-fe36-active-zero',
+                               'wifi-ready-fe36-active-oversize')
+    fe36_overlap = mode == 'wifi-ready-fe36-overlap' or active_fe36_case
     cleanup_control_first = mode in ('wifi-cleanup-fe35-first', 'wifi-cleanup-fe36-unconfirmed')
     native_mode = mode if ready_case or mode in ('auth-commit-failure', 'wifi-begin-failure', 'wifi-network-failure') else 'auth-handoff'
     if cleanup_control_first:
@@ -351,10 +354,10 @@ def auth_handoff_case(executable, mode):
                     peer.assert_service_record(body[3:], uuid, channel)
                     peer.send_event(conn, 0x90, struct.pack('<BI', 0, handle))
 
-                def open_channel(channel, cid):
+                def open_channel(channel, cid, mtu=512):
                     peer.send_event(conn, 0x82, address + struct.pack('<BH', channel, cid))
                     peer.read_command(conn, 0x44, struct.pack('<H', cid))
-                    peer.send_event(conn, 0x80, b'\x00' + address + struct.pack('<HBHHB', 0x5678, channel, cid, 512, 1))
+                    peer.send_event(conn, 0x80, b'\x00' + address + struct.pack('<HBHHB', 0x5678, channel, cid, mtu, 1))
 
                 peer.read_command(conn, 1, b'')
                 peer.send_event(conn, 0x60, b'\x02')
@@ -369,7 +372,7 @@ def auth_handoff_case(executable, mode):
                 busy_reply = (7, control_cid, bytes.fromhex('7f84808482828383'))
                 if coalesced_busy:
                     assert peer.read_packet(conn) == busy_reply
-                open_channel(17, auth_cid)
+                open_channel(17, auth_cid, 64 if active_fe36_case else 512)
                 if mode in ('wifi-ready-busy', 'wifi-ready-other-send', 'wifi-ready-request', 'wifi-ready-accept'):
                     marker = b'O' if mode == 'wifi-ready-other-send' else b'B'
                     peer.send_packet(conn, 7, control_cid, b'\x7f' + marker)
@@ -418,13 +421,41 @@ def auth_handoff_case(executable, mode):
                             peer.send_event(conn, 0x81, struct.pack('<H', auth_cid))
                             peer.send_event(conn, 0x81, struct.pack('<H', auth_cid))
                     elif ready_case:
-                        if mode in ('wifi-ready-accept', 'wifi-ready-fe36-overlap'):
+                        if mode in ('wifi-ready-accept', 'wifi-ready-fe36-overlap', 'wifi-ready-fe36-active-tail',
+                                    'wifi-ready-fe36-active-zero', 'wifi-ready-fe36-active-oversize'):
                             if not fe36_overlap:
                                 peer.send_packet(conn, 7, control_cid, b'\x7fA')
                             assert peer.read_packet(conn) == (7, control_cid, b'\x7fA')
-                            if fe36_overlap:
+                            if mode == 'wifi-ready-fe36-active-tail':
+                                peer.send_packet(conn, 7, auth_cid, bytes([0x55]) * 63)
+                                if select.select([conn], [], [], 0.01)[0]:
+                                    # Old code rejects the active tail and begins FE36 cleanup.
+                                    tail_result = peer.read_packet(conn)
+                                    kind, channel, body = tail_result
+                                    assert kind == 1 and channel == 0 and len(body) == 6, tail_result
+                                    opcode, length = struct.unpack('<HB', body[:3])
+                                    assert (opcode, length, body[3:]) == (0xf441, 3, struct.pack('<HB', auth_cid, 0)), tail_result
+                                    peer.send_event(conn, 0x81, struct.pack('<H', auth_cid))
+                                    peer.expect_cleanup(conn)
+                                else:
+                                    # The Demo owner keeps polling; a subsequent FE35 frame must reach its bridge.
+                                    peer.send_packet(conn, 7, control_cid, b'\x7fI')
+                                    peer.read_command(conn, 0x41, struct.pack('<HB', auth_cid, 0))
+                                    peer.send_event(conn, 0x81, struct.pack('<H', auth_cid))
+                                    peer.expect_cleanup(conn)
+                            elif mode in ('wifi-ready-fe36-active-zero', 'wifi-ready-fe36-active-oversize'):
+                                payload = b'' if mode.endswith('-zero') else bytes([0x55]) * 65
+                                peer.send_packet(conn, 7, auth_cid, payload)
+                                peer.read_command(conn, 0x41, struct.pack('<HB', auth_cid, 0))
                                 peer.send_event(conn, 0x81, struct.pack('<H', auth_cid))
-                        peer.send_event(conn, 0x81, struct.pack('<H', control_cid))
+                            elif fe36_overlap:
+                                peer.send_event(conn, 0x81, struct.pack('<H', auth_cid))
+                        if mode == 'wifi-ready-fe36-closed-reject':
+                            peer.send_packet(conn, 7, auth_cid, bytes([0x55]) * 63)
+                        elif mode == 'wifi-ready-unknown-channel-reject':
+                            peer.send_packet(conn, 7, 0x7777, bytes([0x55]) * 63)
+                        elif not active_fe36_case:
+                            peer.send_event(conn, 0x81, struct.pack('<H', control_cid))
                     elif mode == 'auth-handoff':
                         # The stub replies only after receiving both fragments in order.
                         assert peer.read_packet(conn) == (7, control_cid, b'\x7f\x80\x80\x80')
@@ -441,7 +472,8 @@ def auth_handoff_case(executable, mode):
                     elif mode == 'wifi-fe35-unexpected-close':
                         assert peer.read_packet(conn) == (7, control_cid, b'\x7f\x80\x80\x80')
                         peer.send_event(conn, 0x81, struct.pack('<H', 0x9999))
-                    peer.expect_cleanup(conn, include_disconnect=not cleanup_control_first)
+                    if mode != 'wifi-ready-fe36-active-tail':
+                        peer.expect_cleanup(conn, include_disconnect=not cleanup_control_first)
                 stdout, stderr = proc.communicate(timeout=6)
     status, stage = {
         'wifi-ready-silent': ('1,1,1,1,0', 'WIFI_NETWORK_READY_NO_CONTROL_DATA'),
@@ -452,6 +484,11 @@ def auth_handoff_case(executable, mode):
         'wifi-ready-request': ('1,1,1,1,1', 'WIFI_NETWORK_READY_NEGOTIATION'),
         'wifi-ready-accept': ('1,1,1,1,1', 'WIFI_NETWORK_READY_CONFIRMATION_MISSING'),
         'wifi-ready-fe36-overlap': ('1,1,1,1,1', 'WIFI_NETWORK_READY_CONFIRMATION_MISSING'),
+        'wifi-ready-fe36-active-tail': ('1,1,1,1,2', 'WIFI_TCP_WAIT'),
+        'wifi-ready-fe36-active-zero': ('1,0,1,1,1', 'WIFI_FE35_AUTH_CHANNEL_ACTIVE'),
+        'wifi-ready-fe36-active-oversize': ('1,0,1,1,1', 'WIFI_FE35_AUTH_CHANNEL_ACTIVE'),
+        'wifi-ready-fe36-closed-reject': ('1,0,1,1,0', 'WIFI_FE35_AUTH_CHANNEL_CLOSED'),
+        'wifi-ready-unknown-channel-reject': ('1,0,1,1,0', 'WIFI_FE35_OTHER_CHANNEL'),
         'auth-handoff': ('1,1,1,1,2', 'WIFI_FE35_CLOSED_BEFORE_LISTEN'),
         'auth-commit-failure': ('1,1,1,0,0', 'WIFI_AUTH_COMMIT'),
         'auth-barrier-wrong-cid': ('1,0,0,0,0', 'WIFI_AUTH_LISTENER_RELEASE'),
@@ -475,6 +512,8 @@ def auth_handoff_case(executable, mode):
         'wifi-fe35-event-accepted-not-close': 'BTSTACK_FE35_REJECTED_PACKET type=4 size=11 event=130',
         'wifi-fe35-close-rejected': 'BTSTACK_FE35_REJECTED_PACKET type=4 size=2 event=129',
         'wifi-fe35-unexpected-close': 'BTSTACK_FE35_REJECTED_PACKET type=4 size=4 event=129',
+        'wifi-ready-fe36-active-zero': 'BTSTACK_FE35_REJECTED_PACKET type=7 size=0 event=256',
+        'wifi-ready-fe36-active-oversize': 'BTSTACK_FE35_REJECTED_PACKET type=7 size=65 event=256',
     }.get(mode)
     if expected_rejected_packet:
         assert expected_rejected_packet in stdout.splitlines(), (mode, stdout)
@@ -622,7 +661,8 @@ def run_suite(executable, output=None):
                auth_handoff_case(executable, 'wifi-fe35-unexpected-close'),
                auth_handoff_case(executable, 'wifi-fe35-process-failure'),
                *(auth_handoff_case(executable, 'wifi-ready-' + case) for case in
-                 ('silent', 'busy', 'coalesced-busy', 'other-send', 'unrecognized', 'request', 'accept', 'fe36-overlap')),
+                 ('silent', 'busy', 'coalesced-busy', 'other-send', 'unrecognized', 'request', 'accept', 'fe36-overlap', 'fe36-active-tail', 'fe36-active-zero', 'fe36-active-oversize',
+                  'fe36-closed-reject', 'unknown-channel-reject')),
                wifi_close_stage_cases(executable),
                tcp_control_case(executable, 0x2345), tcp_control_case(executable, 0x2346)]
     for row in handoff:

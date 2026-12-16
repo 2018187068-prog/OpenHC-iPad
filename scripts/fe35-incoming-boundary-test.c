@@ -170,7 +170,10 @@ static fe35_bridge_batch synthetic_wifi(void *context, enum fe35_wifi_io event, 
         wifi_started++;
     } else if (event == FE35_WIFI_NETWORK) {
         if (!strcmp(context, "wifi-network-failure")) return NULL;
-        if (!strcmp(context, "wifi-ready-fe36-overlap") && feed_calls == 1 && !overlap_replied) {
+        if ((!strcmp(context, "wifi-ready-fe36-overlap") ||
+             !strcmp(context, "wifi-ready-fe36-active-tail") ||
+             !strcmp(context, "wifi-ready-fe36-active-zero") ||
+             !strcmp(context, "wifi-ready-fe36-active-oversize")) && feed_calls == 1 && !overlap_replied) {
             const uint8_t accept[] = {0x7f, 'A'};
             overlap_replied = 1;
             return fe35_bridge_feed(bridge, accept, sizeof(accept));

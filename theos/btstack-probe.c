@@ -861,7 +861,7 @@ static int close_auth_listener(int fd, uint8_t channel, uint32_t handle, int *fa
 static int dispatch_bridge_batch(int fd, uint16_t cid, uint16_t mtu, fe35_bridge_handle bridge,
                                  fe35_bridge_batch batch, uint8_t *auth_channel,
                                  uint32_t *auth_handle, uint8_t auth_uuid[16],
-                                 int64_t deadline, const char *run_dir) {
+                                 int64_t deadline, const char *run_dir, bool *preauth_wifi_busy_written) {
     size_t count = fe35_bridge_event_count(batch);
     int result = (!mtu || mtu>512) ? -1 : 0;
     if (count > FE35_BRIDGE_MAX_EVENTS) result = -1;
@@ -876,6 +876,9 @@ static int dispatch_bridge_batch(int fd, uint16_t cid, uint16_t mtu, fe35_bridge
                 if (send_btstack_packet(fd, 7, cid, event.frame + offset, part, deadline, run_dir)) result = -1;
                 offset += part;
             }
+            /* Count only a complete write to the local BTstack socket, not peer receipt. */
+            if (!result && preauth_wifi_busy_written && event.channel == OHC_FE35_SEND_PREAUTH_WIFI_BUSY)
+                *preauth_wifi_busy_written = true;
         } else if (strcmp(event.kind, "OPEN_AUTH_LISTENER") == 0) {
             if (event.uuid_size != 16 || *auth_channel || *auth_handle) { result = -1; }
             else {
@@ -886,7 +889,7 @@ static int dispatch_bridge_batch(int fd, uint16_t cid, uint16_t mtu, fe35_bridge
                     if (!ready) result = -1;
                     else {
                         result = dispatch_bridge_batch(fd, cid, mtu, bridge, ready, auth_channel,
-                            auth_handle, auth_uuid, deadline, run_dir);
+                            auth_handle, auth_uuid, deadline, run_dir, preauth_wifi_busy_written);
                         fe35_bridge_release_batch(ready);
                     }
                 }
@@ -953,7 +956,7 @@ static int auth_stream(int fd,const char *run_dir,fe36_auth_transport *auth,
     fe35_bridge_handle bridge,uint16_t control_cid,uint16_t control_mtu,uint8_t *listener,uint32_t *listener_handle,
     uint8_t uuid[16],const uint8_t peer[6],uint16_t acl,
     uint16_t *auth_cid,int *auth_opened,int *auth_disconnected,int *control_disconnected,int *uncertain,
-    const char **stage,uint8_t *packet_meta) {
+    const char **stage,uint8_t *packet_meta,bool *preauth_wifi_busy_written) {
     uint8_t body[1024]; uint16_t type,channel,mtu=0; size_t size;
     int connected=0; int64_t start=now_ms(),last=start,deadline=start+30000;
 #ifdef OPENHC_TRANSPORT_TEST_TIMEOUTS
@@ -1018,7 +1021,7 @@ static int auth_stream(int fd,const char *run_dir,fe36_auth_transport *auth,
                 fe35_bridge_batch batch=fe35_bridge_feed(bridge,body,size);
                 if(!batch) return -1;
                 int failed=dispatch_bridge_batch(fd,control_cid,control_mtu,bridge,batch,listener,
-                    listener_handle,uuid,deadline,run_dir);
+                    listener_handle,uuid,deadline,run_dir,preauth_wifi_busy_written);
                 fe35_bridge_release_batch(batch);memset(body,0,sizeof(body));
                 if(failed) *uncertain=1;
                 if(failed || !*listener) return -1;
@@ -1181,19 +1184,20 @@ static const char *wifi_fe35_closed_stage(int wants_listen,int reported_listen,
     return "WIFI_FE35_CLOSED_LISTEN_REQUESTED";
 }
 
-static const char *wifi_fe35_negotiation_stage(unsigned network_stage,int valid_request,int response_sent) {
-    if(network_stage==ohc_fe35_inbound_stage_code("WIFI_NETWORK_READY_NEGOTIATION")) {
-        if(response_sent) return "WIFI_NETWORK_READY_CONFIRMATION_MISSING";
-        if(!valid_request) return "WIFI_NETWORK_READY_NO_REQUEST";
-    }
-    return ohc_fe35_inbound_stages[network_stage];
+static const char *wifi_fe35_negotiation_stage(int valid_request,int response_sent,
+                                             bool preauth_wifi_busy_written,bool post_auth_control_data) {
+    if(response_sent) return "WIFI_NETWORK_READY_CONFIRMATION_MISSING";
+    if(valid_request) return "WIFI_NETWORK_READY_NEGOTIATION";
+    if(preauth_wifi_busy_written) return "WIFI_NETWORK_READY_PREAUTH_BUSY_NO_REQUEST";
+    return post_auth_control_data ? "WIFI_NETWORK_READY_CONTROL_NO_REQUEST" : "WIFI_NETWORK_READY_NO_CONTROL_DATA";
 }
 
 static int wifi_stream(int fd,const char *dir,fe35_bridge_handle bridge,fe35_wifi_transport *wifi,
                          uint16_t cid,uint16_t mtu,int *tcp,int *disconnected,int *settled,int *uncertain,
-                         wifi_auth_data *early,const char **stage) {
+                         wifi_auth_data *early,bool preauth_wifi_busy_written,const char **stage) {
     int listener=-1,wants_listen=0,wait_tcp=0,accepted=0,reported_listen=0;
     int valid_request=0,response_sent=0;
+    bool post_auth_control_data=false;
     size_t next_fragment=0;
     uint32_t peer=0;
     int64_t last=now_ms();
@@ -1241,7 +1245,8 @@ static int wifi_stream(int fd,const char *dir,fe35_bridge_handle bridge,fe35_wif
                         const char *closed=wifi_fe35_closed_stage(wants_listen,reported_listen,
                             wait_tcp,(p[1].revents&POLLIN)!=0,network_stage);
                         if(!strcmp(closed,"WIFI_NETWORK_READY_NEGOTIATION"))
-                            closed=wifi_fe35_negotiation_stage(network_stage,valid_request,response_sent);
+                            closed=wifi_fe35_negotiation_stage(valid_request,response_sent,
+                                preauth_wifi_busy_written,post_auth_control_data);
                         return wifi_failure(stage,closed); /* before accepted TCP, FE35 EOF is fatal */
                     }
                     *uncertain=1;
@@ -1252,6 +1257,8 @@ static int wifi_stream(int fd,const char *dir,fe35_bridge_handle bridge,fe35_wif
                     return wifi_failure(stage,"WIFI_FE35_PACKET_REJECTED");
                 }
             }
+            /* Count validated control data fed after auth, including queued fragments. */
+            post_auth_control_data=true;
             fe35_bridge_batch batch=fe35_bridge_feed(bridge,data,size);memset(data,0,replaying?size:sizeof(body));
             if(wifi_batch(fd,cid,mtu,batch,&wants_listen,&wait_tcp,&accepted,&valid_request,&response_sent,now+4000,dir))
                 return wifi_failure(stage,"WIFI_FE35_PROCESS");
@@ -1347,6 +1354,8 @@ static int transport_inbound(int authenticated_fd, int64_t original_deadline,
     uint32_t auth_handle = 0;
     uint8_t peer[6]={0}; uint16_t acl=0, auth_cid=0;
     int auth_opened=0, auth_disconnected=0, auth_verified=0;
+    bool preauth_wifi_busy_written=false;
+    bool *wifi_busy_evidence=wifi ? &preauth_wifi_busy_written : NULL;
     size_t size = 0;
     int fd = authenticated_fd, result = 1, accepted = 0, opened = 0, disconnected = 0;
     int tcp=-1;
@@ -1598,7 +1607,7 @@ static int transport_inbound(int authenticated_fd, int64_t original_deadline,
         session_started = 1;
         int64_t deadline = now_ms() + 4000;
         int dispatched = dispatch_bridge_batch(fd, cid, control_mtu, bridge, batch, &auth_channel,
-            &auth_handle, auth_uuid, deadline, run_dir);
+            &auth_handle, auth_uuid, deadline, run_dir, wifi_busy_evidence);
         fe35_bridge_release_batch(batch);
         if (dispatched) { cleanup_uncertain = 1; goto done; }
     }
@@ -1653,14 +1662,15 @@ static int transport_inbound(int authenticated_fd, int64_t original_deadline,
             }
             if (strcmp(stage, "BRIDGE_EVENT_INVALID") == 0) { fe35_bridge_release_batch(batch); goto done; }
             int dispatched = dispatch_bridge_batch(fd, cid, control_mtu, bridge, batch, &auth_channel,
-                &auth_handle, auth_uuid, now_ms() + 4000, run_dir);
+                &auth_handle, auth_uuid, now_ms() + 4000, run_dir, wifi_busy_evidence);
             fe35_bridge_release_batch(batch);
             if (dispatched) { cleanup_uncertain = 1; stage = "BRIDGE_EVENT_DISPATCH"; goto done; }
             if (auth_channel) listener_ready = 1;
             if(auth && auth_channel && listener_ready) {
                 stage="AUTH_STREAM"; auth_strict_exchange=1;
                 if(auth_stream(fd,run_dir,auth,bridge,cid,control_mtu,&auth_channel,&auth_handle,auth_uuid,peer,acl,&auth_cid,
-                    &auth_opened,&auth_disconnected,&disconnected,&cleanup_uncertain,&stage,packet_meta)) goto done;
+                    &auth_opened,&auth_disconnected,&disconnected,&cleanup_uncertain,&stage,packet_meta,
+                    wifi_busy_evidence)) goto done;
                 auth_verified=1; break;
             }
         }
@@ -1703,7 +1713,7 @@ static int transport_inbound(int authenticated_fd, int64_t original_deadline,
         wifi_stage=&stage;
 #endif
         if(wifi_stream(fd,run_dir,bridge,wifi,cid,control_mtu,&tcp,&disconnected,&tcp_control_settled,
-                       &cleanup_uncertain,pending,wifi_stage)) result=1;
+                       &cleanup_uncertain,pending,preauth_wifi_busy_written,wifi_stage)) result=1;
     }
 done:;
 #if defined(OPENHC_BTSTACK_TEST) || defined(OPENHC_FE35_SIMULATOR_TEST)

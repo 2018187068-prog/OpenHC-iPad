@@ -139,6 +139,7 @@ class NearbyWifiJoinTest {
             val d=NearbyFrameDecoder();d.feed(bytes);return cipher.open(assertNotNull(d.next()))
         }
         val denied=bridge.feed(frame(4,request())).single()
+        assertTrue(denied.preAuthWifiBusyReply)
         assertContentEquals(DataChannelMessages.refusePayload(3,DataChannelRefusal.BUSY),decoded(assertNotNull(denied.frame)))
         assertTrue(bridge.authenticated(7,9,200,110).isEmpty())
         val events=ArrayList<String>()
@@ -146,6 +147,7 @@ class NearbyWifiJoinTest {
         assertEquals(listOf("WIFI_NETWORK_REQUESTED"),events)
         val answer=bridge.networkReady(7,9,network,120).single()
         assertEquals("WIFI_CHANNEL_ACCEPT_RESPONSE", answer.kind)
+        assertFalse(answer.preAuthWifiBusyReply)
         assertContentEquals(DataChannelMessages.acceptPayload(3,1,2437),decoded(assertNotNull(answer.frame)))
         assertEquals("WIFI_LISTEN",bridge.feed(frame(4,result())).single().kind)
         bridge.wifiListening(7,9,41000,130)
@@ -155,6 +157,35 @@ class NearbyWifiJoinTest {
         assertFalse(connection.toString().contains(info.passphrase))
         bridge.close();cipher.close()
     }
+    @Test fun onlyExactPreAuthWifiBusyReplyCarriesDiagnosticInCoalescedBatch() {
+        val handshake=NearbyFrame.plain(0,ByteWriter().tlv(1,byteArrayOf(5)).tlv(3)
+            .tlv(5,byteArrayOf(0)).toByteArray()).encode()
+        for (early in listOf(null, 3, 4)) {
+            val bridge=Fe35ControlBridge("SYNTHETIC",root,a,b,Fe35RandomSource { ByteArray(it) })
+            try {
+                bridge.start(100)
+                val malformed=NearbyFrame.plain(4,encodeTlv(1,ByteWriter().ea(3).toByteArray())).encode()
+                val requestFrame=if (early == null) byteArrayOf() else NearbyFrame.plain(4,request(early)).encode()
+                val coalesced=bridge.feed(handshake + malformed + requestFrame)
+                val setup=coalesced.take(3)
+                assertEquals(listOf("SEND_FRAME","HANDSHAKE_COMPLETED","INPUT_DISCARDED"),setup.map { it.kind })
+                assertTrue(setup.none { it.preAuthWifiBusyReply })
+                if (early != null) {
+                    val reply=coalesced.drop(3).single()
+                    assertEquals("SEND_FRAME",reply.kind)
+                    assertEquals("SEND_FRAME",reply.kind)
+                    assertEquals(0,reply.channel)
+                    assertEquals(early == 3,reply.preAuthWifiBusyReply)
+                    val decoder=NearbyFrameDecoder();decoder.feed(assertNotNull(reply.frame))
+                    assertContentEquals(DataChannelMessages.refusePayload(early,DataChannelRefusal.BUSY),
+                        assertNotNull(decoder.next()).payload)
+                }
+                assertTrue(bridge.authenticated(7,9,200,110).isEmpty())
+                assertTrue(bridge.networkReady(7,9,network,120).isEmpty())
+            } finally { bridge.close() }
+        }
+    }
+
     @Test fun exportedBridgeFailsClosedOnMalformedWifiAndStopsStaleCallbacks() {
         val bridge=Fe35ControlBridge("SYNTHETIC",root,a,b,Fe35RandomSource { ByteArray(it) })
         bridge.start(100)

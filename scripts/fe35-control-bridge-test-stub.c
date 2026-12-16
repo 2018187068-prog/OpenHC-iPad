@@ -1,5 +1,6 @@
 #include "../theos/fe35-control-bridge.h"
 #include "../theos/Fe35BridgeBounds.h"
+#include "../theos/Fe35InboundStage.h"
 #include <stdio.h>
 #include <assert.h>
 #include <string.h>
@@ -54,6 +55,25 @@ fe35_bridge_batch fe35_bridge_feed(fe35_bridge_handle bridge, const uint8_t *dat
     (void)bridge;
     if (!data || !size) return NULL;
     if (fail_feed || data[0] != 0x7f) return set_event("ERROR_SESSION_CLOSED", NULL, 0, NULL, 0, 0);
+    /* Synthetic bridge outputs, not a second implementation of the Kotlin decoder. */
+    static const uint8_t busy[] = {0x7f, 0x84, 0x80, 0x84, 0x82, 0x82, 0x83, 0x83};
+    if (size == 2) switch (data[1]) {
+        case 'B': return set_event("SEND_FRAME", busy, sizeof(busy), NULL, 0, OHC_FE35_SEND_PREAUTH_WIFI_BUSY);
+        case 'O': return set_event("SEND_FRAME", busy, sizeof(busy), NULL, 0, 0);
+        case 'I': return set_event("IGNORED_FRAME", NULL, 0, NULL, 0, 0);
+        case 'R': return set_event("WIFI_NETWORK_REQUESTED", NULL, 0, NULL, 0, 0);
+        case 'A': return set_event("WIFI_CHANNEL_ACCEPT_RESPONSE", data, size, NULL, 0, 0);
+        case 'C': {
+            /* Listener-ready dispatch runs while this initial feed batch is still live. */
+            static test_batch coalesced;
+            set_event("OPEN_AUTH_LISTENER", NULL, 0, uuid, sizeof(uuid), 0);
+            coalesced.events[0] = batch.events[0];
+            set_event("SEND_FRAME", busy, sizeof(busy), NULL, 0, OHC_FE35_SEND_PREAUTH_WIFI_BUSY);
+            coalesced.events[1] = batch.events[0];
+            coalesced.count = 2;
+            return &coalesced;
+        }
+    }
     return set_event("OPEN_AUTH_LISTENER", NULL, 0, uuid, sizeof(uuid), 0);
 }
 

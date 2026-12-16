@@ -11,6 +11,8 @@ class Fe35ControlBridgeEvent internal constructor(event: Fe35SessionEvent) {
     val kind: String = event.kind
     val channel: Int = event.channel
     val byteCount: Int = event.byteCount
+    /** Demo diagnostic for this exact reply frame; not proof the transport wrote it. */
+    val preAuthWifiBusyReply: Boolean = event.preAuthWifiBusyReply
     private val frameBytes = event.frame?.copyOf()
     private val uuidBytes = event.serviceUuid?.copyOf()
     val frame: ByteArray? get() = frameBytes?.copyOf()

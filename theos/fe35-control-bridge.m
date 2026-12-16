@@ -4,6 +4,9 @@
 #import <CoreFoundation/CoreFoundation.h>
 #include "fe35-control-bridge.h"
 #include "Fe35BridgeBounds.h"
+#ifdef OHC_DEMO_LOCAL_OWNER
+#include "Fe35InboundStage.h"
+#endif
 #include <string.h>
 #include <stdlib.h>
 #import "Fe36AuthTransport.h"
@@ -138,6 +141,10 @@ int fe35_bridge_copy_event(fe35_bridge_batch batch, size_t index, fe35_bridge_ev
     if (!kind || strlen(kind) >= sizeof(out->kind)) return -1;
     strcpy(out->kind, kind);
     out->channel = source.channel;
+#ifdef OHC_DEMO_LOCAL_OWNER
+    if (!strcmp(kind, "SEND_FRAME") && source.preAuthWifiBusyReply)
+        out->channel = OHC_FE35_SEND_PREAUTH_WIFI_BUSY;
+#endif
     OHCBKotlinByteArray *uuid = source.serviceUuid;
     if (uuid) {
         if (!fe35_bridge_checked_length(uuid.size, sizeof(out->uuid), &out->uuid_size)) return -1;

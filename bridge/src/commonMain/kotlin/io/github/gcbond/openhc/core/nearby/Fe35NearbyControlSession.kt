@@ -10,6 +10,7 @@ class Fe35SessionEvent internal constructor(
     serviceUuid: ByteArray? = null,
     val byteCount: Int = 0,
     val channel: Int = 0,
+    internal val preAuthWifiBusyReply: Boolean = false,
 ) {
     private val frameBytes = frame?.copyOf()
     private val uuidBytes = serviceUuid?.copyOf()
@@ -201,7 +202,8 @@ class Fe35NearbyControlSession internal constructor(
         Tlv.parseAll(payload).map {
             require(it.tag == DataChannelMessages.CMD_REQUEST)
             val r = DataChannelMessages.parseRequest(it.valueView())
-            sendFrame(4, DataChannelMessages.refusePayload(r.dataChannel, DataChannelRefusal.BUSY))
+            sendFrame(4, DataChannelMessages.refusePayload(r.dataChannel, DataChannelRefusal.BUSY),
+                preAuthWifiBusyReply = r.dataChannel == 3)
         }
 
     private fun handleHandshake(payload: ByteArray): List<Fe35SessionEvent> {
@@ -276,13 +278,14 @@ class Fe35NearbyControlSession internal constructor(
         return out
     }
 
-    private fun sendFrame(outerType: Int, payload: ByteArray): Fe35SessionEvent {
+    private fun sendFrame(outerType: Int, payload: ByteArray, preAuthWifiBusyReply: Boolean = false): Fe35SessionEvent {
         require(payload.size <= MAX_FRAME_PAYLOAD) { "FRAME_PAYLOAD_LIMIT" }
         val frame = if (encrypted) {
             val seed = randomBytes(NearbyFrame.SEED_LENGTH)
             try { cipher.seal(outerType, payload, seed).encode() } finally { seed.fill(0) }
         } else NearbyFrame.plain(outerType, payload).encode()
-        return Fe35SessionEvent("SEND_FRAME", frame = frame, byteCount = frame.size)
+        return Fe35SessionEvent("SEND_FRAME", frame = frame, byteCount = frame.size,
+            preAuthWifiBusyReply = preAuthWifiBusyReply)
     }
 
     private fun randomBytes(size: Int): ByteArray {

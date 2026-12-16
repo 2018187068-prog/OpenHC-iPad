@@ -2,6 +2,10 @@
 #define OHC_FE35_INBOUND_STAGE_H
 #include <string.h>
 
+/* Private Demo bridge metadata in the otherwise unused SEND_FRAME channel slot.
+ * Negative so it cannot be mistaken for an RFCOMM or Nearby channel. */
+enum { OHC_FE35_SEND_PREAUTH_WIFI_BUSY = -1 };
+
 /* Append-only wire codes for the private Demo Owner/Guard channel. */
 enum { OHC_FE35_STAGE_TAG = 0x80, OHC_FE35_PACKET_META_SIZE = 6 };
 static const char *const ohc_fe35_inbound_stages[] = {
@@ -40,7 +44,9 @@ static const char *const ohc_fe35_inbound_stages[] = {
     "WIFI_DISCOVERY_INITIAL_WAIT", "WIFI_DISCOVERY_CALL_FAILED", "WIFI_NETWORK_CONFIG_FAILED",
     "WIFI_BRIDGE_INTERFACE_MISSING", "WIFI_BRIDGE_INTERFACE_DOWN", "WIFI_BRIDGE_IPV4_MISSING",
     "WIFI_BRIDGE_SUBNET_UNUSABLE", "WIFI_BRIDGE_IPV4_MULTIPLE", "WIFI_BRIDGE_INTERFACE_CHANGED",
-    "WIFI_NETWORK_READY_NO_REQUEST", "WIFI_NETWORK_READY_CONFIRMATION_MISSING"
+    "WIFI_NETWORK_READY_NO_REQUEST", "WIFI_NETWORK_READY_CONFIRMATION_MISSING",
+    "WIFI_NETWORK_READY_PREAUTH_BUSY_NO_REQUEST", "WIFI_NETWORK_READY_NO_CONTROL_DATA",
+    "WIFI_NETWORK_READY_CONTROL_NO_REQUEST"
 };
 enum { OHC_FE35_STAGE_COUNT = sizeof(ohc_fe35_inbound_stages) / sizeof(ohc_fe35_inbound_stages[0]) };
 _Static_assert(OHC_FE35_STAGE_TAG + OHC_FE35_STAGE_COUNT <= 256, "stage codes fit one byte");

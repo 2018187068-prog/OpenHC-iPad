@@ -6,6 +6,7 @@
 #define OPENHC_BTSTACK_TEST
 #define OPENHC_FE35_SIMULATOR_TEST
 #define OPENHC_TRANSPORT_TEST_TIMEOUTS
+#define OHC_DEMO_LOCAL_OWNER
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -17,10 +18,15 @@
 #include <sys/socket.h>
 #include <unistd.h>
 #endif
-static int fault_mode, cleanup_phase, fault_count;
+static int fault_mode, cleanup_phase, fault_count, fail_busy_tail;
 static ssize_t incoming_test_send(int fd, const void *data, size_t size, int flags) {
     const uint8_t *p = data;
     int ocf = size >= 9 && p[0] == 1 && p[1] == 0 && p[7] == 0xf4 ? p[6] : -1;
+    if (fail_busy_tail && size == 4 && !memcmp(p, "\x82\x82\x83\x83", 4)) {
+        fail_busy_tail = 0;
+        errno = EIO;
+        return -1;
+    }
     if (!fault_count && ((fault_mode == 5 && !cleanup_phase && ocf == 0x44) ||
         (cleanup_phase && ((fault_mode == 1 && ocf == 0x31) ||
          (fault_mode == 2 && ocf == 0x43) || (fault_mode == 3 && ocf == 1))))) {
@@ -113,8 +119,23 @@ static int run_wifi_handoff(const char *daemon, const char *mode) {
 
 /* Use the existing bridge stub until the real transport begins Wi-Fi. */
 static int commit_calls, wifi_started, feed_calls;
+static int ready_case;
+
+unsigned demo_owner_wifi_readiness_stage(void *context) {
+    (void)context;
+    return ready_case ? ohc_fe35_inbound_stage_code("WIFI_NETWORK_READY_NEGOTIATION") : 0;
+}
+
+void demo_owner_report_inbound_stage(unsigned stage, const uint8_t header[2],
+                                     const uint8_t meta[OHC_FE35_PACKET_META_SIZE]) {
+    (void)stage; (void)header; (void)meta;
+}
 static fe35_bridge_batch incoming_test_feed(fe35_bridge_handle bridge, const uint8_t *data, size_t size) {
     if (!wifi_started) return fe35_bridge_feed(bridge, data, size);
+    if (ready_case) {
+        feed_calls++;
+        return fe35_bridge_feed(bridge, data, size);
+    }
     static const uint8_t fragments[][2] = {{0x7f, 0x84}, {0x81, 0x80}};
     size_t index = (size_t)feed_calls++;
     if (index >= sizeof(fragments)/sizeof(fragments[0]) || size != sizeof(fragments[0]) ||
@@ -223,10 +244,21 @@ static int run_wifi_close_stages(void) {
             ohc_fe35_inbound_stage_code("WIFI_NETWORK_READY_NEGOTIATION")),
         wifi_fe35_closed_stage(0, 0, 0, 0,
             ohc_fe35_inbound_stage_code("WIFI_NETWORK_READINESS_UNKNOWN")));
-    printf("FE35_WIFI_NEGOTIATION_CLOSE=%s,%s,%s\n",
-        wifi_fe35_negotiation_stage(ohc_fe35_inbound_stage_code("WIFI_NETWORK_READY_NEGOTIATION"), 0, 0),
-        wifi_fe35_negotiation_stage(ohc_fe35_inbound_stage_code("WIFI_NETWORK_READY_NEGOTIATION"), 1, 0),
-        wifi_fe35_negotiation_stage(ohc_fe35_inbound_stage_code("WIFI_NETWORK_READY_NEGOTIATION"), 1, 1));
+    uint8_t auth_channel = 0, auth_uuid[16] = {0};
+    uint32_t auth_handle = 0;
+    bool busy_written = false;
+    static const uint8_t busy_input[] = {0x7f, 'B'};
+    fe35_bridge_batch busy = fe35_bridge_feed(NULL, busy_input, sizeof(busy_input));
+    fail_busy_tail = 1;
+    int busy_result = dispatch_bridge_batch(control_fd, 0x2345, 4, NULL, busy, &auth_channel,
+        &auth_handle, auth_uuid, now_ms() + 1000, NULL, &busy_written);
+    fe35_bridge_release_batch(busy);
+    uint8_t fragment[1024];
+    int first_fragment_written = !receive_transport_packet(control_peer, 0x2345, &type, &channel,
+        fragment, &body_size, now_ms() + 1000, NULL) && type == 7 && channel == 0x2345 &&
+        body_size == 4 && !memcmp(fragment, "\x7f\x84\x80\x84", 4);
+    printf("FE35_WIFI_PARTIAL_BUSY=%d,%d,%d,%d\n", busy_result, busy_written,
+        first_fragment_written, fail_busy_tail);
     printf("FE35_WIFI_RADIO_DIAGNOSTICS=%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n",
         wifi_fe35_closed_stage(0, 0, 0, 0, ohc_fe35_inbound_stage_code("WIFI_RADIO_INTERFACE_MISSING")),
         wifi_fe35_closed_stage(0, 0, 0, 0, ohc_fe35_inbound_stage_code("WIFI_RADIO_OPEN_FAILED")),
@@ -264,6 +296,9 @@ static int run_wifi_close_stages(void) {
         ohc_fe35_inbound_stage_code("WIFI_NETWORK_READINESS_UNKNOWN") &&
         ohc_fe35_inbound_stage_code("WIFI_NETWORK_READY_NO_REQUEST") &&
         ohc_fe35_inbound_stage_code("WIFI_NETWORK_READY_CONFIRMATION_MISSING") &&
+        ohc_fe35_inbound_stage_code("WIFI_NETWORK_READY_PREAUTH_BUSY_NO_REQUEST") &&
+        ohc_fe35_inbound_stage_code("WIFI_NETWORK_READY_NO_CONTROL_DATA") &&
+        ohc_fe35_inbound_stage_code("WIFI_NETWORK_READY_CONTROL_NO_REQUEST") &&
         ohc_fe35_inbound_stage_code("WIFI_RADIO_INTERFACE_MISSING") &&
         ohc_fe35_inbound_stage_code("WIFI_RADIO_OPEN_FAILED") &&
         ohc_fe35_inbound_stage_code("WIFI_RADIO_MODE_QUERY_FAILED") &&
@@ -286,6 +321,7 @@ static int run_wifi_close_stages(void) {
 }
 
 static int run_auth_handoff(const char *daemon, const char *run_dir, char *mode) {
+    ready_case = !strncmp(mode, "wifi-ready-", 11);
     fe35_bridge_input input = {.root_key_size=16, .const_a_size=16, .const_b_size=16};
     strcpy(input.device_id, "synthetic-device");
     fe35_bridge_handle bridge = fe35_bridge_create(&input);
@@ -330,7 +366,8 @@ int main(int argc, char **argv) {
     int result;
     if (argc == 3 && !strcmp(argv[2], "wifi-close-stages")) result = run_wifi_close_stages();
     else if (argc == 4 && !strcmp(argv[2], "tcp-control")) result = run_tcp_control(argv[1], argv[3]);
-    else if (argc == 4 && (!strcmp(argv[3], "auth-handoff") || !strcmp(argv[3], "auth-commit-failure") ||
+    else if (argc == 4 && (!strncmp(argv[3], "wifi-ready-", 11) ||
+                           !strcmp(argv[3], "auth-handoff") || !strcmp(argv[3], "auth-commit-failure") ||
                            !strcmp(argv[3], "wifi-begin-failure") || !strcmp(argv[3], "wifi-network-failure")))
         result = run_auth_handoff(argv[1], argv[2], argv[3]);
     else if (argc == 4) result = run_incoming(argv[1], argv[2], argv[3]);

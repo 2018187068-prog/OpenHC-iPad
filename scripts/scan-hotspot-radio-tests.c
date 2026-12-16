@@ -74,6 +74,9 @@ bool ohc_test_radio_get(int fd,int kind,void *out,uint32_t capacity,uint32_t *le
 #if defined(OHC_DEMO_LOCAL_OWNER) || defined(OHC_DEMO_LOCAL_OBSERVER)
 #include "../theos/scan-owner/ScanHotspotMIS.h"
 static bool deny_mode;
+#ifdef OHC_DEMO_LOCAL_OWNER
+static bool deny_bssid,deny_second;
+#endif
 static ohc_hotspot_facts live={OHC_HOTSPOT_ON,OHC_HOTSPOT_BRIDGE_UP};
 static ohc_hotspot_facts sample_ap(void *ctx) {(void)ctx;return live;}
 bool ohc_hotspot_mis_platform(ohc_hotspot_platform *p) {
@@ -81,6 +84,11 @@ bool ohc_hotspot_mis_platform(ohc_hotspot_platform *p) {
 }
 int ohc_test_radio_ioctl(int fd,int kind,void *out,uint32_t *length) {
     if(deny_mode && kind==OHC_AP_GET_MODE) {calls++;errno=EACCES;return -1;}
+#ifdef OHC_DEMO_LOCAL_OWNER
+    if(kind==OHC_AP_GET_BSSID && (deny_bssid || (deny_second && calls==4))) {
+        calls++;errno=EACCES;return -1;
+    }
+#endif
     const uint32_t capacity=*length;
     const bool ok=ohc_test_radio_get(fd,kind,out,capacity,length);
     if(!ok && *length<=capacity) {errno=ENOTTY;return -1;}
@@ -173,6 +181,25 @@ int main(void) {
     expect_radio_failure(BSSID_QUERY,OHC_HOTSPOT_RADIO_BSSID_QUERY_FAILED);
     expect_radio_failure(CHANNEL_QUERY,OHC_HOTSPOT_RADIO_CHANNEL_QUERY_FAILED);
     expect_radio_failure(SAMPLE_CHANGED,OHC_HOTSPOT_RADIO_SAMPLE_INCONSISTENT);
+    fact=GOOD;calls=0;deny_bssid=true;
+    assert(!ohc_hotspot_radio_read(&radio)); /* Strict path, including borrowed APs. */
+    calls=0;
+    assert(demo_owned_radio_read(&radio,&stage,&detail) && stage==OHC_HOTSPOT_RADIO_OK &&
+        radio.bssid_unavailable && !memcmp(radio.bssid,(uint8_t[6]){0},6) &&
+        radio.frequency_mhz==2437 && calls==6 && !detail.sample);
+    assert(ohc_hotspot_radio_has_station(&radio,phone));
+    fact=NO_STATION;assert(!ohc_hotspot_radio_has_station(&radio,phone));
+    fact=GOOD;deny_bssid=false;assert(!ohc_hotspot_radio_has_station(&radio,phone));
+    deny_second=true;calls=0;
+    assert(!demo_owned_radio_read(&radio,&stage,NULL) && stage==OHC_HOTSPOT_RADIO_SAMPLE_INCONSISTENT);
+    deny_second=false;fact=BSSID_QUERY;
+    assert(!demo_owned_radio_read(&radio,&stage,NULL) && stage==OHC_HOTSPOT_RADIO_BSSID_QUERY_FAILED);
+    deny_bssid=true;fact=CHANNEL_QUERY;
+    assert(!demo_owned_radio_read(&radio,&stage,NULL) && stage==OHC_HOTSPOT_RADIO_CHANNEL_QUERY_FAILED);
+    fact=GOOD;deny_mode=false;live.bridge=OHC_HOTSPOT_BRIDGE_DOWN;
+    assert(!demo_owned_radio_read(&radio,&stage,NULL) && stage==OHC_HOTSPOT_RADIO_BSSID_QUERY_FAILED);
+    live.bridge=OHC_HOTSPOT_BRIDGE_UP;deny_mode=true;deny_bssid=false;
+    puts("DEMO_OWNED_OPTIONAL_BSSID_OK;SYNTHETIC");
     fact=GOOD;live.state=OHC_HOTSPOT_OFF;
     assert(!ohc_hotspot_radio_read_diagnostic(&radio,&stage,&detail) &&
         stage==OHC_HOTSPOT_RADIO_MODE_QUERY_FAILED && detail.error==EACCES && detail.sample==1);

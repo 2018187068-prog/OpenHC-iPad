@@ -115,6 +115,9 @@ static unsigned frequency(unsigned channel,unsigned flags) {
     }
 }
 static bool same(const ohc_hotspot_radio *a,const ohc_hotspot_radio *b) {
+#ifdef OHC_DEMO_LOCAL_OWNER
+    if(a->bssid_unavailable!=b->bssid_unavailable)return false;
+#endif
     return a->interface_index==b->interface_index && a->frequency_mhz==b->frequency_mhz && !memcmp(a->bssid,b->bssid,6);
 }
 #if DEMO_RADIO_LIVE_FALLBACK && (defined(__APPLE__) || defined(OHC_HOTSPOT_RADIO_TEST))
@@ -129,7 +132,7 @@ static bool demo_live_hotspot(void) {
 }
 #endif
 static bool read_on(int fd,ohc_hotspot_radio *out,ohc_hotspot_radio_result *result
-    MODE_DETAIL_ARG(demo_radio_mode_failure *detail)) {
+    MODE_DETAIL_ARG(demo_radio_mode_failure *detail) MODE_DETAIL_ARG(bool owned)) {
     const unsigned before=radio_index();
     ohc_ap_mode mode={0};ohc_ap_bssid bssid={0};ohc_ap_channel channel={0};
     uint32_t received;
@@ -154,13 +157,17 @@ static bool read_on(int fd,ohc_hotspot_radio *out,ohc_hotspot_radio_result *resu
 #if DEMO_RADIO_LIVE_FALLBACK
     radio_failure bssid_error={0};
 #endif
-    if(!radio_get(fd,OHC_AP_GET_BSSID,&bssid,sizeof(bssid),&received RADIO_FAILURE_ARG(&bssid_error))) {
+    const bool have_bssid=radio_get(fd,OHC_AP_GET_BSSID,&bssid,sizeof(bssid),&received RADIO_FAILURE_ARG(&bssid_error));
+    if(!have_bssid) {
 #ifdef OHC_DEMO_LOCAL_OWNER
-        if(detail)*detail=(demo_radio_mode_failure){.ioctl_result=bssid_error.rc,.error=bssid_error.error,.length=bssid_error.length};
-#endif
+        if(!owned || bssid_error.rc!=-1 || bssid_error.error!=EACCES || !demo_live_hotspot()) {
+            if(detail)*detail=(demo_radio_mode_failure){.ioctl_result=bssid_error.rc,.error=bssid_error.error,.length=bssid_error.length};
+            *result=OHC_HOTSPOT_RADIO_BSSID_QUERY_FAILED;return false;
+        }
+#else
         *result=OHC_HOTSPOT_RADIO_BSSID_QUERY_FAILED;return false;
-    }
-    if(received!=sizeof(bssid) || bssid.version!=1 || !station_address(bssid.address)) {
+#endif
+    } else if(received!=sizeof(bssid) || bssid.version!=1 || !station_address(bssid.address)) {
         *result=OHC_HOTSPOT_RADIO_BSSID_INVALID;return false;
     }
     if(!radio_get(fd,OHC_AP_GET_CHANNEL,&channel,sizeof(channel),&received RADIO_FAILURE_ARG(NULL))) {*result=OHC_HOTSPOT_RADIO_CHANNEL_QUERY_FAILED;return false;}
@@ -171,7 +178,10 @@ static bool read_on(int fd,ohc_hotspot_radio *out,ohc_hotspot_radio_result *resu
     const unsigned mhz=frequency(channel.number,channel.flags);
     if(!mhz) {*result=OHC_HOTSPOT_RADIO_BAND_UNSUPPORTED;return false;}
     *out=(ohc_hotspot_radio){.interface_index=before,.frequency_mhz=mhz};
-    memcpy(out->bssid,bssid.address,6);
+#ifdef OHC_DEMO_LOCAL_OWNER
+    out->bssid_unavailable=!have_bssid;
+#endif
+    if(have_bssid)memcpy(out->bssid,bssid.address,6);
     return true;
 }
 
@@ -179,8 +189,8 @@ bool ohc_hotspot_radio_read(ohc_hotspot_radio *out) {
     return ohc_hotspot_radio_read_diagnostic(out,NULL MODE_DETAIL_ARG(NULL));
 }
 
-bool ohc_hotspot_radio_read_diagnostic(ohc_hotspot_radio *out,ohc_hotspot_radio_result *result
-    MODE_DETAIL_ARG(demo_radio_mode_failure *detail)) {
+static bool read_pair(ohc_hotspot_radio *out,ohc_hotspot_radio_result *result
+    MODE_DETAIL_ARG(demo_radio_mode_failure *detail) MODE_DETAIL_ARG(bool owned)) {
 #ifdef OHC_DEMO_LOCAL_OWNER
     if(detail)*detail=(demo_radio_mode_failure){0};
 #endif
@@ -190,11 +200,11 @@ bool ohc_hotspot_radio_read_diagnostic(ohc_hotspot_radio *out,ohc_hotspot_radio_
     int fd=radio_open();if(fd<0)return false;
     ohc_hotspot_radio first,second;
     ohc_hotspot_radio_result failure=OHC_HOTSPOT_RADIO_OK;
-    bool read=read_on(fd,&first,&failure MODE_DETAIL_ARG(detail));
+    bool read=read_on(fd,&first,&failure MODE_DETAIL_ARG(detail) MODE_DETAIL_ARG(owned));
 #ifdef OHC_DEMO_LOCAL_OWNER
     const uint8_t sample=read?2:1;
 #endif
-    if(read && !read_on(fd,&second,&failure MODE_DETAIL_ARG(detail)))read=false;
+    if(read && !read_on(fd,&second,&failure MODE_DETAIL_ARG(detail) MODE_DETAIL_ARG(owned)))read=false;
 #ifdef OHC_DEMO_LOCAL_OWNER
     if(detail && (failure==OHC_HOTSPOT_RADIO_MODE_QUERY_FAILED ||
         failure==OHC_HOTSPOT_RADIO_BSSID_QUERY_FAILED))detail->sample=sample;
@@ -208,6 +218,16 @@ bool ohc_hotspot_radio_read_diagnostic(ohc_hotspot_radio *out,ohc_hotspot_radio_
     return true;
 }
 
+bool ohc_hotspot_radio_read_diagnostic(ohc_hotspot_radio *out,ohc_hotspot_radio_result *result
+    MODE_DETAIL_ARG(demo_radio_mode_failure *detail)) {
+    return read_pair(out,result MODE_DETAIL_ARG(detail) MODE_DETAIL_ARG(false));
+}
+#ifdef OHC_DEMO_LOCAL_OWNER
+bool demo_owned_radio_read(ohc_hotspot_radio *out,ohc_hotspot_radio_result *result,demo_radio_mode_failure *detail) {
+    return read_pair(out,result,detail,true);
+}
+#endif
+
 bool ohc_hotspot_radio_has_station(const ohc_hotspot_radio *expected,const uint8_t station[6]) {
     if(!expected || !expected->interface_index || !station_address(station) ||
        !memcmp(expected->bssid,station,6))return false;
@@ -215,7 +235,7 @@ bool ohc_hotspot_radio_has_station(const ohc_hotspot_radio *expected,const uint8
     ohc_hotspot_radio before,after;
     ohc_ap_stations stations={0};uint32_t received;
     ohc_hotspot_radio_result ignored;
-    bool ok=read_on(fd,&before,&ignored MODE_DETAIL_ARG(NULL)) && same(expected,&before) &&
+    bool ok=read_on(fd,&before,&ignored MODE_DETAIL_ARG(NULL) MODE_DETAIL_ARG(expected->bssid_unavailable)) && same(expected,&before) &&
         radio_get(fd,OHC_AP_GET_STATIONS,&stations,sizeof(stations),&received RADIO_FAILURE_ARG(NULL)) &&
         stations.version==1 && stations.count<OHC_AP_MAX_STATIONS &&
         (received==sizeof(stations) || received==8+stations.count*sizeof(stations.rows[0]));
@@ -229,7 +249,7 @@ bool ohc_hotspot_radio_has_station(const ohc_hotspot_radio *expected,const uint8
             if(!memcmp(row->address,station,6))matches++;
         }
     }
-    ok=ok && matches==1 && read_on(fd,&after,&ignored MODE_DETAIL_ARG(NULL)) && same(expected,&after);
+    ok=ok && matches==1 && read_on(fd,&after,&ignored MODE_DETAIL_ARG(NULL) MODE_DETAIL_ARG(expected->bssid_unavailable)) && same(expected,&after);
     return radio_close(fd) && ok;
 }
 #else
@@ -246,6 +266,11 @@ bool ohc_hotspot_radio_read_diagnostic(ohc_hotspot_radio *out,ohc_hotspot_radio_
     if(result)*result=OHC_HOTSPOT_RADIO_OPEN_FAILED;
     return false;
 }
+#ifdef OHC_DEMO_LOCAL_OWNER
+bool demo_owned_radio_read(ohc_hotspot_radio *out,ohc_hotspot_radio_result *result,demo_radio_mode_failure *detail) {
+    return ohc_hotspot_radio_read_diagnostic(out,result,detail);
+}
+#endif
 bool ohc_hotspot_radio_has_station(const ohc_hotspot_radio *expected,const uint8_t station[6]) {
     (void)expected;(void)station;return false;
 }

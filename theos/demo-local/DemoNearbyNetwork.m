@@ -214,7 +214,10 @@ static bool live_until(int64_t deadline) {
     }
     ohc_hotspot_radio_result radio_result;
     demo_radio_mode_failure mode_failure;
-    if(!ohc_hotspot_radio_read_diagnostic(&_radio,&radio_result,&mode_failure)) {
+    /* startAfterArm accepts a discovery object only for this session's own AP. */
+    const bool sampled=_discovery ? demo_owned_radio_read(&_radio,&radio_result,&mode_failure) :
+        ohc_hotspot_radio_read_diagnostic(&_radio,&radio_result,&mode_failure);
+    if(!sampled) {
         if(radio_result==OHC_HOTSPOT_RADIO_MODE_QUERY_FAILED && mode_failure.sample &&
            !atomic_load_explicit(&radio_failure_sample,memory_order_relaxed)) {
             radio_failure=mode_failure;
@@ -244,7 +247,7 @@ static bool live_until(int64_t deadline) {
         return nil;
     }
     const uint8_t *b=_radio.bssid;
-    NSString *bssid=[NSString stringWithFormat:@"%02x:%02x:%02x:%02x:%02x:%02x",
+    NSString *bssid=_radio.bssid_unavailable ? @"" : [NSString stringWithFormat:@"%02x:%02x:%02x:%02x:%02x:%02x",
         (unsigned)b[0],(unsigned)b[1],(unsigned)b[2],(unsigned)b[3],(unsigned)b[4],(unsigned)b[5]];
     _readinessStage=ohc_fe35_inbound_stage_code("WIFI_NETWORK_CONFIG_FAILED");
     _info=[[OHCBWifiNetworkConfig alloc] initWithMode:OHCBWifiMode.hotspot phoneIp:phone ssid:_name
@@ -259,7 +262,9 @@ static bool live_until(int64_t deadline) {
     ohc_hotspot_radio radio;
     if(_closed || !_info || _listener>=0 || !live_until(_deadline) || !ohc_hotspot_ready(&_life,&_mis) ||
        read_bridge(&current) || current.index!=_bridge.index || current.local!=_bridge.local ||
-       current.phone!=_bridge.phone || !ohc_hotspot_radio_read(&radio) || radio.interface_index!=_radio.interface_index ||
+       current.phone!=_bridge.phone ||
+       !(_discovery && _radio.bssid_unavailable ? demo_owned_radio_read(&radio,NULL,NULL) : ohc_hotspot_radio_read(&radio)) ||
+       radio.interface_index!=_radio.interface_index || radio.bssid_unavailable!=_radio.bssid_unavailable ||
        radio.frequency_mhz!=_radio.frequency_mhz || memcmp(radio.bssid,_radio.bssid,sizeof(radio.bssid)) ||
        !live_until(_deadline))return -1;
     int fd=socket(AF_INET,SOCK_STREAM,0);

@@ -7,6 +7,9 @@
 typedef struct {
     unsigned interface_index, frequency_mhz;
     uint8_t bssid[6];
+#ifdef OHC_DEMO_LOCAL_OWNER
+    bool bssid_unavailable; /* Both samples denied; never send the zero storage as a MAC. */
+#endif
 } ohc_hotspot_radio;
 
 typedef enum {
@@ -32,6 +35,8 @@ bool ohc_hotspot_radio_read(ohc_hotspot_radio *);
  * Otherwise this is the 1-based ordinal of the failed sample. */
 typedef struct {uint8_t sample; int32_t ioctl_result, error; uint32_t length;} demo_radio_mode_failure;
 bool ohc_hotspot_radio_read_diagnostic(ohc_hotspot_radio *,ohc_hotspot_radio_result *,demo_radio_mode_failure *);
+/* Only for an AP started by this Demo session. Borrowed APs and probes stay strict. */
+bool demo_owned_radio_read(ohc_hotspot_radio *,ohc_hotspot_radio_result *,demo_radio_mode_failure *);
 #else
 bool ohc_hotspot_radio_read_diagnostic(ohc_hotspot_radio *,ohc_hotspot_radio_result *);
 #endif

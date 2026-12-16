@@ -24,6 +24,19 @@ class WifiConnectionInfoTest {
         }
     }
 
+    @Test fun hotspotKeepsAnEmptyBssidLineWithoutShiftingCredentialsOrChannel() {
+        val network = WifiNetworkConfig(WifiMode.HOTSPOT, "192.0.2.2", "probe", "", "synthetic-only", 2437, "192.0.2.1")
+        val wire = network.connectionInfo(5288).encode()
+        assertTrue(wire == "192.0.2.2##probe\n\nsynthetic-only\n2437\n1##version:3##5288##6##hicarApIp:192.0.2.1")
+        val parsed = WifiConnectionInfo.parse(wire)
+        assertEquals("", parsed.bssid)
+        assertTrue(parsed.encode() == wire)
+        assertFailsWith<MalformedMessageException> { WifiConnectionInfo.parse(wire.replace("\n\n", "\n")) }
+        assertFailsWith<MalformedMessageException> { WifiConnectionInfo.parse(wire.replace("##6##", "##1##")) }
+        assertFailsWith<IllegalArgumentException> { fixture(mode = WifiMode.DIRECT, bssid = "") }
+        assertFailsWith<IllegalArgumentException> { fixture(bssid = " ") }
+    }
+
     @Test fun boundariesAndWireFormat() {
         for (frequency in listOf(2412, 2472, 2484, 5160, 5885)) {
             for (port in listOf(1, 65535)) {

@@ -23,7 +23,7 @@ enum class WifiMode {
  *
  * - 手机 IP：与车机同网段、不和别的终端冲突的地址，见 [pickPhoneAddress]。直连时手机很可能直接把它配成自己的地址。
  * - SSID / 组名：去掉首尾的引号，反斜杠写成两个；不能含换行、`##` 和其他控制字符。
- * - BSSID / 组主 MAC：小写、冒号分隔（热点填热点网卡的 MAC，直连填直连网卡的 MAC）。
+ * - BSSID / 组主 MAC：小写、冒号分隔（热点未知时保留空行，直连必须填组主 MAC）。
  * - 密码：WPA2-PSK 明文（8～63 个可打印 ASCII 字符，或 64 位十六进制）。
  * - 频率：网络的真实中心频率（十进制 MHz），手机按它找网，填错就连不上。
  * - `\n1` 和端口后的 `##<信道号>` 只在热点格式里出现：带 `\n1` 时手机按普通 WiFi 方式加入，不带时按直连组成员方式加入。
@@ -44,7 +44,7 @@ class WifiConnectionInfo(
     /** 网络名（已去掉首尾引号，未转义）。 */
     val ssid: String = stripQuotes(ssid)
 
-    /** 小写、冒号分隔。 */
+    /** 小写、冒号分隔。仅热点模式允许空字符串表示未知。 */
     val bssid: String = bssid.lowercase()
 
     /** 热点格式端口后那一段的信道号（由 [frequencyMhz] 换算）；直连格式没有这一段，为 null。 */
@@ -58,7 +58,7 @@ class WifiConnectionInfo(
         require(this.ssid.isNotEmpty()) { "网络名不能为空" }
         require(this.ssid.none { it < ' ' || it == '\u007F' }) { "网络名不能含换行等控制字符" }
         require(!this.ssid.contains(SEPARATOR)) { "网络名不能含 $SEPARATOR" }
-        require(MAC.matches(this.bssid)) { "BSSID 应为 aa:bb:cc:dd:ee:ff" }
+        require((mode == WifiMode.HOTSPOT && this.bssid.isEmpty()) || MAC.matches(this.bssid)) { "BSSID 应为 aa:bb:cc:dd:ee:ff" }
         require(isWpa2Passphrase(passphrase)) { "密码应为 8～63 个可打印 ASCII 字符，或 64 位十六进制" }
         require(!passphrase.contains(SEPARATOR)) { "密码不能含 $SEPARATOR" }
         require(WifiChannels.channelOf(frequencyMhz) != null) { "频率不是 2.4 GHz 或 5 GHz 的信道: $frequencyMhz" }

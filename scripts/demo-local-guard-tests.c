@@ -2053,7 +2053,11 @@ static void owner_completion_diagnostic(unsigned progress,unsigned bridge,const 
     const char *snapshot=strstr(output,"DEMO_HOTSPOT_OWNER ");
     assert(expected_snapshot?snapshot && strstr(snapshot,expected_snapshot):!snapshot);
     const char *mode=strstr(output,"DEMO_OWNER_RADIO_MODE ");
-    assert(expected_radio?mode && strstr(mode,expected_radio) && !strstr(mode+1,"DEMO_OWNER_RADIO_MODE "):!mode);
+    const char *channel=strstr(output,"DEMO_OWNER_RADIO_CHANNEL ");
+    const char *record=sample&DEMO_OWNER_RADIO_CHANNEL_FLAG?channel:mode;
+    assert(!(mode && channel));
+    assert(expected_radio?record && strstr(record,expected_radio) && !strstr(record+1,"DEMO_OWNER_RADIO_"):
+        !mode && !channel);
     close(pair[0]);
     assert(!unlinkat(directory,DIAGNOSTIC_FILE,0));
     close(directory);
@@ -2137,6 +2141,10 @@ int main(int argc, char **argv) {
         diagnostic_files();
         owner_completion_diagnostic(0,0,NULL,0,0,0,0,NULL);
         owner_completion_diagnostic(0,0,NULL,1,-1,1,8,"sample=1 rc=-1 errno=1 length=8\n");
+        owner_completion_diagnostic(0,0,NULL,DEMO_OWNER_RADIO_CHANNEL_FLAG|1,-1,13,16,
+            "sample=1 rc=-1 errno=13 length=16\n");
+        owner_completion_diagnostic(0,0,NULL,DEMO_OWNER_RADIO_CHANNEL_FLAG|2,0,0,17,
+            "sample=2 rc=0 errno=0 length=17\n");
         owner_completion_diagnostic(0,DEMO_DISCOVERY_BRIDGE_READY,
             "first_source=0 first_phase=0 last_poll_bridge=ready\n",
             2,0,0,257,"sample=2 rc=0 errno=0 length=257\n");

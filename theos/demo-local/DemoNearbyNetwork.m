@@ -213,16 +213,17 @@ static bool live_until(int64_t deadline) {
         return nil;
     }
     ohc_hotspot_radio_result radio_result;
-    demo_radio_mode_failure mode_failure;
+    demo_radio_mode_failure failure;
     /* startAfterArm accepts a discovery object only for this session's own AP. */
-    const bool sampled=_discovery ? demo_owned_radio_read(&_radio,&radio_result,&mode_failure) :
-        ohc_hotspot_radio_read_diagnostic(&_radio,&radio_result,&mode_failure);
+    const bool sampled=_discovery ? demo_owned_radio_read(&_radio,&radio_result,&failure) :
+        ohc_hotspot_radio_read_diagnostic(&_radio,&radio_result,&failure);
+    if((radio_result==OHC_HOTSPOT_RADIO_MODE_QUERY_FAILED || radio_result==OHC_HOTSPOT_RADIO_CHANNEL_QUERY_FAILED ||
+        (_discovery && failure.channel_query)) && failure.sample &&
+       !atomic_load_explicit(&radio_failure_sample,memory_order_relaxed)) {
+        radio_failure=failure;
+        atomic_store_explicit(&radio_failure_sample,failure.sample,memory_order_release);
+    }
     if(!sampled) {
-        if(radio_result==OHC_HOTSPOT_RADIO_MODE_QUERY_FAILED && mode_failure.sample &&
-           !atomic_load_explicit(&radio_failure_sample,memory_order_relaxed)) {
-            radio_failure=mode_failure;
-            atomic_store_explicit(&radio_failure_sample,mode_failure.sample,memory_order_release);
-        }
         static const char *const radio_stages[]={
             "WIFI_NETWORK_READY_NEGOTIATION", "WIFI_RADIO_INTERFACE_MISSING", "WIFI_RADIO_OPEN_FAILED",
             "WIFI_RADIO_MODE_QUERY_FAILED", "WIFI_RADIO_MODE_INVALID", "WIFI_RADIO_BSSID_QUERY_FAILED",
@@ -249,9 +250,12 @@ static bool live_until(int64_t deadline) {
     const uint8_t *b=_radio.bssid;
     NSString *bssid=_radio.bssid_unavailable ? @"" : [NSString stringWithFormat:@"%02x:%02x:%02x:%02x:%02x:%02x",
         (unsigned)b[0],(unsigned)b[1],(unsigned)b[2],(unsigned)b[3],(unsigned)b[4],(unsigned)b[5]];
+    /* LocalHotspotRules at 8132399 uses ASSUMED_DEFAULT with no channel or band. */
+    const int32_t assumed_default_mhz=2437;
+    const int32_t frequency_hint_mhz=_radio.channel_unavailable?assumed_default_mhz:(int32_t)_radio.frequency_mhz;
     _readinessStage=ohc_fe35_inbound_stage_code("WIFI_NETWORK_CONFIG_FAILED");
     _info=[[OHCBWifiNetworkConfig alloc] initWithMode:OHCBWifiMode.hotspot phoneIp:phone ssid:_name
-        bssid:bssid passphrase:_passphrase frequencyMhz:(int32_t)_radio.frequency_mhz carIp:car];
+        bssid:bssid passphrase:_passphrase frequencyMhz:frequency_hint_mhz carIp:car];
     if(_info)_readinessStage=ohc_fe35_inbound_stage_code("WIFI_NETWORK_READY_NEGOTIATION");
     _name=nil;_passphrase=nil;
     return _info;
@@ -260,12 +264,14 @@ static bool live_until(int64_t deadline) {
 - (int)openListener {
     demo_bridge current;
     ohc_hotspot_radio radio;
+    const bool allow_unavailable=_discovery && (_radio.bssid_unavailable || _radio.channel_unavailable);
     if(_closed || !_info || _listener>=0 || !live_until(_deadline) || !ohc_hotspot_ready(&_life,&_mis) ||
        read_bridge(&current) || current.index!=_bridge.index || current.local!=_bridge.local ||
        current.phone!=_bridge.phone ||
-       !(_discovery && _radio.bssid_unavailable ? demo_owned_radio_read(&radio,NULL,NULL) : ohc_hotspot_radio_read(&radio)) ||
+       !(allow_unavailable ? demo_owned_radio_read(&radio,NULL,NULL) : ohc_hotspot_radio_read(&radio)) ||
        radio.interface_index!=_radio.interface_index || radio.bssid_unavailable!=_radio.bssid_unavailable ||
-       radio.frequency_mhz!=_radio.frequency_mhz || memcmp(radio.bssid,_radio.bssid,sizeof(radio.bssid)) ||
+       radio.channel_unavailable!=_radio.channel_unavailable || radio.frequency_mhz!=_radio.frequency_mhz ||
+       memcmp(radio.bssid,_radio.bssid,sizeof(radio.bssid)) ||
        !live_until(_deadline))return -1;
     int fd=socket(AF_INET,SOCK_STREAM,0);
     if(fd<0)return -1;

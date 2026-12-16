@@ -41,7 +41,9 @@ int demo_owner_hotspot_arm(int fd,uint64_t generation,int64_t deadline,bool *bor
 #define DEMO_OWNER_RESULT_BYTE 'R'
 #define DEMO_OWNER_RESULT_PREFIX_SIZE 7
 /* The existing prefix is unchanged. A fixed completion trailer holds the
- * sample ordinal (zero if absent), then rc, errno and length as BE32. */
+ * sample ordinal (zero if absent), then rc, errno and length as BE32.
+ * Bit 7 distinguishes a channel query from the original mode samples 1/2. */
+#define DEMO_OWNER_RADIO_CHANNEL_FLAG 0x80u
 #define DEMO_OWNER_RESULT_RADIO_SIZE 13
 #define DEMO_OWNER_RESULT_WIRE_SIZE (DEMO_OWNER_RESULT_PREFIX_SIZE+DEMO_OWNER_RESULT_RADIO_SIZE)
 static inline void demo_owner_result_put32(uint8_t *out,uint32_t bits) {

@@ -238,7 +238,7 @@ int main(int argc,char **argv) {
             };
             const demo_radio_mode_failure failure=demo_nearby_radio_failure();
             uint8_t *radio=report+DEMO_OWNER_RESULT_PREFIX_SIZE;
-            radio[0]=failure.sample;
+            radio[0]=failure.sample | (failure.channel_query?DEMO_OWNER_RADIO_CHANNEL_FLAG:0);
             demo_owner_result_put32(radio+1,(uint32_t)failure.ioctl_result);
             demo_owner_result_put32(radio+5,(uint32_t)failure.error);
             demo_owner_result_put32(radio+9,failure.length);

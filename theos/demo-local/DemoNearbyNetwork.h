@@ -3,7 +3,7 @@
 #include "DemoNetworkInput.h"
 #include "../scan-owner/ScanHotspotRadio.h"
 
-/* First mode-query failure in this one-session Owner process. */
+/* First mode or channel query failure in this one-session Owner process. */
 demo_radio_mode_failure demo_nearby_radio_failure(void);
 
 /* An authorized Demo-only discovery schedule, with no network credentials.

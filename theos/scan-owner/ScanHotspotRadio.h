@@ -9,6 +9,7 @@ typedef struct {
     uint8_t bssid[6];
 #ifdef OHC_DEMO_LOCAL_OWNER
     bool bssid_unavailable; /* Both samples denied; never send the zero storage as a MAC. */
+    bool channel_unavailable; /* Both samples denied; frequency_mhz stays zero. */
 #endif
 } ohc_hotspot_radio;
 
@@ -31,9 +32,9 @@ typedef enum {
 bool ohc_hotspot_parse_mac(const char *,uint8_t out[6]);
 bool ohc_hotspot_radio_read(ohc_hotspot_radio *);
 #ifdef OHC_DEMO_LOCAL_OWNER
-/* Zero sample means no MODE or BSSID query stopped a radio sample.
- * Otherwise this is the 1-based ordinal of the failed sample. */
-typedef struct {uint8_t sample; int32_t ioctl_result, error; uint32_t length;} demo_radio_mode_failure;
+/* A nonzero sample is the 1-based ordinal of the recorded ioctl failure.
+ * An owned read can succeed while recording a CHANNEL access denial. */
+typedef struct {uint8_t sample; int32_t ioctl_result, error; uint32_t length; bool channel_query;} demo_radio_mode_failure;
 bool ohc_hotspot_radio_read_diagnostic(ohc_hotspot_radio *,ohc_hotspot_radio_result *,demo_radio_mode_failure *);
 /* Only for an AP started by this Demo session. Borrowed APs and probes stay strict. */
 bool demo_owned_radio_read(ohc_hotspot_radio *,ohc_hotspot_radio_result *,demo_radio_mode_failure *);

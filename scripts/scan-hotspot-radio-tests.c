@@ -75,7 +75,8 @@ bool ohc_test_radio_get(int fd,int kind,void *out,uint32_t capacity,uint32_t *le
 #include "../theos/scan-owner/ScanHotspotMIS.h"
 static bool deny_mode;
 #ifdef OHC_DEMO_LOCAL_OWNER
-static bool deny_bssid,deny_second;
+static bool deny_bssid,deny_second,oversize_second_channel,deny_channel;
+static unsigned deny_channel_at;
 #endif
 static ohc_hotspot_facts live={OHC_HOTSPOT_ON,OHC_HOTSPOT_BRIDGE_UP};
 static ohc_hotspot_facts sample_ap(void *ctx) {(void)ctx;return live;}
@@ -85,6 +86,13 @@ bool ohc_hotspot_mis_platform(ohc_hotspot_platform *p) {
 int ohc_test_radio_ioctl(int fd,int kind,void *out,uint32_t *length) {
     if(deny_mode && kind==OHC_AP_GET_MODE) {calls++;errno=EACCES;return -1;}
 #ifdef OHC_DEMO_LOCAL_OWNER
+    if(kind==OHC_AP_GET_CHANNEL && (deny_channel || deny_channel_at==calls+1)) {
+        if(oversize_second_channel && calls==5)(*length)++;
+        calls++;errno=EACCES;return -1;
+    }
+    if(kind==OHC_AP_GET_CHANNEL && oversize_second_channel && calls==5) {
+        calls++;(*length)++;errno=EBUSY;return 0;
+    }
     if(kind==OHC_AP_GET_BSSID && (deny_bssid || (deny_second && calls==4))) {
         calls++;errno=EACCES;return -1;
     }
@@ -116,6 +124,9 @@ static void expect_radio_failure(int scenario,ohc_hotspot_radio_result expected)
     } else if(scenario==BSSID_OVERSIZE) {
         assert(calls==2 && detail.sample==1 && detail.ioctl_result==0 && detail.error==0 &&
             detail.length==sizeof(ohc_ap_bssid)+1);
+    } else if(scenario==CHANNEL_QUERY) {
+        assert(detail.channel_query && detail.sample==1 && detail.ioctl_result==-1 &&
+            detail.error==ENOTTY && detail.length==sizeof(ohc_ap_channel));
     } else {
         assert(!detail.sample);
     }
@@ -195,11 +206,65 @@ int main(void) {
     deny_second=false;fact=BSSID_QUERY;
     assert(!demo_owned_radio_read(&radio,&stage,NULL) && stage==OHC_HOTSPOT_RADIO_BSSID_QUERY_FAILED);
     deny_bssid=true;fact=CHANNEL_QUERY;
-    assert(!demo_owned_radio_read(&radio,&stage,NULL) && stage==OHC_HOTSPOT_RADIO_CHANNEL_QUERY_FAILED);
+    calls=0;
+    assert(!demo_owned_radio_read(&radio,&stage,&detail) && stage==OHC_HOTSPOT_RADIO_CHANNEL_QUERY_FAILED);
+    assert(detail.channel_query && detail.sample==1 && detail.ioctl_result==-1 && detail.error==ENOTTY &&
+        detail.length==sizeof(ohc_ap_channel) && !radio.frequency_mhz);
+    fact=GOOD;calls=0;oversize_second_channel=true;
+    assert(!demo_owned_radio_read(&radio,&stage,&detail) && stage==OHC_HOTSPOT_RADIO_CHANNEL_QUERY_FAILED);
+    assert(detail.channel_query && detail.sample==2 && detail.ioctl_result==0 && !detail.error &&
+        detail.length==sizeof(ohc_ap_channel)+1 && !radio.frequency_mhz);
+    oversize_second_channel=false;
+    puts("DEMO_CHANNEL_FAILURE_DETAIL_OK;SYNTHETIC");
     fact=GOOD;deny_mode=false;live.bridge=OHC_HOTSPOT_BRIDGE_DOWN;
     assert(!demo_owned_radio_read(&radio,&stage,NULL) && stage==OHC_HOTSPOT_RADIO_BSSID_QUERY_FAILED);
     live.bridge=OHC_HOTSPOT_BRIDGE_UP;deny_mode=true;deny_bssid=false;
     puts("DEMO_OWNED_OPTIONAL_BSSID_OK;SYNTHETIC");
+
+    deny_channel=true;calls=0;
+    assert(!ohc_hotspot_radio_read_diagnostic(&radio,&stage,&detail) &&
+        stage==OHC_HOTSPOT_RADIO_CHANNEL_QUERY_FAILED && detail.error==EACCES && detail.sample==1);
+    calls=0;
+    assert(demo_owned_radio_read(&radio,&stage,&detail) && stage==OHC_HOTSPOT_RADIO_OK);
+    assert(radio.channel_unavailable && !radio.frequency_mhz && radio.interface_index==18 &&
+        !memcmp(radio.bssid,ap,6) && calls==6);
+    assert(detail.channel_query && detail.sample==2 && detail.ioctl_result==-1 && detail.error==EACCES &&
+        detail.length==sizeof(ohc_ap_channel));
+    assert(ohc_hotspot_radio_has_station(&radio,phone));
+    fact=NO_STATION;assert(!ohc_hotspot_radio_has_station(&radio,phone));
+    fact=GOOD;deny_channel=false;calls=0;deny_channel_at=3;
+    assert(!ohc_hotspot_radio_has_station(&radio,phone) && calls==7);
+    calls=0;deny_channel_at=7;
+    assert(!ohc_hotspot_radio_has_station(&radio,phone) && calls==3);
+    for(deny_channel_at=3;deny_channel_at<=6;deny_channel_at+=3) {
+        calls=0;
+        assert(!demo_owned_radio_read(&radio,&stage,&detail) && stage==OHC_HOTSPOT_RADIO_SAMPLE_INCONSISTENT);
+        assert(detail.channel_query && detail.sample==deny_channel_at/3 && detail.error==EACCES);
+    }
+    deny_channel_at=3;fact=CHANNEL_QUERY;calls=0;
+    assert(!demo_owned_radio_read(&radio,&stage,&detail) && stage==OHC_HOTSPOT_RADIO_CHANNEL_QUERY_FAILED &&
+        detail.channel_query && detail.sample==2 && detail.error==ENOTTY);
+    deny_channel_at=0;fact=GOOD;calls=0;
+    assert(demo_owned_radio_read(&radio,&stage,&detail) && !radio.channel_unavailable &&
+        radio.frequency_mhz==2437 && !detail.sample);
+    deny_channel=true;calls=0;
+    assert(!ohc_hotspot_radio_has_station(&radio,phone) && calls==3);
+    calls=0;oversize_second_channel=true;
+    assert(!demo_owned_radio_read(&radio,&stage,&detail) && stage==OHC_HOTSPOT_RADIO_CHANNEL_QUERY_FAILED);
+    assert(detail.channel_query && detail.sample==2 && detail.error==EACCES &&
+        detail.length==sizeof(ohc_ap_channel)+1);
+    oversize_second_channel=false;deny_mode=false;
+    live.bridge=OHC_HOTSPOT_BRIDGE_DOWN;
+    assert(!demo_owned_radio_read(&radio,&stage,NULL) && stage==OHC_HOTSPOT_RADIO_CHANNEL_QUERY_FAILED);
+    live=(ohc_hotspot_facts){OHC_HOTSPOT_OFF,OHC_HOTSPOT_BRIDGE_UP};
+    assert(!demo_owned_radio_read(&radio,&stage,NULL) && stage==OHC_HOTSPOT_RADIO_CHANNEL_QUERY_FAILED);
+    live.state=OHC_HOTSPOT_ON;fact=INDEX_CHANGED;index_calls=0;
+    assert(!demo_owned_radio_read(&radio,&stage,NULL) && stage==OHC_HOTSPOT_RADIO_INTERFACE_CHANGED);
+    fact=GOOD;calls=0;deny_bssid=true;
+    assert(demo_owned_radio_read(&radio,&stage,NULL) && radio.bssid_unavailable && !radio.frequency_mhz);
+    assert(ohc_hotspot_radio_has_station(&radio,phone));
+    deny_bssid=false;deny_channel=false;deny_mode=true;
+    puts("DEMO_OWNED_UNKNOWN_CHANNEL_OK;SYNTHETIC");
     fact=GOOD;live.state=OHC_HOTSPOT_OFF;
     assert(!ohc_hotspot_radio_read_diagnostic(&radio,&stage,&detail) &&
         stage==OHC_HOTSPOT_RADIO_MODE_QUERY_FAILED && detail.error==EACCES && detail.sample==1);

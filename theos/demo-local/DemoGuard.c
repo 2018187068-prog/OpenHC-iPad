@@ -941,14 +941,16 @@ static bool owner_network_report(demo_guard *g,bool *reported,bool *arm_seen) {
         report_diagnostic(g,line,length,sizeof(line),false);
         if(self_started)report_owner_hotspot(g,wire[0]>>1,wire[1]>>1);
         const uint8_t *radio=wire+DEMO_OWNER_RESULT_PREFIX_SIZE-1;
-        if(g->network_configured && (radio[0]==1 || radio[0]==2)) {
+        const unsigned sample=radio[0]&~DEMO_OWNER_RADIO_CHANNEL_FLAG;
+        const bool channel=(radio[0]&DEMO_OWNER_RADIO_CHANNEL_FLAG)!=0;
+        if(g->network_configured && (sample==1 || sample==2)) {
             const uint32_t rc_bits=demo_owner_result_get32(radio+1), error_bits=demo_owner_result_get32(radio+5);
             int32_t rc,query_errno;
             memcpy(&rc,&rc_bits,sizeof(rc));
             memcpy(&query_errno,&error_bits,sizeof(query_errno));
             length=snprintf(line,sizeof(line),
-                "DEMO_OWNER_RADIO_MODE sample=%u rc=%d errno=%d length=%u",
-                (unsigned)radio[0],rc,query_errno,demo_owner_result_get32(radio+9));
+                "DEMO_OWNER_RADIO_%s sample=%u rc=%d errno=%d length=%u",
+                channel?"CHANNEL":"MODE",sample,rc,query_errno,demo_owner_result_get32(radio+9));
             report_diagnostic(g,line,length,sizeof(line),false);
         }
         return true;

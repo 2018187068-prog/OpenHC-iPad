@@ -2,6 +2,7 @@
 #include "Local.h"
 #include "Probe.h"
 #include <dispatch/dispatch.h>
+#include <fcntl.h>
 #include <errno.h>
 #include <syslog.h>
 #include <stdlib.h>
@@ -11,6 +12,30 @@
 static int listener;
 static struct stat endpoint;
 static dispatch_source_t source;
+
+static void record_failure(const char *failure, int send_error) {
+    static bool reported;
+    if (reported) return;
+    reported = true;
+    syslog(LOG_ERR, "OpenHCAPRead IPC failure=%s errno=%d", failure, send_error);
+
+    /* Fixed stage labels only; never persist a peer token, frame, or radio value. */
+    int fd = open(AP_FAILURE, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (fd < 0) return;
+    struct stat info;
+    if (fstat(fd, &info) || !S_ISREG(info.st_mode) || info.st_uid || fchmod(fd, 0600)) {
+        close(fd);
+        return;
+    }
+    size_t length = strlen(failure), used = 0;
+    while (used < length) {
+        ssize_t written = write(fd, failure + used, length - used);
+        if (written <= 0) break;
+        used += (size_t)written;
+    }
+    if (used == length) (void)write(fd, "\n", 1);
+    close(fd);
+}
 
 static void accept_one(void *context) {
     (void)context;
@@ -37,14 +62,7 @@ static void accept_one(void *context) {
     if (sent == (ssize_t)sizeof(report)) failure = NULL;
     else if (sent < 0) send_error = errno;
 done:
-    if (failure) {
-        /* Fixed stage names only: never log peer data, frames, or radio values. */
-        static bool reported;
-        if (!reported) {
-            reported = true;
-            syslog(LOG_NOTICE, "OpenHCAPRead IPC failure=%s errno=%d", failure, send_error);
-        }
-    }
+    if (failure) record_failure(failure, send_error);
     close(fd);
 }
 

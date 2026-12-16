@@ -6,6 +6,7 @@
 
 #define AP_DIRECTORY "/private/var/db/openhc-wifid-ap"
 #define AP_SOCKET AP_DIRECTORY "/read.sock"
+#define AP_FAILURE AP_DIRECTORY "/ipc-failure"
 #define AP_READER "/var/jb/usr/libexec/openhc-ap-read"
 #define AP_DAEMON "/usr/sbin/wifid"
 #define AP_REQUEST "AP1\n"

@@ -116,7 +116,8 @@ internal class NearbyWifiJoin(
         if (!answered && !r.capability.canUse(network.frequencyMhz))
             return listOf(send(4, DataChannelMessages.refusePayload(3, DataChannelRefusal.NO_CHANNEL))) + fail()
         answered = true
-        return listOf(send(4, DataChannelMessages.acceptPayload(3, 1, network.frequencyMhz)))
+        val response = send(4, DataChannelMessages.acceptPayload(3, 1, network.frequencyMhz))
+        return listOf(Fe35SessionEvent("WIFI_CHANNEL_ACCEPT_RESPONSE", response.frame, byteCount = response.byteCount))
     }
     fun close() {
         closed = true

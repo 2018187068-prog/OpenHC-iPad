@@ -418,6 +418,9 @@ def wifi_close_stage_cases(executable):
                  'WIFI_HOTSPOT_STATE_NOT_READY,WIFI_NETWORK_READY_NEGOTIATION,'
                  'WIFI_NETWORK_READINESS_UNKNOWN')
     assert readiness in proc.stdout.splitlines(), (readiness, proc.stdout, proc.stderr)
+    negotiation = ('FE35_WIFI_NEGOTIATION_CLOSE=WIFI_NETWORK_READY_NO_REQUEST,'
+                   'WIFI_NETWORK_READY_NEGOTIATION,WIFI_NETWORK_READY_CONFIRMATION_MISSING')
+    assert negotiation in proc.stdout.splitlines(), (negotiation, proc.stdout, proc.stderr)
     radio = ('FE35_WIFI_RADIO_DIAGNOSTICS=' +
              'WIFI_RADIO_INTERFACE_MISSING,WIFI_RADIO_OPEN_FAILED,WIFI_RADIO_MODE_QUERY_FAILED,'
              'WIFI_RADIO_MODE_INVALID,WIFI_RADIO_BSSID_QUERY_FAILED,WIFI_RADIO_BSSID_INVALID,'

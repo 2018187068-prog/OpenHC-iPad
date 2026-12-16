@@ -223,6 +223,10 @@ static int run_wifi_close_stages(void) {
             ohc_fe35_inbound_stage_code("WIFI_NETWORK_READY_NEGOTIATION")),
         wifi_fe35_closed_stage(0, 0, 0, 0,
             ohc_fe35_inbound_stage_code("WIFI_NETWORK_READINESS_UNKNOWN")));
+    printf("FE35_WIFI_NEGOTIATION_CLOSE=%s,%s,%s\n",
+        wifi_fe35_negotiation_stage(ohc_fe35_inbound_stage_code("WIFI_NETWORK_READY_NEGOTIATION"), 0, 0),
+        wifi_fe35_negotiation_stage(ohc_fe35_inbound_stage_code("WIFI_NETWORK_READY_NEGOTIATION"), 1, 0),
+        wifi_fe35_negotiation_stage(ohc_fe35_inbound_stage_code("WIFI_NETWORK_READY_NEGOTIATION"), 1, 1));
     printf("FE35_WIFI_RADIO_DIAGNOSTICS=%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n",
         wifi_fe35_closed_stage(0, 0, 0, 0, ohc_fe35_inbound_stage_code("WIFI_RADIO_INTERFACE_MISSING")),
         wifi_fe35_closed_stage(0, 0, 0, 0, ohc_fe35_inbound_stage_code("WIFI_RADIO_OPEN_FAILED")),
@@ -258,6 +262,8 @@ static int run_wifi_close_stages(void) {
         ohc_fe35_inbound_stage_code("WIFI_HOTSPOT_STATE_NOT_READY") &&
         ohc_fe35_inbound_stage_code("WIFI_NETWORK_READY_NEGOTIATION") &&
         ohc_fe35_inbound_stage_code("WIFI_NETWORK_READINESS_UNKNOWN") &&
+        ohc_fe35_inbound_stage_code("WIFI_NETWORK_READY_NO_REQUEST") &&
+        ohc_fe35_inbound_stage_code("WIFI_NETWORK_READY_CONFIRMATION_MISSING") &&
         ohc_fe35_inbound_stage_code("WIFI_RADIO_INTERFACE_MISSING") &&
         ohc_fe35_inbound_stage_code("WIFI_RADIO_OPEN_FAILED") &&
         ohc_fe35_inbound_stage_code("WIFI_RADIO_MODE_QUERY_FAILED") &&

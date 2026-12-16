@@ -1039,24 +1039,32 @@ static int auth_stream(int fd,const char *run_dir,fe36_auth_transport *auth,
 /* All effects stay on the existing synchronous transport worker. Provider only supplies an
  * already owned listener/config; no radio configuration or detached lease is introduced. */
 static int wifi_batch(int fd,uint16_t cid,uint16_t mtu,fe35_bridge_batch batch,
-                       int *listen_requested,int *wait_tcp,int *accepted,int64_t deadline,const char *dir) {
+                       int *listen_requested,int *wait_tcp,int *accepted,int *valid_request,
+                       int *response_sent,int64_t deadline,const char *dir) {
     if(!batch) return -1;
     int failed=0;size_t count=fe35_bridge_event_count(batch);
     if(count>FE35_BRIDGE_MAX_EVENTS) failed=1;
     for(size_t i=0;!failed && i<count;i++) {
         fe35_bridge_event e;
         if(fe35_bridge_copy_event(batch,i,&e)) {failed=1;break;}
-        if(!strcmp(e.kind,"SEND_FRAME")) {
+        if(!strcmp(e.kind,"SEND_FRAME") || !strcmp(e.kind,"WIFI_CHANNEL_ACCEPT_RESPONSE")) {
             if(!e.frame_size || e.frame_size>FE35_BRIDGE_MAX_FRAME) failed=1;
             for(size_t at=0;!failed && at<e.frame_size;) {
                 size_t n=e.frame_size-at;if(n>mtu)n=mtu;
                 if(scan_poll() || send_btstack_packet(fd,7,cid,e.frame+at,n,deadline,dir)) failed=1;
                 at+=n;
             }
+            /* The bridge marks only a parsed channel-3 acceptance as this event. A generic
+             * SEND_FRAME can be a refusal or another control message and is not evidence. */
+            if(!failed && !strcmp(e.kind,"WIFI_CHANNEL_ACCEPT_RESPONSE")) {
+                *valid_request=1;
+                *response_sent=1;
+            }
         } else if(!strcmp(e.kind,"WIFI_LISTEN")) *listen_requested=1;
         else if(!strcmp(e.kind,"WIFI_WAIT_TCP")) *wait_tcp=1;
         else if(!strcmp(e.kind,"TCP_CONTROL_ACCEPTED")) *accepted=1;
         else if(!strcmp(e.kind,"WIFI_NETWORK_REQUESTED")) {
+            *valid_request=1;
 #ifdef OPENHC_FE35_SIMULATOR_TEST
             puts("BTSTACK_WIFI_NETWORK_PENDING");fflush(stdout);
 #endif
@@ -1162,8 +1170,9 @@ static const char *wifi_fe35_closed_stage(int wants_listen,int reported_listen,
     if(!wait_tcp && !wants_listen) {
         /* The append-only stage table keeps all network readiness results together. */
         if(network_stage>=ohc_fe35_inbound_stage_code("WIFI_BRIDGE_ADDRESS_NOT_READY") &&
-           network_stage<=ohc_fe35_inbound_stage_code("WIFI_BRIDGE_INTERFACE_CHANGED"))
+           network_stage<=ohc_fe35_inbound_stage_code("WIFI_BRIDGE_INTERFACE_CHANGED")) {
             return ohc_fe35_inbound_stages[network_stage];
+        }
     }
     if(!wants_listen) return "WIFI_FE35_CLOSED_BEFORE_LISTEN";
     if(reported_listen && !wait_tcp) return "WIFI_FE35_CLOSED_LISTENING";
@@ -1172,27 +1181,36 @@ static const char *wifi_fe35_closed_stage(int wants_listen,int reported_listen,
     return "WIFI_FE35_CLOSED_LISTEN_REQUESTED";
 }
 
+static const char *wifi_fe35_negotiation_stage(unsigned network_stage,int valid_request,int response_sent) {
+    if(network_stage==ohc_fe35_inbound_stage_code("WIFI_NETWORK_READY_NEGOTIATION")) {
+        if(response_sent) return "WIFI_NETWORK_READY_CONFIRMATION_MISSING";
+        if(!valid_request) return "WIFI_NETWORK_READY_NO_REQUEST";
+    }
+    return ohc_fe35_inbound_stages[network_stage];
+}
+
 static int wifi_stream(int fd,const char *dir,fe35_bridge_handle bridge,fe35_wifi_transport *wifi,
                          uint16_t cid,uint16_t mtu,int *tcp,int *disconnected,int *settled,int *uncertain,
                          wifi_auth_data *early,const char **stage) {
     int listener=-1,wants_listen=0,wait_tcp=0,accepted=0,reported_listen=0;
+    int valid_request=0,response_sent=0;
     size_t next_fragment=0;
     uint32_t peer=0;
     int64_t last=now_ms();
     if(wifi_batch(fd,cid,mtu,wifi->step(wifi->context,FE35_WIFI_BEGIN,bridge,last,-1,&listener,&peer),
-        &wants_listen,&wait_tcp,&accepted,last+4000,dir)) return wifi_failure(stage,"WIFI_BEGIN");
+        &wants_listen,&wait_tcp,&accepted,&valid_request,&response_sent,last+4000,dir)) return wifi_failure(stage,"WIFI_BEGIN");
     for(unsigned iterations=0;iterations<20000;iterations++) {
         int64_t now=now_ms();
         if(now<last || scan_poll()) return wifi_failure(stage,wait_tcp ? "WIFI_TCP_WAIT" : "WIFI_NEGOTIATION");
         last=now;
-        if(wifi_batch(fd,cid,mtu,fe35_bridge_tick(bridge,now),&wants_listen,&wait_tcp,&accepted,now+4000,dir))
+        if(wifi_batch(fd,cid,mtu,fe35_bridge_tick(bridge,now),&wants_listen,&wait_tcp,&accepted,&valid_request,&response_sent,now+4000,dir))
             return wifi_failure(stage,"WIFI_NEGOTIATION");
         if(wifi_batch(fd,cid,mtu,wifi->step(wifi->context,FE35_WIFI_NETWORK,bridge,now,-1,&listener,&peer),
-            &wants_listen,&wait_tcp,&accepted,now+4000,dir)) return wifi_failure(stage,"WIFI_NETWORK");
+            &wants_listen,&wait_tcp,&accepted,&valid_request,&response_sent,now+4000,dir)) return wifi_failure(stage,"WIFI_NETWORK");
         if(wants_listen && !reported_listen) {
             reported_listen=1;
             if(wifi_batch(fd,cid,mtu,wifi->step(wifi->context,FE35_WIFI_LISTEN,bridge,now,-1,&listener,&peer),
-                &wants_listen,&wait_tcp,&accepted,now+4000,dir)) return wifi_failure(stage,"WIFI_LISTEN");
+                &wants_listen,&wait_tcp,&accepted,&valid_request,&response_sent,now+4000,dir)) return wifi_failure(stage,"WIFI_LISTEN");
             if(listener<0) return wifi_failure(stage,"WIFI_LISTEN");
         }
         struct pollfd p[2]={{fd,POLLIN,0},{wait_tcp?listener:-1,POLLIN,0}};
@@ -1220,8 +1238,11 @@ static int wifi_stream(int fd,const char *dir,fe35_bridge_handle bridge,fe35_wif
 #else
                         const unsigned network_stage=0;
 #endif
-                        return wifi_failure(stage,wifi_fe35_closed_stage(wants_listen,reported_listen,
-                            wait_tcp,(p[1].revents&POLLIN)!=0,network_stage)); /* before accepted TCP, FE35 EOF is fatal */
+                        const char *closed=wifi_fe35_closed_stage(wants_listen,reported_listen,
+                            wait_tcp,(p[1].revents&POLLIN)!=0,network_stage);
+                        if(!strcmp(closed,"WIFI_NETWORK_READY_NEGOTIATION"))
+                            closed=wifi_fe35_negotiation_stage(network_stage,valid_request,response_sent);
+                        return wifi_failure(stage,closed); /* before accepted TCP, FE35 EOF is fatal */
                     }
                     *uncertain=1;
                     return wifi_failure(stage,"WIFI_FE35_PACKET_REJECTED");
@@ -1232,7 +1253,7 @@ static int wifi_stream(int fd,const char *dir,fe35_bridge_handle bridge,fe35_wif
                 }
             }
             fe35_bridge_batch batch=fe35_bridge_feed(bridge,data,size);memset(data,0,replaying?size:sizeof(body));
-            if(wifi_batch(fd,cid,mtu,batch,&wants_listen,&wait_tcp,&accepted,now+4000,dir))
+            if(wifi_batch(fd,cid,mtu,batch,&wants_listen,&wait_tcp,&accepted,&valid_request,&response_sent,now+4000,dir))
                 return wifi_failure(stage,"WIFI_FE35_PROCESS");
             continue; /* re-poll original owner before accepting TCP */
         }
@@ -1247,7 +1268,7 @@ static int wifi_stream(int fd,const char *dir,fe35_bridge_handle bridge,fe35_wif
                 return wifi_failure(stage,"WIFI_TCP_ACCEPT");
             if(protect_socket_sigpipe(*tcp)) return wifi_failure(stage,"WIFI_TCP_ACCEPT");
             if(wifi_batch(fd,cid,mtu,wifi->step(wifi->context,FE35_WIFI_ACCEPT,bridge,now_ms(),*tcp,&listener,&peer),
-                &wants_listen,&wait_tcp,&accepted,now+4000,dir) || !accepted || scan_poll())
+                &wants_listen,&wait_tcp,&accepted,&valid_request,&response_sent,now+4000,dir) || !accepted || scan_poll())
                 return wifi_failure(stage,"WIFI_TCP_OWNERSHIP");
             int rc=wifi->tcp_step ? tcp_control_stream(fd,*tcp,dir,wifi,cid,disconnected,settled,uncertain) : 0;
             if(rc && stage) *stage="WIFI_TCP_CONTROL";

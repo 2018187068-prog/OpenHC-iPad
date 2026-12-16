@@ -54,6 +54,7 @@ class NearbyWifiJoinTest {
         assertEquals(listOf("WIFI_NETWORK_REQUESTED"),kinds(j.resource(request())))
         assertTrue(j.resource(request()).isEmpty())
         val accepted=j.ready(7,9,network,110).single()
+        assertEquals("WIFI_CHANNEL_ACCEPT_RESPONSE", accepted.kind)
         assertContentEquals(DataChannelMessages.acceptPayload(3,1,2437),payload(accepted))
         assertEquals(listOf("WIFI_LISTEN"),kinds(j.resource(result())))
         assertTrue(j.resource(result()).isEmpty())
@@ -144,6 +145,7 @@ class NearbyWifiJoinTest {
         for(byte in frame(4,request())) events+=bridge.feed(byteArrayOf(byte)).map{it.kind}
         assertEquals(listOf("WIFI_NETWORK_REQUESTED"),events)
         val answer=bridge.networkReady(7,9,network,120).single()
+        assertEquals("WIFI_CHANNEL_ACCEPT_RESPONSE", answer.kind)
         assertContentEquals(DataChannelMessages.acceptPayload(3,1,2437),decoded(assertNotNull(answer.frame)))
         assertEquals("WIFI_LISTEN",bridge.feed(frame(4,result())).single().kind)
         bridge.wifiListening(7,9,41000,130)

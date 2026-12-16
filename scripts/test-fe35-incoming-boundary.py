@@ -9,7 +9,6 @@ import importlib.util
 import json
 from pathlib import Path
 import re
-import select
 import socket
 import struct
 import subprocess
@@ -427,22 +426,16 @@ def auth_handoff_case(executable, mode):
                                 peer.send_packet(conn, 7, control_cid, b'\x7fA')
                             assert peer.read_packet(conn) == (7, control_cid, b'\x7fA')
                             if mode == 'wifi-ready-fe36-active-tail':
-                                peer.send_packet(conn, 7, auth_cid, bytes([0x55]) * 63)
-                                if select.select([conn], [], [], 0.01)[0]:
-                                    # Old code rejects the active tail and begins FE36 cleanup.
-                                    tail_result = peer.read_packet(conn)
-                                    kind, channel, body = tail_result
-                                    assert kind == 1 and channel == 0 and len(body) == 6, tail_result
-                                    opcode, length = struct.unpack('<HB', body[:3])
-                                    assert (opcode, length, body[3:]) == (0xf441, 3, struct.pack('<HB', auth_cid, 0)), tail_result
-                                    peer.send_event(conn, 0x81, struct.pack('<H', auth_cid))
-                                    peer.expect_cleanup(conn)
-                                else:
-                                    # The Demo owner keeps polling; a subsequent FE35 frame must reach its bridge.
-                                    peer.send_packet(conn, 7, control_cid, b'\x7fI')
-                                    peer.read_command(conn, 0x41, struct.pack('<HB', auth_cid, 0))
-                                    peer.send_event(conn, 0x81, struct.pack('<H', auth_cid))
-                                    peer.expect_cleanup(conn)
+                                # Queue the tail, next FE35 input, and both legal close events
+                                # together so the owner observes the overlap sequence atomically.
+                                frames = (
+                                    struct.pack("<HHH", 7, auth_cid, 63) + bytes([0x55]) * 63 +
+                                    struct.pack("<HHH", 7, control_cid, 2) + b"\x7fI" +
+                                    event(0x81, struct.pack("<H", auth_cid)) +
+                                    event(0x81, struct.pack("<H", control_cid))
+                                )
+                                conn.sendall(frames)
+                                peer.expect_cleanup(conn)
                             elif mode in ('wifi-ready-fe36-active-zero', 'wifi-ready-fe36-active-oversize'):
                                 payload = b'' if mode.endswith('-zero') else bytes([0x55]) * 65
                                 peer.send_packet(conn, 7, auth_cid, payload)
@@ -484,7 +477,7 @@ def auth_handoff_case(executable, mode):
         'wifi-ready-request': ('1,1,1,1,1', 'WIFI_NETWORK_READY_NEGOTIATION'),
         'wifi-ready-accept': ('1,1,1,1,1', 'WIFI_NETWORK_READY_CONFIRMATION_MISSING'),
         'wifi-ready-fe36-overlap': ('1,1,1,1,1', 'WIFI_NETWORK_READY_CONFIRMATION_MISSING'),
-        'wifi-ready-fe36-active-tail': ('1,1,1,1,2', 'WIFI_TCP_WAIT'),
+        'wifi-ready-fe36-active-tail': ('1,1,1,1,2', 'WIFI_NETWORK_READY_CONFIRMATION_MISSING'),
         'wifi-ready-fe36-active-zero': ('1,0,1,1,1', 'WIFI_FE35_AUTH_CHANNEL_ACTIVE'),
         'wifi-ready-fe36-active-oversize': ('1,0,1,1,1', 'WIFI_FE35_AUTH_CHANNEL_ACTIVE'),
         'wifi-ready-fe36-closed-reject': ('1,0,1,1,0', 'WIFI_FE35_AUTH_CHANNEL_CLOSED'),

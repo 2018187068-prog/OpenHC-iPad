@@ -10,7 +10,7 @@ internal class NearbyWifiJoin(
 ) {
     private var last = now
     private var closed = false
-    private var info: WifiConnectionInfo? = null
+    private var listenerPort: Int? = null
     private var network: WifiNetworkConfig? = null
     private var pending: DataChannelMessages.Request? = null
     private var answered = false
@@ -39,7 +39,9 @@ internal class NearbyWifiJoin(
         if (g != generation || c != connection) return fail()
         val expired = tick(now); if (expired.isNotEmpty()) return expired
         if (!confirmed || listening) return fail()
-        info = checkNotNull(network).connectionInfo(port)
+        checkNotNull(network)
+        require(port in 1..65535)
+        listenerPort = port
         listening = true
         return listOf(send(33, encodeTlv(1)))
     }
@@ -101,7 +103,7 @@ internal class NearbyWifiJoin(
             2 -> if (listening && !infoSent && macs[i] != "busy") {
                 if (encrypted) reportedStationMac = checkNotNull(macs[i]).lowercase()
                 infoSent = true
-                out += send(33, encodeTlv(3, checkNotNull(info).encode().encodeToByteArray()))
+                out += send(33, encodeTlv(3, checkNotNull(network).encodeForJoin(checkNotNull(listenerPort)).encodeToByteArray()))
                 out += Fe35SessionEvent("WIFI_WAIT_TCP")
             }
             5 -> { out += send(33, encodeTlv(6)); out += fail(); return out }
@@ -118,7 +120,7 @@ internal class NearbyWifiJoin(
     }
     fun close() {
         closed = true
-        info = null
+        listenerPort = null
         network = null
         pending = null
         reportedStationMac = null

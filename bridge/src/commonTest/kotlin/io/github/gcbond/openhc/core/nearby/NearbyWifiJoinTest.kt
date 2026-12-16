@@ -26,6 +26,29 @@ class NearbyWifiJoinTest {
     }
     private fun mac() = encodeTlv(2, "02:12:34:56:78:9a".encodeToByteArray())
 
+    @Test fun ownedHotspotKeepsTheBssidLineEmptyInTheActualJoinFrame() {
+        fun config(mode: WifiMode = WifiMode.HOTSPOT, frequency: Int = 2437, name: String = "probe\\net",
+                   password: String = "synthetic-only", address: String = "") =
+            WifiNetworkConfig(mode, "192.0.2.2", name, address, password, frequency, "192.0.2.1")
+        val j = join()
+        val ap = config()
+        j.ready(7, 9, ap, 110)
+        assertContentEquals(DataChannelMessages.acceptPayload(3, 1, 2437), payload(j.resource(request()).single()))
+        assertEquals(listOf("WIFI_LISTEN"), kinds(j.resource(result())))
+        j.listening(7, 9, 5288, 120)
+        val sent = j.wifi(mac(), encrypted = true)
+        val expected = "192.0.2.2##probe\\\\net\n\nsynthetic-only\n2437\n1##version:3##5288##6##hicarApIp:192.0.2.1"
+        assertTrue(encodeTlv(3, expected.encodeToByteArray()).contentEquals(payload(sent.first())))
+        assertEquals("02:12:34:56:78:9a", j.stationMac(7, 9, 125))
+        assertEquals("", ap.bssid)
+        assertFailsWith<IllegalArgumentException> { config(WifiMode.DIRECT) }
+        assertFailsWith<IllegalArgumentException> { config(frequency = 2438) }
+        assertFailsWith<IllegalArgumentException> { config(name = "wrong\nline") }
+        assertFailsWith<IllegalArgumentException> { config(password = "wrong##field") }
+        assertFailsWith<IllegalArgumentException> { config(address = " ") }
+        assertFailsWith<IllegalArgumentException> { ap.encodeForJoin(0) }
+    }
+
     @Test fun pendingNetworkUsesOriginalRequestThenOneConfirmationAndMac() {
         val j=join()
         assertEquals(listOf("WIFI_NETWORK_REQUESTED"),kinds(j.resource(request())))

@@ -2,6 +2,8 @@
 #include "Local.h"
 #include "Probe.h"
 #include <dispatch/dispatch.h>
+#include <errno.h>
+#include <syslog.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -15,13 +17,33 @@ static void accept_one(void *context) {
     int fd = accept(listener, NULL, NULL);
     if (fd < 0) return;
     char request[sizeof(AP_REQUEST) - 1];
-    if (geteuid() == 0 && ap_nonblocking(fd) && ap_same_endpoint(&endpoint) &&
-        ap_peer(fd, AP_READER) && ap_receive(fd, request, sizeof(request)) &&
-        !memcmp(request, AP_REQUEST, sizeof(request)) && ap_peer(fd, AP_READER)) {
-        ap_report report;
-        ap_probe(&report);
-        if (ap_same_endpoint(&endpoint) && ap_peer(fd, AP_READER))
-            (void)send(fd, &report, sizeof(report), 0);
+    const char *failure = "endpoint";
+    int send_error = 0;
+    if (geteuid() != 0 || !ap_nonblocking(fd) || !ap_same_endpoint(&endpoint)) goto done;
+    failure = "reader_identity_before_request";
+    if (!ap_peer(fd, AP_READER)) goto done;
+    failure = "request_frame";
+    if (!ap_receive(fd, request, sizeof(request)) || memcmp(request, AP_REQUEST, sizeof(request))) goto done;
+    failure = "reader_identity_after_request";
+    if (!ap_peer(fd, AP_READER)) goto done;
+    ap_report report;
+    ap_probe(&report);
+    failure = "endpoint_after_probe";
+    if (!ap_same_endpoint(&endpoint)) goto done;
+    failure = "reader_identity_after_probe";
+    if (!ap_peer(fd, AP_READER)) goto done;
+    failure = "send_response";
+    ssize_t sent = send(fd, &report, sizeof(report), 0);
+    if (sent == (ssize_t)sizeof(report)) failure = NULL;
+    else if (sent < 0) send_error = errno;
+done:
+    if (failure) {
+        /* Fixed stage names only: never log peer data, frames, or radio values. */
+        static bool reported;
+        if (!reported) {
+            reported = true;
+            syslog(LOG_NOTICE, "OpenHCAPRead IPC failure=%s errno=%d", failure, send_error);
+        }
     }
     close(fd);
 }

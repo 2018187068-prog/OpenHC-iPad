@@ -18,7 +18,7 @@ import tempfile
 archive = runpy.run_path(str(Path(__file__).with_name('check-scan-demo-archive.py')))
 require = archive['require']
 PACKAGE = {
-    'Package': 'org.openhc.wifid-ap-read', 'Version': '0.1.1',
+    'Package': 'org.openhc.wifid-ap-read', 'Version': '0.1.2',
     'Architecture': 'iphoneos-arm64', 'Depends': 'firmware (>= 15.0), mobilesubstrate',
 }
 BASE = 'var/jb/Library/MobileSubstrate/DynamicLibraries/OpenHCAPRead'

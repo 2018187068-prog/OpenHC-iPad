@@ -15,7 +15,7 @@ const struct sockaddr_un ap_address = {
 };
 
 bool ap_directory(void) {
-    const char *parents[] = {"/private", "/private/var", "/private/var/run", AP_DIRECTORY};
+    const char *parents[] = {"/private", "/private/var", "/private/var/db", AP_DIRECTORY};
     struct stat st;
     for (size_t i = 0; i < sizeof(parents) / sizeof(*parents); ++i)
         if (lstat(parents[i], &st) || !S_ISDIR(st.st_mode) || st.st_uid || (st.st_mode & 0022))
